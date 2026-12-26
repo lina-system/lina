@@ -70,16 +70,27 @@ function healedStopReason<T extends StopReason>(reason: T, healedToolCall: boole
 	return healedToolCall && reason === "stop" ? "toolUse" : reason;
 }
 
-type StreamingToolCall = ToolCall & StreamingPartialJsonCarrier;
+type StreamingToolCall = ToolCall &
+	StreamingPartialJsonCarrier & {
+		partialArgs?: unknown;
+		streamIndex?: unknown;
+	};
+
+function stripStreamingToolCallFields(block: StreamingToolCall): void {
+	if (Object.hasOwn(block, "partialArgs")) delete block.partialArgs;
+	if (Object.hasOwn(block, "streamIndex")) delete block.streamIndex;
+}
 
 function cloneToolCall(source: StreamingToolCall): StreamingToolCall {
 	const block: StreamingToolCall = { ...source, arguments: source.arguments };
+	stripStreamingToolCallFields(block);
 	syncToolCallSymbols(block, source);
 	return block;
 }
 
 function syncToolCall(target: StreamingToolCall, source: StreamingToolCall): void {
 	Object.assign(target, source);
+	stripStreamingToolCallFields(target);
 	syncToolCallSymbols(target, source);
 }
 
@@ -99,10 +110,14 @@ export function wrapLeakedThinkingStream(
 	options: LeakedMarkupOptions = {},
 ): AssistantMessageEventStream {
 	const out = new AssistantMessageEventStream();
-	void (async () => {
-		try {
-			let projector: LeakedThinkingProjector | undefined;
-			for await (const event of inner) {
+	let projector: LeakedThinkingProjector | undefined;
+	inner.setSink({
+		onEvent(event) {
+			if (out.done) {
+				inner.clearSink();
+				return;
+			}
+			try {
 				if ("partial" in event) projector?.sync(event.partial);
 				switch (event.type) {
 					case "start":
@@ -153,13 +168,15 @@ export function wrapLeakedThinkingStream(
 						projector?.toolEnd(event.contentIndex, event.toolCall);
 						break;
 					case "done": {
+						inner.clearSink();
 						projector ??= new LeakedThinkingProjector(out, event.message, options);
 						const content = projector.finish(event.message);
 						const reason = healedStopReason(event.reason, projector.healedToolCall);
 						out.push({ type: "done", reason, message: { ...event.message, content, stopReason: reason } });
-						return;
+						break;
 					}
 					case "error": {
+						inner.clearSink();
 						// An error message with empty content means the provider
 						// discarded the partial turn; forward it as-is rather than
 						// rebuild it from #partial, which would resurrect exactly what
@@ -168,29 +185,62 @@ export function wrapLeakedThinkingStream(
 						// send that output.
 						if (projector !== undefined && event.error.content.length === 0) {
 							out.push({ type: "error", reason: event.reason, error: event.error });
-							return;
+							break;
 						}
 						projector ??= new LeakedThinkingProjector(out, event.error, options);
 						const content = projector.finish(event.error);
 						out.push({ type: "error", reason: event.reason, error: { ...event.error, content } });
-						return;
+						break;
 					}
 					// text_start/thinking_start are ignored: the projector owns block
 					// boundaries (matches wrapInbandToolStream). text_end and thinking_end
 					// are handled to capture signatures delivered at block close.
 				}
+			} catch (err) {
+				inner.clearSink();
+				if (!out.done) out.fail(err);
 			}
-			// Inner ended via end(result) without a terminal event.
-			if (!out.done) {
-				const result = await inner.result();
-				projector ??= new LeakedThinkingProjector(out, result, options);
-				const content = projector.finish(result);
-				out.end({ ...result, content, stopReason: healedStopReason(result.stopReason, projector.healedToolCall) });
+		},
+		onEnd(result, hasResult) {
+			if (out.done) return;
+			if (hasResult && result !== undefined) {
+				try {
+					projector ??= new LeakedThinkingProjector(out, result, options);
+					const content = projector.finish(result);
+					out.end({
+						...result,
+						content,
+						stopReason: healedStopReason(result.stopReason, projector.healedToolCall),
+					});
+				} catch (err) {
+					if (!out.done) out.fail(err);
+				}
+				return;
 			}
-		} catch (err) {
+			inner.result().then(
+				resolved => {
+					if (out.done) return;
+					try {
+						projector ??= new LeakedThinkingProjector(out, resolved, options);
+						const content = projector.finish(resolved);
+						out.end({
+							...resolved,
+							content,
+							stopReason: healedStopReason(resolved.stopReason, projector.healedToolCall),
+						});
+					} catch (err) {
+						if (!out.done) out.fail(err);
+					}
+				},
+				err => {
+					if (!out.done) out.fail(err);
+				},
+			);
+		},
+		onFail(err) {
 			if (!out.done) out.fail(err);
-		}
-	})();
+		},
+	});
 	return out;
 }
 
@@ -212,7 +262,8 @@ class LeakedThinkingProjector {
 	#text: OpenBlock;
 	#thinking: OpenBlock;
 	/** Visible text consumed per source block, used to recover terminal-only tails. */
-	#fedTextLengths = new Map<number, number>();
+	#fedTextLen0 = 0;
+	#fedTextLengths: Map<number, number> | undefined;
 	/** Source text block whose held healer output has not crossed a content boundary. */
 	#activeTextSourceIndex: number | undefined;
 	/** Original terminal content index for every projected block. */
@@ -232,7 +283,9 @@ class LeakedThinkingProjector {
 		this.#out = out;
 		this.#toolScanner = options.toolCallPattern && createToolCallHealingScanner(options.toolCallPattern);
 		this.#partial = { ...seed, content: [] };
-		this.#out.push({ type: "start", partial: this.#partial });
+		// Snapshot an empty content array on `start` so consumers dequeuing it
+		// after synchronous downstream pushes never see later blocks.
+		this.#out.push({ type: "start", partial: { ...this.#partial, content: [] } });
 	}
 
 	/** Whether a call was healed out of the visible text. */
@@ -246,9 +299,52 @@ class LeakedThinkingProjector {
 	 * projected partial is what downstream wrappers read mid-stream.
 	 */
 	sync(source: AssistantMessage): void {
-		const content = this.#partial.content;
-		Object.assign(this.#partial, source);
-		this.#partial.content = content;
+		const p = this.#partial;
+		// Targeted reference checks avoid Object.assign's descriptor walk on every delta.
+		if (p.usage !== source.usage) p.usage = source.usage;
+		if (p.stopReason !== source.stopReason) p.stopReason = source.stopReason;
+		if (p.responseId !== source.responseId) p.responseId = source.responseId;
+		if (p.responseModel !== source.responseModel) p.responseModel = source.responseModel;
+		if (p.upstreamProvider !== source.upstreamProvider) p.upstreamProvider = source.upstreamProvider;
+		if (p.upstreamModel !== source.upstreamModel) p.upstreamModel = source.upstreamModel;
+		if (p.errorMessage !== source.errorMessage) p.errorMessage = source.errorMessage;
+		if (p.errorClassificationMessage !== source.errorClassificationMessage)
+			p.errorClassificationMessage = source.errorClassificationMessage;
+		if (p.errorId !== source.errorId) p.errorId = source.errorId;
+		if (p.errorStatus !== source.errorStatus) p.errorStatus = source.errorStatus;
+		if (p.errorCode !== source.errorCode) p.errorCode = source.errorCode;
+		if (p.errorModelScoped !== source.errorModelScoped) p.errorModelScoped = source.errorModelScoped;
+		if (p.errorFromAgentLoop !== source.errorFromAgentLoop) p.errorFromAgentLoop = source.errorFromAgentLoop;
+		if (p.gatewayStatus !== source.gatewayStatus) p.gatewayStatus = source.gatewayStatus;
+		if (p.gatewayCode !== source.gatewayCode) p.gatewayCode = source.gatewayCode;
+		if (p.credentialId !== source.credentialId) p.credentialId = source.credentialId;
+		if (p.sentRequestId !== source.sentRequestId) p.sentRequestId = source.sentRequestId;
+		if (p.requestId !== source.requestId) p.requestId = source.requestId;
+		if (p.stopDetails !== source.stopDetails) p.stopDetails = source.stopDetails;
+		if (p.priorRequests !== source.priorRequests) p.priorRequests = source.priorRequests;
+		if (p.disabledFeatures !== source.disabledFeatures) p.disabledFeatures = source.disabledFeatures;
+		if (p.serviceTier !== source.serviceTier) p.serviceTier = source.serviceTier;
+		if (p.duration !== source.duration) p.duration = source.duration;
+		if (p.ttft !== source.ttft) p.ttft = source.ttft;
+		if (p.completedAt !== source.completedAt) p.completedAt = source.completedAt;
+		if (p.timestamp !== source.timestamp) p.timestamp = source.timestamp;
+		if (p.elidedOutputTokens !== source.elidedOutputTokens) p.elidedOutputTokens = source.elidedOutputTokens;
+		if (p.contextSnapshot !== source.contextSnapshot) p.contextSnapshot = source.contextSnapshot;
+		if (p.retryRecovery !== source.retryRecovery) p.retryRecovery = source.retryRecovery;
+		if (p.requestBodyReadTimeoutFullReplay !== source.requestBodyReadTimeoutFullReplay)
+			p.requestBodyReadTimeoutFullReplay = source.requestBodyReadTimeoutFullReplay;
+		if (p.toolCallAbortMessages !== source.toolCallAbortMessages)
+			p.toolCallAbortMessages = source.toolCallAbortMessages;
+		if (p.inputTransformations !== source.inputTransformations) p.inputTransformations = source.inputTransformations;
+		if (p.requestControls !== source.requestControls) p.requestControls = source.requestControls;
+		if (p.providerPayload !== source.providerPayload) p.providerPayload = source.providerPayload;
+		if (p.fallbackCreditHandle !== source.fallbackCreditHandle) p.fallbackCreditHandle = source.fallbackCreditHandle;
+		if (p.demotedReasoningBlocks !== source.demotedReasoningBlocks)
+			p.demotedReasoningBlocks = source.demotedReasoningBlocks;
+		if (p.api !== source.api) p.api = source.api;
+		if (p.provider !== source.provider) p.provider = source.provider;
+		if (p.model !== source.model) p.model = source.model;
+		if (p.role !== source.role) p.role = source.role;
 	}
 
 	/** Feed a visible-text delta through the healer, splitting leaked fences live. */
@@ -260,8 +356,17 @@ class LeakedThinkingProjector {
 			this.#closeThinking();
 		}
 		this.#activeTextSourceIndex = srcIndex;
-		this.#fedTextLengths.set(srcIndex, (this.#fedTextLengths.get(srcIndex) ?? 0) + delta.length);
+		if (srcIndex === 0) {
+			this.#fedTextLen0 += delta.length;
+		} else {
+			this.#fedTextLengths ??= new Map();
+			this.#fedTextLengths.set(srcIndex, (this.#fedTextLengths.get(srcIndex) ?? 0) + delta.length);
+		}
 		if (startsSource || signature !== undefined) this.#lastTextSignature = signature;
+		if (!this.#toolScanner && this.#healer.tryConsumePlainProse(delta)) {
+			this.#emitText(delta, this.#lastTextSignature, srcIndex);
+			return;
+		}
 		this.#apply(this.#feed(delta), this.#lastTextSignature, srcIndex);
 	}
 
@@ -386,7 +491,13 @@ class LeakedThinkingProjector {
 		}
 		if (!entry) return;
 		if (source) syncToolCall(entry.block, source);
-		this.#out.push({ type: "toolcall_delta", contentIndex: entry.index, delta, partial: this.#partial });
+		let emittedPartial: AssistantMessage = this.#partial;
+		if (delta.length > 0) {
+			const snapContent = this.#partial.content.slice();
+			snapContent[entry.index] = cloneToolCall(entry.block);
+			emittedPartial = { ...this.#partial, content: snapContent };
+		}
+		this.#out.push({ type: "toolcall_delta", contentIndex: entry.index, delta, partial: emittedPartial });
 	}
 
 	toolEnd(srcIndex: number, toolCall: ToolCall): void {
@@ -423,6 +534,13 @@ class LeakedThinkingProjector {
 			const block = message.content[srcIndex];
 			this.thinkingEnd(srcIndex, block?.type === "thinking" ? block : undefined);
 		}
+		// Sync open tool calls from the terminal message: a synchronous sink can
+		// clone mid-stream arguments before arguments.done updates them.
+		for (const [srcIndex, entry] of this.#toolBlocks) {
+			const block = message.content[srcIndex];
+			if (block?.type === "toolCall") syncToolCall(entry.block, block);
+		}
+		this.#toolBlocks.clear();
 		// Safety net: signature-bearing thinking blocks whose events never
 		// reached the projector at all (e.g. a terminal message assembled from
 		// blocks that skipped per-item events) must still survive with their
@@ -437,7 +555,7 @@ class LeakedThinkingProjector {
 			const block = message.content[srcIndex];
 			if (block?.type !== "text") continue;
 			this.textEnd(srcIndex, block.textSignature);
-			const fedLength = this.#fedTextLengths.get(srcIndex) ?? 0;
+			const fedLength = srcIndex === 0 ? this.#fedTextLen0 : (this.#fedTextLengths?.get(srcIndex) ?? 0);
 			if (block.text.length <= fedLength) continue;
 			if (this.#activeTextSourceIndex !== undefined && this.#activeTextSourceIndex !== srcIndex) {
 				this.#flushHealer();

@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { zenmuxModelManagerOptions } from "@lina-agent-runtime/catalog/provider-models/openai-compat";
+import {
+	modelsDevCatalogFallback,
+	zenmuxModelManagerOptions,
+} from "@lina-agent-runtime/catalog/provider-models/openai-compat";
 import { discoverById, listFetch, restoreEnvAfterEach } from "./helpers/ucatalog2";
 
 restoreEnvAfterEach("ZENMUX_API_KEY");
@@ -7,40 +10,6 @@ restoreEnvAfterEach("ZENMUX_API_KEY");
 const price = (value: number) => [{ value, unit: "perMTokens", currency: "USD" }];
 
 describe("zenmux provider support", () => {
-	test("routes Anthropic-owned models to anthropic-messages and the rest to openai-completions", async () => {
-		const { fetch, calls } = listFetch([
-			{
-				id: "anthropic/claude-opus-4.6",
-				owned_by: "anthropic",
-				input_modalities: ["text", "image"],
-				capabilities: { reasoning: true },
-				pricings: {
-					prompt: price(15),
-					completion: price(75),
-					input_cache_read: price(1.5),
-					input_cache_write_1_h: price(18.75),
-				},
-			},
-			{ id: "openai/gpt-5.2", owned_by: "openai", pricings: { prompt: price(1.25), completion: price(10) } },
-		]);
-		const options = zenmuxModelManagerOptions({ apiKey: "zenmux-test-key", fetch });
-		expect(options.providerId).toBe("zenmux");
-		const models = await discoverById(options);
-
-		expect(calls[0]?.url).toBe("https://zenmux.ai/api/v1/models");
-		expect(models.get("anthropic/claude-opus-4.6")).toMatchObject({
-			api: "anthropic-messages",
-			baseUrl: "https://zenmux.ai/api/anthropic",
-			input: ["text", "image"],
-			cost: { input: 15, cacheWrite: 18.75 },
-		});
-		expect(models.get("openai/gpt-5.2")).toMatchObject({
-			api: "openai-completions",
-			baseUrl: "https://zenmux.ai/api/v1",
-			cost: { output: 10 },
-		});
-	});
-
 	test("discovers models without an API key and sends no Authorization header", async () => {
 		delete Bun.env.ZENMUX_API_KEY;
 		const { fetch, calls } = listFetch([
@@ -57,5 +26,21 @@ describe("zenmux provider support", () => {
 			baseUrl: "https://zenmux.ai/api/anthropic",
 			cost: { input: 0 },
 		});
+	});
+
+	test("the shared fallback list sends Anthropic models to the Messages endpoint", () => {
+		const row = (id: string) => ({ id, name: id, tool_call: true, limit: { context: 200_000, output: 64_000 } });
+		const rows = modelsDevCatalogFallback("zenmux")!.map(
+			{
+				zenmux: {
+					models: Object.fromEntries(["anthropic/unknown-one", "openai/unknown-two"].map(id => [id, row(id)])),
+				},
+			},
+			"zenmux",
+		);
+		expect(rows.map(({ id, api, baseUrl }) => ({ id, api, baseUrl }))).toEqual([
+			{ id: "anthropic/unknown-one", api: "anthropic-messages", baseUrl: "https://zenmux.ai/api/anthropic" },
+			{ id: "openai/unknown-two", api: "openai-completions", baseUrl: "https://zenmux.ai/api/v1" },
+		]);
 	});
 });

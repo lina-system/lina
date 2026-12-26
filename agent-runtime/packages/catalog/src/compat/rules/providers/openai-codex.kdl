@@ -72,14 +72,6 @@ provider "openai-codex" {
 			cache-write 6.25
 		}
 	}
-	models "gpt-daybreak-red-latest" "gpt-daybreak-red-latest-wm" {
-		cost-patch {
-			input 12.5
-			output 75.0
-			cache-read 1.25
-			cache-write 15.625
-		}
-	}
 	// Codex reports a 272K default and a stale 872K maximum for Astra. Keep
 	// the default explicit so cached 1.05M rows from #11089 cannot bypass the
 	// opt-in; the curated maximum is applied only with extended context on.
@@ -166,15 +158,6 @@ provider "openai-codex" {
 	// https://developers.openai.com/api/docs/models/gpt-6.2-astra).
 	// Both document 922K max input (1.05M total); the curated maximum applies
 	// only with extended context on, and a higher live maximum still wins.
-	models "gpt-6.2-astra" "gpt-6.2-astra-wm" {
-		cost-patch {
-			input 8.0
-			output 40.0
-			cache-read 0.4
-			cache-write 0
-		}
-		max-context-window 922000
-	}
 	models "gpt-6.2-sol" "gpt-6.2-sol-wm" {
 		cost-patch {
 			input 2.0

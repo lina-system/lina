@@ -105,12 +105,6 @@ provider "amazon-bedrock" {
 	// live via Converse on global.moonshotai.kimi-k3: identical prompt yields
 	// ~1K output tokens at "high" vs ~2.4K at "max" (invalid values are
 	// accepted silently and behave like the max default).
-	models "*.moonshotai.kimi-k3" {
-		thinking-mode "effort"
-		thinking-efforts "low" "high" "max"
-		thinking-default-level "max"
-		thinking-requires-effort #true
-	}
 	// residue: the inference-profile prefixes also leave the K3.1 rows in the
 	// "unknown" class. Bedrock's K3.1 Pro Highspeed model card documents
 	// low/medium/high/xhigh/max with max as the default. Converse rejects

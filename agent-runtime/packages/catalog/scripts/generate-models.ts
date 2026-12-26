@@ -16,14 +16,20 @@ import { getProviderDefinition } from "@lina-agent-runtime/ai/registry";
 import { $env, getAgentDbPath } from "@lina-agent-runtime/utils";
 import { buildModel } from "../src/build";
 import { isExcludedModel, isRetiredProvider } from "../src/compat/behavior";
+import { isBareIdReferenceProvider } from "../src/compat/behavior";
 import { collapseVariants } from "../src/compat/collapse";
 import { isKimiCodeEndpoint } from "../src/compat/kimi-code";
 import { providerBaseUrl, providerEntries, providerEntry, seedModels } from "../src/compat/providers";
 import type { CompiledProvider } from "../src/compat/types";
-import { encodeModelCatalog } from "../src/model-catalog-format";
+import { buildModelReferenceIndex, isZeroCostXaiOAuthReference } from "../src/identity/reference";
+import {
+	encodeModelCatalog,
+	getCatalogProvider,
+	getCatalogProviders,
+	openModelCatalog,
+} from "../src/model-catalog-format";
 import { createModelManager } from "../src/model-manager";
 import { resolveModelTokenizer } from "../src/model-tokenizer";
-import { getBundledModels, getBundledProviders } from "../src/models";
 import { toModelSpec } from "../src/provider-models/bundled-references";
 import {
 	allowsUnauthenticatedCatalogDiscovery,
@@ -61,13 +67,595 @@ import {
 
 const packageRoot = path.join(import.meta.dir, "..");
 
-// Generator policies may mutate nested specs, so each snapshot row owns its values.
-const prevModelsJson: Record<string, Record<string, Model<Api>>> = Object.fromEntries(
-	getBundledProviders().map(provider => [
-		provider,
-		Object.fromEntries(getBundledModels(provider).map(model => [model.id, structuredClone(model)])),
-	]),
+/**
+ * Explicit allowlist controlling what `src/models.json` keeps after full catalog
+ * generation. `true` retains every row for that provider; a list retains only
+ * those model IDs. Unlisted providers stay out of `src/models.json` while
+ * still feeding `src/bundled-references.json`.
+ */
+export const BUNDLED_CATALOG_KEEP: Readonly<Record<string, true | readonly string[]>> = {
+	"alibaba-coding-plan": ["qwen3.7-plus"],
+	"alibaba-token-plan": ["qwen3.7-plus", "qwen3.8-flash", "qwen3.8-max", "qwen3.8-max-preview"],
+	"amazon-bedrock": [
+		"anthropic.claude-opus-4-6-v1",
+		"anthropic.claude-opus-5",
+		"au.anthropic.claude-opus-5",
+		"eu.anthropic.claude-opus-5",
+		"global.amazon.nova-2-lite-v1:0",
+		"global.anthropic.claude-opus-4-6-v1",
+		"global.anthropic.claude-opus-5",
+		"global.anthropic.claude-opus-5-5",
+		"global.moonshotai.kimi-k3.1",
+		"global.openai.gpt-5.6-luna",
+		"us-gov.anthropic.claude-opus-5",
+		"us.amazon.nova-lite-v1:0",
+		"us.amazon.nova-micro-v1:0",
+		"us.amazon.nova-premier-v1:0",
+		"us.amazon.nova-pro-v1:0",
+		"us.anthropic.claude-opus-4-8",
+		"us.anthropic.claude-opus-5",
+		"us.anthropic.claude-opus-5-5",
+	],
+	anthropic: [
+		"claude-fable-5",
+		"claude-fable-5-1",
+		"claude-haiku-4-5",
+		"claude-haiku-4-5-20251001",
+		"claude-haiku-5-5",
+		"claude-mythos-5",
+		"claude-opus-4-5",
+		"claude-opus-4-6",
+		"claude-opus-4-7",
+		"claude-opus-4-8",
+		"claude-opus-5",
+		"claude-opus-5-5",
+		"claude-sonnet-4-5",
+		"claude-sonnet-4-5-20250929",
+		"claude-sonnet-4-6",
+		"claude-sonnet-5",
+		"claude-sonnet-5-5",
+	],
+	azure: ["gpt-5.5"],
+	"bedrock-mantle": ["openai.gpt-5.6-luna", "openai.gpt-5.6-terra"],
+	cerebras: ["gemma-4-31b", "gpt-oss-120b", "llama3.1-8b", "zai-glm-4.7"],
+	"cline-pass": ["deepseek-v4.1-flash-1017", "kimi-k3", "qwen3.8-max"],
+	"cloudflare-ai-gateway": ["alibaba/qwen3-max", "anthropic/claude-opus-5"],
+	commandcode: ["claude-sonnet-5", "deepseek/deepseek-v4.1-flash", "typesafe/jev"],
+	coreweave: ["openai/gpt-oss-120b", "zai-org/GLM-5.2"],
+	cursor: [
+		"claude-opus-5-high",
+		"composer-2.5",
+		"cursor-grok-4.5",
+		"cursor-grok-4.6",
+		"default",
+		"gemini-3.7-flash",
+		"gpt-5.4-nano",
+		"gpt-5.5",
+		"gpt-5.6-sol-fast",
+		"kimi-k2.7-code",
+		"kimi-k3-max",
+	],
+	deepinfra: [
+		"Qwen/Qwen3-TTS",
+		"Qwen/Qwen3.7-Max",
+		"black-forest-labs/FLUX-2-pro",
+		"deepseek-ai/DeepSeek-V4-Flash-0731",
+		"hexgrad/Kokoro-82M",
+		"sesame/csm-1b",
+	],
+	deepseek: true,
+	devin: true,
+	firepass: true,
+	fireworks: [
+		"deepseek-v4-flash",
+		"deepseek-v4-pro",
+		"deepseek-v4.1-flash",
+		"glm-5.1",
+		"glm-5.2",
+		"glm-5.3",
+		"gpt-oss-120b",
+		"kimi-k2.6",
+		"kimi-k2.7-code",
+		"kimi-k3",
+		"kimi-k3-fast",
+		"minimax-m2.7",
+		"qwen3.7-plus",
+	],
+	"github-copilot": [
+		"claude-fable-5.1",
+		"claude-haiku-5.5",
+		"claude-opus-4.6",
+		"claude-sonnet-4",
+		"claude-sonnet-4.5",
+		"gpt-4o",
+		"gpt-5.2",
+		"gpt-5.3-codex",
+		"gpt-5.6-luna",
+		"gpt-5.6-sol",
+		"gpt-5.6-sol-1m",
+		"gpt-6-sol",
+		"gpt-6.1-sol",
+		"gpt-6.2-sol",
+		"grok-4.6",
+		"grok-4.7",
+		"grok-code-fast-1",
+	],
+	"gitlab-duo": ["duo-chat-opus-4-6"],
+	"gitlab-duo-agent": true,
+	google: [
+		"gemini-2.0-flash",
+		"gemini-2.5-flash",
+		"gemini-2.5-flash-lite-preview-06-17",
+		"gemini-2.5-pro",
+		"gemini-3-pro-preview",
+		"gemini-3.5-flash",
+		"gemini-3.7-flash",
+		"gemini-3.8-flash",
+		"gemini-4-argon",
+		"gemini-4-carbon",
+		"gemini-4-hydrogen",
+		"gemini-4-neon",
+		"gemini-decision-1",
+	],
+	"google-vertex": [
+		"claude-fable-5-1@default",
+		"deepseek-ai/deepseek-v4.1-flash-1017-maas",
+		"gemini-3.1-pro-preview",
+		"gemini-3.5-flash",
+		"gemini-4-neon",
+	],
+	groq: [
+		"moonshotai/kimi-k2-instruct",
+		"moonshotai/kimi-k2-instruct-0905",
+		"openai/gpt-oss-120b",
+		"openai/gpt-oss-20b",
+		"qwen/qwen3.6-27b",
+		"qwen/qwen3.8-27b",
+	],
+	kilo: ["anthropic/claude-opus-5", "giga-potato", "~anthropic/claude-sonnet-latest"],
+	"kimi-code": ["k3", "k3-256k", "k3.1-pro", "k3.1-pro-highspeed", "kimi-for-coding"],
+	"kimi-code-global": ["k3", "kimi-for-coding"],
+	local: [
+		"falcon-h1-90m",
+		"fluid-speech-pro",
+		"gigaam-multilingual-v2",
+		"lfm2.5-230m",
+		"nemotron-streaming-en-0.6b",
+		"parakeet-tdt-0.6b-v2",
+		"phonon-31m",
+		"whisper-base",
+		"whisper-large-v3-turbo",
+	],
+	meta: ["muse-spark-1.1", "muse-spark-1.3", "muse-spark-1.3-contributor"],
+	minimax: ["MiniMax-M3", "MiniMax-M4"],
+	"minimax-cn": ["MiniMax-M4"],
+	"minimax-code": ["MiniMax-M2.5", "MiniMax-M4"],
+	"minimax-code-cn": ["MiniMax-M4"],
+	mistral: [
+		"devstral-medium-latest",
+		"mistral-large-4",
+		"mistral-large-4-0",
+		"mistral-medium-2604",
+		"mistral-medium-latest",
+		"mistral-small-2603",
+		"mistral-small-latest",
+		"pixtral-12b",
+		"zai-glm-5-3",
+		"zai-glm-5-3-flash",
+	],
+	moonshot: ["kimi-k2-0905-preview", "kimi-k2-thinking", "kimi-k2.6", "kimi-k2.7-code", "kimi-k3"],
+	"muse-code": ["muse-spark-1.1", "muse-spark-1.3", "muse-spark-1.3-contributor"],
+	nanogpt: ["anthropic/claude-opus-latest", "deepseek/deepseek-v4-pro", "openai/gpt-5.5"],
+	nvidia: ["nvidia/llama-3.1-nemotron-70b-instruct", "qwen/qwen3.5-397b-a17b"],
+	"ollama-cloud": ["deepseek-v4-pro", "gpt-oss:120b"],
+	openai: [
+		"daybreak-blue-latest",
+		"daybreak-red-latest",
+		"gpt-4",
+		"gpt-4o",
+		"gpt-4o-mini",
+		"gpt-4o-mini-transcribe",
+		"gpt-4o-transcribe",
+		"gpt-5",
+		"gpt-5-mini",
+		"gpt-5.1",
+		"gpt-5.1-codex-max",
+		"gpt-5.2",
+		"gpt-5.2-codex",
+		"gpt-5.4",
+		"gpt-5.5",
+		"gpt-5.6",
+		"gpt-5.6-cyber",
+		"gpt-5.6-luna",
+		"gpt-5.6-luna-pro",
+		"gpt-5.6-sol",
+		"gpt-5.6-sol-pro",
+		"gpt-5.6-terra",
+		"gpt-5.6-terra-pro",
+		"gpt-6-astra",
+		"gpt-6-luna",
+		"gpt-6-luna-decisions",
+		"gpt-6-sol",
+		"gpt-6.1-sol",
+		"gpt-6.1-terra",
+		"gpt-6.2-sol",
+		"gpt-6.2-sol-healthcare",
+		"gpt-6.3-astra",
+		"gpt-image-1",
+		"gpt-realtime-2.1",
+		"gpt-transcribe",
+		"o4-mini",
+		"text-embedding-3-large",
+		"text-embedding-3-small",
+		"text-embedding-ada-002",
+		"whisper-1",
+	],
+	"openai-codex": [
+		"gpt-5.6-luna",
+		"gpt-5.6-sol",
+		"gpt-5.6-terra",
+		"gpt-6-astra",
+		"gpt-6-luna",
+		"gpt-6-sol",
+		"gpt-6.1-sol",
+		"gpt-image-2",
+	],
+	"opencode-go": [
+		"deepseek-v4-flash",
+		"deepseek-v4-pro",
+		"deepseek-v4.1-flash",
+		"glm-5.3-flash",
+		"gpt-5.6-luna",
+		"gpt-6-luna",
+		"grok-4.6",
+		"jev-1.13-free",
+		"kimi-k2.7-code",
+		"longcat-2.5-preview-free",
+		"mimo-v2.5-pro",
+		"minimax-m2.7",
+		"muse-spark-1.2-contributor",
+		"muse-spark-1.3-contributor",
+	],
+	"opencode-zen": [
+		"big-pickle",
+		"claude-haiku-5-5",
+		"claude-opus-5",
+		"gemini-3-pro",
+		"gemini-3.7-flash",
+		"gemini-decision-1",
+		"gpt-5.5",
+		"gpt-6-luna-decision",
+		"jev-1.13",
+		"jev-1.13-free",
+		"jev-1.14",
+		"kimi-k2.7-code",
+		"muse-spark-1.3-contributor-free",
+	],
+	openrouter: [
+		"alibaba/wan-2.7",
+		"anthropic/claude-fable-5.1",
+		"anthropic/claude-opus-4.6",
+		"anthropic/claude-opus-5.5",
+		"anthropic/claude-sonnet-4.5",
+		"anthropic/claude-sonnet-4.6",
+		"assemblyai/universal-3-6-pro",
+		"black-forest-labs/flux.2-flex",
+		"bytedance-seed/seedream-5-0-pro",
+		"cohere/rerank-v3.5",
+		"deepgram/nova-3",
+		"deepseek/deepseek-v4-flash",
+		"deepseek/deepseek-v4-flash-0731",
+		"deepseek/deepseek-v4-flash-vision-exp",
+		"deepseek/deepseek-v4-pro",
+		"deepseek/deepseek-v4.1-flash-1017",
+		"elevenlabs/scribe-v2",
+		"google/gemini-3-pro-image-preview",
+		"google/gemini-3.5-flash",
+		"google/veo-3.1",
+		"meta/muse-spark-1.3",
+		"microsoft/mai-transcribe-1.5",
+		"microsoft/mai-transcribe-2",
+		"minimax/hailuo-3",
+		"nvidia/nemotron-3.5-transcribe",
+		"openai/gpt-4o-transcribe",
+		"openai/gpt-5",
+		"openai/gpt-5.5",
+		"openai/gpt-transcribe",
+		"openai/text-embedding-3-small",
+		"openai/whisper-1",
+		"openai/whisper-large-v3",
+		"openai/whisper-large-v3-turbo",
+		"openrouter/auto",
+		"qwen/qwen3-14b",
+		"qwen/qwen3-asr-1.7b",
+		"qwen/qwen3-coder",
+		"qwen/qwen3-embedding-8b",
+		"typesafe/jev-1.14",
+		"typesafe/jev-router",
+		"x-ai/grok-stt-2.0",
+		"z-ai/glm-4.7",
+		"z-ai/glm-5.2",
+		"z-ai/glm-5.3-flash",
+		"~anthropic/claude-fable-latest",
+		"~anthropic/claude-opus-latest",
+		"~google/gemini-flash-latest",
+		"~typesafe/jev-latest",
+	],
+	synthetic: ["hf:zai-org/GLM-5.3", "hf:zai-org/GLM-5.3-Flash"],
+	together: ["deepseek-ai/DeepSeek-V4.1-Flash", "moonshotai/Kimi-K2.7-Code"],
+	typesafe: true,
+	umans: ["umans-coder"],
+	venice: ["llama-3.3-70b", "openai-gpt-55", "qwen3-6-35b-a3b"],
+	"wafer-serverless": [
+		"GLM-5.1",
+		"Kimi-K2.6",
+		"Qwen3.5-397B-A17B",
+		"Qwen3.6-35B-A3B",
+		"deepseek-v4-flash",
+		"deepseek-v4-pro",
+		"qwen3.7-max",
+	],
+	web: true,
+	xai: ["grok-2", "grok-3-fast", "grok-4.5", "grok-4.6", "grok-4.7", "grok-imagine-image", "grok-tts"],
+	"xai-oauth": [
+		"grok-4.20-0309-reasoning",
+		"grok-4.5",
+		"grok-4.6",
+		"grok-4.7",
+		"grok-build",
+		"grok-imagine-image",
+		"grok-tts",
+		"grok-voice-transcribe-2.0",
+	],
+	xiaomi: ["mimo-v2.6-flash", "mimo-v2.6-pro"],
+	"xiaomi-token-plan-ams": ["mimo-v2.6-flash"],
+	"xiaomi-token-plan-cn": ["mimo-v2.6-flash", "mimo-v2.6-pro", "mimo-v2.6-pro-ultraspeed"],
+	"xiaomi-token-plan-sgp": ["mimo-v2.6-flash"],
+	"yolo-auto": ["qwen3.8-27b", "yolo"],
+	zai: ["glm-4.5-flash", "glm-5.2", "glm-5.3", "glm-5.3-flash", "glm-5.4", "glm-5v-turbo"],
+	"zhipu-coding-plan": ["glm-5.1", "glm-5.2", "glm-5.3-flashx", "glm-5.4"],
+};
+
+const BUNDLED_CATALOG_KEEP_SETS = new Map<string, true | ReadonlySet<string>>(
+	Object.entries(BUNDLED_CATALOG_KEEP).map(([provider, rule]) => [provider, rule === true ? true : new Set(rule)]),
 );
+
+function setCatalogEntry<V>(record: Record<string, V>, key: string, value: V): void {
+	if (key === "__proto__") {
+		Object.defineProperty(record, key, { value, writable: true, enumerable: true, configurable: true });
+	} else {
+		record[key] = value;
+	}
+}
+
+/** Materialize an `encodeModelCatalog`-encoded JSON file into cloned provider maps. */
+export async function readCatalogFile(filePath: string): Promise<Record<string, Record<string, Model<Api>>>> {
+	const catalog = openModelCatalog(await Bun.file(filePath).json());
+	const out: Record<string, Record<string, Model<Api>>> = {};
+	for (const provider of getCatalogProviders(catalog)) {
+		const models = getCatalogProvider(catalog, provider);
+		if (!models) continue;
+		const cloned: Record<string, Model<Api>> = {};
+		for (const id in models) {
+			if (!Object.hasOwn(models, id)) continue;
+			setCatalogEntry(cloned, id, structuredClone(models[id]!));
+		}
+		setCatalogEntry(out, provider, cloned);
+	}
+	return out;
+}
+
+/** Prune a full catalog to the exact providers and model IDs listed in {@link BUNDLED_CATALOG_KEEP}. */
+export function pruneBundledCatalogModels(
+	catalog: Readonly<Record<string, Readonly<Record<string, Model<Api>>>>>,
+): Record<string, Record<string, Model<Api>>> {
+	const out: Record<string, Record<string, Model<Api>>> = {};
+	for (const provider of Object.keys(catalog).sort()) {
+		if (DISCOVERY_ONLY_PROVIDERS.has(provider) || isRetiredProvider(provider)) continue;
+		const rule = BUNDLED_CATALOG_KEEP_SETS.get(provider);
+		if (!rule) continue;
+		const providerModels = catalog[provider];
+		if (!providerModels) continue;
+		const kept: Record<string, Model<Api>> = {};
+		for (const id of Object.keys(providerModels).sort()) {
+			if (rule !== true && !rule.has(id)) continue;
+			const model = providerModels[id];
+			if (model) setCatalogEntry(kept, id, model);
+		}
+		if (Object.keys(kept).length > 0) setCatalogEntry(out, provider, kept);
+	}
+	return out;
+}
+
+/**
+ * Merge freshly generated provider rows into the committed reference catalog,
+ * carrying forward rows for providers that were not fetched during this run.
+ */
+export function mergeReferenceCatalog(
+	generatedCatalog: Readonly<Record<string, Readonly<Record<string, Model<Api>>>>>,
+	previousReferenceCatalog: Readonly<Record<string, Readonly<Record<string, Model<Api>>>>>,
+	replacedProviders: ReadonlySet<string>,
+): Record<string, Record<string, Model<Api>>> {
+	const merged: Record<string, Record<string, Model<Api>>> = {};
+	for (const provider of Object.keys(previousReferenceCatalog)) {
+		if (DISCOVERY_ONLY_PROVIDERS.has(provider) || isRetiredProvider(provider)) continue;
+		if (replacedProviders.has(provider)) continue;
+		const models = previousReferenceCatalog[provider];
+		if (models && Object.keys(models).length > 0) setCatalogEntry(merged, provider, { ...models });
+	}
+	for (const provider of replacedProviders) {
+		if (DISCOVERY_ONLY_PROVIDERS.has(provider) || isRetiredProvider(provider)) continue;
+		const models = generatedCatalog[provider];
+		if (models && Object.keys(models).length > 0) setCatalogEntry(merged, provider, { ...models });
+		else delete merged[provider];
+	}
+	return merged;
+}
+
+/**
+ * Select the minimal bare-id reference rows so `encodeModelCatalog` +
+ * `buildModelReferenceIndex` reproduces the full catalog's `exact` and
+ * `suffixAlias` maps in sorted `(provider, id)` order with zero custom tie-break metadata.
+ */
+export function selectMinimalReferenceCatalog(
+	catalog: Readonly<Record<string, Readonly<Record<string, Model<Api>>>>>,
+): Record<string, Record<string, Model<Api>>> {
+	const bare: Model<Api>[] = [];
+	for (const provider of Object.keys(catalog).sort()) {
+		if (!isBareIdReferenceProvider(provider)) continue;
+		const providerModels = catalog[provider];
+		if (!providerModels) continue;
+		for (const id of Object.keys(providerModels).sort()) {
+			const model = providerModels[id];
+			if (model && !isZeroCostXaiOAuthReference(model)) bare.push(model);
+		}
+	}
+	const fullIndex = buildModelReferenceIndex(bare);
+	const firstByKey = new Map<string, Model<Api>>();
+	for (const model of bare) {
+		const key = model.id.trim().toLowerCase();
+		if (!firstByKey.has(key)) firstByKey.set(key, model);
+	}
+	const selected = new Map<string, Model<Api>>();
+	const add = (model: Model<Api>) => selected.set(`${model.provider}\0${model.id}`, model);
+	for (const model of fullIndex.exact.values()) add(model);
+
+	// JS Map preserves the key position of the first inserter, even after a higher-ranked
+	// row replaces its value. Keep any earlier slot-reserver needed for tied suffix aliases.
+	for (let pass = 0; pass < 8; pass++) {
+		const sorted = [...selected.values()].sort(
+			(a, b) =>
+				(a.provider < b.provider ? -1 : a.provider > b.provider ? 1 : 0) ||
+				(a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+		);
+		const current = buildModelReferenceIndex(sorted);
+		let added = 0;
+		for (const [alias, expected] of fullIndex.suffixAlias) {
+			const actual = current.suffixAlias.get(alias);
+			if (actual?.provider === expected.provider && actual?.id === expected.id) continue;
+			const first = firstByKey.get(expected.id.trim().toLowerCase());
+			if (first && !selected.has(`${first.provider}\0${first.id}`)) {
+				add(first);
+				added++;
+			}
+		}
+		if (added === 0) break;
+	}
+
+	const out: Record<string, Record<string, Model<Api>>> = {};
+	for (const model of selected.values()) {
+		let bucket = out[model.provider];
+		if (!bucket) {
+			bucket = {};
+			setCatalogEntry(out, model.provider, bucket);
+		}
+		setCatalogEntry(bucket, model.id, model);
+	}
+	return out;
+}
+
+export interface GeneratedCatalogInput {
+	models: Readonly<Record<string, Readonly<Record<string, Model<Api>>>>>;
+	previousReferences: Readonly<Record<string, Readonly<Record<string, Model<Api>>>>>;
+	replacedReferenceProviders: ReadonlySet<string>;
+}
+
+export interface CatalogProviderBatchLike {
+	descriptor: Pick<CatalogProviderDescriptor, "providerId" | "dynamicModelsAuthoritative">;
+	models: readonly ModelSpec[];
+	succeeded: boolean;
+}
+
+/**
+ * A provider is authoritative once its endpoint snapshot can replace the
+ * stencil.so / previous-snapshot rows. Requiring fetched models keeps a
+ * flaky empty-but-200 discovery from silently wiping another provider's
+ * bundled catalog; only alibaba-token-plan treats an empty success as
+ * authoritative, because its `/models` allowlist reflects the subscribed
+ * edition and must not be widened by the curated seed below.
+ */
+export function isAuthoritativeCatalogBatch(batch: CatalogProviderBatchLike): boolean {
+	return (
+		batch.descriptor.dynamicModelsAuthoritative === true &&
+		(batch.models.length > 0 || (batch.succeeded && batch.descriptor.providerId === "alibaba-token-plan"))
+	);
+}
+
+export interface ReplacedReferenceProvidersInput {
+	selectedProvider?: string;
+	modelsDevModels: readonly ModelSpec[];
+	catalogProviderModelBatches: readonly CatalogProviderBatchLike[];
+	authoritativeSpecialDiscoveryProviders: ReadonlySet<string>;
+	kimiCodeGlobalDiscovered: boolean;
+	seededProviderEntries?: readonly CompiledProvider[];
+	generatedModels: Readonly<Record<string, Readonly<Record<string, Model<Api>>>>>;
+	previousReferences: Readonly<Record<string, Readonly<Record<string, Model<Api>>>>>;
+}
+
+/**
+ * Select providers whose generated rows replace their committed entries in
+ * `src/bundled-references.json`. Single-provider runs use the exact same
+ * authority rules as full runs so a failed fetch or empty 200 discovery never
+ * shrinks reference rows down to pruned `src/models.json` fallbacks.
+ */
+export function selectReplacedReferenceProviders(input: ReplacedReferenceProvidersInput): Set<string> {
+	const { selectedProvider } = input;
+	if (selectedProvider !== undefined && isRetiredProvider(selectedProvider)) {
+		return new Set([selectedProvider]);
+	}
+
+	const replaced = new Set<string>();
+	for (const model of input.modelsDevModels) replaced.add(model.provider);
+	for (const batch of input.catalogProviderModelBatches) {
+		if (isAuthoritativeCatalogBatch(batch)) replaced.add(batch.descriptor.providerId);
+	}
+	for (const provider of input.authoritativeSpecialDiscoveryProviders) replaced.add(provider);
+	if (input.kimiCodeGlobalDiscovered || replaced.has("kimi-code")) {
+		replaced.add("kimi-code-global");
+	}
+	const seededEntries = input.seededProviderEntries ?? [...seededProviders("upstream"), ...seededProviders("seed")];
+	for (const entry of seededEntries) {
+		const models = input.generatedModels[entry.id];
+		const hasRows = models !== undefined && Object.keys(models).length > 0;
+		if (
+			hasRows &&
+			(STATIC_SEED_COMPLETE_PROVIDERS.has(entry.id) ||
+				(entry.seed?.bundle === "empty" && !input.previousReferences[entry.id]))
+		) {
+			replaced.add(entry.id);
+		}
+	}
+
+	if (selectedProvider !== undefined) {
+		return replaced.has(selectedProvider) ? new Set([selectedProvider]) : new Set();
+	}
+	return replaced;
+}
+
+/** Encode both `src/models.json` and `src/bundled-references.json` deterministically via `encodeModelCatalog`. */
+export function buildGeneratedCatalogFiles(input: GeneratedCatalogInput): {
+	modelsJson: string;
+	referencesJson: string;
+} {
+	const prunedModels = pruneBundledCatalogModels(input.models);
+	const mergedReferences = mergeReferenceCatalog(
+		input.models,
+		input.previousReferences,
+		input.replacedReferenceProviders,
+	);
+	const minimalReferences = selectMinimalReferenceCatalog(mergedReferences);
+	return {
+		modelsJson: encodeModelCatalog(prunedModels),
+		referencesJson: encodeModelCatalog(minimalReferences),
+	};
+}
+
+/** Write both generated catalog JSON files under `outputDir/src/`. */
+export async function writeGeneratedCatalogFiles(outputDir: string, input: GeneratedCatalogInput): Promise<void> {
+	const { modelsJson, referencesJson } = buildGeneratedCatalogFiles(input);
+	await Bun.write(path.join(outputDir, "src/models.json"), modelsJson);
+	await Bun.write(path.join(outputDir, "src/bundled-references.json"), referencesJson);
+}
 
 /**
  * Local/self-hosted providers (Ollama, vLLM, LM Studio, LiteLLM, Bifrost). Their model
@@ -485,12 +1073,19 @@ function applyFireworksDeepSeekReasoningShape(models: readonly ModelSpec[]): Mod
 }
 
 async function generateModels(selectedProvider?: string) {
+	// Generator policies may mutate nested specs, so each snapshot row owns its values.
+	const prevModelsJson = await readCatalogFile(path.join(packageRoot, "src/models.json"));
+	const prevReferencesJson = await readCatalogFile(path.join(packageRoot, "src/bundled-references.json"));
 	// Retire a single provider without refreshing unrelated model rows.
 	if (selectedProvider !== undefined && isRetiredProvider(selectedProvider)) {
 		const models = { ...prevModelsJson };
 		delete models[selectedProvider];
-		await Bun.write(path.join(packageRoot, "src/models.json"), encodeModelCatalog(models));
-		console.log(`Removed ${selectedProvider} from src/models.json`);
+		await writeGeneratedCatalogFiles(packageRoot, {
+			models,
+			previousReferences: prevReferencesJson,
+			replacedReferenceProviders: new Set([selectedProvider]),
+		});
+		console.log(`Removed ${selectedProvider} from src/models.json and src/bundled-references.json`);
 		return;
 	}
 	// Fetch models from dynamic sources.
@@ -508,20 +1103,8 @@ async function generateModels(selectedProvider?: string) {
 			...(await fetchProviderModelsFromCatalog(descriptor)),
 		})),
 	);
-	// A provider is authoritative once its endpoint snapshot can replace the
-	// stencil.so / previous-snapshot rows. Requiring fetched models keeps a
-	// flaky empty-but-200 discovery from silently wiping another provider's
-	// bundled catalog; only alibaba-token-plan treats an empty success as
-	// authoritative, because its `/models` allowlist reflects the subscribed
-	// edition and must not be widened by the curated seed below.
 	const authoritativeCatalogProviders = new Set(
-		catalogProviderModelBatches
-			.filter(
-				batch =>
-					batch.descriptor.dynamicModelsAuthoritative === true &&
-					(batch.models.length > 0 || (batch.succeeded && batch.descriptor.providerId === "alibaba-token-plan")),
-			)
-			.map(batch => batch.descriptor.providerId),
+		catalogProviderModelBatches.filter(isAuthoritativeCatalogBatch).map(batch => batch.descriptor.providerId),
 	);
 	const catalogProviderModels = catalogProviderModelBatches.flatMap(batch => batch.models);
 	const bundledModelsDevModels = modelsDevModels.filter(model => !authoritativeCatalogProviders.has(model.provider));
@@ -704,9 +1287,27 @@ async function generateModels(selectedProvider?: string) {
 		);
 	}
 
-	// Generate JSON file
-	await Bun.write(path.join(packageRoot, "src/models.json"), encodeModelCatalog(sortObj(MODELS)));
+	// Track providers refreshed in this run so unfetched providers carry forward
+	// their committed reference rows in src/bundled-references.json.
+	const replacedReferenceProviders = selectReplacedReferenceProviders({
+		selectedProvider,
+		modelsDevModels,
+		catalogProviderModelBatches,
+		authoritativeSpecialDiscoveryProviders,
+		kimiCodeGlobalDiscovered,
+		generatedModels: MODELS,
+		previousReferences: prevReferencesJson,
+	});
+
+	// Generate JSON files
+	const sortedModels = sortObj(MODELS);
+	await writeGeneratedCatalogFiles(packageRoot, {
+		models: sortedModels,
+		previousReferences: prevReferencesJson,
+		replacedReferenceProviders,
+	});
 	console.log("Generated src/models.json");
+	console.log("Generated src/bundled-references.json");
 
 	// Print statistics for the rows this run regenerated.
 	const writtenModels = selectedProvider === undefined ? allModels : Object.values(MODELS[selectedProvider] ?? {});

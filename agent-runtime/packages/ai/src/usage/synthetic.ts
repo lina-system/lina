@@ -21,7 +21,6 @@ function parsePlanWeeklyLimit(raw: unknown, provider: UsageFetchParams["provider
 	const percentRemaining = typeof raw.percentRemaining === "number" ? raw.percentRemaining : undefined;
 	const nextRegenAt = parseIsoTimestamp(raw.nextRegenAt);
 	const nextRegenPercent = typeof raw.nextRegenPercent === "number" ? raw.nextRegenPercent : undefined;
-
 	if (percentRemaining === undefined) return null;
 
 	const usedFraction = Math.min(Math.max(1 - percentRemaining / 100, 0), 1);
@@ -31,35 +30,30 @@ function parsePlanWeeklyLimit(raw: unknown, provider: UsageFetchParams["provider
 		durationMs: WEEK_MS,
 		...(nextRegenAt !== undefined ? { resetsAt: nextRegenAt, resetLabel: "regen" } : {}),
 	};
-	const amount = buildUsageAmount({
-		used: undefined,
-		limit: undefined,
-		remaining: undefined,
-		usedFraction,
-		unit: "percent",
-	});
 	return {
 		id: "synthetic:usd:7d",
 		label: "Synthetic Credits",
 		scope: { provider, windowId: "7d", shared: true },
 		window,
-		amount,
+		amount: buildUsageAmount({
+			used: undefined,
+			limit: undefined,
+			remaining: undefined,
+			usedFraction,
+			unit: "percent",
+		}),
 		status: usageStatus(usedFraction),
 	};
 }
 
 async function fetchSyntheticUsage(params: UsageFetchParams, ctx: UsageFetchContext): Promise<UsageReport | null> {
-	if (params.provider !== "synthetic") return null;
-	const credential = params.credential;
-	if (credential.type !== "api_key" || !credential.apiKey) return null;
-
+	if (params.provider !== "synthetic" || params.credential.type !== "api_key" || !params.credential.apiKey) {
+		return null;
+	}
 	let payload: unknown = null;
 	try {
 		const response = await ctx.fetch(QUOTAS_URL, {
-			headers: {
-				Authorization: `Bearer ${credential.apiKey}`,
-				"Content-Type": "application/json",
-			},
+			headers: { Authorization: `Bearer ${params.credential.apiKey}`, "Content-Type": "application/json" },
 			signal: params.signal,
 		});
 		if (!response.ok) {
@@ -71,12 +65,9 @@ async function fetchSyntheticUsage(params: UsageFetchParams, ctx: UsageFetchCont
 		ctx.logger?.warn("Synthetic usage fetch error", { error: String(error) });
 		return null;
 	}
-
 	if (!isRecord(payload)) return null;
-
 	const weekly = parsePlanWeeklyLimit(payload.planWeeklyLimit, params.provider);
 	if (!weekly) return null;
-
 	return {
 		provider: params.provider,
 		fetchedAt: Date.now(),

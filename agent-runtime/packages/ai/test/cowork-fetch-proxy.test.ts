@@ -1,13 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { coworkFetch } from "@lina-agent-runtime/ai/providers/cowork-fetch";
+import type { FetchImpl } from "@lina-agent-runtime/ai/types";
+import { transportFetch } from "@lina-agent-runtime/ai/utils/transport-fetch";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
 
-/**
- * `coworkFetch` runs on `node:https`, whose Bun shim ignores
- * `agent.createConnection` / `options.createConnection`. A CONNECT tunnel handed
- * to it is dropped and the request dials the provider directly, so a configured
- * proxy has to take the request off this transport entirely — otherwise every
- * `PI_PROXY` setting is a silent no-op for Anthropic inference.
- */
+const model = buildModel({
+	id: "claude-test",
+	name: "Claude test",
+	provider: "anthropic",
+	api: "anthropic-messages",
+	baseUrl: "https://api.anthropic.com",
+	input: ["text"],
+	contextWindow: 4096,
+	maxTokens: 256,
+	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+});
+
+/** The default Anthropic transport, built per call so it picks up the replaced global fetch. */
+const anthropicFetch: FetchImpl = (input, init) => transportFetch(model, undefined)(input, init);
+
+/** Anthropic inference goes out through the global fetch, which is the one that honors a `proxy` option. */
 describe("coworkFetch proxy handling", () => {
 	const nativeFetch = globalThis.fetch;
 	let calls: Array<{ url: string; proxy: unknown }>;
@@ -28,7 +39,7 @@ describe("coworkFetch proxy handling", () => {
 	});
 
 	it("delegates a proxied request to the global fetch, proxy option intact", async () => {
-		const response = await coworkFetch("https://api.anthropic.com/v1/messages", {
+		const response = await anthropicFetch("https://api.anthropic.com/v1/messages", {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: "{}",
@@ -42,17 +53,13 @@ describe("coworkFetch proxy handling", () => {
 	});
 
 	it.each([
-		["Request-object input", () => coworkFetch(new Request("https://api.anthropic.com/v1/messages"))],
-		["non-https targets", () => coworkFetch("http://api.anthropic.com/v1/messages", { headers: { accept: "*/*" } })],
+		["Request-object input", () => anthropicFetch(new Request("https://api.anthropic.com/v1/messages"))],
+		[
+			"non-https targets",
+			() => anthropicFetch("http://api.anthropic.com/v1/messages", { headers: { accept: "*/*" } }),
+		],
 	])("delegates %s to the global fetch", async (_label, send) => {
 		await send();
 		expect(calls).toHaveLength(1);
-	});
-
-	it("keeps unproxied https requests on the cowork transport", async () => {
-		// Unreachable loopback port: reaching the node:https path fails to connect
-		// instead of delegating, which is what proves the request stayed here.
-		await expect(coworkFetch("https://127.0.0.1:1/v1/messages", { headers: { accept: "*/*" } })).rejects.toThrow();
-		expect(calls).toHaveLength(0);
 	});
 });

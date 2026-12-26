@@ -1,16 +1,14 @@
-import { Database } from "bun:sqlite";
 import { describe, expect, it } from "bun:test";
-import { AuthStorage, SqliteAuthCredentialStore } from "@lina-agent-runtime/ai/auth-storage";
 import { convertMessages } from "@lina-agent-runtime/ai/providers/openai-completions";
-import { getOAuthProviders } from "@lina-agent-runtime/ai/registry/oauth";
 import type { AssistantMessage } from "@lina-agent-runtime/ai/types";
 import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { fetchOpenAICompatibleModels } from "@lina-agent-runtime/catalog/discovery/openai-compatible";
+import { type ModelManagerOptions, resolveProviderModels } from "@lina-agent-runtime/catalog/model-manager";
 import { getBundledModels } from "@lina-agent-runtime/catalog/models";
-import { xiaomiModelManagerOptions } from "@lina-agent-runtime/catalog/provider-models/openai-compat";
+import { toModelSpec } from "@lina-agent-runtime/catalog/provider-models/bundled-references";
 import type { Model } from "@lina-agent-runtime/catalog/types";
-import { jsonFetch, listFetch, spec } from "./helpers/ucatalog2";
+import { listFetch, spec } from "./helpers/ucatalog2";
 
-const TP_KEY = "tp-ci1p8t1w4e1sbxgyc8v65tnrjbzro287igmvyf25van9mt76";
 const MIMO_V26_IDS = ["mimo-v2.6-flash", "mimo-v2.6-pro", "mimo-v2.6-pro-ultraspeed"];
 const MIMO_V26_CONTRACT = {
 	contextWindow: 1_048_576,
@@ -24,13 +22,19 @@ const regionUrl = (region: string) => `https://token-plan-${region}.xiaomimimo.c
 describe("Xiaomi Token Plan provider", () => {
 	it("enriches bare MiMo V2.6 discovery rows and bundles every curated V2.6 model", async () => {
 		const { fetch } = listFetch(MIMO_V26_IDS.map(id => ({ id, owned_by: "xiaomi" })));
-		const opts = xiaomiModelManagerOptions({
-			apiKey: TP_KEY,
+		const opts: ModelManagerOptions<"openai-completions"> = {
 			providerId: "xiaomi-token-plan-cn",
-			tokenPlanRegion: "cn",
-			fetch,
-		});
-		const models = (await opts.fetchDynamicModels?.()) ?? [];
+			dynamicModelsAuthoritative: true,
+			cacheDbPath: ":memory:",
+			fetchDynamicModels: () =>
+				fetchOpenAICompatibleModels({
+					api: "openai-completions",
+					provider: "xiaomi-token-plan-cn",
+					baseUrl: regionUrl("cn"),
+					fetch,
+				}),
+		};
+		const models = (await resolveProviderModels(opts, "online")).models.map(toModelSpec);
 
 		expect(opts.providerId).toBe("xiaomi-token-plan-cn");
 		expect(models.map(model => model.id)).toEqual(MIMO_V26_IDS);
@@ -80,20 +84,5 @@ describe("Xiaomi Token Plan provider", () => {
 		});
 		const assistant = convertMessages(model, { messages: [message] }, model.compat).find(m => m.role === "assistant");
 		expect(assistant).toMatchObject({ reasoning_content: reasoning });
-	});
-});
-
-describe("Xiaomi MiMo standard provider discovery", () => {
-	it("uses the standard host for sk- keys and filters ASR/TTS-only models", async () => {
-		const { fetch, calls } = listFetch([
-			{ id: "mimo-v2.6-asr" },
-			{ id: "mimo-v2.6-tts" },
-			{ id: "mimo-v2.6-flash", name: "MiMo-V2.6-Flash" },
-		]);
-		const models = await xiaomiModelManagerOptions({ apiKey: "sk-test-key", fetch }).fetchDynamicModels?.();
-		expect(calls[0]?.url).toContain("api.xiaomimimo.com");
-		expect(calls[0]?.url).not.toContain("token-plan-sgp.xiaomimimo.com");
-		expect(models?.map(model => model.id)).toEqual(["mimo-v2.6-flash"]);
-		expect(getBundledModels("xiaomi").map(model => model.id)).not.toContain("mimo-v2.5-asr");
 	});
 });

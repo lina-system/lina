@@ -1,15 +1,11 @@
 /**
  * Projects one compiled auth policy (`rules/auth/<id>.kdl`) plus the
- * provider's optional TypeScript transport hooks into the
- * {@link ProviderDefinition} the rest of `@lina-agent-runtime/ai` consumes.
+ * provider's optional TypeScript transport hooks into a {@link ProviderDefinition}.
  */
 import type { CompiledAuthProvider } from "@lina-agent-runtime/catalog/compat/types";
 import { $pickenv } from "@lina-agent-runtime/utils";
 import * as AIError from "../error";
-import { loadSignOutHook } from "./engine/common";
 import { HOOKS } from "./hooks";
-import type { SignOutOptions } from "./hooks/types";
-import type { OAuthCredentials } from "./oauth/types";
 import type { KeyResolver, ProviderDefinition } from "./types";
 
 /** Request/model shaping a provider implements in TypeScript beside its KDL auth policy. */
@@ -30,14 +26,13 @@ function envResolver(env: CompiledAuthProvider["env"]): KeyResolver | undefined 
 
 /**
  * Materializes the registry definition for one compiled policy. LINA reaches models only
- * through its gateway, so no definition carries a login or a token refresh (#98).
+ * through its gateway, so no definition carries a login, refresh, or sign-out hook (#98).
  */
 export function buildProviderDefinition(
 	policy: CompiledAuthProvider,
 	transport?: ProviderTransport,
 ): ProviderDefinition {
 	const envKeys = envResolver(policy.env);
-	const signOutHook = policy.signOut?.hook;
 	return {
 		id: policy.id,
 		name: policy.name,
@@ -50,11 +45,5 @@ export function buildProviderDefinition(
 		...(policy.storeAs !== undefined ? { storeCredentialsAs: policy.storeAs } : {}),
 		...(policy.callbackPort !== undefined ? { callbackPort: policy.callbackPort } : {}),
 		...(policy.pasteCode ? { pasteCodeFlow: true } : {}),
-		...(signOutHook
-			? {
-					signOut: async (credentials: OAuthCredentials, options: SignOutOptions) =>
-						(await loadSignOutHook(signOutHook))(credentials, options),
-				}
-			: {}),
 	};
 }

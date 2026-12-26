@@ -159,36 +159,14 @@ function tierFamily(
 	const routing: Partial<Record<Effort | "off", string>> = {};
 	if (routes.off) routing.off = routes.off;
 	for (const effort of efforts) {
-		switch (effort) {
-			case Effort.Minimal:
-				if (routes.minimal) routing[effort] = routes.minimal;
-				break;
-			case Effort.Low:
-				if (routes.low) routing[effort] = routes.low;
-				break;
-			case Effort.Medium:
-				if (routes.medium) routing[effort] = routes.medium;
-				break;
-			case Effort.High:
-				if (routes.high) routing[effort] = routes.high;
-				break;
-			case Effort.XHigh:
-				if (routes.xhigh) routing[effort] = routes.xhigh;
-				break;
-			case Effort.Max:
-				if (routes.max) routing[effort] = routes.max;
-				break;
-		}
+		const target = routes[effort];
+		if (target) routing[effort] = target;
 	}
-	const members = [
-		routes.off,
-		routes.minimal,
-		routes.low,
-		routes.medium,
-		routes.high,
-		routes.xhigh,
-		routes.max,
-	].filter((member, index, items): member is string => typeof member === "string" && items.indexOf(member) === index);
+	const members: string[] = [];
+	for (const key of VARIANT_ROUTING_KEYS) {
+		const member = routes[key];
+		if (typeof member === "string" && !members.includes(member)) members.push(member);
+	}
 	return {
 		id,
 		name,
@@ -320,7 +298,7 @@ function buildCompiledTables(): Readonly<Record<string, VariantCollapseTable>> {
 	const tables: Record<
 		string,
 		{ families: EffortVariantFamily[]; templates?: VariantFamilyTemplate[]; providerAliases?: Record<string, string> }
-	> = {};
+	> = Object.create(null);
 	for (const compiled of variantFamilies) {
 		const table = (tables[compiled.provider] ??= { families: [] });
 		if (compiled.id.includes(REVISION_PLACEHOLDER)) {
@@ -477,15 +455,28 @@ function deriveCursorEffortFamilies<TSpec extends VariantSpecLike>(specs: readon
 	return families;
 }
 
-/** Provider id → reviewed collapse table. */
-const REVIEWED_COLLAPSE_TABLES: Readonly<Record<string, VariantCollapseTable>> = buildCompiledTables();
+/** Provider id → reviewed collapse table, built lazily on first lookup. */
+let reviewedCollapseTables: Readonly<Record<string, VariantCollapseTable>> | undefined;
+
+function getReviewedCollapseTables(): Readonly<Record<string, VariantCollapseTable>> {
+	return (reviewedCollapseTables ??= buildCompiledTables());
+}
 
 /**
  * Return the reviewed collapse table compiled for `provider`, when declared.
  * Discovery uses this accessor to preserve injectable table seams.
  */
+function lookupCollapseTable(
+	tables: Readonly<Record<string, VariantCollapseTable>>,
+	provider: string,
+	providerId = provider.toLowerCase(),
+): VariantCollapseTable | undefined {
+	if (Object.hasOwn(tables, provider)) return tables[provider];
+	return Object.hasOwn(tables, providerId) ? tables[providerId] : undefined;
+}
+
 export function reviewedCollapseTable(provider: string): VariantCollapseTable | undefined {
-	return REVIEWED_COLLAPSE_TABLES[provider] ?? REVIEWED_COLLAPSE_TABLES[provider.toLowerCase()];
+	return lookupCollapseTable(getReviewedCollapseTables(), provider);
 }
 
 /**
@@ -524,7 +515,12 @@ export function deriveThinkingPairFamilies<TSpec extends VariantSpecLike>(
 	}
 	const claimed = table ? getAliasIndex(table) : undefined;
 	const families: EffortVariantFamily[] = [];
+	const hasHyphenlessEffortAlias = collapseVocabulary().effortFamilies.some(family =>
+		family.aliases.some(alias => !alias.includes("-")),
+	);
 	for (const spec of specs) {
+		// Every compiled collapse suffix, lane suffix, and pair token begins with `-`.
+		if (!spec.id.includes("-") && !hasHyphenlessEffortAlias) continue;
 		const collapsed = provider === undefined ? undefined : collapseVariantId(provider, spec.id);
 		const baseId = collapsed?.thinkingVariant ? collapsed.logicalId : stripThinkingVariantSuffix(spec.id);
 		if (baseId === undefined || baseId === spec.id) continue;
@@ -679,6 +675,22 @@ function reconcileRetiredRouting<TSpec extends VariantSpecLike>(
  * routing, and default wire id while keeping the spec id (load-bearing for exact
  * selectors and bundled lookups). Returns `spec` by reference when unchanged.
  */
+function buildFamilyRouting(
+	source: Readonly<Partial<Record<Effort | "off", string>>>,
+	include: (effort: Effort | "off", target: string) => boolean,
+): { routing: Partial<Record<Effort | "off", string>>; count: number } {
+	const routing: Partial<Record<Effort | "off", string>> = {};
+	let count = 0;
+	for (const key of VARIANT_ROUTING_KEYS) {
+		const target = source[key];
+		if (target !== undefined && include(key, target)) {
+			routing[key] = target;
+			count++;
+		}
+	}
+	return { routing, count };
+}
+
 function refreshCollapsedThinking<TSpec extends VariantSpecLike>(
 	spec: TSpec,
 	family: EffortVariantFamily,
@@ -691,17 +703,9 @@ function refreshCollapsedThinking<TSpec extends VariantSpecLike>(
 	// their presence-filtered snapshot routing untouched.
 	const familyThinking = family.thinking;
 	if (!spec.reasoning || familyThinking?.effortBudgets === undefined) return spec;
-	const routing: Partial<Record<Effort | "off", string>> = {};
-	let hasRouting = false;
-	for (const effortKey of VARIANT_ROUTING_KEYS) {
-		const target = family.routing[effortKey];
-		if (target !== undefined && !retired?.has(target)) {
-			routing[effortKey] = target;
-			hasRouting = true;
-		}
-	}
+	const { routing, count } = buildFamilyRouting(family.routing, (_effort, target) => !retired?.has(target));
 	const thinking: ThinkingConfig = { ...familyThinking };
-	if (hasRouting) thinking.effortRouting = routing;
+	if (count > 0) thinking.effortRouting = routing;
 	if (family.suppressWhenOff) thinking.suppressWhenOff = true;
 	const offTarget = family.routing.off;
 	const requestModelId =
@@ -753,31 +757,6 @@ function reconcileDefaultMember<TSpec extends VariantSpecLike>(
 export function isCursorMaxModeWireId(wireModelId: string): boolean {
 	const effort = collapseVariantId("cursor", wireModelId).effort;
 	return effort === Effort.XHigh || effort === Effort.Max;
-}
-
-/**
- * Whether `wireModelId` is one tier of a reviewed `provider` family that serves
- * different efforts from distinct sibling SKUs (`-low`/`-medium`/`-high`), so
- * the SKU, not the effort, fixes the thinking strength. Decided from the
- * declared family routes, not a collapsed row's routing: an account roster
- * listing one tier collapses to a row routing every effort to it, yet that SKU
- * still advertises its own fixed thinking. Families routing every effort to
- * one `-thinking` SKU keep the effort's own budget or level.
- */
-export function isReviewedTierVariantWireId(provider: string, wireModelId: string): boolean {
-	const table = reviewedCollapseTable(provider);
-	if (table === undefined) return false;
-	const id = wireModelId.trim();
-	const family =
-		table.families.find(candidate => candidate.members.includes(id)) ??
-		(table.templates === undefined ? undefined : templateFamilyFor(table.templates, id));
-	if (family === undefined) return false;
-	const tiers = new Set<string>();
-	for (const key of VARIANT_ROUTING_KEYS) {
-		const target = family.routing[key];
-		if (key !== "off" && target !== undefined) tiers.add(target);
-	}
-	return tiers.size > 1 && tiers.has(id);
 }
 
 /**
@@ -921,22 +900,19 @@ function collapseWithTable<TSpec extends VariantSpecLike>(
 		const firstMember = memberSpecs[0];
 		if (firstMember === undefined) continue;
 		const presentSet = new Set(rawPresent);
-		const routing: Partial<Record<Effort | "off", string>> = {};
-		let hasRouting = false;
 		let hasEffortRoute = false;
 		let usedAbsentEffortRoute = false;
-		for (const effort of VARIANT_ROUTING_KEYS) {
-			const target = family.routing[effort];
-			const targetPresent = target !== undefined && presentSet.has(target);
-			const preserveAbsentEffort =
-				target !== undefined && effort !== "off" && family.preserveAbsentEffortRoutes === true;
-			if (target !== undefined && (targetPresent || preserveAbsentEffort) && !retired?.has(target)) {
-				routing[effort] = target;
-				hasRouting = true;
-				if (effort !== "off") hasEffortRoute = true;
-				if (!targetPresent && effort !== "off") usedAbsentEffortRoute = true;
+		const { routing, count: routingCount } = buildFamilyRouting(family.routing, (effort, target) => {
+			const targetPresent = presentSet.has(target);
+			const preserveAbsentEffort = effort !== "off" && family.preserveAbsentEffortRoutes === true;
+			if (!(targetPresent || preserveAbsentEffort) || retired?.has(target)) return false;
+			if (effort !== "off") {
+				hasEffortRoute = true;
+				if (!targetPresent) usedAbsentEffortRoute = true;
 			}
-		}
+			return true;
+		});
+		const hasRouting = routingCount > 0;
 
 		// A family that routes efforts to a live thinking backing id reasons
 		// even when upstream metadata forgot to mark the members.
@@ -1049,29 +1025,53 @@ function collapseWithTable<TSpec extends VariantSpecLike>(
  * Re-key model-to-model configuration after collapse removes a referenced
  * member id. Qualified targets keep their provider; bare targets remain bare.
  */
-function retargetCollapsedModelReferences<TSpec extends VariantSpecLike>(specs: TSpec[]): void {
-	const liveIdsByProvider = new Map<string, Set<string>>();
-	for (const spec of specs) {
-		const provider = spec.provider.toLowerCase();
-		let liveIds = liveIdsByProvider.get(provider);
-		if (!liveIds) {
-			liveIds = new Set<string>();
-			liveIdsByProvider.set(provider, liveIds);
-		}
-		liveIds.add(spec.id.toLowerCase());
-	}
-
+function retargetCollapsedModelReferences<TSpec extends VariantSpecLike>(
+	specs: TSpec[],
+	tables: Readonly<Record<string, VariantCollapseTable>>,
+): void {
+	let liveIdsByProvider: Map<string, Set<string>> | undefined;
 	for (let index = 0; index < specs.length; index++) {
 		const spec = specs[index];
 		if (!spec) continue;
+		if (
+			spec.contextPromotionTarget === undefined &&
+			spec.compactionModel === undefined &&
+			spec.webSearchModel === undefined &&
+			spec.imageModel === undefined
+		) {
+			continue;
+		}
+		if (liveIdsByProvider === undefined) {
+			liveIdsByProvider = new Map<string, Set<string>>();
+			for (const item of specs) {
+				const provider = item.provider.toLowerCase();
+				let liveIds = liveIdsByProvider.get(provider);
+				if (!liveIds) {
+					liveIds = new Set<string>();
+					liveIdsByProvider.set(provider, liveIds);
+				}
+				liveIds.add(item.id.toLowerCase());
+			}
+		}
 		const contextPromotionTarget = resolveCollapsedModelReference(
 			spec.contextPromotionTarget,
 			spec.provider,
 			liveIdsByProvider,
+			tables,
 		);
-		const compactionModel = resolveCollapsedModelReference(spec.compactionModel, spec.provider, liveIdsByProvider);
-		const webSearchModel = resolveCollapsedModelReference(spec.webSearchModel, spec.provider, liveIdsByProvider);
-		const imageModel = resolveCollapsedModelReference(spec.imageModel, spec.provider, liveIdsByProvider);
+		const compactionModel = resolveCollapsedModelReference(
+			spec.compactionModel,
+			spec.provider,
+			liveIdsByProvider,
+			tables,
+		);
+		const webSearchModel = resolveCollapsedModelReference(
+			spec.webSearchModel,
+			spec.provider,
+			liveIdsByProvider,
+			tables,
+		);
+		const imageModel = resolveCollapsedModelReference(spec.imageModel, spec.provider, liveIdsByProvider, tables);
 		if (
 			contextPromotionTarget === spec.contextPromotionTarget &&
 			compactionModel === spec.compactionModel &&
@@ -1088,6 +1088,7 @@ function resolveCollapsedModelReference(
 	target: string | undefined,
 	currentProvider: Provider,
 	liveIdsByProvider: ReadonlyMap<string, ReadonlySet<string>>,
+	tables: Readonly<Record<string, VariantCollapseTable>>,
 ): string | undefined {
 	if (target === undefined) return undefined;
 	const separator = target.indexOf("/");
@@ -1097,7 +1098,7 @@ function resolveCollapsedModelReference(
 	const normalizedModelId = modelId.trim().toLowerCase();
 	const liveIds = liveIdsByProvider.get(providerId);
 	if (liveIds?.has(normalizedModelId)) return target;
-	const alias = resolveRegisteredVariantAlias(provider, normalizedModelId);
+	const alias = resolveRegisteredVariantAlias(provider, normalizedModelId, tables);
 	if (alias === undefined || !liveIds?.has(alias.toLowerCase())) return target;
 	return separator >= 0 ? `${provider}/${alias}` : alias;
 }
@@ -1114,6 +1115,9 @@ export function collapseVariants<TSpec extends VariantSpecLike>(
 	opts?: { table?: VariantCollapseTable },
 ): TSpec[] {
 	if (opts?.table !== undefined) return collapseWithTable(specs, opts.table);
+	if (specs.length === 0) return [];
+	// Hoist once outside the per-provider and retargeting loops.
+	const tables = getReviewedCollapseTables();
 	const byProvider = new Map<string, TSpec[]>();
 	for (const spec of specs) {
 		const slice = byProvider.get(spec.provider);
@@ -1125,7 +1129,7 @@ export function collapseVariants<TSpec extends VariantSpecLike>(
 	}
 	const out: TSpec[] = [];
 	for (const [provider, slice] of byProvider) {
-		const table = reviewedCollapseTable(provider);
+		const table = lookupCollapseTable(tables, provider);
 		let result = table ? collapseWithTable(slice, table) : slice;
 		if (provider === "cursor") {
 			const cursorDerived = deriveCursorEffortFamilies(result);
@@ -1140,7 +1144,7 @@ export function collapseVariants<TSpec extends VariantSpecLike>(
 		registerCollapsedVariantAliases(provider, result);
 		out.push(...result);
 	}
-	retargetCollapsedModelReferences(out);
+	retargetCollapsedModelReferences(out, tables);
 	return out;
 }
 
@@ -1273,9 +1277,13 @@ function registerCollapsedVariantAliases(provider: Provider, specs: readonly Var
 	if (index) dynamicAliasIndexes.set(providerId, index);
 }
 
-function resolveRegisteredVariantAlias(provider: Provider, normalizedModelId: string): string | undefined {
+function resolveRegisteredVariantAlias(
+	provider: Provider,
+	normalizedModelId: string,
+	tables: Readonly<Record<string, VariantCollapseTable>> = getReviewedCollapseTables(),
+): string | undefined {
 	const providerId = provider.toLowerCase();
-	const table = reviewedCollapseTable(provider) ?? reviewedCollapseTable(providerId);
+	const table = lookupCollapseTable(tables, provider, providerId);
 	return (
 		(table ? getAliasIndex(table).resolve(normalizedModelId) : undefined) ??
 		dynamicAliasIndexes.get(providerId)?.resolve(normalizedModelId)
@@ -1324,15 +1332,16 @@ export interface BareVariantAliasHit {
  */
 export function resolveBareVariantSelector(modelId: string): BareVariantAliasHit | undefined {
 	const normalized = modelId.trim().toLowerCase();
+	const tables = getReviewedCollapseTables();
 	const providerIds = new Set<string>();
-	for (const provider in REVIEWED_COLLAPSE_TABLES) providerIds.add(provider);
+	for (const provider in tables) providerIds.add(provider);
 	for (const provider of dynamicAliasIndexes.keys()) providerIds.add(provider);
 	for (const provider of providerIds) {
-		const hit = resolveRegisteredVariantAlias(provider, normalized);
+		const hit = resolveRegisteredVariantAlias(provider, normalized, tables);
 		if (hit === undefined) continue;
 		const providers: Provider[] = [];
 		for (const candidate of providerIds) {
-			if (resolveRegisteredVariantAlias(candidate, normalized) === hit) {
+			if (resolveRegisteredVariantAlias(candidate, normalized, tables) === hit) {
 				providers.push(candidate);
 			}
 		}

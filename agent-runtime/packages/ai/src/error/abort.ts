@@ -1,14 +1,6 @@
 import { attach, create, Flag } from "./flags";
 
-/**
- * A request was cancelled — by the caller's `AbortSignal` or a provider-local
- * watchdog. Carries the {@link Flag.Abort} classification structurally so retry
- * logic does not have to regex the message text.
- *
- * The default message is kept byte-identical to the historical
- * `"Request was aborted"` string so any remaining text-based matchers keep
- * working through the migration.
- */
+/** A request cancelled by the caller's `AbortSignal` or a provider-local watchdog; carries {@link Flag.Abort}. */
 export class AbortError extends Error {
 	constructor(message = "Request was aborted", options?: { cause?: unknown }) {
 		super(message, options?.cause === undefined ? undefined : { cause: options.cause });
@@ -17,10 +9,7 @@ export class AbortError extends Error {
 	}
 }
 
-/**
- * The text a caller gave `AbortController.abort(reason)`, a string or an `Error` other than an abort, such as the coding
- * agent's user-interrupt label; `undefined` for a bare `abort()`, whose reason is the default `AbortError`.
- */
+/** Caller's explicit `abort(reason)` text (string or non-`AbortError` `Error`), or `undefined` for a bare `abort()`. */
 export function callerAbortReason(signal: AbortSignal | undefined): string | undefined {
 	const reason = signal?.reason;
 	if (typeof reason === "string" && reason.trim().length > 0) return reason;

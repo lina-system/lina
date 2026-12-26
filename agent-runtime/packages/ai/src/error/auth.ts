@@ -1,17 +1,11 @@
 import { attach, create, Flag } from "./flags";
 
-/**
- * No API key / credential was available to dispatch a request.
- *
- * The default message preserves the historical `"No API key for provider: X"`
- * wording, which {@link Flag.AuthFailed}'s regex (`no api key`) keys off — but
- * the flag is also attached structurally so classification never depends on the
- * exact phrasing.
- */
+/** No API key / credential was available to dispatch a request. */
 export class MissingApiKeyError extends Error {
 	readonly provider: string | undefined;
 
 	constructor(provider?: string, message?: string) {
+		// Default wording matches Flag.AuthFailed regex; flag is also attached structurally.
 		super(message ?? (provider ? `No API key for provider: ${provider}` : "No API key available"));
 		this.name = "MissingApiKeyError";
 		this.provider = provider;
@@ -19,7 +13,7 @@ export class MissingApiKeyError extends Error {
 	}
 }
 
-/** The provider is turned off in its auth rules (`disabled "<reason>"`), so nothing may call it. */
+/** The provider is turned off in its auth rules (`disabled "<reason>"`). */
 export class ProviderDisabledError extends MissingApiKeyError {
 	readonly reason: string;
 
@@ -30,12 +24,7 @@ export class ProviderDisabledError extends MissingApiKeyError {
 	}
 }
 
-/**
- * Every usable OAuth credential for a provider failed to refresh with a
- * retryable error (network blip, timeout, 5xx). The stored credentials are
- * intact, so this is classified transient: retrying the request can succeed,
- * unlike {@link MissingApiKeyError}. The refresh failure is kept as `cause`.
- */
+/** Every usable OAuth credential failed to refresh with a transient error; stored credentials remain intact. */
 export class OAuthRefreshUnavailableError extends Error {
 	readonly provider: string;
 
@@ -66,10 +55,7 @@ export class ApiKeyRequiredError extends Error {
 	}
 }
 
-/**
- * A user cancelled an interactive login / device flow. Classified as an abort
- * so it is never surfaced as a retryable transient failure.
- */
+/** A user cancelled an interactive login / device flow; classified as abort, never transient. */
 export class LoginCancelledError extends Error {
 	constructor(message = "Login cancelled") {
 		super(message);

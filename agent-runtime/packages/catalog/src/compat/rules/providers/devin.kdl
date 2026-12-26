@@ -82,59 +82,17 @@ provider "devin" {
 
 	// SWE-2.1 promo ends at 2027-01-31 08:00 UTC (midnight Pacific after 2027-01-30).
 	// residue: the logical id plus its raw effort uids, as for SWE-2 above.
-	models "swe-2-1" "swe-2-1-low" "swe-2-1-medium" "swe-2-1-high" "swe-2-1-xhigh" "swe-2-1-max" {
-		cost-fallback {
-			input 0.5
-			output 2.5
-			cache-read 0.05
-			cache-write 0
-			effective-rates {
-				list-price {
-					effective-from "2027-01-31T08:00:00Z"
-					input 2
-					output 10
-					cache-read 0.2
-					cache-write 0
-				}
-			}
-		}
-	}
 
 	// SWE-2 Fast (wire uids `swe-2-<effort>-lightning`): the docs publish no
 	// price, but GetCliModelConfigs reports $1 input / $0.10 cached input /
 	// $5 output (2026-11-06), twice SWE-2's promo rate. No end date or list
 	// price is published for it.
 	// residue: the logical fast lane plus its raw uids, as for SWE-2 above.
-	models "swe-2-fast" "swe-2-medium-lightning" "swe-2-high-lightning" "swe-2-max-lightning" {
-		cost-fallback {
-			input 1
-			output 5
-			cache-read 0.1
-			cache-write 0
-		}
-	}
 
 	// SWE-2 Flash: enterprise promo is 25% off until 2026-11-18 18:00 UTC.
 	// All three variants then use the same list price. Discovery exposes the
 	// family as `swe-2-flash`, distinct from SWE-2.
 	// residue: the logical id plus its raw effort uids, as for SWE-2 above.
-	models "swe-2-flash" "swe-2-flash-medium" "swe-2-flash-high" "swe-2-flash-max" {
-		cost-fallback {
-			input 0.075
-			output 0.375
-			cache-read 0.0075
-			cache-write 0.09375
-			effective-rates {
-				list-price {
-					effective-from "2026-11-18T18:00:00Z"
-					input 0.1
-					output 0.5
-					cache-read 0.01
-					cache-write 0.125
-				}
-			}
-		}
-	}
 
 	// Gemini promotions. GetCliModelConfigs reports the account's promo price
 	// and its end (`promoStatus.endDate`) but no list price, so each patch
@@ -295,16 +253,6 @@ provider "devin" {
 			cache-write 10.0
 		}
 	}
-	models "gpt-5-6-sol-fast" "gpt-5-6-sol-none-priority" "gpt-5-6-sol-low-priority" "gpt-5-6-sol-medium-priority" \
-		"gpt-5-6-sol-high-priority" "gpt-5-6-sol-xhigh-priority" "gpt-5-6-sol-max-priority" {
-		long-context-cost {
-			input-threshold 272000
-			input 16.0
-			output 60.0
-			cache-read 1.6
-			cache-write 20.0
-		}
-	}
 	class "gemini" {
 		family "pro" {
 			revision ">=2.5 <3" {
@@ -361,13 +309,6 @@ provider "devin" {
 		}
 	}
 	// residue: Gemini 2.5 Pro's legacy uid carries no model identity.
-	models "MODEL_GOOGLE_GEMINI_2_5_PRO" {
-		long-context-cost {
-			input-threshold 200000
-			multiplier 2.0
-			output-multiplier 1.5
-		}
-	}
 	class "xai" {
 		family "grok" {
 			revision ">=4.5 <5" {

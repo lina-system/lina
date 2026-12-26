@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test, vi } from "bun:test";
-import { fetchKiroModels, resolveKiroApiKeyRegion } from "@lina-agent-runtime/catalog/discovery/kiro";
+import { fetchKiroModels } from "@lina-agent-runtime/catalog/discovery/kiro";
 import { Effort } from "@lina-agent-runtime/catalog/effort";
 import { resolveModelCacheProviderId } from "@lina-agent-runtime/catalog/provider-models";
 import type { FetchImpl } from "@lina-agent-runtime/catalog/types";
@@ -18,6 +18,12 @@ const model = (modelId: string, extra: object = {}) => ({
 const catalog = (...models: object[]) => ({ models });
 const discover = (payload: unknown, credential = OAUTH) =>
 	fetchKiroModels({ credential, fetch: async () => Response.json(payload) });
+
+/** The region discovery bound an unpinned API key to, read back from the model's runtime host. */
+async function resolveKiroApiKeyRegion({ token, fetch }: { token: string; fetch: FetchImpl }): Promise<string | null> {
+	const models = await fetchKiroModels({ credential: { kind: "api_key", token }, fetch });
+	return models ? new URL(models[0]!.baseUrl).hostname.split(".")[1]! : null;
+}
 
 const object = (properties: object) => ({ type: "object", properties });
 const strings = (values: string[], extra: object = {}) => ({ type: "string", enum: values, ...extra });

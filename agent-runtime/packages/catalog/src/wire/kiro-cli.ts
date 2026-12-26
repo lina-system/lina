@@ -18,17 +18,6 @@ const KIRO_CLI_APP = "app/AmazonQ-For-CLI";
  */
 const KIRO_CODEWHISPERER_OPTOUT = "true";
 
-/** Social auth service (`prod.us-east-1.auth.desktop.kiro.dev`) client id, sent in device-flow bodies. */
-export const KIRO_CLI_SOCIAL_CLIENT_ID = "Kiro-CLI";
-
-/** Headers the CLI sends to the Kiro social auth service (device flow, refresh). */
-export const KIRO_CLI_SOCIAL_HEADERS: Readonly<Record<string, string>> = Object.freeze({
-	"content-type": "application/json",
-	"user-agent": "Kiro-CLI",
-	accept: "*/*",
-	"accept-encoding": "gzip",
-});
-
 /** The AWS JSON 1.0 operations omp calls, each as the CLI's SDK client issues it. */
 type KiroCliOperation =
 	| "GenerateAssistantResponse"
@@ -71,8 +60,6 @@ const OPERATIONS: Readonly<Record<KiroCliOperation, SdkClient & { target: string
 		appVersion: true,
 	},
 };
-
-const SSO_OIDC_CLIENT: SdkClient = { api: "api/ssooidc/1.100.0", features: "E,N", appVersion: false };
 
 /** The `os/<family>` token the AWS Rust SDK derives from the host platform. */
 const OS_FAMILY =
@@ -129,15 +116,6 @@ export function kiroCliServiceHeaders(
 			: {}),
 		authorization: `Bearer ${token}`,
 		...(token.startsWith(KIRO_API_KEY_PREFIX) ? { tokentype: "API_KEY" } : {}),
-		...sdkRequest(attempt),
-	};
-}
-
-/** Headers for one attempt of an AWS SSO-OIDC call (`client/register`, `device_authorization`, `token`). */
-export function kiroCliOidcHeaders(attempt: KiroCliAttempt): Record<string, string> {
-	return {
-		"content-type": "application/json",
-		...userAgents(SSO_OIDC_CLIENT),
 		...sdkRequest(attempt),
 	};
 }

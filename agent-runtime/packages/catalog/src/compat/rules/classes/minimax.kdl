@@ -20,16 +20,12 @@ class "minimax" {
 			thinking-mode "anthropic-adaptive"
 		}
 	}
-	on "aimlapi" "coreweave" "fireworks" "huggingface" "kilo" "nanogpt" "novita" "nvidia" \
-		"opencode-go" "opencode-zen" "together" "venice" "wafer-serverless" "zenmux" {
+	on "coreweave" "fireworks" "kilo" "nanogpt" "nvidia" "opencode-go" "opencode-zen" "together" "venice" "wafer-serverless" {
 		family "m3" {
 			thinking-efforts "minimal" "low" "medium" "high" "xhigh"
 		}
 	}
-	on "alibaba-coding-plan" "amazon-bedrock" "coreweave" "fireworks" "huggingface" "kilo" \
-		"minimax" "minimax-cn" "minimax-code" "minimax-code-cn" "nanogpt" "novita" "nvidia" \
-		"ollama-cloud" "opencode-go" "opencode-zen" "openrouter" "together" "venice" "vercel-ai-gateway" \
-		"zenmux" {
+	on "alibaba-coding-plan" "amazon-bedrock" "coreweave" "fireworks" "kilo" "minimax" "minimax-cn" "minimax-code" "minimax-code-cn" "nanogpt" "nvidia" "ollama-cloud" "opencode-go" "opencode-zen" "openrouter" "together" "venice" {
 		family "m2" {
 			thinking-requires-effort #true
 		}
@@ -43,7 +39,7 @@ class "minimax" {
 	// upstream metadata, not the model ceiling (documented: 1M in / 128K out).
 	// Exact selectors are case-sensitive, so both served spellings are listed:
 	// MiniMax hosts publish `MiniMax-M3`, Charm Hyper publishes `minimax-m3`.
-	on "charm-hyper" "minimax" "minimax-cn" "minimax-code" "minimax-code-cn" "sambanova" {
+	on "minimax" "minimax-cn" "minimax-code" "minimax-code-cn" {
 		models "MiniMax-M3" "minimax-m3" {
 			limits-patch {
 				context-window 1000000
@@ -69,12 +65,12 @@ class "minimax" {
 	on "amazon-bedrock" "ollama-cloud" priority=1 {
 		thinking-efforts "minimal" "low" "medium" "high"
 	}
-	on "kilo" "novita" {
+	on "kilo" {
 		family "m1" {
 			thinking-efforts "minimal" "low" "medium" "high" "xhigh"
 		}
 	}
-	on "minimax" "minimax-cn" "minimax-code" "minimax-code-cn" "vercel-ai-gateway" {
+	on "minimax" "minimax-cn" "minimax-code" "minimax-code-cn" {
 		thinking-mode "anthropic-adaptive"
 		family "m2" {
 			// Replaces the Anthropic-route MiniMax effort remap table.

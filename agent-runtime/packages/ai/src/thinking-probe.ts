@@ -152,7 +152,6 @@ async function probeRequest<TApi extends Api>(
 			cacheRetention: "none",
 			statefulResponses: false,
 			storeResponses: false,
-			preferWebsockets: false,
 			acceptEmptyResponse: true,
 			loopGuard: { enabled: false },
 			onPayload: () => {
@@ -499,25 +498,48 @@ function dispatchLearned<TApi extends Api>(
 	run: RunRequest<TApi>,
 ): AssistantMessageEventStream {
 	const outer = new AssistantMessageEventStream();
-	void (async () => {
-		try {
-			const learned = await learning();
-			options.signal?.throwIfAborted();
-			const inner = run(learned, context, {
-				...options,
-				reasoning: options.disableReasoning
-					? options.reasoning
-					: clampThinkingLevelForModel(learned, options.reasoning),
-			});
-			for await (const event of inner) {
-				outer.push(event);
-				if (outer.done) return;
+	learning().then(
+		learned => {
+			try {
+				options.signal?.throwIfAborted();
+				const inner = run(learned, context, {
+					...options,
+					reasoning: options.disableReasoning
+						? options.reasoning
+						: clampThinkingLevelForModel(learned, options.reasoning),
+				});
+				inner.setSink({
+					onEvent(event) {
+						outer.push(event);
+						if (outer.done) inner.clearSink();
+					},
+					onEnd(result, hasResult) {
+						if (outer.done) return;
+						if (hasResult && result !== undefined) {
+							outer.end(result);
+							return;
+						}
+						inner.result().then(
+							resolved => {
+								if (!outer.done) outer.end(resolved);
+							},
+							error => {
+								if (!outer.done) outer.fail(error);
+							},
+						);
+					},
+					onFail(error) {
+						if (!outer.done) outer.fail(error);
+					},
+				});
+			} catch (error) {
+				if (!outer.done) outer.fail(error);
 			}
-			if (!outer.done) outer.end(await inner.result());
-		} catch (error) {
-			outer.fail(error);
-		}
-	})();
+		},
+		error => {
+			if (!outer.done) outer.fail(error);
+		},
+	);
 	return outer;
 }
 

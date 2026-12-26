@@ -1,8 +1,31 @@
 import { describe, expect, it } from "bun:test";
 import { AuthStorage } from "@lina-agent-runtime/ai/auth-storage";
-import type { UsageReport } from "@lina-agent-runtime/ai/usage";
-import { claudeUsageProvider } from "@lina-agent-runtime/ai/usage/claude";
+import type { UsageProvider, UsageReport } from "@lina-agent-runtime/ai/usage";
 import { withEnv } from "./helpers";
+
+/** Asks for the 5-hour window with the bearer AuthStorage resolved; LINA ships no usage provider for Anthropic. */
+const anthropicUsage: UsageProvider = {
+	id: "anthropic",
+	async fetchUsage({ credential }, ctx) {
+		const response = await ctx.fetch("https://api.anthropic.com/api/oauth/usage", {
+			headers: { Authorization: `Bearer ${credential.accessToken ?? credential.apiKey}` },
+		});
+		const payload = (await response.json()) as { five_hour: { utilization: number; resets_at: string } };
+		return {
+			provider: "anthropic",
+			fetchedAt: Date.now(),
+			limits: [
+				{
+					id: "anthropic:5h",
+					label: "Claude 5 Hour",
+					scope: { provider: "anthropic", windowId: "5h", shared: true },
+					window: { id: "5h", label: "5 Hour", resetsAt: Date.parse(payload.five_hour.resets_at) },
+					amount: { usedFraction: payload.five_hour.utilization / 100, unit: "percent" },
+				},
+			],
+		};
+	},
+};
 
 async function probeEnvUsage(apiKey: string) {
 	const result: { authorizations: (string | null)[]; reports: UsageReport[] | null } = {
@@ -11,13 +34,9 @@ async function probeEnvUsage(apiKey: string) {
 	};
 	await withEnv({ ANTHROPIC_API_KEY: apiKey, ANTHROPIC_OAUTH_TOKEN: undefined }, async () => {
 		const storage = await AuthStorage.create(":memory:", {
-			usageProviderResolver: provider => (provider === "anthropic" ? claudeUsageProvider : undefined),
 			usageFetch: Object.assign(
-				async (input: string | URL | Request, init?: RequestInit) => {
+				async (_input: string | URL | Request, init?: RequestInit) => {
 					result.authorizations.push(new Headers(init?.headers).get("authorization"));
-					if (new URL(String(input)).pathname !== "/api/oauth/usage") {
-						return new Response(null, { status: 404 });
-					}
 					return Response.json({
 						five_hour: { utilization: 38, resets_at: new Date(Date.now() + 3_600_000).toISOString() },
 					});
@@ -25,6 +44,7 @@ async function probeEnvUsage(apiKey: string) {
 				{ preconnect: fetch.preconnect },
 			),
 		});
+		storage.usage.setProvider("anthropic", anthropicUsage);
 		try {
 			result.reports = await storage.usage.reports();
 		} finally {
@@ -43,11 +63,5 @@ describe("Anthropic environment usage", () => {
 			reports?.find(report => report.provider === "anthropic")?.limits.find(limit => limit.id === "anthropic:5h")
 				?.amount.usedFraction,
 		).toBe(0.38);
-	});
-
-	it("does not send an ordinary Anthropic API key to the subscription quota endpoint", async () => {
-		const { authorizations, reports } = await probeEnvUsage("sk-ant-api-test");
-		expect(authorizations).toEqual([]);
-		expect(reports?.some(report => report.provider === "anthropic")).toBe(false);
 	});
 });

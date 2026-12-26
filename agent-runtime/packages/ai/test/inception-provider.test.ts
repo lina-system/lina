@@ -1,12 +1,31 @@
 import { describe, expect, test } from "bun:test";
 import { streamOpenAICompletions } from "@lina-agent-runtime/ai/providers/openai-completions";
 import type { Context } from "@lina-agent-runtime/ai/types";
-import { buildModel } from "@lina-agent-runtime/catalog/build";
-import { seedModels } from "@lina-agent-runtime/catalog/compat/providers";
 import { Effort } from "@lina-agent-runtime/catalog/effort";
-import { expectBearerProbe, inspectPayload, loginAttempt } from "./helpers/uai9";
+import { inspectPayload, modelFixture } from "./helpers/uai9";
 
-const mercury3 = buildModel(seedModels<"openai-completions">("inception").find(model => model.id === "mercury-3")!);
+const mercury3 = modelFixture({
+	id: "mercury-3",
+	api: "openai-completions",
+	provider: "custom",
+	baseUrl: "https://gateway.example/v1",
+	reasoning: true,
+	contextWindow: 1_000_000,
+	maxTokens: 131_072,
+	thinking: {
+		mode: "effort",
+		efforts: [Effort.Minimal, Effort.Low, Effort.Medium, Effort.High],
+		effortMap: { minimal: "instant" },
+	},
+	compat: {
+		supportsDeveloperRole: false,
+		supportsStore: false,
+		supportsReasoningEffort: true,
+		maxTokensField: "max_completion_tokens",
+		reasoningDisableMode: "lowest-effort",
+		clampOutputToModelMax: true,
+	},
+});
 const context: Context = {
 	systemPrompt: ["You are a coding assistant."],
 	messages: [{ role: "user", content: "hello", timestamp: 0 }],

@@ -18,7 +18,7 @@ export function providerEntries(): Readonly<Record<string, CompiledProvider>> {
 
 /** One provider's catalog entry, or `undefined` for ids without one. */
 export function providerEntry(provider: string): CompiledProvider | undefined {
-	return rules.providers[provider];
+	return Object.hasOwn(rules.providers, provider) ? rules.providers[provider] : undefined;
 }
 
 /**
@@ -35,18 +35,9 @@ export function endpointTypeAliases(): Readonly<Record<string, string>> {
 	return rules.endpointTypeAliases;
 }
 
-/**
- * The provider's own managed API base URL when its compiled entry declares
- * one (`base-url` node in `providers/<id>.kdl`). Consumers that honor the
- * declared override env resolve it against {@link providerBaseUrlEnv}.
- */
+/** The provider's own managed API base URL when its compiled entry declares one (`base-url` in `providers/<id>.kdl`). */
 export function providerBaseUrl(provider: string): string | undefined {
-	return rules.providers[provider]?.baseUrl;
-}
-
-/** The override env var declared on a provider's `base-url` node, if any. */
-export function providerBaseUrlEnv(provider: string): string | undefined {
-	return rules.providers[provider]?.baseUrlEnv;
+	return providerEntry(provider)?.baseUrl;
 }
 
 /**
@@ -56,5 +47,5 @@ export function providerBaseUrlEnv(provider: string): string | undefined {
 export function seedModels<TApi extends Api = Api>(provider: string): readonly ModelSpec<TApi>[] {
 	// Compile-time validated JSON; the only untyped edge is `thinking`/`compat`
 	// arriving as resolved-key records rather than the spec interfaces.
-	return (rules.providers[provider]?.seed?.models ?? EMPTY) as unknown as readonly ModelSpec<TApi>[];
+	return (providerEntry(provider)?.seed?.models ?? EMPTY) as unknown as readonly ModelSpec<TApi>[];
 }

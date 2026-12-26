@@ -15,6 +15,7 @@
  * cascade thinking axes drive the ladder/mode/wire facts, and identity-generic
  * fallbacks cover unmatched targets.
  */
+import { LRUCache } from "@lina-agent-runtime/utils/lru";
 import { Effort, THINKING_EFFORTS } from "../effort";
 import { classifyEndpointHosts, hasLocalLoopbackBaseUrl, type KnownHost, modelMatchesHost } from "../hosts";
 import {
@@ -44,11 +45,20 @@ import {
 	isBedrockAnthropicRoute,
 	isOfficialAnthropicApiUrl,
 } from "./anthropic";
-import { applyCompatOverrides } from "./apply";
+/** Assign defined override values onto a freshly-built resolved compat record, in place. */
+function applyCompatOverrides(compat: object, overrides: object | undefined): void {
+	if (!overrides) return;
+	for (const key in overrides) {
+		const value = (overrides as Record<string, unknown>)[key];
+		if (value !== undefined && key in compat) (compat as Record<string, unknown>)[key] = value;
+	}
+}
 import { API_COMPAT_RECORDS, AXES, type CompatRecordName } from "./axes";
 import {
 	catalogAxisProviders,
 	hasModelScopedEffortsRule,
+	isCascadeMemoBypassed,
+	onCascadeRulesChange,
 	resolveCascade,
 	resolveCascadeCatalog,
 	resolveCascadeCatalogAxis,
@@ -75,13 +85,19 @@ export interface ResolveRoute {
 	upstream?: string;
 }
 
-const REQUEST_AXIS_KEYS = Object.values(AXES)
-	.filter(axis => axis.records?.includes("request"))
-	.map(axis => axis.key);
+let requestAxisKeys: readonly string[] | undefined;
+
+function getRequestAxisKeys(): readonly string[] {
+	if (requestAxisKeys !== undefined) return requestAxisKeys;
+	requestAxisKeys = Object.values(AXES)
+		.filter(axis => axis.records?.includes("request"))
+		.map(axis => axis.key);
+	return requestAxisKeys;
+}
 
 function resolveRequestPolicy(axes: ResolvedAxes): RequestPolicy {
 	const policy: Record<string, unknown> = {};
-	for (const key of REQUEST_AXIS_KEYS) {
+	for (const key of getRequestAxisKeys()) {
 		if (key in axes.wire) policy[key] = axes.wire[key];
 	}
 	return policy as RequestPolicy;
@@ -226,33 +242,25 @@ function objectPayload(value: unknown): object | undefined {
 	return typeof value === "object" && value !== null && !Array.isArray(value) ? value : undefined;
 }
 
-function effortRecord(value: unknown): Partial<Record<Effort, string>> | undefined {
+function filterEffortRecord<T extends string | number>(
+	value: unknown,
+	kind: "string" | "number",
+): Partial<Record<Effort, T>> | undefined {
 	if (typeof value !== "object" || value === null) return undefined;
-	const out: Partial<Record<Effort, string>> = {};
+	const out: Partial<Record<Effort, T>> = {};
 	let any = false;
 	for (const key in value) {
 		const effort = effortValue(key);
 		const mapped: unknown = Reflect.get(value, key);
-		if (effort === undefined || typeof mapped !== "string") continue;
-		out[effort] = mapped;
+		if (effort === undefined || typeof mapped !== kind) continue;
+		out[effort] = mapped as T;
 		any = true;
 	}
 	return any ? out : undefined;
 }
 
-function effortNumberRecord(value: unknown): Partial<Record<Effort, number>> | undefined {
-	if (typeof value !== "object" || value === null) return undefined;
-	const out: Partial<Record<Effort, number>> = {};
-	let any = false;
-	for (const key in value) {
-		const effort = effortValue(key);
-		const mapped: unknown = Reflect.get(value, key);
-		if (effort === undefined || typeof mapped !== "number") continue;
-		out[effort] = mapped;
-		any = true;
-	}
-	return any ? out : undefined;
-}
+const effortRecord = (value: unknown) => filterEffortRecord<string>(value, "string");
+const effortNumberRecord = (value: unknown) => filterEffortRecord<number>(value, "number");
 
 function thinkingMode(value: unknown): ThinkingConfig["mode"] | undefined {
 	switch (value) {
@@ -374,6 +382,18 @@ interface OpenAIDetection {
 	isOpenRouter: boolean;
 }
 
+function isLocalOpenAICompat(backendProvider: string, endpoint: OpenAIEndpoint): boolean {
+	return (
+		PROXY_OPENAI_COMPAT_PROVIDERS[backendProvider] !== true &&
+		(LOCAL_OPENAI_COMPAT_PROVIDERS[backendProvider] === true || endpoint.loopback)
+	);
+}
+
+function supportsStrictModeHost(endpoint: OpenAIEndpoint): boolean {
+	const u = endpoint.hosts.url;
+	return u.openai || u.azureOpenAI || u.cerebras || u.together || u.openrouter || u.deepseekFamily;
+}
+
 function detectOpenAI(
 	spec: ModelSpec<"openai-completions" | "openrouter">,
 	facts: IdentityFacts,
@@ -389,9 +409,7 @@ function detectOpenAI(
 	const isDirectDeepseekApi = endpoint.hosts.model.deepseekDirect;
 	const isDeepseekFamily = endpoint.hosts.model.deepseekFamily || facts.is("deepseek");
 	const isDeepseekReasoning = isDeepseekFamily && reasoningCapable;
-	const isLocalOpenAICompatBackend =
-		PROXY_OPENAI_COMPAT_PROVIDERS[backendProvider] !== true &&
-		(LOCAL_OPENAI_COMPAT_PROVIDERS[backendProvider] === true || endpoint.loopback);
+	const isLocalOpenAICompatBackend = isLocalOpenAICompat(backendProvider, endpoint);
 	return {
 		facts,
 		endpoint,
@@ -549,7 +567,7 @@ function detectOpenAICompat(
 		supportsReasoningParams: true,
 		reasoningOpaqueReplay: false,
 		supportsSamplingParams: true,
-		samplingParameters: STANDARD_SAMPLING_PARAMETERS,
+		samplingParameters: [...STANDARD_SAMPLING_PARAMETERS],
 		supportsPenaltyAndStopParams: !(isGrok && reasoningCapable),
 		reasoningEffortMap: {},
 		supportsUsageInStreaming: !isCerebrasHost,
@@ -600,13 +618,7 @@ function detectOpenAICompat(
 		isOpenRouterHost: d.isOpenRouter,
 		wireModelIdMode,
 		isVercelGatewayHost: isVercelGateway,
-		supportsStrictMode:
-			endpoint.hosts.url.openai ||
-			endpoint.hosts.url.azureOpenAI ||
-			endpoint.hosts.url.cerebras ||
-			endpoint.hosts.url.together ||
-			endpoint.hosts.url.openrouter ||
-			endpoint.hosts.url.deepseekFamily,
+		supportsStrictMode: supportsStrictModeHost(endpoint),
 		extraBody: undefined,
 		toolStrictMode: isCerebrasHost ? "all_strict" : "mixed",
 		toolSchemaFlavor:
@@ -755,23 +767,13 @@ function resolveOpenAIResponsesPolicy(
 	const supportsPromptCacheBreakpoints = endpoint.official && facts.is("openai") && facts.revGte("5.6");
 	const thinkingFormat: ResolvedOpenAISharedCompat["thinkingFormat"] = isOpenRouter ? "openrouter" : "openai";
 	const reasoningCapable = compatReasoning(spec, axes);
-	const isLocalServingBackend =
-		(PROXY_OPENAI_COMPAT_PROVIDERS[backendProvider] !== true &&
-			LOCAL_OPENAI_COMPAT_PROVIDERS[backendProvider] === true) ||
-		endpoint.loopback;
+	const isLocalServingBackend = isLocalOpenAICompat(backendProvider, endpoint) || endpoint.loopback;
 	const isAnthropicModel = facts.is("anthropic");
 	const isDeepseekFamily = facts.is("deepseek");
 
 	const compat: ResolvedOpenAIResponsesCompat = {
 		supportsDeveloperRole: isAzure || isOpenAIUrl || endpoint.hosts.url.githubCopilot,
-		supportsStrictMode:
-			isAzure ||
-			endpoint.hosts.url.openai ||
-			endpoint.hosts.url.azureOpenAI ||
-			endpoint.hosts.url.cerebras ||
-			endpoint.hosts.url.together ||
-			endpoint.hosts.url.openrouter ||
-			endpoint.hosts.url.deepseekFamily,
+		supportsStrictMode: isAzure || supportsStrictModeHost(endpoint),
 		supportsReasoningEffort: !isXaiHost,
 		trustExplicitThinkingOnly: undefined,
 		supportsLongPromptCacheRetention: isOpenAIUrl,
@@ -794,7 +796,7 @@ function resolveOpenAIResponsesPolicy(
 		reasoningEffortMap: {},
 		supportsReasoningParams: true,
 		supportsSamplingParams: true,
-		samplingParameters: STANDARD_SAMPLING_PARAMETERS,
+		samplingParameters: [...STANDARD_SAMPLING_PARAMETERS],
 		supportsPenaltyAndStopParams: !isXaiHost,
 		thinkingFormat,
 		reasoningDisableMode: resolveReasoningDisableMode(thinkingFormat),
@@ -831,9 +833,7 @@ function resolveOpenAIResponsesPolicy(
 		wireModelIdMode: isOpenRouter ? "openrouter" : "raw",
 		toolSchemaFlavor: facts.is("kimi") ? "moonshot-mfjs" : undefined,
 		alwaysSendMaxTokens: facts.is("kimi"),
-		clampOutputToModelMax:
-			PROXY_OPENAI_COMPAT_PROVIDERS[backendProvider] !== true &&
-			(LOCAL_OPENAI_COMPAT_PROVIDERS[backendProvider] === true || endpoint.loopback),
+		clampOutputToModelMax: isLocalOpenAICompat(backendProvider, endpoint),
 		supportsObfuscationOptOut: isOpenAIUrl || provider === "openai",
 		storeResponses: false,
 		connectionBoundNativeHistory: false,
@@ -1251,7 +1251,7 @@ function resolveThinkingPolicy<TApi extends Api>(
 		if ((spec.kind ?? "chat") !== "chat" || (!supportedApi && rule.unverified !== true)) return undefined;
 		return markThinkingDialect(spec, axes, {
 			mode: rule.mode ?? defaultThinkingMode(spec, facts),
-			efforts: THINKING_EFFORTS,
+			efforts: [...THINKING_EFFORTS],
 			unverified: true,
 		});
 	}
@@ -1265,7 +1265,7 @@ function resolveThinkingPolicy<TApi extends Api>(
 	if (rule.efforts?.length === 0) return undefined;
 	const config: ThinkingConfig = {
 		mode: rule.mode ?? defaultThinkingMode(spec, facts),
-		efforts: rule.efforts ?? fallbackEfforts(spec, compat),
+		efforts: [...(rule.efforts ?? fallbackEfforts(spec, compat))],
 	};
 	if (config.efforts.length === 0) {
 		throw new Error(`Model ${spec.provider}/${spec.id} resolved to an empty thinking range`);
@@ -1434,7 +1434,9 @@ export function resolveOpenAISamplingParameters(
 	const target = buildResolveTarget(model, resolveIdentity(model));
 	if (model.thinking?.unverified) target.reasoning = false;
 	const allowed = resolveCascadeWireAxis(target, "samplingParameters");
-	return Array.isArray(allowed) && allowed.every(isSamplingParameterName) ? allowed : STANDARD_SAMPLING_PARAMETERS;
+	return Array.isArray(allowed) && allowed.every(isSamplingParameterName)
+		? allowed
+		: [...STANDARD_SAMPLING_PARAMETERS];
 }
 
 function isSamplingParameterName(value: unknown): value is SamplingParameterName {
@@ -1486,6 +1488,124 @@ export function resolveCatalogAxis(model: CatalogPolicyInputs, axis: string): un
 	return resolveCascadeCatalogAxis(target, axis);
 }
 
+interface CachedModelPolicy {
+	policy: ResolvedModelPolicy<Api>;
+	compatNested: readonly string[];
+	thinkingNested: readonly string[];
+	catalogNested: readonly string[];
+	requestNested: readonly string[];
+}
+
+let policyCache: LRUCache<string, CachedModelPolicy> | undefined;
+/** Model ids resolved before. Most models are resolved once, so only a repeat pays for the key and the isolated copy. */
+const resolvedIds = new Set<string>();
+const RESOLVED_IDS_MAX = 4096;
+let policyCacheListenerAttached = false;
+
+function getPolicyCache(): LRUCache<string, CachedModelPolicy> {
+	if (!policyCacheListenerAttached) {
+		policyCacheListenerAttached = true;
+		onCascadeRulesChange(() => policyCache?.clear());
+	}
+	return (policyCache ??= new LRUCache<string, CachedModelPolicy>({ max: 4096 }));
+}
+
+/**
+ * Cache key of a repeated model, or undefined when its policy is not kept. A model with settings of its own is
+ * resolved every time: a key over all of them costs more than it saves.
+ */
+function repeatedPolicyKey(input: ModelSpec<Api>, route?: ResolveRoute): string | undefined {
+	if (isCascadeMemoBypassed() || input.compat !== undefined || input.thinking !== undefined) return undefined;
+	const known = resolvedIds.size;
+	resolvedIds.add(input.id);
+	if (resolvedIds.size === known) return buildPolicyCacheKey(input, route);
+	if (known >= RESOLVED_IDS_MAX) resolvedIds.clear();
+	return undefined;
+}
+
+function objectNestedKeys(record: object | undefined): readonly string[] {
+	if (record === undefined) return [];
+	const nested: string[] = [];
+	for (const key in record) {
+		const value = (record as Record<string, unknown>)[key];
+		if (value !== null && typeof value === "object") nested.push(key);
+	}
+	return nested;
+}
+
+function shallowCloneWithNested<T extends object>(source: T, nested: readonly string[]): T {
+	const copy = { ...source } as Record<string, unknown>;
+	for (let i = 0; i < nested.length; i++) {
+		const key = nested[i];
+		copy[key] = clonePolicyValue((source as Record<string, unknown>)[key]);
+	}
+	return copy as T;
+}
+
+function partKey(value: string | undefined): string {
+	return value === undefined ? "-1:" : `${value.length}:${value}`;
+}
+
+function buildPolicyCacheKey(input: ModelSpec<Api>, route?: ResolveRoute): string {
+	return (
+		partKey(input.provider) +
+		partKey(input.providerType) +
+		partKey(input.api) +
+		partKey(input.id) +
+		partKey(input.requestModelId) +
+		partKey(input.baseUrl) +
+		partKey(input.kind) +
+		(input.reasoning === undefined ? "u" : input.reasoning ? "1" : "0") +
+		partKey(route?.upstream)
+	);
+}
+
+function clonePolicyValue(value: unknown): unknown {
+	if (value === null || typeof value !== "object") return value;
+	if (Array.isArray(value)) return value.map(clonePolicyValue);
+	const out: Record<string, unknown> = {};
+	for (const key in value) out[key] = clonePolicyValue((value as Record<string, unknown>)[key]);
+	return out;
+}
+
+function captureCachedPolicy(policy: ResolvedModelPolicy<Api>): CachedModelPolicy {
+	const compatNested = objectNestedKeys(policy.compat as object | undefined);
+	const thinkingNested = objectNestedKeys(policy.thinking);
+	const catalogNested = objectNestedKeys(policy.catalog);
+	const requestNested = objectNestedKeys(policy.request);
+	return {
+		policy: {
+			identity: { ...policy.identity },
+			compat:
+				policy.compat === undefined
+					? undefined
+					: (shallowCloneWithNested(policy.compat as object, compatNested) as CompatOf<Api>),
+			thinking: policy.thinking === undefined ? undefined : shallowCloneWithNested(policy.thinking, thinkingNested),
+			catalog: shallowCloneWithNested(policy.catalog, catalogNested),
+			request: shallowCloneWithNested(policy.request, requestNested),
+		},
+		compatNested,
+		thinkingNested,
+		catalogNested,
+		requestNested,
+	};
+}
+
+function cloneModelPolicy(cached: CachedModelPolicy): ResolvedModelPolicy<Api> {
+	const { policy } = cached;
+	return {
+		identity: { ...policy.identity },
+		compat:
+			policy.compat === undefined
+				? undefined
+				: (shallowCloneWithNested(policy.compat as object, cached.compatNested) as CompatOf<Api>),
+		thinking:
+			policy.thinking === undefined ? undefined : shallowCloneWithNested(policy.thinking, cached.thinkingNested),
+		catalog: shallowCloneWithNested(policy.catalog, cached.catalogNested),
+		request: shallowCloneWithNested(policy.request, cached.requestNested),
+	};
+}
+
 /**
  * Resolves the full policy surface for one model spec: structured identity,
  * complete compat record, thinking metadata, and catalog-data corrections.
@@ -1495,6 +1615,9 @@ export function resolveModelPolicy<TApi extends Api>(
 	route?: ResolveRoute,
 ): ResolvedModelPolicy<TApi>;
 export function resolveModelPolicy(input: ModelSpec<Api>, route?: ResolveRoute): ResolvedModelPolicy<Api> {
+	const cacheKey = repeatedPolicyKey(input, route);
+	const cached = cacheKey === undefined ? undefined : getPolicyCache().get(cacheKey);
+	if (cached) return cloneModelPolicy(cached);
 	const spec = input.thinking?.unverified ? { ...input, reasoning: undefined, thinking: undefined } : input;
 	const identity = resolveIdentity(spec);
 	const facts = new IdentityFacts(identity);
@@ -1527,13 +1650,15 @@ export function resolveModelPolicy(input: ModelSpec<Api>, route?: ResolveRoute):
 	} else {
 		compat = undefined;
 	}
-	return {
+	const resolved: ResolvedModelPolicy<Api> = {
 		identity,
 		compat,
 		thinking: resolveThinkingPolicy(spec, facts, axes, compat),
 		catalog: axes.catalog,
 		request: resolveRequestPolicy(axes),
 	};
+	if (cacheKey !== undefined) getPolicyCache().set(cacheKey, captureCachedPolicy(resolved));
+	return resolved;
 }
 
 /**

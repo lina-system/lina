@@ -208,46 +208,76 @@ function withProviderInFlightLimit<
 	}
 
 	const outer = new AssistantMessageEventStream();
-	void (async () => {
-		let release: (() => void) | undefined;
-		const releaseOnce = () => {
-			release?.();
-			release = undefined;
-		};
-		try {
-			release = await acquireProviderSlot(model.provider, limit, options?.signal);
-			if (options?.signal?.aborted) {
-				throw options.signal.reason ?? new AIError.AbortError("Provider request aborted before dispatch");
-			}
-			options?.beforeDispatch?.();
-			const inner = healLeakedThinking(model, dispatch(true));
-			let terminalEvent: AssistantMessageEvent | undefined;
-			for await (const event of inner) {
-				if (event.type === "done" || event.type === "error") {
-					terminalEvent = event;
-					break;
+	let release: (() => void) | undefined;
+	const releaseOnce = () => {
+		release?.();
+		release = undefined;
+	};
+	acquireProviderSlot(model.provider, limit, options?.signal).then(
+		acquired => {
+			release = acquired;
+			try {
+				if (options?.signal?.aborted) {
+					throw options.signal.reason ?? new AIError.AbortError("Provider request aborted before dispatch");
 				}
-				outer.push(event);
-				if (outer.done) {
-					releaseOnce();
-					return;
-				}
+				options?.beforeDispatch?.();
+				forwardInnerStream(outer, healLeakedThinking(model, dispatch(true)), releaseOnce);
+			} catch (error) {
+				releaseOnce();
+				if (!outer.done) outer.fail(error);
 			}
-			const result = await inner.result();
-			// Releasing the slot is part of request completion: publishing the
-			// result first would let an immediate follow-up turn queue behind
-			// its own finished request.
-			releaseOnce();
-			if (!outer.done) {
-				if (terminalEvent) outer.push(terminalEvent);
-				else outer.end(result);
-			}
-		} catch (error) {
+		},
+		error => {
 			releaseOnce();
 			if (!outer.done) outer.fail(error);
-		}
-	})();
+		},
+	);
 	return outer;
+}
+
+function forwardInnerStream(
+	outer: AssistantMessageEventStream,
+	inner: AssistantMessageEventStream,
+	onRelease?: () => void,
+): void {
+	inner.setSink({
+		onEvent(event) {
+			if (event.type === "done" || event.type === "error") {
+				inner.clearSink();
+				// Releasing any in-flight slot is part of request completion: publishing
+				// the result first would let a follow-up turn queue behind itself.
+				onRelease?.();
+				if (!outer.done) outer.push(event);
+				return;
+			}
+			outer.push(event);
+			if (outer.done) {
+				inner.clearSink();
+				onRelease?.();
+			}
+		},
+		onEnd(result, hasResult) {
+			if (hasResult && result !== undefined) {
+				onRelease?.();
+				if (!outer.done) outer.end(result);
+				return;
+			}
+			inner.result().then(
+				resolved => {
+					onRelease?.();
+					if (!outer.done) outer.end(resolved);
+				},
+				error => {
+					onRelease?.();
+					if (!outer.done) outer.fail(error);
+				},
+			);
+		},
+		onFail(error) {
+			onRelease?.();
+			if (!outer.done) outer.fail(error);
+		},
+	});
 }
 
 function withResolvedModelHeaders<TApi extends Api>(
@@ -258,18 +288,18 @@ function withResolvedModelHeaders<TApi extends Api>(
 	if (!model.resolveHeaders) return run(model);
 
 	const outer = new AssistantMessageEventStream();
-	void (async () => {
-		try {
-			const inner = run(await withResolvedHeaders(model, signal));
-			for await (const event of inner) {
-				outer.push(event);
-				if (outer.done) return;
+	withResolvedHeaders(model, signal).then(
+		resolvedModel => {
+			try {
+				forwardInnerStream(outer, run(resolvedModel));
+			} catch (error) {
+				if (!outer.done) outer.fail(error);
 			}
-			if (!outer.done) outer.end(await inner.result());
-		} catch (error) {
-			outer.fail(error);
-		}
-	})();
+		},
+		error => {
+			if (!outer.done) outer.fail(error);
+		},
+	);
 	return outer;
 }
 
@@ -392,11 +422,14 @@ function streamDispatch<TApi extends Api>(
 
 /**
  * The final message of a stream whose deltas the caller does not read. Draining
- * them as they arrive keeps the event queue from retaining the whole response.
+ * them synchronously keeps the event queue from retaining the whole response.
  */
-async function finalMessage(response: AssistantMessageEventStream): Promise<AssistantMessage> {
-	for await (const _event of response) {
-	}
+function finalMessage(response: AssistantMessageEventStream): Promise<AssistantMessage> {
+	response.setSink({
+		onEvent() {},
+		onEnd() {},
+		onFail() {},
+	});
 	return response.result();
 }
 
@@ -486,33 +519,27 @@ type SamplingOptions = Pick<
 	"temperature" | "topP" | "topK" | "minP" | "presencePenalty" | "repetitionPenalty" | "frequencyPenalty"
 >;
 
+const ALL_SAMPLING_KEYS = [
+	"temperature",
+	"topP",
+	"topK",
+	"minP",
+	"presencePenalty",
+	"repetitionPenalty",
+	"frequencyPenalty",
+] as const;
+
 /**
  * Strip unsupported sampling options before dispatching to an adapter or gateway.
  * The model can reject all sampling overrides, or its route can allow only particular knobs.
  */
 function withSupportedSamplingParams<T extends SamplingOptions>(model: Model<Api>, options: T): T {
-	if (
-		options.temperature === undefined &&
-		options.topP === undefined &&
-		options.topK === undefined &&
-		options.minP === undefined &&
-		options.presencePenalty === undefined &&
-		options.repetitionPenalty === undefined &&
-		options.frequencyPenalty === undefined
-	) {
-		return options;
-	}
+	if (ALL_SAMPLING_KEYS.every(key => options[key] === undefined)) return options;
 	const compat = model.compat;
 	if (!compat) return options;
 	if ("supportsSamplingParams" in compat && compat.supportsSamplingParams === false) {
 		const supported = { ...options };
-		delete supported.temperature;
-		delete supported.topP;
-		delete supported.topK;
-		delete supported.minP;
-		delete supported.presencePenalty;
-		delete supported.repetitionPenalty;
-		delete supported.frequencyPenalty;
+		for (const key of ALL_SAMPLING_KEYS) delete supported[key];
 		return supported;
 	}
 
@@ -585,9 +612,15 @@ function streamSimpleRequest<TApi extends Api>(
 		// One inner attempt against a resolved key, or against the Bedrock AWS
 		// credential chain when its optional resolver has no stored bearer key.
 		// Retryable auth failures are buffered until replay is safe.
-		const runAttempt = async (resolved?: ApiKeyResolution): Promise<AuthRetryFailure | undefined> => {
+		const runAttempt = (resolved?: ApiKeyResolution): Promise<AuthRetryFailure | undefined> => {
+			const {
+				promise,
+				resolve: resolveAttempt,
+				reject: rejectAttempt,
+			} = Promise.withResolvers<AuthRetryFailure | undefined>();
 			const bufferedEvents: AssistantMessageEvent[] = [];
 			let emittedReplayUnsafeEvent = false;
+			let settled = false;
 			const flushBuffered = (): void => {
 				emitBufferedEvents(outer, bufferedEvents);
 				bufferedEvents.length = 0;
@@ -601,56 +634,12 @@ function streamSimpleRequest<TApi extends Api>(
 				if (!withheldTier || message.disabledFeatures?.includes(SERVICE_TIER_UNAVAILABLE_FEATURE)) return;
 				message.disabledFeatures = [...(message.disabledFeatures ?? []), SERVICE_TIER_UNAVAILABLE_FEATURE];
 			};
-
-			try {
-				const attemptOptions = {
-					...requestOptions,
-					apiKey: resolvedApiKeyBearer(resolved),
-					credentialId,
-					oauthIdentity: credential?.oauthIdentity,
-					...(withheldTier ? { serviceTier: undefined } : {}),
-				};
-				const inner = streamSimpleRequest(model, context, attemptOptions);
-				for await (const event of inner) {
-					if (credentialId !== undefined) {
-						if ("partial" in event) event.partial.credentialId = credentialId;
-						else if (event.type === "done") event.message.credentialId = credentialId;
-						else event.error.credentialId = credentialId;
-					}
-					if (event.type === "done") tagWithheldTier(event.message);
-					if (!emittedReplayUnsafeEvent && event.type === "start") {
-						bufferedEvents.push(event);
-						continue;
-					}
-					if (
-						!emittedReplayUnsafeEvent &&
-						event.type === "error" &&
-						isRetryableUpstreamError(
-							model,
-							event.error,
-							extractStatusFromAssistantError(event.error),
-							event.error.errorMessage,
-						)
-					) {
-						return {
-							error: contextualizeAuthRetryError(model, createAssistantAuthError(event.error)),
-							bufferedEvents,
-							terminalEvent: event,
-						};
-					}
-					flushBuffered();
-					emittedReplayUnsafeEvent = true;
-					outer.push(event);
-					if (outer.done) return undefined;
-				}
-				flushBuffered();
-				if (!outer.done) {
-					const result = await inner.result();
-					if (credentialId !== undefined) result.credentialId = credentialId;
-					tagWithheldTier(result);
-					outer.end(result);
-				}
-			} catch (error) {
+			const settle = (failure: AuthRetryFailure | undefined): void => {
+				if (settled) return;
+				settled = true;
+				resolveAttempt(failure);
+			};
+			const handleThrow = (error: unknown): void => {
 				if (
 					!emittedReplayUnsafeEvent &&
 					isRetryableUpstreamError(
@@ -660,12 +649,100 @@ function streamSimpleRequest<TApi extends Api>(
 						error instanceof Error ? error.message : undefined,
 					)
 				) {
-					return { error: contextualizeAuthRetryError(model, error), bufferedEvents };
+					settle({ error: contextualizeAuthRetryError(model, error), bufferedEvents });
+					return;
 				}
 				flushBuffered();
-				outer.fail(error);
+				if (!outer.done) outer.fail(error);
+				settle(undefined);
+			};
+
+			let inner: AssistantMessageEventStream;
+			try {
+				const attemptOptions = {
+					...requestOptions,
+					apiKey: resolvedApiKeyBearer(resolved),
+					credentialId,
+					oauthIdentity: credential?.oauthIdentity,
+					...(withheldTier ? { serviceTier: undefined } : {}),
+				};
+				inner = streamSimpleRequest(model, context, attemptOptions);
+			} catch (error) {
+				handleThrow(error);
+				return promise;
 			}
-			return undefined;
+			try {
+				inner.setSink({
+					onEvent(event) {
+						if (settled) return;
+						try {
+							if (credentialId !== undefined) {
+								if ("partial" in event) event.partial.credentialId = credentialId;
+								else if (event.type === "done") event.message.credentialId = credentialId;
+								else event.error.credentialId = credentialId;
+							}
+							if (event.type === "done") tagWithheldTier(event.message);
+							if (!emittedReplayUnsafeEvent && event.type === "start") {
+								bufferedEvents.push(event);
+								return;
+							}
+							if (
+								!emittedReplayUnsafeEvent &&
+								event.type === "error" &&
+								isRetryableUpstreamError(
+									model,
+									event.error,
+									extractStatusFromAssistantError(event.error),
+									event.error.errorMessage,
+								)
+							) {
+								inner.clearSink();
+								settle({
+									error: contextualizeAuthRetryError(model, createAssistantAuthError(event.error)),
+									bufferedEvents,
+									terminalEvent: event,
+								});
+								return;
+							}
+							flushBuffered();
+							emittedReplayUnsafeEvent = true;
+							outer.push(event);
+							if (outer.done) {
+								inner.clearSink();
+								settle(undefined);
+							}
+						} catch (error) {
+							inner.clearSink();
+							handleThrow(error);
+						}
+					},
+					onEnd(result, hasResult) {
+						if (settled) return;
+						flushBuffered();
+						if (outer.done) {
+							settle(undefined);
+							return;
+						}
+						if (hasResult && result !== undefined) {
+							if (credentialId !== undefined) result.credentialId = credentialId;
+							tagWithheldTier(result);
+							outer.end(result);
+							settle(undefined);
+							return;
+						}
+						inner.result().then(resolvedResult => {
+							if (credentialId !== undefined) resolvedResult.credentialId = credentialId;
+							tagWithheldTier(resolvedResult);
+							if (!outer.done) outer.end(resolvedResult);
+							settle(undefined);
+						}, handleThrow);
+					},
+					onFail: handleThrow,
+				});
+			} catch (error) {
+				rejectAttempt(error);
+			}
+			return promise;
 		};
 		const emitFailure = (failure: AuthRetryFailure): void => {
 			emitBufferedEvents(outer, failure.bufferedEvents);
@@ -793,7 +870,6 @@ export async function completeSimple<TApi extends Api>(
 	return finalMessage(streamSimple(model, context, options));
 }
 
-const MIN_OUTPUT_TOKENS = 1024;
 // Fallback total output cap for models whose catalog entry has no maxTokens.
 const OUTPUT_CAP_WHEN_UNKNOWN = 64_000;
 function maxTokensWithThinkingBudget(
@@ -816,38 +892,33 @@ export const ANTHROPIC_THINKING: Record<Effort, number> = {
 	max: 32768,
 };
 
+function namedToolChoice(choice: Exclude<ToolChoice, string>): string | undefined {
+	if (choice.type === "tool") return choice.name || undefined;
+	if (choice.type === "function") {
+		const name = "function" in choice ? choice.function?.name : choice.name;
+		return name || undefined;
+	}
+	return undefined;
+}
+
 export function mapAnthropicToolChoice(choice?: ToolChoice): AnthropicOptions["toolChoice"] {
 	if (!choice) return undefined;
 	if (typeof choice === "string") {
 		if (choice === "required") return "any";
-		if (choice === "auto" || choice === "none" || choice === "any") return choice;
-		return undefined;
+		return choice === "auto" || choice === "none" || choice === "any" ? choice : undefined;
 	}
-	if (choice.type === "tool") {
-		return choice.name ? { type: "tool", name: choice.name } : undefined;
-	}
-	if (choice.type === "function") {
-		const name = "function" in choice ? choice.function?.name : choice.name;
-		return name ? { type: "tool", name } : undefined;
-	}
-	return undefined;
+	const name = namedToolChoice(choice);
+	return name ? { type: "tool", name } : undefined;
 }
 
 function mapOpenAiToolChoice(choice?: ToolChoice): OpenAICompletionsOptions["toolChoice"] {
 	if (!choice) return undefined;
 	if (typeof choice === "string") {
 		if (choice === "any") return "required";
-		if (choice === "auto" || choice === "none" || choice === "required") return choice;
-		return undefined;
+		return choice === "auto" || choice === "none" || choice === "required" ? choice : undefined;
 	}
-	if (choice.type === "tool") {
-		return choice.name ? { type: "function", function: { name: choice.name } } : undefined;
-	}
-	if (choice.type === "function") {
-		const name = "function" in choice ? choice.function?.name : choice.name;
-		return name ? { type: "function", function: { name } } : undefined;
-	}
-	return undefined;
+	const name = namedToolChoice(choice);
+	return name ? { type: "function", function: { name } } : undefined;
 }
 
 type ReasoningEffortMapCompat = {
@@ -1011,12 +1082,40 @@ function mapOptionsForApi<TApi extends Api>(
 		anthropicPrefixMismatchBehavior: options?.anthropicPrefixMismatchBehavior,
 		omitDemotedReasoning: options?.omitDemotedReasoning,
 		anthropicCompaction: options?.anthropicCompaction,
-		anthropicSlowMode: options?.anthropicSlowMode,
-		anthropicCacheKeepalive: options?.anthropicCacheKeepalive,
 		userProfileId: options?.userProfileId,
 		prewarm: options?.prewarm,
 		...simpleProviderOptions,
 	};
+
+	const completionsOptions = () =>
+		castApi<"openai-completions">({
+			...base,
+			reasoning: resolveOpenAiReasoningEffort(model, options),
+			// `OpenAICompletionsOptions` carries no forceReasoningOff; fold it.
+			disableReasoning: options?.disableReasoning || options?.forceReasoningOff,
+			toolChoice: mapOpenAiToolChoice(options?.toolChoice),
+			serviceTier: options?.serviceTier,
+			openrouterVariant: options?.openrouterVariant,
+			maxTokensExplicit: rawOptions?.maxTokens !== undefined,
+			promptCache: options?.promptCache,
+		});
+	const responsesOptions = (includeStore: boolean) =>
+		castApi<"openai-responses">({
+			...base,
+			reasoning: resolveOpenAiReasoningEffort(model, options),
+			toolChoice: mapOpenAiToolChoice(options?.toolChoice),
+			serviceTier: options?.serviceTier,
+			reasoningSummary: options?.hideThinkingSummary ? null : undefined,
+			openrouterVariant: options?.openrouterVariant,
+			maxTokensExplicit: rawOptions?.maxTokens !== undefined,
+			disableReasoning: options?.disableReasoning,
+			// Forwarded, not folded: the Responses record reads both flags
+			// itself (`applyResponsesCompatPolicy`).
+			forceReasoningOff: options?.forceReasoningOff,
+			textVerbosity: options?.textVerbosity,
+			promptCache: options?.promptCache,
+			...(includeStore ? { storeResponses: options?.storeResponses } : {}),
+		});
 
 	switch (model.api) {
 		case "anthropic-messages": {
@@ -1026,6 +1125,33 @@ function mapOptionsForApi<TApi extends Api>(
 				: options?.thinkingProgressUpdates
 					? "updates"
 					: undefined;
+			const toolChoice = mapAnthropicToolChoice(options?.toolChoice);
+			const anthropicDisabled = () =>
+				castApi<"anthropic-messages">({
+					...base,
+					requestModelId: resolveWireModelId(model, undefined),
+					thinkingEnabled: false,
+					toolChoice,
+					thinkingDisplay,
+					serviceTier: options?.serviceTier,
+				});
+			const anthropicEnabled = (
+				reasoningLevel: Effort,
+				maxTokens: number | undefined,
+				effort: AnthropicOptions["effort"],
+				thinkingBudgetTokens?: number,
+			) =>
+				castApi<"anthropic-messages">({
+					...base,
+					maxTokens,
+					requestModelId: resolveWireModelId(model, reasoningLevel),
+					thinkingEnabled: true,
+					...(thinkingBudgetTokens !== undefined ? { thinkingBudgetTokens } : {}),
+					effort,
+					toolChoice,
+					thinkingDisplay,
+					serviceTier: options?.serviceTier,
+				});
 			// Explicitly disable thinking when reasoning is not specified, the caller
 			// disabled it, an external scratchpad replaces it, or the model doesn't
 			// support it. These SimpleStreamOptions flags never reach AnthropicOptions
@@ -1033,27 +1159,11 @@ function mapOptionsForApi<TApi extends Api>(
 			// models already clamp them away in normalizeMandatoryReasoningOptions).
 			const reasoning = options?.reasoning;
 			if (!reasoning || !model.reasoning || options?.disableReasoning || options?.forceReasoningOff) {
-				return castApi<"anthropic-messages">({
-					...base,
-					requestModelId: resolveWireModelId(model, undefined),
-					thinkingEnabled: false,
-					toolChoice: mapAnthropicToolChoice(options?.toolChoice),
-					thinkingDisplay,
-					serviceTier: options?.serviceTier,
-				});
+				return anthropicDisabled();
 			}
 
 			let thinkingBudget = options.thinkingBudgets?.[reasoning] ?? ANTHROPIC_THINKING[reasoning];
-			if (thinkingBudget <= 0) {
-				return castApi<"anthropic-messages">({
-					...base,
-					requestModelId: resolveWireModelId(model, undefined),
-					thinkingEnabled: false,
-					toolChoice: mapAnthropicToolChoice(options?.toolChoice),
-					thinkingDisplay,
-					serviceTier: options?.serviceTier,
-				});
-			}
+			if (thinkingBudget <= 0) return anthropicDisabled();
 
 			const thinkingMode = model.thinking?.mode;
 			const effort =
@@ -1073,16 +1183,7 @@ function mapOptionsForApi<TApi extends Api>(
 			// For Opus 4.6+ and Sonnet 4.6+: use adaptive thinking with effort level
 			// For older models: use budget-based thinking
 			if (thinkingMode === "anthropic-adaptive") {
-				return castApi<"anthropic-messages">({
-					...base,
-					maxTokens: maxTokensWithThinking,
-					requestModelId: resolveWireModelId(model, reasoning),
-					thinkingEnabled: true,
-					effort,
-					toolChoice: mapAnthropicToolChoice(options?.toolChoice),
-					thinkingDisplay,
-					serviceTier: options?.serviceTier,
-				});
+				return anthropicEnabled(reasoning, maxTokensWithThinking, effort);
 			}
 
 			if (ANTHROPIC_USE_INTERLEAVED_THINKING) {
@@ -1094,17 +1195,7 @@ function mapOptionsForApi<TApi extends Api>(
 					thinkingBudget = model.maxTokens - OUTPUT_FALLBACK_BUFFER;
 				}
 				if (thinkingBudget >= ANTHROPIC_THINKING.minimal) {
-					return castApi<"anthropic-messages">({
-						...base,
-						maxTokens: maxTokensWithThinking,
-						requestModelId: resolveWireModelId(model, reasoning),
-						thinkingEnabled: true,
-						thinkingBudgetTokens: thinkingBudget,
-						effort,
-						toolChoice: mapAnthropicToolChoice(options?.toolChoice),
-						thinkingDisplay,
-						serviceTier: options?.serviceTier,
-					});
+					return anthropicEnabled(reasoning, maxTokensWithThinking, effort, thinkingBudget);
 				}
 			}
 
@@ -1118,92 +1209,19 @@ function mapOptionsForApi<TApi extends Api>(
 			}
 
 			// If thinking budget is too low, disable thinking
-			if (thinkingBudget < ANTHROPIC_THINKING.minimal) {
-				return castApi<"anthropic-messages">({
-					...base,
-					requestModelId: resolveWireModelId(model, undefined),
-					thinkingEnabled: false,
-					toolChoice: mapAnthropicToolChoice(options?.toolChoice),
-					thinkingDisplay,
-					serviceTier: options?.serviceTier,
-				});
-			} else {
-				return castApi<"anthropic-messages">({
-					...base,
-					maxTokens,
-					requestModelId: resolveWireModelId(model, reasoning),
-					thinkingEnabled: true,
-					thinkingBudgetTokens: thinkingBudget,
-					effort,
-					toolChoice: mapAnthropicToolChoice(options?.toolChoice),
-					thinkingDisplay,
-					serviceTier: options?.serviceTier,
-				});
-			}
+			return thinkingBudget < ANTHROPIC_THINKING.minimal
+				? anthropicDisabled()
+				: anthropicEnabled(reasoning, maxTokens, effort, thinkingBudget);
 		}
 
-		case "openrouter": {
-			const useResponses = $env.PI_OPENROUTER_RESPONSES !== "0";
-			if (useResponses) {
-				return castApi<"openai-responses">({
-					...base,
-					reasoning: resolveOpenAiReasoningEffort(model, options),
-					toolChoice: mapOpenAiToolChoice(options?.toolChoice),
-					serviceTier: options?.serviceTier,
-					reasoningSummary: options?.hideThinkingSummary ? null : undefined,
-					openrouterVariant: options?.openrouterVariant,
-					maxTokensExplicit: rawOptions?.maxTokens !== undefined,
-					disableReasoning: options?.disableReasoning,
-					// Forwarded, not folded: the Responses record reads both flags
-					// itself (`applyResponsesCompatPolicy`).
-					forceReasoningOff: options?.forceReasoningOff,
-					textVerbosity: options?.textVerbosity,
-					promptCache: options?.promptCache,
-					preferWebsockets: options?.preferWebsockets,
-				});
-			}
-			return castApi<"openai-completions">({
-				...base,
-				reasoning: resolveOpenAiReasoningEffort(model, options),
-				// `OpenAICompletionsOptions` carries no forceReasoningOff; fold it.
-				disableReasoning: options?.disableReasoning || options?.forceReasoningOff,
-				toolChoice: mapOpenAiToolChoice(options?.toolChoice),
-				serviceTier: options?.serviceTier,
-				openrouterVariant: options?.openrouterVariant,
-				maxTokensExplicit: rawOptions?.maxTokens !== undefined,
-				promptCache: options?.promptCache,
-			});
-		}
+		case "openrouter":
+			return $env.PI_OPENROUTER_RESPONSES !== "0" ? responsesOptions(false) : completionsOptions();
 
 		case "openai-completions":
-			return castApi<"openai-completions">({
-				...base,
-				reasoning: resolveOpenAiReasoningEffort(model, options),
-				// `OpenAICompletionsOptions` carries no forceReasoningOff; fold it.
-				disableReasoning: options?.disableReasoning || options?.forceReasoningOff,
-				toolChoice: mapOpenAiToolChoice(options?.toolChoice),
-				serviceTier: options?.serviceTier,
-				openrouterVariant: options?.openrouterVariant,
-				maxTokensExplicit: rawOptions?.maxTokens !== undefined,
-				promptCache: options?.promptCache,
-			});
+			return completionsOptions();
 
 		case "openai-responses":
-			return castApi<"openai-responses">({
-				...base,
-				reasoning: resolveOpenAiReasoningEffort(model, options),
-				toolChoice: mapOpenAiToolChoice(options?.toolChoice),
-				serviceTier: options?.serviceTier,
-				reasoningSummary: options?.hideThinkingSummary ? null : undefined,
-				openrouterVariant: options?.openrouterVariant,
-				maxTokensExplicit: rawOptions?.maxTokens !== undefined,
-				disableReasoning: options?.disableReasoning,
-				forceReasoningOff: options?.forceReasoningOff,
-				textVerbosity: options?.textVerbosity,
-				promptCache: options?.promptCache,
-				storeResponses: options?.storeResponses,
-				preferWebsockets: options?.preferWebsockets,
-			});
+			return responsesOptions(true);
 
 		default:
 			throw new AIError.ConfigurationError(`Unhandled API in mapOptionsForApi: ${model.api}`);

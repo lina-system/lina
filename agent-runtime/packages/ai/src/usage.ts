@@ -374,18 +374,6 @@ export const usageResetCreditsSchema = type({
 	"credits?": usageResetCreditDetailSchema.array(),
 });
 
-export const usageReportSchema = type({
-	provider: "string",
-	fetchedAt: "number",
-	limits: usageLimitSchema.array(),
-	"resetCredits?": usageResetCreditsSchema,
-	"notes?": "string[]",
-	"metadata?": { "[string]": "unknown" },
-	// `raw` is provider-specific and may be anything; the broker strips it before
-	// sending the report over the wire, so accept-but-ignore here.
-	"raw?": "unknown",
-});
-
 /** Optional logger for usage fetchers. */
 export interface UsageLogger {
 	debug(message: string, meta?: Record<string, unknown>): void;

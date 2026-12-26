@@ -126,44 +126,26 @@ export function withReplaySafeStreamRetry<M, O extends StreamRetryOptions>(
 ): AssistantMessageEventStream {
 	const outer = new AssistantMessageEventStream();
 	const signal = options?.signal;
-	void (async () => {
-		let emptyRetries = 0;
-		let providerErrorRetries = 0;
-		const prior: PriorRequest[] = [];
-		while (true) {
-			const buffered: AssistantMessageEvent[] = [];
-			let committed = options?.acceptEmptyResponse === true;
-			let terminal: AssistantMessageEvent | undefined;
-			const flush = (): void => {
-				for (const event of buffered) outer.push(event);
-				buffered.length = 0;
-			};
-			let inner: AssistantMessageEventStream;
-			try {
-				// The attempt factory can throw synchronously (e.g. a config error
-				// raised before it creates its stream); surface it on the outer stream
-				// rather than leaking an unhandled rejection that never settles.
-				inner = attempt(model, context, options);
-				for await (const event of inner) {
-					if (event.type === "done" || event.type === "error") {
-						terminal = event;
-						break;
-					}
-					if (!committed && !isMeaningfulCompletionEvent(event)) {
-						buffered.push(event);
-						continue;
-					}
-					committed = true;
-					flush();
-					outer.push(event);
-					if (outer.done) return;
-				}
-			} catch (error) {
-				flush();
-				outer.fail(error);
-				return;
-			}
+	let emptyRetries = 0;
+	let providerErrorRetries = 0;
+	const prior: PriorRequest[] = [];
 
+	const runAttempt = (): void => {
+		const buffered: AssistantMessageEvent[] = [];
+		let committed = options?.acceptEmptyResponse === true;
+		let settled = false;
+		const flush = (): void => {
+			if (buffered.length === 0) return;
+			for (let i = 0; i < buffered.length; i++) outer.push(buffered[i]!);
+			buffered.length = 0;
+		};
+		const handleTerminal = (
+			terminal: AssistantMessageEvent | undefined,
+			inner: AssistantMessageEventStream,
+		): void => {
+			if (settled) return;
+			settled = true;
+			inner.clearSink();
 			const ended =
 				terminal?.type === "done" ? terminal.message : terminal?.type === "error" ? terminal.error : undefined;
 			if (ended && prior.length > 0) ended.priorRequests = [...prior, ...(ended.priorRequests ?? [])];
@@ -205,42 +187,98 @@ export function withReplaySafeStreamRetry<M, O extends StreamRetryOptions>(
 			}
 
 			if (delayMs !== undefined && !signal?.aborted) {
-				try {
-					await waitForRetry(options?.providerRetryWait, delayMs, signal);
-				} catch (waitError) {
-					flush();
-					if (signal?.aborted) {
-						if (terminal) outer.push(terminal);
-					} else {
-						outer.fail(waitError);
-					}
-					return;
-				}
-				// The discarded attempt reached the provider and may be billed; report it before replacing
-				// it. One that carried no token and no billing frame (a bare 429 or 5xx) billed nothing.
-				// Accounting never fails the request it accounts for.
-				const discarded = retryEmpty ? completedMessage : failedMessage;
-				try {
-					if (discarded && ((discarded.usage?.totalTokens ?? 0) > 0 || discarded.usage?.aiu !== undefined))
-						options?.onDiscardedAttempt?.(discarded, retryEmpty ? "empty-completion" : "provider-error");
-				} catch {}
-				if (discarded?.sentRequestId !== undefined)
-					prior.splice(0, prior.length, ...(discarded.priorRequests ?? []), priorRequest(discarded));
-				continue;
+				waitForRetry(options?.providerRetryWait, delayMs, signal).then(
+					() => {
+						// The discarded attempt reached the provider and may be billed; report it before replacing
+						// it. One that carried no token and no billing frame (a bare 429 or 5xx) billed nothing.
+						// Accounting never fails the request it accounts for.
+						const discarded = retryEmpty ? completedMessage : failedMessage;
+						try {
+							if (discarded && ((discarded.usage?.totalTokens ?? 0) > 0 || discarded.usage?.aiu !== undefined))
+								options?.onDiscardedAttempt?.(discarded, retryEmpty ? "empty-completion" : "provider-error");
+						} catch {}
+						if (discarded?.sentRequestId !== undefined)
+							prior.splice(0, prior.length, ...(discarded.priorRequests ?? []), priorRequest(discarded));
+						runAttempt();
+					},
+					waitError => {
+						flush();
+						if (signal?.aborted) {
+							if (terminal) outer.push(terminal);
+						} else {
+							outer.fail(waitError);
+						}
+					},
+				);
+				return;
 			}
 
 			flush();
 			if (terminal) {
 				outer.push(terminal);
 			} else if (!outer.done) {
-				try {
-					outer.end(await inner.result());
-				} catch (error) {
-					outer.fail(error);
-				}
+				inner.result().then(
+					result => {
+						if (prior.length > 0) result.priorRequests = [...prior, ...(result.priorRequests ?? [])];
+						if (!outer.done) outer.end(result);
+					},
+					error => {
+						if (!outer.done) outer.fail(error);
+					},
+				);
 			}
+		};
+
+		let inner: AssistantMessageEventStream;
+		try {
+			// The attempt factory can throw synchronously (e.g. a config error
+			// raised before it creates its stream); surface it on the outer stream
+			// rather than leaking an unhandled rejection that never settles.
+			inner = attempt(model, context, options);
+		} catch (error) {
+			flush();
+			outer.fail(error);
 			return;
 		}
-	})();
+		inner.setSink({
+			onEvent(event) {
+				if (settled) return;
+				if (event.type === "done" || event.type === "error") {
+					handleTerminal(event, inner);
+					return;
+				}
+				if (!committed && !isMeaningfulCompletionEvent(event)) {
+					buffered.push(event);
+					return;
+				}
+				committed = true;
+				flush();
+				outer.push(event);
+				if (outer.done) {
+					settled = true;
+					inner.clearSink();
+				}
+			},
+			onEnd(result, hasResult) {
+				if (settled) return;
+				if (hasResult && result !== undefined) {
+					settled = true;
+					flush();
+					if (prior.length > 0) result.priorRequests = [...prior, ...(result.priorRequests ?? [])];
+					if (!outer.done) outer.end(result);
+					return;
+				}
+				handleTerminal(undefined, inner);
+			},
+			onFail(error) {
+				if (settled) return;
+				settled = true;
+				flush();
+				outer.fail(error);
+			},
+		});
+	};
+
+	runAttempt();
 	return outer;
 }

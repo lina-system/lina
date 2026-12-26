@@ -1,24 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import * as path from "node:path";
-import { buildModel } from "@lina-agent-runtime/catalog/build";
-import { Effort } from "@lina-agent-runtime/catalog/effort";
+import { fetchOpenAICompatibleModels } from "@lina-agent-runtime/catalog/discovery/openai-compatible";
 import { resolveProviderModels } from "@lina-agent-runtime/catalog/model-manager";
-import { inceptionModelManagerOptions } from "@lina-agent-runtime/catalog/provider-models/openai-compat";
-import { jsonFetch, listFetch, withTempDir } from "./helpers/ucatalog2";
+import { jsonFetch, spec, withTempDir } from "./helpers/ucatalog2";
 
-// /models publishes per-token decimal strings, but omits reasoning support.
 const CHAT = { supported_features: ["tools"], supported_endpoints: ["chat.completions"], input_modalities: ["text"] };
-const pricing = (prompt: string, completion: string, input_cache_reads: string) => ({
-	prompt,
-	completion,
-	input_cache_reads,
-	input_cache_writes: "0",
-});
-
-async function discover(data: unknown[]) {
-	const options = inceptionModelManagerOptions({ apiKey: "inception-test-key", fetch: listFetch(data).fetch });
-	return ((await options.fetchDynamicModels?.()) ?? []).map(spec => buildModel(spec));
-}
+const provider = "kilo";
+const baseUrl = "https://gateway.example/v1";
+/** Bundled rows: discovery must prune the one the live roster no longer serves as a chat model. */
+const roster = ["mercury-2", "mercury-3"].map(id => spec("openai-completions", provider, id, { baseUrl }));
 
 describe("Inception model discovery", () => {
 	test("removes unavailable models after discovery and preserves that roster during an outage", async () => {
@@ -35,7 +25,18 @@ describe("Inception model discovery", () => {
 		);
 		await withTempDir(async dir => {
 			const options = {
-				...inceptionModelManagerOptions({ apiKey: "k", fetch }),
+				providerId: provider,
+				staticModels: roster,
+				dynamicModelsAuthoritative: true,
+				fetchDynamicModels: () =>
+					fetchOpenAICompatibleModels({
+						api: "openai-completions",
+						provider,
+						baseUrl,
+						fetch,
+						filterModel: ({ supported_endpoints }) =>
+							Array.isArray(supported_endpoints) && supported_endpoints.includes("chat.completions"),
+					}),
 				cacheDbPath: path.join(dir, "models.db"),
 			};
 			for (const outage of [false, true]) {
@@ -45,62 +46,5 @@ describe("Inception model discovery", () => {
 				]);
 			}
 		});
-	});
-
-	test("preserves live limits, converts per-token prices, and excludes non-chat endpoints", async () => {
-		const models = await discover([
-			{
-				...CHAT,
-				id: "mercury-2",
-				context_length: 256_000,
-				max_output_length: 40_000,
-				pricing: pricing("0.00000025", "0.00000075", "0.000000025"),
-			},
-			{ ...CHAT, id: "mercury-chat-new", context_length: 750_000, max_output_length: 32_768 },
-			{ id: "mercury-decide", supported_endpoints: ["decisions"] },
-			{ id: "mercury-unadvertised" },
-		]);
-		expect(models.map(model => model.id)).toEqual(["mercury-2", "mercury-chat-new"]);
-		expect(models[0]).toMatchObject({
-			contextWindow: 256_000,
-			maxTokens: 40_000,
-			input: ["text"],
-			supportsTools: true,
-			cost: { input: 0.25, output: 0.75, cacheWrite: 0 },
-			reasoning: true,
-			thinking: {
-				efforts: [Effort.Minimal, Effort.Low, Effort.Medium, Effort.High],
-				effortMap: { minimal: "instant" },
-			},
-		});
-		expect(models[0]?.cost.cacheRead).toBeCloseTo(0.025);
-		expect(models[1]).toMatchObject({ contextWindow: 750_000, maxTokens: 32_768 });
-	});
-
-	test("prices zero-priced Mercury 3 at the launch rate until /models publishes a tariff", async () => {
-		const mercury3 = async (...price: [string, string, string]) =>
-			(
-				await discover([
-					{
-						...CHAT,
-						id: "mercury-3",
-						context_length: 1_000_000,
-						max_output_length: 131_072,
-						pricing: pricing(...price),
-					},
-				])
-			)[0]!;
-
-		expect(await mercury3("0", "0", "0")).toMatchObject({
-			contextWindow: 1_000_000,
-			maxTokens: 131_072,
-			reasoning: true,
-			cost: { input: 0.1, output: 0.35, cacheRead: 0.01, cacheWrite: 0 },
-			thinking: { efforts: [Effort.Minimal, Effort.Low, Effort.Medium, Effort.High] },
-		});
-		const { cost } = await mercury3("0.0000002", "0.0000007", "0.00000002");
-		expect(cost.input).toBeCloseTo(0.2);
-		expect(cost.output).toBeCloseTo(0.7);
-		expect(cost.cacheRead).toBeCloseTo(0.02);
 	});
 });

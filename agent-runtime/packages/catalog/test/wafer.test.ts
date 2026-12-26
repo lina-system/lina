@@ -4,11 +4,8 @@
  */
 import { describe, expect, it } from "bun:test";
 import { streamOpenAICompletions } from "@lina-agent-runtime/ai/providers/openai-completions";
-import { createModelManager } from "@lina-agent-runtime/catalog/model-manager";
 import { getBundledModel } from "@lina-agent-runtime/catalog/models";
-import { waferServerlessModelManagerOptions } from "@lina-agent-runtime/catalog/provider-models/openai-compat";
-import type { Model } from "@lina-agent-runtime/catalog/types";
-import { jsonFetch, listFetch } from "./helpers/ucatalog2";
+import { jsonFetch } from "./helpers/ucatalog2";
 
 const wafer = (id: string) => getBundledModel<"openai-completions">("wafer-serverless", id);
 
@@ -57,53 +54,5 @@ describe("Wafer Serverless provider", () => {
 		expect(calls[0]?.url).toBe("https://pass.wafer.ai/v1/chat/completions");
 		// Input is case-insensitive upstream, but a lowercased id would file usage under `glm-5.1`.
 		expect(JSON.parse(String(calls[0]?.init?.body)).model).toBe("GLM-5.1");
-	});
-});
-
-describe("Wafer dynamic discovery mapper", () => {
-	const entry = (id: string, provider: string, reasoning: boolean, cents = [100, 300, 10]) => ({
-		id,
-		max_model_len: 100000,
-		wafer: {
-			display_name: id,
-			tier: "serverless_only",
-			provider,
-			context_length: 100000,
-			capabilities: { vision: false, tools: true, reasoning },
-			pricing: {
-				currency: "usd",
-				input_cents_per_million: cents[0],
-				output_cents_per_million: cents[1],
-				cache_read_cents_per_million: cents[2],
-			},
-		},
-	});
-
-	it("picks thinkingFormat from wafer.provider and applies retail × 0.0125 Serverless pricing", async () => {
-		const { fetch } = listFetch([
-			entry("GLM-fake", "zai", true, [120, 360, 12]),
-			entry("Kimi-fake", "moonshotai", true),
-			entry("qwen-fake", "qwen", true),
-			entry("deepseek-fake", "deepseek", true),
-			entry("mystery-fake", "future-provider", true),
-			entry("nothink-fake", "zai", false),
-		]);
-		const { models } = await createModelManager(
-			waferServerlessModelManagerOptions({ apiKey: "wfr_test", fetch }),
-		).refresh("online");
-		const byId = new Map(models.map(model => [model.id, model as Model<"openai-completions">]));
-		const format = (id: string) => byId.get(id)?.compatConfig?.thinkingFormat;
-
-		// zai-style binary thinking for zai/moonshotai, qwen for Alibaba; deepseek and unknown upstreams stay unset
-		// (picked from the id pattern at build time), and non-reasoning entries never get a hint.
-		expect(
-			["GLM-fake", "Kimi-fake", "qwen-fake", "deepseek-fake", "mystery-fake", "nothink-fake"].map(format),
-		).toEqual(["zai", "zai", "qwen", undefined, undefined, undefined]);
-		expect(byId.get("nothink-fake")?.reasoning).toBe(false);
-		for (const id of ["GLM-fake", "Kimi-fake", "qwen-fake", "deepseek-fake", "mystery-fake"]) {
-			expect(byId.get(id)?.compatConfig?.reasoningContentField).toBe("reasoning_content");
-		}
-		// 120/360/12 internal cents × 0.0125 matches the wafer.ai Serverless rate card for GLM-5.1.
-		expect(byId.get("GLM-fake")?.cost).toEqual({ input: 1.5, output: 4.5, cacheRead: 0.15, cacheWrite: 0 });
 	});
 });

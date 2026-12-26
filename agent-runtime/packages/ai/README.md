@@ -35,11 +35,9 @@ Unified LLM API with automatic model discovery, provider configuration, token an
 - [Browser Usage](#browser-usage)
    - [Environment Variables](#environment-variables-nodejs-only)
    - [Checking Environment Variables](#checking-environment-variables)
-- [OAuth Providers](#oauth-providers)
+- [OAuth Credentials](#oauth-credentials)
    - [Vertex AI (ADC)](#vertex-ai-adc)
-   - [CLI Login](#cli-login)
-   - [Programmatic OAuth](#programmatic-oauth)
-   - [Login Flow Example](#login-flow-example)
+   - [Credential Store](#credential-store)
    - [Using OAuth Tokens](#using-oauth-tokens)
    - [Provider Notes](#provider-notes)
 - [License](#license)
@@ -47,7 +45,7 @@ Unified LLM API with automatic model discovery, provider configuration, token an
 ## Supported Providers
 
 - **OpenAI**
-- **OpenAI Codex** (ChatGPT Plus/Pro subscription, requires OAuth, see below)
+- **OpenAI Codex** (ChatGPT Plus/Pro subscription, requires OAuth credentials)
 - **Anthropic**
 - **Google**
 - **Vertex AI** (Gemini via Vertex AI)
@@ -56,34 +54,28 @@ Unified LLM API with automatic model discovery, provider configuration, token an
 - **Cerebras**
 - **Together**
 - **Moonshot** (requires `MOONSHOT_API_KEY`)
-- **Qianfan** (requires `QIANFAN_API_KEY`)
 - **NVIDIA** (requires `NVIDIA_API_KEY`)
 - **NanoGPT** (requires `NANO_GPT_API_KEY`)
-- **Novita** (requires `NOVITA_API_KEY`)
 - **DeepInfra** (requires `DEEPINFRA_API_KEY`)
-- **Hugging Face Inference**
 - **xAI**
 - **Venice** (requires `VENICE_API_KEY`)
 - **Wafer Serverless** (requires `WAFER_SERVERLESS_API_KEY`; pay-as-you-go)
 - **OpenRouter**
-- **Kilo Gateway** (supports OAuth `/login kilo` or `KILO_API_KEY`)
+- **Kilo Gateway** (requires `KILO_API_KEY`)
 - **LiteLLM** (requires `LITELLM_API_KEY`)
 - **zAI** (requires `ZAI_API_KEY`)
-- **Umans AI** (supports `/login umans` or `UMANS_AI_CODING_PLAN_API_KEY`)
+- **Umans AI** (requires `UMANS_AI_CODING_PLAN_API_KEY`)
 - **MiniMax** (requires `MINIMAX_API_KEY` or `MINIMAX_CN_API_KEY`)
 - **MiniMax Token Plan** (requires `MINIMAX_CODE_API_KEY` or `MINIMAX_CODE_CN_API_KEY`)
 - **Xiaomi MiMo** (requires `XIAOMI_API_KEY`)
 - **ZenMux** (requires `ZENMUX_API_KEY`)
-- **Qwen Portal** (supports `QWEN_OAUTH_TOKEN` or `QWEN_PORTAL_API_KEY`)
-- **QwenCloud Token Plan** (supports `/login alibaba-token-plan`, `ALIBABA_TOKEN_PLAN_API_KEY`, or `BAILIAN_TOKEN_PLAN_API_KEY`; interactive login first selects a region — International (Singapore, default), China (Beijing) for 百炼 Token Plan keys, or a custom base URL — since region keys are non-interchangeable, then optionally stores a `home.qwencloud.com` Cookie request header for best-effort 5-hour and 7-day quota reporting)
-  To enable quota reporting, sign in to the Token Plan dashboard, copy the `Cookie` request-header value from a `home.qwencloud.com` request in browser developer tools, and paste it at the second login prompt. Press Enter to skip; the Cookie is sensitive and session-lived, so rerun login when it expires.
-- **Cloudflare AI Gateway** (supports `/login cloudflare-ai-gateway`, or `CLOUDFLARE_AI_GATEWAY_API_KEY` with `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_GATEWAY_ID`)
-- **Snowflake Cortex** (browser `/login snowflake`, or `SNOWFLAKE_ACCOUNT` + `SNOWFLAKE_PAT`; account-billed Cortex REST API)
-- **Ollama** (local OpenAI-compatible runtime; optional `OLLAMA_API_KEY`)
+- **QwenCloud Token Plan** (requires `ALIBABA_TOKEN_PLAN_API_KEY` or `BAILIAN_TOKEN_PLAN_API_KEY`)
+- **Cloudflare AI Gateway** (requires `CLOUDFLARE_AI_GATEWAY_API_KEY` with `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_GATEWAY_ID`)
+- **Ollama** (use a custom model with an OpenAI-compatible endpoint)
 - **Ollama Cloud** (hosted native Ollama API; requires `OLLAMA_CLOUD_API_KEY`)
 - **llama.cpp** (local OpenAI and Anthropic compatible inference server)
 - **vLLM** (OpenAI-compatible server; `VLLM_API_KEY` for secured deployments)
-- **GitHub Copilot** (requires OAuth, see below)
+- **GitHub Copilot** (requires OAuth credentials)
 - **Any OpenAI-compatible API**: LM Studio, custom proxies, etc.
 
 ## Installation
@@ -446,10 +438,8 @@ import { getModel, streamSimple, completeSimple } from "@lina-agent-runtime/ai";
 const model = getModel("anthropic", "claude-sonnet-4-20250514");
 // or getModel('openai', 'gpt-5-mini');
 // or getModel('google', 'gemini-2.5-flash');
-// or getModel('xai', 'grok-code-fast-1');
 // or getModel('groq', 'openai/gpt-oss-20b');
 // or getModel('cerebras', 'gpt-oss-120b');
-// or getModel('openrouter', 'z-ai/glm-4.5v');
 
 // Check if model supports reasoning
 if (model.reasoning) {
@@ -697,7 +687,7 @@ console.log(`Using ${model.name} via ${model.api} API`);
 
 You can create custom models for local inference servers or custom endpoints.
 
-For local Ollama, `OLLAMA_API_KEY` is optional and mainly needed for authenticated/self-hosted gateways. `ollama` remains the local OpenAI-compatible runtime integration.
+For local Ollama, `OLLAMA_API_KEY` is optional and mainly needed for authenticated/self-hosted gateways. Set `baseUrl` on the custom model.
 
 ```typescript
 import { Model, stream } from "@lina-agent-runtime/ai";
@@ -940,12 +930,9 @@ In Node.js environments, you can set environment variables to avoid passing API 
 | Groq                  | `GROQ_API_KEY`                                                                                                      |
 | Cerebras              | `CEREBRAS_API_KEY`                                                                                                  |
 | Together              | `TOGETHER_API_KEY`                                                                                                  |
-| Qianfan               | `QIANFAN_API_KEY`                                                                                                   |
-| Hugging Face          | `HUGGINGFACE_HUB_TOKEN` or `HF_TOKEN`                                                                               |
 | Synthetic             | `SYNTHETIC_API_KEY`                                                                                                 |
 | NVIDIA                | `NVIDIA_API_KEY`                                                                                                    |
 | NanoGPT               | `NANO_GPT_API_KEY`                                                                                                  |
-| Novita                | `NOVITA_API_KEY`                                                                                                    |
 | DeepInfra             | `DEEPINFRA_API_KEY`                                                                                                 |
 | Venice                | `VENICE_API_KEY`                                                                                                    |
 | Moonshot              | `MOONSHOT_API_KEY`                                                                                                  |
@@ -954,7 +941,6 @@ In Node.js environments, you can set environment variables to avoid passing API 
 | LiteLLM               | `LITELLM_API_KEY`                                                                                                   |
 | Ollama                | `OLLAMA_API_KEY` (optional for local deployments)                                                                   |
 | Ollama Cloud          | `OLLAMA_CLOUD_API_KEY`                                                                                              |
-| Qwen Portal           | `QWEN_OAUTH_TOKEN` or `QWEN_PORTAL_API_KEY`                                                                         |
 | QwenCloud Token Plan  | `ALIBABA_TOKEN_PLAN_API_KEY` or `BAILIAN_TOKEN_PLAN_API_KEY`                                                        |
 | zAI                   | `ZAI_API_KEY`                                                                                                       |
 | Umans AI              | `UMANS_AI_CODING_PLAN_API_KEY`                                                                                      |
@@ -964,10 +950,9 @@ In Node.js environments, you can set environment variables to avoid passing API 
 | ZenMux                | `ZENMUX_API_KEY`                                                                                                    |
 | vLLM                  | `VLLM_API_KEY`                                                                                                      |
 | Cloudflare AI Gateway | `CLOUDFLARE_AI_GATEWAY_API_KEY` + `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_GATEWAY_ID`                                 |
-| Snowflake Cortex      | `SNOWFLAKE_PAT` + `SNOWFLAKE_ACCOUNT`                                                                               |
 | GitHub Copilot        | `COPILOT_GITHUB_TOKEN` or `GH_TOKEN` or `GITHUB_TOKEN`                                                              |
 
-`/login cloudflare-ai-gateway` collects and stores the gateway token, account ID, and gateway ID. For environment configuration, set all three Cloudflare values above. OMP derives provider endpoints from the account and gateway IDs.
+Set all three Cloudflare values above. OMP derives provider endpoints from the account and gateway IDs.
 
 For Anthropic Foundry routing, set `CLAUDE_CODE_USE_FOUNDRY=true` plus:
 `FOUNDRY_BASE_URL`, `ANTHROPIC_FOUNDRY_API_KEY`, optional `ANTHROPIC_CUSTOM_HEADERS`,
@@ -984,24 +969,20 @@ Provider endpoint defaults for the current OpenAI-compatible integrations:
 
 - Together: `https://api.together.xyz/v1`
 - Moonshot: `https://api.moonshot.ai/v1`
-- Qianfan: `https://qianfan.baidubce.com/v2`
 - NVIDIA: `https://integrate.api.nvidia.com/v1`
 - NanoGPT: `https://nano-gpt.com/api/v1`
-- Novita: `https://api.novita.ai/openai/v1`
 - DeepInfra: `https://api.deepinfra.com/v1/openai`
-- Hugging Face Inference: `https://router.huggingface.co/v1`
 - Venice: `https://api.venice.ai/api/v1`
 - Xiaomi MiMo: `https://api.xiaomimimo.com/anthropic`
 - ZenMux (OpenAI): `https://zenmux.ai/api/v1`
 - ZenMux (Anthropic models): `https://zenmux.ai/api/anthropic`
 - Umans AI: `https://api.code.umans.ai`
 - vLLM: `http://127.0.0.1:8000/v1`
-- Ollama: local OpenAI-compatible runtime (`http://127.0.0.1:11434/v1`)
 - Ollama Cloud: native Ollama API host (`https://ollama.com/api`, configured here as base URL `https://ollama.com`)
 - LiteLLM: `http://localhost:4000/v1`
 - Cloudflare AI Gateway: native Anthropic, OpenAI, and Workers AI routes under `https://gateway.ai.cloudflare.com/v1/<account>/<gateway>`
-- Qwen Portal: `https://portal.qwen.ai/v1`
-  When set, the library automatically uses these keys:
+
+When set, the library automatically uses these keys:
 
 ```typescript
 // Uses OPENAI_API_KEY from environment
@@ -1023,27 +1004,9 @@ import { getEnvApiKey } from "@lina-agent-runtime/ai";
 const key = getEnvApiKey("openai"); // checks OPENAI_API_KEY
 ```
 
-## OAuth Providers
+## OAuth Credentials
 
-Several providers support OAuth authentication (some also support static API keys):
-
-- **Anthropic** (Claude Pro/Max subscription)
-- **OpenAI Codex** (ChatGPT Plus/Pro subscription, access to GPT-5.x Codex models)
-- **GitHub Copilot** (Copilot subscription)
-- **Qwen Portal** (Qwen OAuth token or API key)
-- **Snowflake Cortex** (Snowflake account OAuth with PKCE and refresh, subject to the account's local-application integration)
-
-### Snowflake Cortex
-
-`/login snowflake` prompts for an account identifier (for example, `myorg-myaccount`), an HTTPS Snowflake account URL, or a Snowsight account link. It opens Snowflake's built-in `SNOWFLAKE$LOCAL_APPLICATION` OAuth flow using PKCE and a `127.0.0.1` callback (port 54551, with an ephemeral-port fallback). The stored account selects the inference endpoint; OAuth credentials cannot be sent to a different account through a custom model endpoint.
-
-The default inference role must hold either `SNOWFLAKE.CORTEX_USER` or the narrower, REST-only `SNOWFLAKE.CORTEX_REST_API_USER` (recommended for least privilege). `CORTEX_REST_API_USER` cannot be granted to a user directly; grant it to a custom role, and revoke `CORTEX_USER` from users who already hold it so the narrower control applies. The Cortex REST API is not available in China-region (`.snowflakecomputing.cn`) accounts. An administrator can check local-app availability with `SHOW SECURITY INTEGRATIONS LIKE 'SNOWFLAKE$LOCAL_APPLICATION'` and enable the integration or refresh issuance if necessary. When Snowflake issues a refresh token, omp refreshes the access token automatically. Without one, login remains valid until expiry; then sign in again or use the PAT environment alternative.
-
-For PAT authentication, set both `SNOWFLAKE_ACCOUNT` and `SNOWFLAKE_PAT`. Prefer a short-lived PAT restricted to a dedicated inference role and the required user-scoped network allowlist; do not disable network-policy enforcement. See [Snowflake PAT setup](https://docs.snowflake.com/en/user-guide/programmatic-access-tokens) and [local-application OAuth](https://docs.snowflake.com/en/user-guide/oauth-local-applications).
-
-Claude models use `/api/v2/cortex/v1/messages`; OpenAI models use `/api/v2/cortex/v1/chat/completions`. Both reuse omp's streaming transports and local tool execution. The 15 bundled models are a documented roster, not an account entitlement check: availability still depends on Cortex REST API enablement, role grants, model allowlists, and region. If authentication succeeds but Cortex returns `003001` ("This account is not allowed to access this endpoint"), Snowflake has not enabled Cortex REST for the account. [Self-service trial accounts disable AI features until a credit card is added](https://docs.snowflake.com/en/user-guide/admin-trial-account#label-trial-account-ai-features) (adding one does not end the trial); REST access can remain disabled even after AI SQL functions work, in which case Snowflake support must enable it. Cross-region inference requires an account administrator's explicit decision. `omp models snowflake --json` lists available models only after credentials are configured.
-
-This provider uses the [public, account-billed Cortex REST API](https://docs.snowflake.com/en/user-guide/snowflake-cortex/cortex-rest-api). CoCo-subscription coverage is unverified. Catalog prices are per-million-token estimates from [Consumption Table 6(b)](https://www.snowflake.com/legal-files/CreditConsumptionTable.pdf) at [$2 per AI Credit](https://docs.snowflake.com/en/user-guide/snowflake-cortex/pricing) for on-demand global routing, not your contract price. Output is capped at the REST API's documented 16,384-token maximum; context windows are conservative AI_COMPLETE limits, not verified REST maxima. Cortex compatibility rules limit explicit cache retention to five minutes. Paste an account identifier or current Snowsight link; legacy `app.snowflake.com/<region>/<locator>` links are rejected because they don't map uniformly to an account host.
+LINA reaches models through its gateway with an API key. No provider sign-in is part of this package. If you supply OAuth credentials, handle refresh in your own code.
 
 ### Vertex AI (ADC)
 
@@ -1083,65 +1046,11 @@ import { getModel, complete } from "@lina-agent-runtime/ai";
 
 Official docs: [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials)
 
-### CLI Login
+### Credential Store
 
-Authenticate via the [`omp`](https://omp.sh) coding-agent CLI, which drives this library's OAuth/API-key flows in-process and persists into `agent.db`:
+Stored credentials are kept in `agent.db` in the agent directory.
 
-```bash
-omp auth-broker login              # interactive provider selection
-omp auth-broker login anthropic    # login to a specific provider
-omp auth-broker login vllm         # store vLLM API key (or placeholder for local no-auth)
-omp auth-broker list               # list supported providers
-omp auth-broker logout             # interactive — pick a stored credential to remove
-```
-
-Credentials are saved to `agent.db` in the agent directory. `/login qianfan` opens the Qianfan console and stores the pasted API key.
-
-If SQLite reports corruption during startup, the damaged database and remaining journal sidecars are preserved beside it as private `agent.db.corrupt-<timestamp>-<id>*` backups before a fresh database is created. The log records the backup path. This restores startup, not unreadable credentials: log in again; retain the backups for manual data recovery. Lock contention and other non-corruption errors never reset the database.
-
-`login` supports OAuth providers (Anthropic, OpenAI Codex, GitHub Copilot) and API-key onboarding flows.
-
-For the current API-key onboarding flows, the library covers Together, Moonshot, Qianfan, NVIDIA, NanoGPT, Novita, DeepInfra, Hugging Face, Venice, Xiaomi, vLLM, LiteLLM, Cloudflare AI Gateway, Qwen Portal, and Ollama Cloud. Ollama remains the local runtime integration; set `OLLAMA_API_KEY` only when your local or self-hosted deployment enforces bearer auth.
-
-### Programmatic OAuth
-
-Provider login and refresh behavior is exposed through the registry. Credential storage is the caller's responsibility.
-
-```typescript
-import {
-	getProviderDefinition,
-	refreshOAuthToken, // (provider, credentials) => new credentials
-	getOAuthApiKey, // (provider, credentialsMap) => { newCredentials, apiKey } | null
-	type OAuthCredentials,
-} from "@lina-agent-runtime/ai";
-
-const provider = getProviderDefinition("openai-codex");
-const credentials = await provider?.login?.({
-	onAuth: ({ url }) => console.log(url),
-});
-```
-
-### Login Flow Example
-
-```typescript
-import { getProviderDefinition } from "@lina-agent-runtime/ai";
-import * as fs from "node:fs";
-
-const credentials = await getProviderDefinition("github-copilot")?.login?.({
-	onAuth: ({ url, instructions }) => {
-		console.log(`Open: ${url}`);
-		if (instructions) console.log(instructions);
-	},
-	onPrompt: async prompt => {
-		return await getUserInput(prompt.message);
-	},
-	onProgress: message => console.log(message),
-});
-
-// Store credentials yourself
-const auth = { "github-copilot": { type: "oauth", ...credentials } };
-fs.writeFileSync("credentials.json", JSON.stringify(auth, null, 2));
-```
+If SQLite reports corruption during startup, the damaged database and remaining journal sidecars are preserved beside it as private `agent.db.corrupt-<timestamp>-<id>*` backups before a fresh database is created. The log records the backup path. This restores startup, not unreadable credentials: store them again; retain the backups for manual data recovery. Lock contention and other non-corruption errors never reset the database.
 
 ### Using OAuth Tokens
 

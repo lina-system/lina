@@ -1,9 +1,27 @@
 import { describe, expect, test } from "bun:test";
-import { lmStudioModelManagerOptions } from "@lina-agent-runtime/catalog/provider-models/openai-compat";
-import type { FetchImpl } from "@lina-agent-runtime/catalog/types";
-import { discoverById, jsonFetch } from "./helpers/ucatalog2";
+import { fetchOpenAICompatibleModels } from "@lina-agent-runtime/catalog/discovery/openai-compatible";
+import { fetchLmStudioNativeModelMetadata } from "@lina-agent-runtime/catalog/provider-models/openai-compat";
+import type { FetchImpl, ModelSpec } from "@lina-agent-runtime/catalog/types";
+import { jsonFetch } from "./helpers/ucatalog2";
 
 const v1List = (...ids: string[]) => ({ data: ids.map(id => ({ id, object: "model" })) });
+
+/** The /v1/models listing joined with the native metadata by id, as local LM Studio discovery consumes it. */
+async function withNativeMetadata(baseUrl: string, fetch: FetchImpl): Promise<Map<string, ModelSpec>> {
+	const [listed, native] = await Promise.all([
+		fetchOpenAICompatibleModels({ api: "openai-completions", provider: "lm-studio", baseUrl, fetch }),
+		fetchLmStudioNativeModelMetadata(baseUrl, fetch),
+	]);
+	return new Map(
+		listed?.map(model => {
+			const { decision, ...metadata } = native?.get(model.id) ?? {};
+			return [
+				model.id,
+				{ ...model, ...metadata, ...(decision && { api: "openai-decisions" as const, kind: "judge" as const }) },
+			];
+		}),
+	);
+}
 
 /** Discovers against a fake LM Studio answering `routes[path]`; unknown paths throw. */
 async function discover(routes: Record<string, unknown>, fetch?: FetchImpl, baseUrl?: string) {
@@ -12,7 +30,7 @@ async function discover(routes: Record<string, unknown>, fetch?: FetchImpl, base
 		if (!(path in routes)) throw new Error(`Unexpected URL: ${url}`);
 		return routes[path];
 	});
-	return discoverById(lmStudioModelManagerOptions({ baseUrl, fetch: fetch ?? stub.fetch }));
+	return withNativeMetadata(baseUrl ?? "http://127.0.0.1:1234/v1", fetch ?? stub.fetch);
 }
 
 describe("lm studio local provider discovery", () => {

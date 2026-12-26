@@ -17,8 +17,7 @@ class "mimo" {
 		minimal "low"
 		xhigh "high"
 	}
-	on "aimlapi" "cline-pass" "deepinfra" "huggingface" "kilo" "nanogpt" "novita" "opencode-go" "opencode-zen" "openrouter" \
-		"venice" "zenmux" {
+	on "cline-pass" "deepinfra" "kilo" "nanogpt" "opencode-go" "opencode-zen" "openrouter" "venice" {
 		family "v2" {
 			thinking-efforts "low" "medium" "high"
 		}

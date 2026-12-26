@@ -45,7 +45,4 @@ provider "google-vertex" {
 		thinking-mode "budget"
 	}
 	// residue: taxonomy ranks and exact globs do not isolate these models.
-	models "openai/gpt-oss-120b-maas" {
-		thinking-mode "effort"
-	}
 }

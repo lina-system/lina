@@ -11,89 +11,12 @@ provider "github-copilot" {
 	// Live `/models` synthesizes these dynamically from `billing.token_prices.long_context`;
 	// seeding them keeps the bundled catalog complete offline and before discovery.
 	seed api="openai-responses" base-url="https://api.githubcopilot.com" bundle="always" {
-		model "claude-haiku-5.5-1m" api="anthropic-messages" name="Claude Haiku 5.5 (1M)" {
-			request-model-id "claude-haiku-5.5"
-			reasoning #true
-			input "text" "image"
-			cost input=0.5 output=2.5 cache-read=0.05 cache-write=0.625
-			limits context=1000000 max-tokens=128000
-		}
-		model "gpt-5.6-luna-1m" name="GPT-5.6 Luna (1M)" {
-			request-model-id "gpt-5.6-luna"
-			reasoning #true
-			input "text" "image"
-			cost input=0.4 output=1.8 cache-read=0.04 cache-write=0.5
-			limits context=1050000 max-tokens=128000
-		}
 		model "gpt-5.6-sol-1m" name="GPT-5.6 Sol (1M)" {
 			request-model-id "gpt-5.6-sol"
 			reasoning #true
 			input "text" "image"
 			cost input=8 output=30 cache-read=0.8 cache-write=10
 			limits context=1050000 max-tokens=128000
-		}
-		model "gpt-6-astra-1m" name="GPT-6 Astra (1M)" {
-			request-model-id "gpt-6-astra"
-			reasoning #true
-			input "text" "image"
-			cost input=20 output=75 cache-read=2 cache-write=25
-			limits context=1050000 max-tokens=128000
-		}
-		model "gpt-6-luna-1m" name="GPT-6 Luna (1M)" {
-			request-model-id "gpt-6-luna"
-			reasoning #true
-			input "text" "image"
-			cost input=0.2 output=0.75 cache-read=0.02 cache-write=0.25
-			limits context=1000000 max-tokens=128000
-		}
-		model "gpt-6-sol-1m" name="GPT-6 Sol (1M)" {
-			request-model-id "gpt-6-sol"
-			reasoning #true
-			input "text" "image"
-			cost input=4 output=15 cache-read=0.4 cache-write=5
-			limits context=1000000 max-tokens=128000
-		}
-		model "gpt-6.1-sol-1m" name="GPT-6.1 Sol (1M)" {
-			request-model-id "gpt-6.1-sol"
-			reasoning #true
-			input "text" "image"
-			cost input=4 output=15 cache-read=0.2 cache-write=5
-			limits context=1050000 max-tokens=128000
-		}
-		model "gpt-6.1-terra-1m" name="GPT-6.1 Terra (1M)" {
-			request-model-id "gpt-6.1-terra"
-			reasoning #true
-			input "text" "image"
-			cost input=2 output=7.5 cache-read=0.1 cache-write=2.5
-			limits context=1000000 max-tokens=128000
-		}
-		model "gpt-6.2-astra-1m" name="GPT-6.2 Astra (1M)" {
-			request-model-id "gpt-6.2-astra"
-			reasoning #true
-			input "text" "image"
-			cost input=16 output=60 cache-read=0.8 cache-write=20
-			limits context=1050000 max-tokens=128000
-		}
-		model "gpt-6.2-sol-1m" name="GPT-6.2 Sol (1M)" {
-			request-model-id "gpt-6.2-sol"
-			reasoning #true
-			input "text" "image"
-			cost input=4 output=15 cache-read=0.2 cache-write=5
-			limits context=1050000 max-tokens=128000
-		}
-		model "grok-4.6-1m" name="Grok 4.6 (500K)" {
-			request-model-id "grok-4.6"
-			reasoning #true
-			input "text" "image"
-			cost input=4 output=12 cache-read=1 cache-write=0
-			limits context=500000 max-tokens=128000
-		}
-		model "grok-4.7-1m" name="Grok 4.7 (500K)" {
-			request-model-id "grok-4.7"
-			reasoning #true
-			input "text" "image"
-			cost input=4 output=12 cache-read=1 cache-write=0
-			limits context=500000 max-tokens=128000
 		}
 	}
 	// Terminal usage events carry a separate server-reported AI-credit charge.
@@ -197,9 +120,6 @@ provider "github-copilot" {
 		thinking-efforts "medium" "high"
 	}
 	// residue: taxonomy ranks and exact globs do not isolate these models.
-	models "mai-code-1-flash-picker" {
-		thinking-efforts "minimal" "low" "medium" "high" "xhigh"
-	}
 	// Live `/models` advertises `["low", "medium", "high", "xhigh"]` on Copilot's
 	// Responses-only Grok 4.6/4.7 SKUs (and their `-1m` long-context siblings).
 	models "grok-4.6" "grok-4.6-1m" "grok-4.7" "grok-4.7-1m" {
@@ -216,15 +136,6 @@ provider "github-copilot" {
 	// MAI Code models on Copilot: live `/models` reports `$0.25` cache write on
 	// MAI-Code-1.1-Flash and their exact effort ladders; promo expiry on
 	// MAI Code 2 / 2 Flash comes from live `billing.promo` alone.
-	models "mai-code-1.1-flash" {
-		cost-patch {
-			cache-write 0.25
-		}
-		thinking-efforts "low" "medium" "high"
-	}
-	models "mai-code-2" "mai-code-2-flash" {
-		thinking-efforts "low" "medium" "high" "xhigh" "max"
-	}
 	// Copilot bills these models in two tiers: the default tier ends at the
 	// prompt-token threshold below and the long tier is served as the opt-in
 	// `-1m` sibling (synthesized from `billing.token_prices.long_context` or

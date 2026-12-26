@@ -33,6 +33,7 @@ export interface ModelCatalog {
 	readonly providers: Map<string, Record<string, Model<Api>>>;
 	readonly compatBases: Map<string, EncodedValue>;
 	readonly compatValues: Map<string, Map<number, Map<string, Record<string, unknown>>>>;
+	providerRows?: Map<string, ProviderRow>;
 }
 
 // JSON serialization with sorted object keys gives both deterministic ordering
@@ -253,11 +254,21 @@ export function getCatalogProviders(catalog: ModelCatalog): string[] {
 	return catalog.data.providers.map(provider => provider[0]);
 }
 
+function getProviderRowMap(catalog: ModelCatalog): Map<string, ProviderRow> {
+	let map = catalog.providerRows;
+	if (!map) {
+		map = new Map();
+		for (const row of catalog.data.providers) map.set(row[0], row);
+		catalog.providerRows = map;
+	}
+	return map;
+}
+
 /** Materialize and cache one provider, or return undefined if it is absent. */
 export function getCatalogProvider(catalog: ModelCatalog, provider: string): Record<string, Model<Api>> | undefined {
 	const cached = catalog.providers.get(provider);
 	if (cached) return cached;
-	const entry = catalog.data.providers.find(row => row[0] === provider);
+	const entry = getProviderRowMap(catalog).get(provider);
 	if (!entry) return undefined;
 	const constants = decode(catalog, entry[1]) as Record<string, unknown>;
 	const models: Record<string, Model<Api>> = {};

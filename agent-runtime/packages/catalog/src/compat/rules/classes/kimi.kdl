@@ -8,9 +8,7 @@ class "kimi" {
 	// instead of retiring into native scrollback ahead of the turn.
 	stream-revision "possible"
 	// Replaces the K2.6 reasoning stream-idle baseline on OpenAI-compatible routes.
-	on "baseten" "cline-pass" "cloudflare-ai-gateway" "coreweave" "deepinfra" "firepass" "fireworks" \
-		"huggingface" "moonshot" "novita" "nvidia" "opencode-go" "opencode-zen" "openrouter" \
-		"together" "wafer-serverless" "zenmux" {
+	on "cline-pass" "cloudflare-ai-gateway" "coreweave" "deepinfra" "firepass" "fireworks" "moonshot" "nvidia" "opencode-go" "opencode-zen" "openrouter" "together" "wafer-serverless" {
 		family "k2.6" {
 			stream-idle-timeout-ms 300000
 		}
@@ -24,8 +22,7 @@ class "kimi" {
 			stream-idle-timeout-ms 300000
 		}
 	}
-	on "aiand" "baseten" "coreweave" "fireworks" "huggingface" "kilo" "nanogpt" "novita" \
-		"opencode-go" "opencode-zen" "together" "vercel-ai-gateway" "zenmux" {
+	on "coreweave" "fireworks" "kilo" "nanogpt" "opencode-go" "opencode-zen" "together" {
 		family "k2.7-code" {
 			thinking-efforts "minimal" "low" "medium" "high" "xhigh"
 		}
@@ -52,15 +49,12 @@ class "kimi" {
 	on "alibaba-coding-plan" "github-copilot" "wafer-serverless" {
 		supports-developer-role #false
 	}
-	on "baseten" "cloudflare-ai-gateway" "coreweave" "fireworks" "huggingface" "kilo" \
-		"nanogpt" "novita" "nvidia" "opencode-go" "opencode-zen" "together" "vercel-ai-gateway" "zenmux" {
+	on "cloudflare-ai-gateway" "coreweave" "fireworks" "kilo" "nanogpt" "nvidia" "opencode-go" "opencode-zen" "together" {
 		family "k2.6" {
 			thinking-efforts "minimal" "low" "medium" "high" "xhigh"
 		}
 	}
-	on "cloudflare-ai-gateway" "coreweave" "fireworks" "huggingface" "kilo" "nanogpt" \
-		"novita" "nvidia" "opencode-go" "opencode-zen" "together" "vercel-ai-gateway" \
-		"zenmux" {
+	on "cloudflare-ai-gateway" "coreweave" "fireworks" "kilo" "nanogpt" "nvidia" "opencode-go" "opencode-zen" "together" {
 		family "k2.5" {
 			thinking-efforts "minimal" "low" "medium" "high" "xhigh"
 		}
@@ -70,22 +64,22 @@ class "kimi" {
 			thinking-efforts "minimal" "low" "medium" "high"
 		}
 	}
-	on "huggingface" "moonshot" "nanogpt" "novita" "nvidia" "ollama-cloud" "zenmux" {
+	on "moonshot" "nanogpt" "nvidia" "ollama-cloud" {
 		family "k2" {
 			thinking-requires-effort #true
 		}
 	}
-	on "huggingface" "nanogpt" "novita" "nvidia" "opencode-zen" "venice" "vercel-ai-gateway" "zenmux" {
+	on "nanogpt" "nvidia" "opencode-zen" "venice" {
 		family "k2" {
 			thinking-efforts "minimal" "low" "medium" "high" "xhigh"
 		}
 	}
-	on "kilo" "moonshot" "openrouter" "vercel-ai-gateway" "zenmux" {
+	on "kilo" "moonshot" "openrouter" {
 		family "k2-thinking" {
 			thinking-requires-effort #true
 		}
 	}
-	on "kilo" "vercel-ai-gateway" "zenmux" {
+	on "kilo" {
 		family "k2-thinking" {
 			thinking-efforts "minimal" "low" "medium" "high" "xhigh"
 		}

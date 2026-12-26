@@ -54,7 +54,7 @@ Use the Bun API where one exists, and `node:*` only for the rest:
 - **`console.log`, `console.error` or `console.warn` in engine code.** The engine's output streams are for frames and diagnostics. Use `logger` from `@lina-agent-runtime/utils`.
 - **Model or provider names in TypeScript conditions.** No `id.includes("claude")`, name patterns or per-model tables. The policy belongs in KDL ([catalog guide](packages/catalog/AGENTS.md)).
 - **Matching the text of a shell command in TypeScript** to detect, rewrite or annotate it. Fix the command itself in `crates/builtins/src/`, and take flag facts from its clap `Command`.
-- **Inline imports:** `await import()`, or `import("pkg").Type` in a type. Import at the top. The lazy loads that exist, such as `packages/ai/src/providers/register-builtins.ts`, delay a heavy module on purpose.
+- **Inline imports:** `await import()`, or `import("pkg").Type` in a type. Import at the top. The lazy loads that exist, such as the `anthropic` and `openai-responses` adapters in `packages/ai/src/providers/register-builtins.ts`, delay a heavy module on purpose.
 - **Prompts built in code** from strings, template literals or concatenation, or loaded with `readFile`.
 - **`mock.module()` in a test.** It leaks into other files; `scripts/ci/check_anti_slop.py` warns about it under `lina/test/`. Reading source text in a test (`expect(src).toContain(...)`) is banned too.
 - **`tsc` or `cargo test` run directly.** Use the scripts below.

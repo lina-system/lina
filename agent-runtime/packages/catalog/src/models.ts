@@ -1,6 +1,6 @@
 import { classifyModel } from "./compat/taxonomy";
 import { modelMatchesHost } from "./hosts";
-import { getCatalogProvider, getCatalogProviders, openModelCatalog } from "./model-catalog-format";
+import { getCatalogProvider, getCatalogProviders, type ModelCatalog, openModelCatalog } from "./model-catalog-format";
 import modelsData from "./models.json" with { type: "json" };
 import { dueDatedCard, dueEffectiveRate } from "./pricing";
 import type {
@@ -22,33 +22,60 @@ import type {
  *
  * For runtime-aware resolution, use `createModelManager()` / `resolveProviderModels()`.
  */
-const catalog = openModelCatalog(modelsData);
+let cachedCatalog: ModelCatalog | undefined;
+let cachedProviders: readonly GeneratedProvider[] | undefined;
+let cachedProviderSet: Set<string> | undefined;
+let cachedProviderRowLengths: Map<string, number> | undefined;
 let bundledCatalogHash: string | undefined;
+
+function ensureCatalog(): void {
+	if (cachedCatalog !== undefined) return;
+	const catalog = openModelCatalog(modelsData);
+	const providers: readonly GeneratedProvider[] = Object.freeze(getCatalogProviders(catalog));
+	const providerSet = new Set<string>(providers);
+	const providerRowLengths = new Map<string, number>();
+	for (const row of catalog.data.providers) providerRowLengths.set(row[0], row[2].length);
+	cachedCatalog = catalog;
+	cachedProviders = providers;
+	cachedProviderSet = providerSet;
+	cachedProviderRowLengths = providerRowLengths;
+}
 
 /** Content identity of the generated catalog, independent of which providers have been decoded. */
 export function getBundledCatalogHash(): string {
 	return (bundledCatalogHash ??= Bun.hash(JSON.stringify(modelsData)).toString(36));
 }
-const bundledProviders: readonly GeneratedProvider[] = Object.freeze(getCatalogProviders(catalog));
-const bundledProviderSet = new Set<string>(bundledProviders);
-const modelRegistry = new Map<string, Map<string, Model<Api>>>();
+
+const modelRegistry = new Map<string, Map<string, Model<Api>> | null>();
+const modelArrays = new Map<string, Model<Api>[]>();
 
 /** Return one provider's bundled models, materialized by the generator. */
 function getProviderModels(provider: string): Map<string, Model<Api>> | undefined {
 	const cachedModels = modelRegistry.get(provider);
-	if (cachedModels !== undefined) return cachedModels;
-	const rawModels = getCatalogProvider(catalog, provider);
-	if (!rawModels) return undefined;
+	if (cachedModels !== undefined) return cachedModels ?? undefined;
+	if (cachedCatalog === undefined) ensureCatalog();
+	if (!cachedProviderSet!.has(provider)) {
+		modelRegistry.set(provider, null);
+		return undefined;
+	}
+	const rawModels = getCatalogProvider(cachedCatalog!, provider);
+	if (!rawModels) {
+		modelRegistry.set(provider, null);
+		return undefined;
+	}
 
 	const providerModels = new Map<string, Model<Api>>();
+	const list: Model<Api>[] = [];
 	for (const id in rawModels) {
 		const row = rawModels[id];
 		// Rows baked before the compat engine (and stale cache snapshots) lack
 		// `identity`; classify lazily so consumers can rely on the field.
 		row.identity ??= classifyModel(provider, id, { lenient: true });
 		providerModels.set(id, row);
+		list.push(row);
 	}
 	modelRegistry.set(provider, providerModels);
+	modelArrays.set(provider, list);
 	return providerModels;
 }
 
@@ -57,37 +84,29 @@ export type GeneratedProvider = string;
 
 /** Whether `provider` has bundled rows in models.json (e.g. a provider id authored in KDL). */
 export function isGeneratedProvider(provider: string): provider is GeneratedProvider {
-	return bundledProviderSet.has(provider);
+	if (cachedCatalog === undefined) ensureCatalog();
+	return cachedProviderSet!.has(provider);
 }
 
 /** Look up a bundled model; nested catalog values are shared and must not be mutated. */
 export function getBundledModel<TApi extends Api = Api>(provider: GeneratedProvider, modelId: string): Model<TApi> {
-	const providerModels = getProviderModels(provider);
-	return providerModels?.get(modelId) as Model<TApi>;
-}
-
-/** Resolve a `<provider>/<model-id>` spec (e.g. a CLI `--model` value) to a bundled model; throws when malformed or unknown. */
-export function resolveBundledModelSpec(
-	spec: string,
-	label = "model",
-): { provider: GeneratedProvider; model: Model<Api> } {
-	const slash = spec.indexOf("/");
-	if (slash <= 0) throw new Error(`${label} must be <provider>/<model-id>, got "${spec}"`);
-	const provider = spec.slice(0, slash);
-	const model = getBundledModel(provider, spec.slice(slash + 1));
-	if (!model) throw new Error(`unknown model "${spec}" (not in bundled catalog)`);
-	return { provider, model };
+	const cached = modelRegistry.get(provider);
+	if (cached !== undefined) return cached?.get(modelId) as Model<TApi>;
+	return getProviderModels(provider)?.get(modelId) as Model<TApi>;
 }
 
 /** List providers with bundled rows; the array is shared and frozen. */
 export function getBundledProviders(): readonly GeneratedProvider[] {
-	return bundledProviders;
+	if (cachedCatalog === undefined) ensureCatalog();
+	return cachedProviders!;
 }
 
 /** List a provider's bundled models; nested catalog values are shared and must not be mutated. */
 export function getBundledModels(provider: GeneratedProvider): Model<Api>[] {
-	const models = getProviderModels(provider);
-	return models ? (Array.from(models.values()) as Model<Api>[]) : [];
+	const cached = modelArrays.get(provider);
+	if (cached !== undefined) return cached.slice();
+	if (!getProviderModels(provider)) return [];
+	return modelArrays.get(provider)!.slice();
 }
 
 const bundledSlices = new Map<string, readonly Model<Api>[]>();
@@ -98,9 +117,8 @@ const emptySlice: readonly Model<Api>[] = Object.freeze([]);
 export function getBundledModelSlice(provider: GeneratedProvider): readonly Model<Api>[] {
 	const cached = bundledSlices.get(provider);
 	if (cached) return cached;
-	const models = getProviderModels(provider);
-	if (!models) return emptySlice;
-	const slice = Array.from(models.values());
+	if (!getProviderModels(provider)) return emptySlice;
+	const slice = modelArrays.get(provider)!.slice();
 	Object.defineProperty(slice, kSliceProvider, { value: provider });
 	Object.freeze(slice);
 	bundledSlices.set(provider, slice);
@@ -119,16 +137,17 @@ export function isBundledModelSlice(models: readonly unknown[]): boolean {
 
 /** Digest of a nonempty bundled slice, without decoding its rows. Empty and legacy slices use the normal resolver. */
 export function getBundledProviderModelHash(provider: string): string | undefined {
-	const hash = catalog.data.providerHashes?.[provider];
-	return typeof hash === "string" && catalog.data.providers.find(row => row[0] === provider)?.[2].length
-		? hash
-		: undefined;
+	if (cachedCatalog === undefined) ensureCatalog();
+	const hash = cachedCatalog!.data.providerHashes?.[provider];
+	return typeof hash === "string" && (cachedProviderRowLengths!.get(provider) ?? 0) > 0 ? hash : undefined;
 }
 
 /** Only unmodified generator-materialized slices have a precomputed content digest. */
 export function getBundledModelSliceHash(models: readonly unknown[]): string | undefined {
 	const provider = bundledSliceProvider(models);
-	return provider === undefined ? undefined : catalog.data.providerHashes?.[provider];
+	if (provider === undefined) return undefined;
+	if (cachedCatalog === undefined) ensureCatalog();
+	return cachedCatalog!.data.providerHashes?.[provider];
 }
 
 /** Resolve display semantics without mistaking an absent rate card for a free model. */

@@ -16,36 +16,6 @@ provider "muse-code" {
 		// $4/$20 list (measured 2026-10-13, #15522). Cached input is unmeasured
 		// and takes the same 0.4x ratio. All accept image input and the `max`
 		// effort over the subscription key (verified 2026-10-12).
-		model "muse-wonder-1.0-contributor" name="Muse Wonder (C)" {
-			reasoning #true
-			input "text" "image"
-			cost input=1.6 output=8 cache-read=0.08 cache-write=0
-			limits context=1048576 max-tokens=131072
-			thinking-mode "effort"
-			thinking-efforts "minimal" "low" "medium" "high" "xhigh" "max"
-			supports-reasoning-effort #true
-			include-encrypted-reasoning #true
-		}
-		model "muse-wonder-full-1.0" name="Muse Wonder Full" {
-			reasoning #true
-			input "text" "image"
-			cost input=4 output=20 cache-read=0.2 cache-write=0
-			limits context=1048576 max-tokens=131072
-			thinking-mode "effort"
-			thinking-efforts "minimal" "low" "medium" "high" "xhigh" "max"
-			supports-reasoning-effort #true
-			include-encrypted-reasoning #true
-		}
-		model "muse-wonder-full-1.0-contributor" name="Muse Wonder Full (C)" {
-			reasoning #true
-			input "text" "image"
-			cost input=1.6 output=8 cache-read=0.08 cache-write=0
-			limits context=1048576 max-tokens=131072
-			thinking-mode "effort"
-			thinking-efforts "minimal" "low" "medium" "high" "xhigh" "max"
-			supports-reasoning-effort #true
-			include-encrypted-reasoning #true
-		}
 		models-from "meta"
 	}
 

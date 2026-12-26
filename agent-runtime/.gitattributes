@@ -55,6 +55,7 @@ packages/*/CHANGELOG.md merge=union
 
 # Minified JSON artifacts: regenerate instead of diffing/merging.
 packages/catalog/src/models.json binary
+packages/catalog/src/bundled-references.json binary
 packages/catalog/src/compat/rules.json binary
 packages/tui/src/theme/defaults.json binary
 

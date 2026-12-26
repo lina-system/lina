@@ -7,87 +7,43 @@ import type {
 	OAuthRefreshReason,
 	OAuthRequestIdentity,
 } from "./auth/types";
-import type { ServiceTier } from "./types";
 import * as AIError from "./error";
 import { isAuthRetryableError, isInvalidatedOAuthTokenError, isRevokedOAuthBearerError } from "./error/auth-classify";
 import { isAccountPolicyError, isUsageLimit } from "./error/flags";
 import { isConcurrencyCapExclusion, isUsageLimitOutcome } from "./error/rate-limit";
+import type { ServiceTier } from "./types";
 
 /**
- * Context passed to an {@link ApiKeyResolver} on each resolution attempt.
- *
- * The `error`/`lastChance` pair preserves the legacy a/b/c resolver contract
- * shared by streaming ({@link streamSimple}) and non-streaming ({@link withAuth})
- * drivers:
- * - `error === undefined` → **initial resolve** (no force-refresh; cheap, may
- *   return a locally-cached not-yet-expired token).
- * - `error !== undefined && !lastChance` → **step (b): refresh the SAME
- *   account** (force a token re-mint / await an in-flight broker refresh).
- * - `error !== undefined && lastChance` → **step (c): switch account**
- *   (invalidate/usage-limit the current credential and rotate to a sibling).
- *
- * Current drivers give an ordinary 401/auth failure one step (b) before
- * repeating step (c) through distinct siblings. Account-scoped policy denials,
- * 403s, and usage-limit failures skip refresh. Rotation stops when the resolver
- * returns `undefined`, cycles, or hits {@link AUTH_RETRY_MAX_ATTEMPTS}.
+ * Context passed to an {@link ApiKeyResolver} implementing the a/b/c policy:
+ * `error === undefined` → initial resolve; `!lastChance` → refresh same account;
+ * `lastChance` → rotate to a sibling credential (up to {@link AUTH_RETRY_MAX_ATTEMPTS}).
  */
 export interface ApiKeyResolveContext {
-	/** True when the resolver should rotate to a sibling credential. */
 	lastChance: boolean;
-	/** The auth error that triggered this re-resolution, or `undefined` on the initial resolve. */
 	error: unknown;
-	/** Bearer used by the failed attempt, when the caller can expose it. */
 	previousKey?: string;
-	/** Caller cancel signal, threaded into any credential refresh / rotation work. */
 	signal?: AbortSignal;
-	/**
-	 * Service tier the request will ask for, so resolution can prefer a
-	 * credential that offers it. Stamped by {@link withRequestServiceTier}.
-	 */
+	/** Stamped by {@link withRequestServiceTier} so resolution prefers a credential offering this tier. */
 	serviceTier?: ServiceTier;
 }
 
-/**
- * Resolves the API key to send for a request, retried through the a/b/c policy
- * described on {@link ApiKeyResolveContext}.
- */
+/** Resolved API key plus optional credential provenance and service-tier hints. */
 export interface ResolvedApiKey {
 	apiKey: string;
-	/** Durable row id of the credential that supplied this bearer, when known. */
 	credentialId?: number;
-	/**
-	 * The OAuth access token behind this bearer, when the bearer came from a
-	 * stored OAuth credential. A provider whose API key wraps the token in a
-	 * structured document makes the two differ, so a 401 recovery names this
-	 * one as the token the provider rejected.
-	 */
+	/** Underlying OAuth access token when `apiKey` wraps it in a structured document. */
 	oauthAccess?: string;
-	/**
-	 * Resolved after `LimitsApi.rotate` slept out a sibling's short block
-	 * (`afterSiblingWait`): the driver accepts this bearer even if the request
-	 * already sent it before that block.
-	 */
+	/** Set after `LimitsApi.rotate` slept out a sibling block so the driver accepts resending an already-tried bearer. */
 	afterSiblingWait?: boolean;
-	/** Non-secret request scope belonging to this bearer, replaced on account rotation. */
 	oauthIdentity?: OAuthRequestIdentity;
-	/**
-	 * The request's {@link ApiKeyResolveContext.serviceTier} is known not to be
-	 * offered by this credential (not entitled, or refused it recently), and no
-	 * credential that offers it was available. The driver sends the request
-	 * without the tier instead of provoking a rejection.
-	 */
+	/** True when no credential offered the requested tier; driver omits the tier rather than provoking a rejection. */
 	serviceTierUnavailable?: boolean;
 }
 
 export type ApiKeyResolution = string | ResolvedApiKey | undefined;
-
 export type ApiKeyResolver = (ctx: ApiKeyResolveContext) => Promise<ApiKeyResolution> | ApiKeyResolution;
 
-/**
- * Stamp `serviceTier` on every resolve of `key`, so the credential a request
- * gets is chosen for the tier it will ask for. Static keys and tierless
- * requests pass through untouched.
- */
+/** Stamp `serviceTier` on every resolve of a resolver key; static keys and tierless requests pass through. */
 export function withRequestServiceTier<K extends ApiKey | undefined>(key: K, serviceTier: ServiceTier | undefined): K;
 export function withRequestServiceTier(
 	key: ApiKey | undefined,
@@ -97,23 +53,25 @@ export function withRequestServiceTier(
 	return ctx => key({ ...ctx, serviceTier });
 }
 
-/** Tag on an assistant message's `disabledFeatures` when the serving credential did not offer the requested service tier. */
+/** Tag on `disabledFeatures` when the serving credential did not offer the requested service tier. */
 export const SERVICE_TIER_UNAVAILABLE_FEATURE = "service-tier";
 
-/** Extract the bearer while preserving optional credential provenance for streaming callers. */
+/** Extract the bearer string from an {@link ApiKeyResolution}. */
 export function resolvedApiKeyBearer(resolved: ApiKeyResolution): string | undefined {
 	return (typeof resolved === "string" ? resolved : resolved?.apiKey) || undefined;
 }
 
+function errorMessage(error: unknown): string | undefined {
+	return error instanceof Error ? error.message : typeof error === "string" ? error : undefined;
+}
+
+function isUsageLimitFailure(error: unknown): boolean {
+	return isUsageLimit(error) || isUsageLimitOutcome(AIError.status(error), errorMessage(error));
+}
+
 /**
- * Step (c) after {@link LimitsApi.rotate}: re-resolve the session credential,
- * or return `undefined` when quota exhaustion found no sibling, so the outer
- * retry layer honours the recorded backoff instead of resending a blocked
- * fallback. Other declines re-resolve: a peer may have refreshed the failed
- * bearer. A resolution after a sibling-unblock wait is marked so the retry
- * driver may resend a bearer it already tried. Shared by every rotating
- * resolver (`KeyCascade.resolver`, the auth gateway, coding-agent
- * `createApiKeyResolver`).
+ * Step (c) after {@link LimitsApi.rotate}: return `undefined` when quota exhaustion found no sibling so outer
+ * backoff holds; other declines re-resolve in case a peer refreshed the bearer.
  */
 export function resolveAfterRotation(
 	rotation: CredentialRotation,
@@ -130,10 +88,7 @@ export async function resolveAfterRotation(
 	error: unknown,
 	resolve: () => Promise<ApiKeyResolution>,
 ): Promise<ApiKeyResolution> {
-	if (!rotation.switched) {
-		const message = error instanceof Error ? error.message : typeof error === "string" ? error : undefined;
-		if (isUsageLimit(error) || isUsageLimitOutcome(AIError.status(error), message)) return undefined;
-	}
+	if (!rotation.switched && isUsageLimitFailure(error)) return undefined;
 	const resolved = await resolve();
 	const apiKey = resolvedApiKeyBearer(resolved);
 	if (!rotation.afterSiblingWait || apiKey === undefined) return resolved;
@@ -142,17 +97,9 @@ export async function resolveAfterRotation(
 		: { ...resolved, apiKey, afterSiblingWait: true };
 }
 
-/** Bearers a resolver served recently, each with the OAuth access token behind it. */
 const OAUTH_PROVENANCE_LIMIT = 8;
 
-/**
- * Remembers which OAuth access token produced each bearer a resolver served,
- * so a 401 recovery can name the token of the request that actually failed.
- * A resolver serves many requests, and they fail out of order: the last
- * resolution is not that request's identity. Used by every resolver that
- * serves more than one request ({@link KeyCascade.resolver}, the coding
- * agent's `createApiKeyResolver`, the auth gateway's resolver).
- */
+/** Bounded LRU map remembering which OAuth access token produced each served bearer for out-of-order 401 recovery. */
 export function createOAuthProvenance(): {
 	record: (resolved: ApiKeyResolution) => void;
 	accessFor: (bearer: string | undefined) => string | undefined;
@@ -160,11 +107,9 @@ export function createOAuthProvenance(): {
 	const byBearer = new Map<string, string>();
 	return {
 		record(resolved) {
-			if (typeof resolved !== "object" || resolved === undefined) return;
-			const access = resolved.oauthAccess;
-			if (access === undefined) return;
+			if (typeof resolved !== "object" || resolved === undefined || resolved.oauthAccess === undefined) return;
 			byBearer.delete(resolved.apiKey);
-			byBearer.set(resolved.apiKey, access);
+			byBearer.set(resolved.apiKey, resolved.oauthAccess);
 			while (byBearer.size > OAUTH_PROVENANCE_LIMIT) {
 				const oldest = byBearer.keys().next();
 				if (oldest.done) break;
@@ -177,16 +122,12 @@ export function createOAuthProvenance(): {
 	};
 }
 
-/**
- * Refresh reason for the same-login retry after `error`: `"auth-recovery"` when
- * the provider refused the bearer itself (a 401, or a revoked-token 403), so the
- * refresher adopts a newer stored token before exchanging the grant again.
- */
+/** Return `"auth-recovery"` when the provider refused the bearer itself (401 or revoked-token 403). */
 export function refreshReasonFor(error: unknown): OAuthRefreshReason | undefined {
 	return AIError.status(error) === 401 || isRevokedOAuthBearerError(error) ? "auth-recovery" : undefined;
 }
 
-/** A static bearer string, or a {@link ApiKeyResolver} that mints/rotates one. */
+/** A static bearer string, or an {@link ApiKeyResolver} that mints/rotates one. */
 export type ApiKey = string | ApiKeyResolver;
 
 /** Keyless-provider credential marker; transports must not send it in authentication headers. */
@@ -197,32 +138,20 @@ export function isApiKeyResolver(key: ApiKey | undefined): key is ApiKeyResolver
 	return typeof key === "function";
 }
 
-/**
- * Performs the initial resolve of an {@link ApiKey} (`error: undefined`,
- * `lastChance: false`). Static keys pass through unchanged.
- */
+/** Perform the initial resolve of an {@link ApiKey}; static keys pass through unchanged. */
 export async function resolveApiKeyOnce(
 	key: ApiKey | undefined,
 	signal?: AbortSignal,
 	onResolved?: (resolved: ApiKeyResolution) => void,
 ): Promise<string | undefined> {
 	if (key === undefined) return undefined;
-	if (isApiKeyResolver(key)) {
-		const resolved = await key({ lastChance: false, error: undefined, signal });
-		onResolved?.(resolved);
-		return resolvedApiKeyBearer(resolved);
-	}
-	return key;
+	if (!isApiKeyResolver(key)) return key;
+	const resolved = await key({ lastChance: false, error: undefined, signal });
+	onResolved?.(resolved);
+	return resolvedApiKeyBearer(resolved);
 }
 
-/**
- * Wraps a resolver with a credential already selected for this request.
- *
- * Callers that preflight credentials can pass the returned resolver to the
- * auth-retry driver without making the driver know about that preflight: the
- * first initial resolution reuses `seed` (including its credential identity),
- * and all later resolutions delegate to `resolver`.
- */
+/** Reuse `seed` for the first initial resolution, delegating all subsequent resolutions to `resolver`. */
 export function seedApiKeyResolver(seed: ApiKeyResolution, resolver: ApiKeyResolver): ApiKeyResolver {
 	let seedPending = resolvedApiKeyBearer(seed) !== undefined;
 	return ctx => {
@@ -237,25 +166,17 @@ export function seedApiKeyResolver(seed: ApiKeyResolution, resolver: ApiKeyResol
 // Re-exported from the error module (its new home); see error/auth-classify.ts.
 export { isAuthRetryableError };
 
-/**
- * Legacy a/b/c retry sequence retained for public compatibility:
- * `false` → refresh-same, `true` → rotate/switch. Current drivers may repeat
- * sibling rotation until a termination guard fires.
- */
+/** Legacy a/b/c retry sequence (`false` = refresh-same, `true` = rotate). */
 export const AUTH_RETRY_STEPS: readonly boolean[] = [false, true];
-
 export const AUTH_RETRY_MAX_ATTEMPTS = 64;
 
 function isDirectCredentialRotationError(error: unknown): boolean {
-	// A revoked bearer gets the same-login refresh a 401 gets, whatever else its body says.
+	// Revoked bearer gets the same-login refresh a 401 gets, whatever else its body says.
 	if (isRevokedOAuthBearerError(error)) return false;
-	if (isAccountPolicyError(error)) return true;
-	if (isUsageLimit(error) || isInvalidatedOAuthTokenError(error)) return true;
+	if (isAccountPolicyError(error) || isUsageLimit(error) || isInvalidatedOAuthTokenError(error)) return true;
 	const status = AIError.status(error);
-	const message = error instanceof Error ? error.message : typeof error === "string" ? error : undefined;
-	// A 403 normally means a valid token lacks access, so rotate through
-	// siblings. A concurrency-cap 403 is transient instead; do not burn a
-	// sibling before the caller's backoff layer can retry it.
+	const message = errorMessage(error);
+	// Concurrency-cap 403s are transient; do not burn a sibling before backoff can retry.
 	const isForbidden =
 		status === 403 ||
 		(status === undefined && message !== undefined && extractHttpStatusFromError({ message }) === 403);
@@ -263,13 +184,9 @@ function isDirectCredentialRotationError(error: unknown): boolean {
 	return isUsageLimitOutcome(status, message);
 }
 
-/** Keep a quota reset actionable when a rotated sibling fails authentication. */
+/** Keep a quota reset actionable when a rotated sibling fails with 401. */
 export function preferAuthRetryError(reported: unknown, next: unknown): unknown {
-	const message = reported instanceof Error ? reported.message : typeof reported === "string" ? reported : undefined;
-	return (isUsageLimit(reported) || isUsageLimitOutcome(AIError.status(reported), message)) &&
-		AIError.status(next) === 401
-		? reported
-		: next;
+	return isUsageLimitFailure(reported) && AIError.status(next) === 401 ? reported : next;
 }
 
 /** Resolve a single retry step, swallowing resolver failures into `undefined`. */
@@ -282,7 +199,7 @@ export async function resolveRetryKey(
 	onResolved?: (resolved: ApiKeyResolution) => void,
 ): Promise<string | undefined> {
 	try {
-		const rotateSibling = lastChance || (!lastChance && isDirectCredentialRotationError(error));
+		const rotateSibling = lastChance || isDirectCredentialRotationError(error);
 		const resolved = await resolver({ lastChance: rotateSibling, error, signal, previousKey });
 		onResolved?.(resolved);
 		return resolvedApiKeyBearer(resolved);
@@ -292,15 +209,10 @@ export async function resolveRetryKey(
 }
 
 export interface AuthRetryKeyState {
-	/** Bearer strings already sent during this logical operation. */
 	attemptedKeys: Set<string>;
-	/** Bearer used by the most recent failed attempt. */
 	lastKey: string;
-	/** Whether the current credential already consumed its 401 refresh-same retry. */
 	refreshedCurrent: boolean;
-	/** Whether this operation already replayed once after an explicit token-refresh request. */
 	tokenRefreshReplayUsed?: boolean;
-	/** Total outbound attempts accepted for this logical operation, including the initial request. */
 	attempts: number;
 }
 
@@ -337,8 +249,7 @@ export async function resolveNextAuthRetryKey(
 	signal?: AbortSignal,
 	onResolved?: (resolved: ApiKeyResolution) => void,
 ): Promise<string | undefined> {
-	if (signal?.aborted) return undefined;
-	if (state.attempts >= AUTH_RETRY_MAX_ATTEMPTS) return undefined;
+	if (signal?.aborted || state.attempts >= AUTH_RETRY_MAX_ATTEMPTS) return undefined;
 	if (error instanceof AIError.OAuthError && error.kind === "token-refresh") {
 		if (state.tokenRefreshReplayUsed) return undefined;
 		state.tokenRefreshReplayUsed = true;
@@ -348,15 +259,13 @@ export async function resolveNextAuthRetryKey(
 		return acceptRetryKey(state, refreshed, true);
 	}
 	const directRotation = isDirectCredentialRotationError(error);
-	if (!directRotation) {
-		if (!state.refreshedCurrent) {
-			const refreshed = await resolveRetryKey(resolver, false, error, signal, state.lastKey, onResolved);
-			state.refreshedCurrent = true;
-			if (signal?.aborted) return undefined;
-			if (refreshed !== undefined) {
-				const accepted = acceptRetryKey(state, refreshed, true);
-				if (accepted !== undefined) return accepted;
-			}
+	if (!directRotation && !state.refreshedCurrent) {
+		const refreshed = await resolveRetryKey(resolver, false, error, signal, state.lastKey, onResolved);
+		state.refreshedCurrent = true;
+		if (signal?.aborted) return undefined;
+		if (refreshed !== undefined) {
+			const accepted = acceptRetryKey(state, refreshed, true);
+			if (accepted !== undefined) return accepted;
 		}
 	}
 
@@ -393,26 +302,7 @@ export type WithAuthOptions = {
 	missingKeyMessage?: string;
 };
 
-/**
- * Runs an auth-protected operation through the central a/b/c retry policy.
- *
- * - A static string key (or any non-resolver) → a single `attempt` with no
- *   retry (identical to the legacy static-key path).
- * - A resolver → initial `attempt`, then resolver-driven retries until the
- *   applicable policy is exhausted, the resolver declines or cycles, or the
- *   operation reaches {@link AUTH_RETRY_MAX_ATTEMPTS}. An explicit typed
- *   token-refresh request gets exactly one refresh-current replay and never
- *   enters sibling rotation. Ordinary 401/auth failures get one refresh-same,
- *   then rotate through distinct siblings; 403/usage-limit failures skip the
- *   refresh and rotate directly.
- * - A resolver that throws on the initial resolve surfaces its cause (a
- *   broker/OAuth/network failure) instead of reading as a missing key; only a
- *   resolver that resolves without a credential is a "No API key" case.
- *
- * Used by non-streaming consumers (image generation, web search, completion
- * helpers). The streaming driver in `stream.ts` implements the same policy with
- * its replay-safe buffering machinery.
- */
+/** Run an auth-protected operation through the a/b/c retry policy (static keys run once). */
 export async function withAuth<T>(
 	key: ApiKey | undefined,
 	attempt: (key: string) => Promise<T>,
@@ -426,16 +316,13 @@ export async function withAuth<T>(
 		return attempt(key);
 	}
 
-	const resolver = key;
 	const signal = opts?.signal;
 	let initialKey: string | undefined;
 	try {
-		initialKey = await resolveApiKeyOnce(resolver, signal);
+		initialKey = await resolveApiKeyOnce(key, signal);
 	} catch (error) {
-		// A resolver that deliberately reports a missing key keeps that type.
 		if (error instanceof AIError.MissingApiKeyError) throw error;
-		// A thrown resolver is a broker/OAuth/network failure, not a missing
-		// key — surface the cause instead of masking it as "No API key".
+		// Surface broker/OAuth/network failures instead of masking them as "No API key".
 		throw new AIError.ConfigurationError(
 			`Failed to resolve API key: ${error instanceof Error ? error.message : String(error)}`,
 			{ cause: error },
@@ -455,7 +342,7 @@ export async function withAuth<T>(
 	}
 
 	while (true) {
-		const nextKey = await resolveNextAuthRetryKey(state, resolver, lastError, signal);
+		const nextKey = await resolveNextAuthRetryKey(state, key, lastError, signal);
 		if (nextKey === undefined) break;
 		try {
 			return await attempt(nextKey);
@@ -469,52 +356,21 @@ export async function withAuth<T>(
 	throw reportedError;
 }
 
-/**
- * Minimal structural slice of `AuthStorage` consumed by {@link withOAuthAccess}.
- * Typed structurally (type-only imports) so this module never takes a runtime
- * dependency on `./auth-storage`.
- */
+/** Structural slice of `AuthStorage` consumed by {@link withOAuthAccess} to avoid a runtime cycle. */
 export interface OAuthAccessSource {
 	readonly oauth: Pick<OAuthApi, "access">;
 	readonly limits: Pick<LimitsApi, "rotate">;
 }
 
 export interface WithOAuthAccessOptions {
-	/** Session id for credential stickiness, threaded into every resolve. */
 	sessionId?: string;
 	signal?: AbortSignal;
-	/** Override the retryable-error classifier (default {@link isAuthRetryableError}). */
 	isAuthError?: (error: unknown) => boolean;
-	/**
-	 * Pre-resolved access used for the initial attempt. Callers that already
-	 * resolved access for an availability gate pass it here so the helper
-	 * doesn't double-resolve (mirrors the gateway resolver's `initialKey`).
-	 */
 	seed?: OAuthAccess;
 	missingAccessMessage?: string;
 }
 
-/**
- * {@link withAuth} for OAuth-access consumers: runs an auth-protected
- * operation through the central a/b/c retry policy, handing the attempt the
- * full {@link OAuthAccess} (bearer + identity metadata: `accountId`,
- * `projectId`, `enterpriseUrl`) instead of bare API-key bytes.
- *
- * - initial → `getOAuthAccess` (or `opts.seed`).
- * - typed token-refresh request → one forced refresh-current replay, then stop.
- * - 401/auth failure → one `getOAuthAccess` with `forceRefresh: true` for the
- *   current account, then sibling rotation through distinct credentials.
- * - 403/usage-limit failure → `rotateSessionCredential` directly, without a
- *   force-refresh detour.
- *
- * A refresh-same step may retry a new bearer for the same credential identity;
- * sibling rotation stops when it yields a credential identity
- * (`credentialId ?? accessToken`) or bearer already attempted in this turn.
- * All OAuth attempts share the {@link AUTH_RETRY_MAX_ATTEMPTS} ceiling.
- * Non-auth errors propagate immediately. Use this instead of hand-rolled
- * `getOAuthAccess` + fetch flows so 401s and usage-limits rotate credentials
- * instead of failing the call.
- */
+/** {@link withAuth} for full {@link OAuthAccess} objects, applying refresh-same then sibling rotation. */
 export async function withOAuthAccess<T>(
 	storage: OAuthAccessSource,
 	provider: string,
@@ -533,80 +389,85 @@ export async function withOAuthAccess<T>(
 	}
 
 	const attemptedBearers = new Set([lastAccess.accessToken]);
-	const attemptedCredentialIdentities = new Set([oauthCredentialIdentity(lastAccess)]);
+	const attemptedIdentities = new Set([oauthCredentialIdentity(lastAccess)]);
 	let attemptCount = 1;
 	let refreshedCurrent = false;
 	let tokenRefreshReplayUsed = false;
-	let attemptResult = await runOAuthAttempt(lastAccess, attempt, isAuthError);
+	const attemptResult = await runOAuthAttempt(lastAccess, attempt, isAuthError);
 	if (attemptResult.ok) return attemptResult.result;
 
 	let lastError = attemptResult.error;
 	let reportedError: unknown = lastError;
-	while (true) {
-		let next: OAuthAccess | undefined;
-		if (signal?.aborted || attemptCount >= AUTH_RETRY_MAX_ATTEMPTS) break;
-		const tokenRefreshReplay = lastError instanceof AIError.OAuthError && lastError.kind === "token-refresh";
-		if (tokenRefreshReplay) {
+
+	const tryAccess = async (
+		next: OAuthAccess,
+		checkIdentity: boolean,
+		afterSiblingWait: boolean,
+		nextRefreshedCurrent?: boolean,
+	): Promise<{ tried: false } | { tried: true; ok: true; result: T } | { tried: true; ok: false }> => {
+		const id = oauthCredentialIdentity(next);
+		if (
+			(!afterSiblingWait &&
+				(attemptedBearers.has(next.accessToken) || (checkIdentity && attemptedIdentities.has(id)))) ||
+			attemptCount >= AUTH_RETRY_MAX_ATTEMPTS
+		) {
+			return { tried: false };
+		}
+		attemptedIdentities.add(id);
+		attemptedBearers.add(next.accessToken);
+		attemptCount += 1;
+		lastAccess = next;
+		if (nextRefreshedCurrent !== undefined) refreshedCurrent = nextRefreshedCurrent;
+		const res = await runOAuthAttempt(next, attempt, isAuthError);
+		if (res.ok) return { tried: true, ok: true, result: res.result };
+		lastError = res.error;
+		reportedError = preferAuthRetryError(reportedError, res.error);
+		return { tried: true, ok: false };
+	};
+
+	const safeRefresh = async (rejectedAccessToken: string, withReason: boolean): Promise<OAuthAccess | undefined> => {
+		try {
+			return await storage.oauth.access(provider, sessionId, {
+				forceRefresh: true,
+				...(withReason ? { refreshReason: refreshReasonFor(lastError) } : {}),
+				rejectedAccessToken,
+				signal,
+			});
+		} catch {
+			return undefined;
+		}
+	};
+
+	while (!signal?.aborted && attemptCount < AUTH_RETRY_MAX_ATTEMPTS) {
+		if (lastError instanceof AIError.OAuthError && lastError.kind === "token-refresh") {
 			if (tokenRefreshReplayUsed) break;
 			tokenRefreshReplayUsed = true;
 			refreshedCurrent = true;
-			try {
-				next = await storage.oauth.access(provider, sessionId, {
-					forceRefresh: true,
-					rejectedAccessToken: lastAccess.accessToken,
-					signal,
-				});
-			} catch {
-				next = undefined;
-			}
+			const next = await safeRefresh(lastAccess.accessToken, false);
 			if (signal?.aborted || !next) break;
-			const bearer = next.accessToken;
-			if (attemptedBearers.has(bearer) || attemptCount >= AUTH_RETRY_MAX_ATTEMPTS) break;
-			attemptedCredentialIdentities.add(oauthCredentialIdentity(next));
-			attemptedBearers.add(bearer);
-			attemptCount += 1;
-			lastAccess = next;
-			attemptResult = await runOAuthAttempt(next, attempt, isAuthError);
-			if (attemptResult.ok) return attemptResult.result;
-			lastError = attemptResult.error;
-			reportedError = preferAuthRetryError(reportedError, attemptResult.error);
+			const outcome = await tryAccess(next, false, false);
+			if (!outcome.tried) break;
+			if (outcome.ok) return outcome.result;
 			continue;
 		}
 
 		const directRotation = isDirectCredentialRotationError(lastError);
-		if (!directRotation) {
-			if (!refreshedCurrent) {
-				refreshedCurrent = true;
-				try {
-					next = await storage.oauth.access(provider, sessionId, {
-						forceRefresh: true,
-						refreshReason: refreshReasonFor(lastError),
-						rejectedAccessToken: lastAccess.accessToken,
-						signal,
-					});
-				} catch {
-					next = undefined;
-				}
-				if (signal?.aborted) break;
-				if (next) {
-					const bearer = next.accessToken;
-					if (!attemptedBearers.has(bearer) && attemptCount < AUTH_RETRY_MAX_ATTEMPTS) {
-						attemptedCredentialIdentities.add(oauthCredentialIdentity(next));
-						attemptedBearers.add(bearer);
-						attemptCount += 1;
-						lastAccess = next;
-						attemptResult = await runOAuthAttempt(next, attempt, isAuthError);
-						if (attemptResult.ok) return attemptResult.result;
-						lastError = attemptResult.error;
-						reportedError = preferAuthRetryError(reportedError, attemptResult.error);
-						continue;
-					}
+		if (!directRotation && !refreshedCurrent) {
+			refreshedCurrent = true;
+			const next = await safeRefresh(lastAccess.accessToken, true);
+			if (signal?.aborted) break;
+			if (next) {
+				const outcome = await tryAccess(next, false, false);
+				if (outcome.tried) {
+					if (outcome.ok) return outcome.result;
+					continue;
 				}
 			}
 		}
 
 		if (signal?.aborted || attemptCount >= AUTH_RETRY_MAX_ATTEMPTS) break;
 		let afterSiblingWait = false;
+		let next: OAuthAccess | undefined;
 		try {
 			const rotation = await storage.limits.rotate(provider, sessionId, {
 				error: lastError,
@@ -621,23 +482,9 @@ export async function withOAuthAccess<T>(
 			next = undefined;
 		}
 		if (signal?.aborted || !next) break;
-		const credentialIdentity = oauthCredentialIdentity(next);
-		if (
-			(!afterSiblingWait &&
-				(attemptedCredentialIdentities.has(credentialIdentity) || attemptedBearers.has(next.accessToken))) ||
-			attemptCount >= AUTH_RETRY_MAX_ATTEMPTS
-		) {
-			break;
-		}
-		attemptedCredentialIdentities.add(credentialIdentity);
-		attemptedBearers.add(next.accessToken);
-		attemptCount += 1;
-		lastAccess = next;
-		refreshedCurrent = !directRotation;
-		attemptResult = await runOAuthAttempt(next, attempt, isAuthError);
-		if (attemptResult.ok) return attemptResult.result;
-		lastError = attemptResult.error;
-		reportedError = preferAuthRetryError(reportedError, attemptResult.error);
+		const outcome = await tryAccess(next, true, afterSiblingWait, !directRotation);
+		if (!outcome.tried) break;
+		if (outcome.ok) return outcome.result;
 	}
 
 	throw reportedError;

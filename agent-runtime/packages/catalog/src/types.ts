@@ -1965,7 +1965,7 @@ export interface Model<TApi extends Api = Api> {
 	 * the gateway predates that route.
 	 */
 	transport?: "pi-native";
-	/** Standard Responses is opt-in and catalog-gated; either model/request false vetoes true. Codex keeps its independent policy. */
+	/** Accepted for config compatibility; has no effect (WebSocket transport removed). */
 	preferWebsockets?: boolean;
 	/** Codex Responses Lite transport: send the lite marker and carry instructions/tools as input items (mirrors codex-rs `use_responses_lite`). */
 	useResponsesLite?: boolean;

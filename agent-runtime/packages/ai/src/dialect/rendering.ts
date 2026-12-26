@@ -3,50 +3,35 @@ import type { AssistantMessage, Message, ToolCall, ToolResultMessage } from "../
 import { buildArgShapes, type ToolArgShape } from "./coercion";
 import type { DialectRenderOptions, DialectToolResult } from "./types";
 
-export function renderToolResponseResults(results: readonly DialectToolResult[]): string {
-	return results.map(result => `<tool_response>\n${result.text}\n</tool_response>`).join("\n");
-}
+export const renderToolResponseResults = (results: readonly DialectToolResult[]): string =>
+	results.map(r => `<tool_response>\n${r.text}\n</tool_response>`).join("\n");
 
 export function kimiCallId(name: string, id: string, index: number): string {
 	const trimmed = id.trim();
 	return trimmed.startsWith("functions.") ? trimmed : `functions.${name}:${index}`;
 }
 
-export function harmonyRecipient(name: string): string {
-	return name.startsWith("functions.") ? name : `functions.${name}`;
-}
+export const harmonyRecipient = (name: string): string => (name.startsWith("functions.") ? name : `functions.${name}`);
 
-export function stringifyJson(value: unknown): string {
-	return stringifyJsonValue(value) ?? "null";
-}
+export const stringifyJson = (value: unknown): string => stringifyJsonValue(value) ?? "null";
 
-/**
- * Render `name(key=value, …)` with Python-literal argument values. Top-level
- * multiline strings render as verbatim `"""…"""` blocks so payload-carrying
- * args (file content, scripts, patches) keep real newlines instead of `\n`
- * escape soup; nested values always use escaped single-line literals.
- */
+/** Render `name(k=v, …)` with Python literals; multiline safe top-level strings stay verbatim `"""…"""`. */
 export function pyCall(name: string, args: Record<string, unknown>): string {
 	let kwargs = "";
 	for (const key in args) {
-		kwargs += `${kwargs ? ", " : ""}${key}=${pyArgValue(args[key])}`;
+		const v = args[key];
+		const safe =
+			typeof v === "string" &&
+			v.includes("\n") &&
+			!v.includes('"""') &&
+			!v.startsWith('"') &&
+			!v.endsWith('"') &&
+			!v.endsWith("\\");
+		kwargs += `${kwargs ? ", " : ""}${key}=${safe ? `"""${v}"""` : pyValue(v)}`;
 	}
 	return `${name}(${kwargs})`;
 }
 
-function pyArgValue(value: unknown): string {
-	if (typeof value === "string" && value.includes("\n")) {
-		// Verbatim `"""` fencing is only unambiguous when the content cannot
-		// collide with the fence: no `"""` inside, no quote butting against a
-		// fence edge, no trailing backslash swallowing the closer.
-		const fenceSafe =
-			!value.includes('"""') && !value.startsWith('"') && !value.endsWith('"') && !value.endsWith("\\");
-		if (fenceSafe) return `"""${value}"""`;
-	}
-	return pyValue(value);
-}
-
-/** Render a JSON-ish value as a Python literal (`True`/`False`/`None`, escaped strings, lists, dicts). */
 export function pyValue(value: unknown): string {
 	if (value === null || value === undefined) return "None";
 	if (typeof value === "boolean") return value ? "True" : "False";
@@ -54,37 +39,31 @@ export function pyValue(value: unknown): string {
 	if (typeof value === "string") return pyString(value);
 	if (Array.isArray(value)) return `[${value.map(pyValue).join(", ")}]`;
 	if (typeof value === "object") {
-		const record = value as Record<string, unknown>;
+		const rec = value as Record<string, unknown>;
 		let entries = "";
-		for (const key in record) {
-			entries += `${entries ? ", " : ""}${pyString(key)}: ${pyValue(record[key])}`;
-		}
+		for (const key in rec) entries += `${entries ? ", " : ""}${pyString(key)}: ${pyValue(rec[key])}`;
 		return `{${entries}}`;
 	}
 	return pyString(String(value));
 }
 
-function pyString(value: string): string {
-	const escaped = value
+const pyString = (value: string): string =>
+	`"${value
 		.replaceAll("\\", "\\\\")
 		.replaceAll('"', '\\"')
 		.replaceAll("\n", "\\n")
 		.replaceAll("\r", "\\r")
-		.replaceAll("\t", "\\t");
-	return `"${escaped}"`;
-}
+		.replaceAll("\t", "\\t")}"`;
 
-export function escapeXmlAttr(value: string): string {
-	return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-}
+export const escapeXmlAttr = (value: string): string =>
+	value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
 /** Render one Anthropic-style `<invoke>`; declared string args stay raw, everything else is JSON. */
 export function renderInvoke(call: ToolCall, shape: ToolArgShape | undefined): string {
 	let body = `<invoke name="${escapeXmlAttr(call.name)}">`;
 	for (const key in call.arguments) {
 		const value = call.arguments[key];
-		const isString = shape?.stringArgs.has(key) === true;
-		const rendered = isString && typeof value === "string" ? value : stringifyJson(value);
+		const rendered = shape?.stringArgs.has(key) === true && typeof value === "string" ? value : stringifyJson(value);
 		body += `<parameter name="${escapeXmlAttr(key)}">${rendered}</parameter>`;
 	}
 	return `${body}</invoke>`;
@@ -100,10 +79,8 @@ export type AssistantTranscriptParts = {
 	readonly thinking: string;
 	readonly toolCalls: readonly ToolCall[];
 };
-
 export type ToolCallRenderer = (calls: readonly ToolCall[], options?: DialectRenderOptions) => string;
 export type ToolResultRenderer = (results: readonly DialectToolResult[], options?: DialectRenderOptions) => string;
-
 export type ChatMlTranscriptConfig = {
 	readonly bos?: string;
 	readonly toolResultRole: "tool" | "user";
@@ -111,12 +88,34 @@ export type ChatMlTranscriptConfig = {
 	readonly renderCalls: ToolCallRenderer;
 	readonly renderResultsBody: ToolResultRenderer;
 };
-
 export type LegacyTextTranscriptConfig = {
 	readonly renderThinking: (text: string) => string;
 	readonly renderCalls: ToolCallRenderer;
 	readonly renderResults: ToolResultRenderer;
 };
+
+export function walkTranscript(
+	messages: readonly Message[],
+	handlers: {
+		onAssistant: (parts: AssistantTranscriptParts, nextIndex: number) => number | void;
+		onToolResults: (results: readonly DialectToolResult[]) => void;
+		onText: (role: "developer" | "user", text: string) => void;
+	},
+): void {
+	for (let i = 0; i < messages.length;) {
+		const msg = messages[i]!;
+		if (msg.role === "assistant") {
+			i = handlers.onAssistant(assistantTranscriptParts(msg), i + 1) ?? i + 1;
+		} else if (msg.role === "toolResult") {
+			const run = collectToolResultRun(messages, i);
+			handlers.onToolResults(run.results);
+			i = run.next;
+		} else {
+			handlers.onText(msg.role, messageContentText(msg.content));
+			i++;
+		}
+	}
+}
 
 export function renderChatMlTranscript(
 	messages: readonly Message[],
@@ -125,27 +124,20 @@ export function renderChatMlTranscript(
 ): string {
 	if (messages.length === 0) return "";
 	let out = config.bos ?? "";
-	for (let i = 0; i < messages.length;) {
-		const message = messages[i]!;
-		if (message.role === "assistant") {
-			const parts = assistantTranscriptParts(message);
+	walkTranscript(messages, {
+		onAssistant: p => {
 			out += chatMlTurn(
 				"assistant",
-				`${config.renderThinking(parts.thinking)}${parts.text}${config.renderCalls(parts.toolCalls, options)}`,
+				`${config.renderThinking(p.thinking)}${p.text}${config.renderCalls(p.toolCalls, options)}`,
 			);
-			i++;
-			continue;
-		}
-		if (message.role === "toolResult") {
-			const run = collectToolResultRun(messages, i);
-			out += chatMlTurn(config.toolResultRole, config.renderResultsBody(run.results, options));
-			i = run.next;
-			continue;
-		}
-		const role = message.role === "developer" ? "system" : message.role;
-		out += chatMlTurn(role, messageContentText(message.content));
-		i++;
-	}
+		},
+		onToolResults: results => {
+			out += chatMlTurn(config.toolResultRole, config.renderResultsBody(results, options));
+		},
+		onText: (role, text) => {
+			out += chatMlTurn(role === "developer" ? "system" : role, text);
+		},
+	});
 	return out;
 }
 
@@ -155,27 +147,17 @@ export function renderLegacyTextTranscript(
 	config: LegacyTextTranscriptConfig,
 ): string {
 	let out = "";
-	for (let i = 0; i < messages.length;) {
-		const message = messages[i]!;
-		if (message.role === "assistant") {
-			const parts = assistantTranscriptParts(message);
-			out = appendLegacySegment(
-				out,
-				`Assistant: ${config.renderThinking(parts.thinking)}${parts.text}${config.renderCalls(parts.toolCalls, options)}`,
-			);
-			i++;
-			continue;
-		}
-		if (message.role === "toolResult") {
-			const run = collectToolResultRun(messages, i);
-			out = appendLegacySegment(out, `Human: ${config.renderResults(run.results, options)}`);
-			i = run.next;
-			continue;
-		}
-		const text = messageContentText(message.content);
-		out = message.role === "developer" ? appendLegacyPlain(out, text) : appendLegacySegment(out, `Human: ${text}`);
-		i++;
-	}
+	walkTranscript(messages, {
+		onAssistant: p => {
+			out += `\n\nAssistant: ${config.renderThinking(p.thinking)}${p.text}${config.renderCalls(p.toolCalls, options)}`;
+		},
+		onToolResults: results => {
+			out += `\n\nHuman: ${config.renderResults(results, options)}`;
+		},
+		onText: (role, text) => {
+			out = role === "developer" ? (text ? (out ? `${out}\n\n${text}` : text) : out) : `${out}\n\nHuman: ${text}`;
+		},
+	});
 	return out;
 }
 
@@ -198,20 +180,17 @@ export function collectToolResultRun(
 	const results: DialectToolResult[] = [];
 	let next = start;
 	while (next < messages.length && messages[next]!.role === "toolResult") {
-		results.push(toolResultToDialectResult(messages[next] as ToolResultMessage, results.length));
+		const msg = messages[next] as ToolResultMessage;
+		results.push({
+			id: msg.toolCallId,
+			name: msg.toolName,
+			index: results.length,
+			text: messageContentText(msg.content),
+			isError: msg.isError,
+		});
 		next++;
 	}
 	return { results, next };
-}
-
-function toolResultToDialectResult(message: ToolResultMessage, index: number): DialectToolResult {
-	return {
-		id: message.toolCallId,
-		name: message.toolName,
-		index,
-		text: messageContentText(message.content),
-		isError: message.isError,
-	};
 }
 
 export function messageContentText(
@@ -226,26 +205,19 @@ export function messageContentText(
 	return text;
 }
 
-function isAsciiWhitespace(code: number): boolean {
-	return code === 9 || code === 10 || code === 11 || code === 12 || code === 13 || code === 32;
-}
+const isWs = (code: number): boolean => (code >= 9 && code <= 13) || code === 32;
+const trimStartIdx = (text: string, s: number, e: number): number => {
+	while (s < e && isWs(text.charCodeAt(s))) s++;
+	return s;
+};
+const trimEndIdx = (text: string, s: number, e: number): number => {
+	while (e > s && isWs(text.charCodeAt(e - 1))) e--;
+	return e;
+};
 
-function trimAsciiStart(text: string, start: number, end: number): number {
-	let cursor = start;
-	while (cursor < end && isAsciiWhitespace(text.charCodeAt(cursor))) cursor++;
-	return cursor;
-}
-
-function trimAsciiEnd(text: string, start: number, end: number): number {
-	let cursor = end;
-	while (cursor > start && isAsciiWhitespace(text.charCodeAt(cursor - 1))) cursor--;
-	return cursor;
-}
-
-function findDelimitedThinkingClose(open: string, close: string, text: string, start: number, end: number): number {
+function findClose(open: string, close: string, text: string, start: number, end: number): number {
 	let depth = 1;
-	let cursor = start;
-	while (cursor < end) {
+	for (let cursor = start; cursor < end;) {
 		const nextClose = text.indexOf(close, cursor);
 		if (nextClose < 0 || nextClose >= end) return -1;
 		const nextOpen = text.indexOf(open, cursor);
@@ -254,53 +226,34 @@ function findDelimitedThinkingClose(open: string, close: string, text: string, s
 			cursor = nextOpen + open.length;
 			continue;
 		}
-		depth--;
-		if (depth === 0) return nextClose;
+		if (--depth === 0) return nextClose;
 		cursor = nextClose + close.length;
 	}
 	return -1;
 }
 
-function unwrapDelimitedThinking(open: string, close: string, text: string): string {
-	const end = trimAsciiEnd(text, 0, text.length);
-	let cursor = trimAsciiStart(text, 0, end);
+function unwrapThinking(open: string, close: string, text: string): string {
+	const end = trimEndIdx(text, 0, text.length);
+	let cursor = trimStartIdx(text, 0, end);
 	if (cursor >= end || !text.startsWith(open, cursor)) return text;
-
 	const segments: string[] = [];
 	while (cursor < end) {
 		if (!text.startsWith(open, cursor)) return text;
 		const innerStart = cursor + open.length;
-		const innerEnd = findDelimitedThinkingClose(open, close, text, innerStart, end);
+		const innerEnd = findClose(open, close, text, innerStart, end);
 		if (innerEnd < 0) return text;
-
-		const trimmedInnerEnd = trimAsciiEnd(text, innerStart, innerEnd);
-		const trimmedInnerStart = trimAsciiStart(text, innerStart, trimmedInnerEnd);
-		segments.push(unwrapDelimitedThinking(open, close, text.slice(trimmedInnerStart, trimmedInnerEnd)));
-		cursor = trimAsciiStart(text, innerEnd + close.length, end);
+		const tEnd = trimEndIdx(text, innerStart, innerEnd);
+		segments.push(unwrapThinking(open, close, text.slice(trimStartIdx(text, innerStart, tEnd), tEnd)));
+		cursor = trimStartIdx(text, innerEnd + close.length, end);
 	}
 	return segments.join("\n");
 }
 
-export function renderDelimitedThinking(open: string, close: string, text: string): string {
-	if (!text) return "";
-	return `${open}\n${unwrapDelimitedThinking(open, close, text)}\n${close}`;
-}
+export const renderDelimitedThinking = (open: string, close: string, text: string): string =>
+	text ? `${open}\n${unwrapThinking(open, close, text)}\n${close}` : "";
 
-export function chatMlTurn(role: "assistant" | "system" | "tool" | "user", body: string): string {
-	return `<|im_start|>${role}\n${body}<|im_end|>\n`;
-}
+export const chatMlTurn = (role: "assistant" | "system" | "tool" | "user", body: string): string =>
+	`<|im_start|>${role}\n${body}<|im_end|>\n`;
 
-export function joinUserBodies(left: string, right: string): string {
-	if (!left) return right;
-	if (!right) return left;
-	return `${left}\n${right}`;
-}
-
-function appendLegacyPlain(out: string, text: string): string {
-	if (!text) return out;
-	return out ? `${out}\n\n${text}` : text;
-}
-
-function appendLegacySegment(out: string, segment: string): string {
-	return `${out}\n\n${segment}`;
-}
+export const joinUserBodies = (left: string, right: string): string =>
+	!left ? right : !right ? left : `${left}\n${right}`;

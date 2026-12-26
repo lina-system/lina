@@ -76,7 +76,7 @@ const PAUSED_REPLY = [
 ];
 
 function endpoint(replies: Array<(body: MessageCreateParams) => Response>) {
-	const sent: Array<{ body: MessageCreateParams; betas: string }> = [];
+	const sent: Array<{ body: MessageCreateParams & { resumption?: unknown }; betas: string }> = [];
 	const fetch: FetchImpl = async (_input, init) => {
 		const body = JSON.parse(requestBodyText(init) ?? "{}") as MessageCreateParams;
 		sent.push({ body, betas: new Headers(init?.headers).get("anthropic-beta") ?? "" });

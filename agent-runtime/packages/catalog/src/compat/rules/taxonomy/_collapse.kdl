@@ -86,17 +86,6 @@ collapse {
 		efforts "low" "medium" "high" "xhigh" "max"
 		requires-effort #true
 	}
-	variant-family "devin" "claude-opus-4-7-fast" name="Claude Opus 4.7 Fast" {
-		members "claude-opus-4-7-low-fast" "claude-opus-4-7-medium-fast" "claude-opus-4-7-high-fast" "claude-opus-4-7-xhigh-fast" "claude-opus-4-7-max-fast"
-		route "low" "claude-opus-4-7-low-fast"
-		route "medium" "claude-opus-4-7-medium-fast"
-		route "high" "claude-opus-4-7-high-fast"
-		route "xhigh" "claude-opus-4-7-xhigh-fast"
-		route "max" "claude-opus-4-7-max-fast"
-		mode "effort"
-		efforts "low" "medium" "high" "xhigh" "max"
-		requires-effort #true
-	}
 	variant-family "devin" "claude-opus-4-8" name="Claude Opus 4.8" {
 		members "claude-opus-4-8-low" "claude-opus-4-8-medium" "claude-opus-4-8-high" "claude-opus-4-8-xhigh" "claude-opus-4-8-max"
 		route "low" "claude-opus-4-8-low"
@@ -119,66 +108,6 @@ collapse {
 		efforts "low" "medium" "high" "xhigh" "max"
 		requires-effort #true
 	}
-	variant-family "devin" "gpt-5-2" name="GPT-5.2" {
-		members "MODEL_GPT_5_2_NONE" "MODEL_GPT_5_2_LOW" "MODEL_GPT_5_2_MEDIUM" "MODEL_GPT_5_2_HIGH" "MODEL_GPT_5_2_XHIGH"
-		route "off" "MODEL_GPT_5_2_NONE"
-		route "low" "MODEL_GPT_5_2_LOW"
-		route "medium" "MODEL_GPT_5_2_MEDIUM"
-		route "high" "MODEL_GPT_5_2_HIGH"
-		route "xhigh" "MODEL_GPT_5_2_XHIGH"
-		mode "effort"
-		efforts "low" "medium" "high" "xhigh"
-	}
-	variant-family "devin" "gpt-5-3-codex" name="GPT-5.3 Codex" {
-		members "gpt-5-3-codex-low" "gpt-5-3-codex-medium" "gpt-5-3-codex-high" "gpt-5-3-codex-xhigh"
-		route "low" "gpt-5-3-codex-low"
-		route "medium" "gpt-5-3-codex-medium"
-		route "high" "gpt-5-3-codex-high"
-		route "xhigh" "gpt-5-3-codex-xhigh"
-		mode "effort"
-		efforts "low" "medium" "high" "xhigh"
-		requires-effort #true
-	}
-	variant-family "devin" "gpt-5-3-codex-fast" name="GPT-5.3 Codex Fast" {
-		members "gpt-5-3-codex-low-priority" "gpt-5-3-codex-medium-priority" "gpt-5-3-codex-high-priority" "gpt-5-3-codex-xhigh-priority"
-		route "low" "gpt-5-3-codex-low-priority"
-		route "medium" "gpt-5-3-codex-medium-priority"
-		route "high" "gpt-5-3-codex-high-priority"
-		route "xhigh" "gpt-5-3-codex-xhigh-priority"
-		mode "effort"
-		efforts "low" "medium" "high" "xhigh"
-		requires-effort #true
-	}
-	variant-family "devin" "gpt-5-4" name="GPT-5.4" {
-		members "gpt-5-4-none" "gpt-5-4-low" "gpt-5-4-medium" "gpt-5-4-high" "gpt-5-4-xhigh"
-		route "off" "gpt-5-4-none"
-		route "low" "gpt-5-4-low"
-		route "medium" "gpt-5-4-medium"
-		route "high" "gpt-5-4-high"
-		route "xhigh" "gpt-5-4-xhigh"
-		mode "effort"
-		efforts "low" "medium" "high" "xhigh"
-	}
-	variant-family "devin" "gpt-5-4-fast" name="GPT-5.4 Fast" {
-		members "gpt-5-4-none-priority" "gpt-5-4-low-priority" "gpt-5-4-medium-priority" "gpt-5-4-high-priority" "gpt-5-4-xhigh-priority"
-		route "off" "gpt-5-4-none-priority"
-		route "low" "gpt-5-4-low-priority"
-		route "medium" "gpt-5-4-medium-priority"
-		route "high" "gpt-5-4-high-priority"
-		route "xhigh" "gpt-5-4-xhigh-priority"
-		mode "effort"
-		efforts "low" "medium" "high" "xhigh"
-	}
-	variant-family "devin" "gpt-5-4-mini" name="GPT-5.4 Mini" {
-		members "gpt-5-4-mini-low" "gpt-5-4-mini-medium" "gpt-5-4-mini-high" "gpt-5-4-mini-xhigh"
-		route "low" "gpt-5-4-mini-low"
-		route "medium" "gpt-5-4-mini-medium"
-		route "high" "gpt-5-4-mini-high"
-		route "xhigh" "gpt-5-4-mini-xhigh"
-		mode "effort"
-		efforts "low" "medium" "high" "xhigh"
-		requires-effort #true
-	}
 	variant-family "devin" "gpt-5-5" name="GPT-5.5" {
 		members "gpt-5-5-none" "gpt-5-5-low" "gpt-5-5-medium" "gpt-5-5-high" "gpt-5-5-xhigh"
 		route "off" "gpt-5-5-none"
@@ -188,38 +117,6 @@ collapse {
 		route "xhigh" "gpt-5-5-xhigh"
 		mode "effort"
 		efforts "low" "medium" "high" "xhigh"
-	}
-	variant-family "devin" "gpt-5-5-fast" name="GPT-5.5 Fast" {
-		members "gpt-5-5-none-priority" "gpt-5-5-low-priority" "gpt-5-5-medium-priority" "gpt-5-5-high-priority" "gpt-5-5-xhigh-priority"
-		route "off" "gpt-5-5-none-priority"
-		route "low" "gpt-5-5-low-priority"
-		route "medium" "gpt-5-5-medium-priority"
-		route "high" "gpt-5-5-high-priority"
-		route "xhigh" "gpt-5-5-xhigh-priority"
-		mode "effort"
-		efforts "low" "medium" "high" "xhigh"
-	}
-	variant-family "devin" "gpt-5-6-luna" name="GPT-5.6 Luna" {
-		members "gpt-5-6-luna-none" "gpt-5-6-luna-low" "gpt-5-6-luna-medium" "gpt-5-6-luna-high" "gpt-5-6-luna-xhigh" "gpt-5-6-luna-max"
-		route "off" "gpt-5-6-luna-none"
-		route "low" "gpt-5-6-luna-low"
-		route "medium" "gpt-5-6-luna-medium"
-		route "high" "gpt-5-6-luna-high"
-		route "xhigh" "gpt-5-6-luna-xhigh"
-		route "max" "gpt-5-6-luna-max"
-		mode "effort"
-		efforts "low" "medium" "high" "xhigh" "max"
-	}
-	variant-family "devin" "gpt-5-6-luna-fast" name="GPT-5.6 Luna Fast" {
-		members "gpt-5-6-luna-none-priority" "gpt-5-6-luna-low-priority" "gpt-5-6-luna-medium-priority" "gpt-5-6-luna-high-priority" "gpt-5-6-luna-xhigh-priority" "gpt-5-6-luna-max-priority"
-		route "off" "gpt-5-6-luna-none-priority"
-		route "low" "gpt-5-6-luna-low-priority"
-		route "medium" "gpt-5-6-luna-medium-priority"
-		route "high" "gpt-5-6-luna-high-priority"
-		route "xhigh" "gpt-5-6-luna-xhigh-priority"
-		route "max" "gpt-5-6-luna-max-priority"
-		mode "effort"
-		efforts "low" "medium" "high" "xhigh" "max"
 	}
 	variant-family "devin" "gpt-5-6-sol" name="GPT-5.6 Sol" {
 		members "gpt-5-6-sol-none" "gpt-5-6-sol-low" "gpt-5-6-sol-medium" "gpt-5-6-sol-high" "gpt-5-6-sol-xhigh" "gpt-5-6-sol-max"
@@ -232,17 +129,6 @@ collapse {
 		mode "effort"
 		efforts "low" "medium" "high" "xhigh" "max"
 	}
-	variant-family "devin" "gpt-5-6-sol-fast" name="GPT-5.6 Sol Fast" {
-		members "gpt-5-6-sol-none-priority" "gpt-5-6-sol-low-priority" "gpt-5-6-sol-medium-priority" "gpt-5-6-sol-high-priority" "gpt-5-6-sol-xhigh-priority" "gpt-5-6-sol-max-priority"
-		route "off" "gpt-5-6-sol-none-priority"
-		route "low" "gpt-5-6-sol-low-priority"
-		route "medium" "gpt-5-6-sol-medium-priority"
-		route "high" "gpt-5-6-sol-high-priority"
-		route "xhigh" "gpt-5-6-sol-xhigh-priority"
-		route "max" "gpt-5-6-sol-max-priority"
-		mode "effort"
-		efforts "low" "medium" "high" "xhigh" "max"
-	}
 	variant-family "devin" "gpt-5-6-terra" name="GPT-5.6 Terra" {
 		members "gpt-5-6-terra-none" "gpt-5-6-terra-low" "gpt-5-6-terra-medium" "gpt-5-6-terra-high" "gpt-5-6-terra-xhigh" "gpt-5-6-terra-max"
 		route "off" "gpt-5-6-terra-none"
@@ -251,17 +137,6 @@ collapse {
 		route "high" "gpt-5-6-terra-high"
 		route "xhigh" "gpt-5-6-terra-xhigh"
 		route "max" "gpt-5-6-terra-max"
-		mode "effort"
-		efforts "low" "medium" "high" "xhigh" "max"
-	}
-	variant-family "devin" "gpt-5-6-terra-fast" name="GPT-5.6 Terra Fast" {
-		members "gpt-5-6-terra-none-priority" "gpt-5-6-terra-low-priority" "gpt-5-6-terra-medium-priority" "gpt-5-6-terra-high-priority" "gpt-5-6-terra-xhigh-priority" "gpt-5-6-terra-max-priority"
-		route "off" "gpt-5-6-terra-none-priority"
-		route "low" "gpt-5-6-terra-low-priority"
-		route "medium" "gpt-5-6-terra-medium-priority"
-		route "high" "gpt-5-6-terra-high-priority"
-		route "xhigh" "gpt-5-6-terra-xhigh-priority"
-		route "max" "gpt-5-6-terra-max-priority"
 		mode "effort"
 		efforts "low" "medium" "high" "xhigh" "max"
 	}
@@ -282,15 +157,6 @@ collapse {
 		efforts "medium" "max"
 		requires-effort #true
 	}
-	variant-family "devin" "grok-4-5" name="Grok 4.5" {
-		members "grok-4-5-low" "grok-4-5-medium" "grok-4-5-high"
-		route "low" "grok-4-5-low"
-		route "medium" "grok-4-5-medium"
-		route "high" "grok-4-5-high"
-		mode "effort"
-		efforts "low" "medium" "high"
-		requires-effort #true
-	}
 	variant-family "devin" "inkling" name="Inkling" {
 		members "inkling-none" "inkling-low" "inkling-medium" "inkling-high" "inkling-xhigh" "inkling-max"
 		route "off" "inkling-none"
@@ -301,14 +167,6 @@ collapse {
 		route "max" "inkling-max"
 		mode "effort"
 		efforts "low" "medium" "high" "xhigh" "max"
-	}
-	variant-family "devin" "gemini-3-1-pro" name="Gemini 3.1 Pro" {
-		members "gemini-3-1-pro-low" "gemini-3-1-pro-high"
-		route "low" "gemini-3-1-pro-low"
-		route "high" "gemini-3-1-pro-high"
-		mode "effort"
-		efforts "low" "high"
-		requires-effort #true
 	}
 	variant-family "devin" "gemini-3-5-flash" name="Gemini 3.5 Flash" {
 		members "gemini-3-5-flash-minimal" "gemini-3-5-flash-low" "gemini-3-5-flash-medium" "gemini-3-5-flash-high"
@@ -338,14 +196,6 @@ collapse {
 		route "high" "MODEL_GOOGLE_GEMINI_3_0_FLASH_HIGH"
 		mode "effort"
 		efforts "minimal" "low" "medium" "high"
-		requires-effort #true
-	}
-	variant-family "devin" "glm-5-2" name="GLM-5.2" {
-		members "glm-5-2" "glm-5-2-none" "glm-5-2-max"
-		route "high" "glm-5-2"
-		route "xhigh" "glm-5-2"
-		mode "effort"
-		efforts "high" "xhigh"
 		requires-effort #true
 	}
 	variant-family "devin" "glm-5-2-1m" name="GLM-5.2 1M" {

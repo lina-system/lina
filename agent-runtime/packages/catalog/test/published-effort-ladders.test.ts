@@ -3,7 +3,7 @@ import { hasModelScopedEffortLadder, resolveModelPolicy } from "@lina-agent-runt
 import { Effort } from "@lina-agent-runtime/catalog/effort";
 import {
 	moonshotModelManagerOptions,
-	novitaModelManagerOptions,
+	simpleCompatModelManagerOptions,
 } from "@lina-agent-runtime/catalog/provider-models/openai-compat";
 import type { FetchImpl } from "@lina-agent-runtime/catalog/types";
 import { fixtureModel } from "./helpers/ucatalog1";
@@ -130,24 +130,21 @@ test("does not consult the catalog for reviewed tiers or non-reasoning rows", as
 });
 
 test("a provider-wide unknown-class ladder yields to published tiers", async () => {
-	const baseUrl = "https://api.novita.ai/openai/v1";
+	const baseUrl = "https://api.groq.com/openai/v1";
 	const id = "acme/nebula-9b";
 	const fetch: FetchImpl = async input =>
 		String(input) === `${baseUrl}/models`
 			? Response.json({
-					data: [
-						{
-							id,
-							features: ["reasoning", "function-calling"],
-							endpoints: ["chat/completions"],
-							max_output_tokens: 32_768,
-						},
-					],
+					data: [{ id, reasoning: true, max_output_tokens: 32_768 }],
 				})
-			: Response.json(sharedCatalog({ novita: { [id]: lowHigh } }));
-	const models = await novitaModelManagerOptions({ apiKey: "key", baseUrl, fetch }).fetchDynamicModels?.();
+			: Response.json(sharedCatalog({ groq: { [id]: lowHigh } }));
+	const models = await simpleCompatModelManagerOptions("groq", {
+		apiKey: "key",
+		baseUrl,
+		fetch,
+	}).fetchDynamicModels?.();
 	const model = models?.[0];
-	if (!model) throw new Error("Novita did not discover the model");
+	if (!model) throw new Error("Groq did not discover the model");
 	expect(resolveModelPolicy({ ...model, thinking: undefined }).thinking?.efforts).not.toEqual(lowHigh);
 	expect(resolveModelPolicy(model).thinking?.efforts).toEqual(lowHigh);
 });

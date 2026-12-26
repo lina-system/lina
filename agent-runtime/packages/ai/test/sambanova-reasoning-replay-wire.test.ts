@@ -14,10 +14,12 @@ function sambanovaModel(id = "gpt-oss-120b"): Model<"openai-completions"> {
 	return modelFixture({
 		id,
 		api: "openai-completions",
-		provider: "sambanova",
-		baseUrl: "https://api.sambanova.ai/v1",
+		provider: "custom",
+		baseUrl: "https://gateway.example/v1",
+		reasoning: true,
 		contextWindow: 131072,
 		maxTokens: null,
+		compat: { thinkingFormat: "openai", replayReasoningContent: true },
 	});
 }
 

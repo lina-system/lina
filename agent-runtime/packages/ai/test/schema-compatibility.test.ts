@@ -1,10 +1,6 @@
 import { expect, it } from "bun:test";
-import {
-	adaptSchemaForStrict,
-	normalizeSchemaForGoogle,
-	validateSchemaCompatibility,
-	validateStrictSchemaEnforcement,
-} from "@lina-agent-runtime/ai/utils/schema";
+import { adaptSchemaForStrict, normalizeSchemaForGoogle } from "@lina-agent-runtime/ai/utils/schema";
+import { validateSchemaCompatibility, validateStrictSchemaEnforcement } from "./helpers/schema-compatibility";
 
 it.each([
 	[
@@ -35,17 +31,4 @@ it("accepts a Google schema after removing incompatibilities", () => {
 		},
 	});
 	expect(validateSchemaCompatibility(normalized, "google")).toMatchObject({ compatible: true, violations: [] });
-});
-
-it.each([
-	[
-		"openai-strict",
-		{ type: "object", properties: { name: { type: "string" } }, required: [] },
-		["strict-object-required"],
-	],
-	["google", { type: ["string", "null"], additionalProperties: false }, ["google-type-array", "google-forbidden-key"]],
-] as const)("reports unsupported %s schema features", (target, schema, rules) => {
-	const result = validateSchemaCompatibility(schema, target);
-	expect(result.compatible).toBe(false);
-	expect(result.violations.map(failure => failure.rule)).toEqual(expect.arrayContaining([...rules]));
 });

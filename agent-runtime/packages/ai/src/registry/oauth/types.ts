@@ -1,6 +1,14 @@
 import type { OAuthRefreshReason } from "../../auth/types";
 import type { FetchImpl } from "../../types";
-import type { DpopPrivateJwk } from "./dpop";
+
+/** Private half of a DPoP (RFC 9449) P-256 JWK stored on legacy OAuth rows. */
+export interface DpopPrivateJwk {
+	kty: "EC";
+	crv: "P-256";
+	x: string;
+	y: string;
+	d: string;
+}
 
 export type OAuthCredentials = {
 	refresh: string;

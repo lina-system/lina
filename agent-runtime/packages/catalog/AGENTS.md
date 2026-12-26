@@ -35,12 +35,12 @@ What the runtime knows about models: bundled data, provider discovery, and the K
 - **Put a rule where it is true.** A trait of the model line goes in `src/compat/rules/classes/`, a trait of the host in `src/compat/rules/providers/`. Keep the comments that say where a rule or exception comes from.
 - **Order never breaks a tie.** Two rules of equal rank that set the same field are an error, whatever file or line they are in. Settle an intended overlap with `priority`.
 - **Commit `src/compat/rules.json` with its `.kdl` change.** No test or CI step compares the two, so a forgotten `gen:compat` passes unnoticed.
-- **Say in the pull request what changed.** `agent-runtime/.gitattributes` marks both JSON files as binary, so review shows no diff.
+- **Say in the pull request what changed.** `agent-runtime/.gitattributes` marks the three generated JSON files (`src/models.json`, `src/bundled-references.json`, `src/compat/rules.json`) as binary, so review shows no diff.
 - **Unregistered providers.** Those in `src/compat/unregistered-providers.ts` need a subscription sign-in or posing as another vendor's client. Their data stays, but no key, login or discovery reaches them.
 
 ## Anti-patterns
 
-- **Editing `src/models.json` or `src/compat/rules.json` by hand.** Both are generated. `test/compat-parity.test.ts` fails when a bundled row differs from what the rules give.
+- **Editing one of the three generated JSON files by hand.** `gen:models` writes `src/models.json` and `src/bundled-references.json`, `gen:compat` writes `src/compat/rules.json`. `test/compat-parity.test.ts` fails when a bundled row differs from what the rules give.
 - **Name checks in TypeScript** (`id.includes("claude")`, patterns, per-model tables). They miss renamed and re-hosted models, which the taxonomy handles.
 - **Bundling models of a local server.** It would ship one developer's endpoints. `agent-runtime/packages/ai/test/models-json-no-local-endpoints.test.ts` fails; `DISCOVERY_ONLY_PROVIDERS` in `scripts/generate-models.ts` lists such providers.
 - **Running `gen:models` for a rule change.** It reads provider lists from the network and can change many rows. For a rule change run `gen:compat`, and regenerate only the provider whose rows `compat-parity` names.

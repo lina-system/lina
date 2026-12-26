@@ -1,4 +1,5 @@
 import { toolWireSchema } from "../utils/schema";
+import { findEarliestToken } from "./scan-utils";
 import type { InbandScanEvent, InbandTool } from "./types";
 
 export interface ToolArgShape {
@@ -10,10 +11,7 @@ export interface ToolArgShape {
 export function buildArgShapes(tools: readonly InbandTool[] = []): Map<string, ToolArgShape> {
 	const shapes = new Map<string, ToolArgShape>();
 	for (const tool of tools) {
-		const schema = resolveToolSchema(tool);
-		const props = schema.properties;
-		const properties =
-			props && typeof props === "object" && !Array.isArray(props) ? (props as Record<string, unknown>) : {};
+		const properties = asRecord(resolveToolSchema(tool).properties);
 		const stringArgs = new Set<string>();
 		const parameterOrder: string[] = [];
 		for (const key in properties) {
@@ -28,15 +26,14 @@ export function buildArgShapes(tools: readonly InbandTool[] = []): Map<string, T
 export function buildStringArgsResolver(tools: readonly InbandTool[] = []): (toolName: string) => ReadonlySet<string> {
 	const shapes = buildArgShapes(tools);
 	const empty = new Set<string>();
-	return (toolName: string) => shapes.get(toolName)?.stringArgs ?? empty;
+	return toolName => shapes.get(toolName)?.stringArgs ?? empty;
 }
 
 export function resolveToolSchema(tool: InbandTool): Record<string, unknown> {
 	try {
 		return toolWireSchema(tool);
 	} catch {
-		const params = tool.parameters;
-		return params && typeof params === "object" && !Array.isArray(params) ? (params as Record<string, unknown>) : {};
+		return asRecord(tool.parameters);
 	}
 }
 
@@ -64,11 +61,10 @@ export function collectSchemaTypes(schema: unknown, out: Set<string> = new Set()
 }
 
 export function jsonTypeOf(value: unknown): string {
-	const type = typeof value;
 	if (value === null) return "null";
+	const type = typeof value;
 	if (type === "number" || type === "bigint") return "number";
-	if (type === "boolean") return "boolean";
-	if (type === "string") return "string";
+	if (type === "boolean" || type === "string") return type;
 	return "object";
 }
 
@@ -95,14 +91,11 @@ export function isObjectSchema(schema: unknown): boolean {
 }
 
 export function getObjectProperties(schema: unknown): Record<string, unknown> {
-	if (!schema || typeof schema !== "object" || Array.isArray(schema)) return {};
-	const props = (schema as Record<string, unknown>).properties;
-	return props && typeof props === "object" && !Array.isArray(props) ? (props as Record<string, unknown>) : {};
+	return asRecord(asRecord(schema).properties);
 }
 
 export function getArrayItemSchema(schema: unknown): unknown {
-	if (!schema || typeof schema !== "object" || Array.isArray(schema)) return undefined;
-	return (schema as Record<string, unknown>).items;
+	return asRecord(schema).items;
 }
 
 let idCounter = 0;
@@ -125,11 +118,6 @@ export function partialSuffixOverlapAny(text: string, tags: readonly string[]): 
 	return best;
 }
 
-/**
- * Emits `buffer` as visible text except a trailing partial of any `tags` (held
- * for the next chunk unless `final`); returns the held tail. Shared by the
- * scanners' outside-of-markup state.
- */
 export function emitTextHolding(
 	buffer: string,
 	tags: readonly string[],
@@ -141,11 +129,6 @@ export function emitTextHolding(
 	return buffer.slice(keep);
 }
 
-/**
- * Outside-of-markup step shared by the scanners: emits the text before the earliest of `openers`
- * and returns that opener with the buffer advanced past it. With no opener present, emits the text
- * except a trailing partial of any `hold` tag (default `openers`) and returns no opener.
- */
 export function scanToOpener(
 	buffer: string,
 	openers: readonly string[],
@@ -153,18 +136,10 @@ export function scanToOpener(
 	events: InbandScanEvent[],
 	hold: readonly string[] = openers,
 ): { rest: string; opener: string | undefined } {
-	let index = -1;
-	let opener: string | undefined;
-	for (const tag of openers) {
-		const at = buffer.indexOf(tag);
-		if (at !== -1 && (index === -1 || at < index)) {
-			index = at;
-			opener = tag;
-		}
-	}
-	if (opener === undefined) return { rest: emitTextHolding(buffer, hold, final, events), opener };
-	if (index > 0) events.push({ type: "text", text: buffer.slice(0, index) });
-	return { rest: buffer.slice(index + opener.length), opener };
+	const found = findEarliestToken(buffer, openers);
+	if (!found) return { rest: emitTextHolding(buffer, hold, final, events), opener: undefined };
+	if (found.index > 0) events.push({ type: "text", text: buffer.slice(0, found.index) });
+	return { rest: buffer.slice(found.index + found.token.length), opener: found.token };
 }
 
 export function normalizeKimiFunctionName(rawId: string): string {
@@ -177,11 +152,7 @@ export function asRecord(value: unknown): Record<string, unknown> {
 	return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
-/**
- * Extract a COMPLETE tool name from a partial in-band JSON body.
- * Returns undefined until the name string is fully closed, so streaming
- * scanners never start a tool call under a truncated name.
- */
+/** Extract a complete tool name from a partial JSON body so scanners never start under a truncated name. */
 export function parseCompleteToolName(body: string): string | undefined {
 	const match = /^\s*\{\s*"name"\s*:\s*("(?:\\.|[^"\\])*")/.exec(body);
 	if (!match) return undefined;

@@ -5,7 +5,6 @@ import {
 	adaptSchemaForStrict,
 	normalizeEmptySchemas,
 	stripSchemaDescriptions,
-	stripToolDescriptions,
 	toolWireSchema,
 } from "@lina-agent-runtime/ai/utils/schema";
 
@@ -194,7 +193,8 @@ describe("stripping schema and tool annotations", () => {
 	it("clears tool and parameter annotations without touching the original or cached schema", () => {
 		const original = tool(object({ path: { ...string, description: "where to read" } }, { required: ["path"] }));
 		const cached = toolWireSchema(original);
-		const [stripped] = stripToolDescriptions([original]);
+		// The agent loop builds a pruned tool this way (`normalizeTools` in the agent package).
+		const stripped: Tool = { ...original, description: "", parameters: stripSchemaDescriptions(cached) };
 		expect(stripped.description).toBe("");
 		expect(toolWireSchema(stripped)).toEqual(object({ path: string }, { required: ["path"] }));
 		expect(original.description).toBe("tool annotation");

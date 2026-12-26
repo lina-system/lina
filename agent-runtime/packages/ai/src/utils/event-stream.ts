@@ -15,6 +15,16 @@ export interface LocalWorkSource {
 /** Consumed head slots tolerated before the backlog is compacted (see {@link EventStream.queue}). */
 const QUEUE_COMPACT_MIN_HEAD = 64;
 
+/**
+ * Internal synchronous push sink for chaining event streams without `for await`
+ * queues or per-event microtasks. Only one sink may be attached at a time.
+ */
+export interface EventStreamSink<T, R> {
+	onEvent(event: T): void;
+	onEnd(result: R | undefined, hasResult: boolean): void;
+	onFail(err: unknown): void;
+}
+
 // Generic event stream class for async iteration
 export class EventStream<T, R = T> implements AsyncIterable<T> {
 	/**
@@ -33,6 +43,10 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
 	resultSettled = false;
 	#failed = false;
 	#error: unknown = undefined;
+	#sink: EventStreamSink<T, R> | undefined;
+	#completeEmitted = false;
+	#hasEndResult = false;
+	#endResult: R | undefined = undefined;
 	/**
 	 * Consumer-side local operations currently in flight for this stream — a
 	 * provider transport waiting on a server-requested local tool bridge
@@ -67,25 +81,68 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
 		this.extractResult = extractResult;
 	}
 
+	markCompleteEmitted(): void {
+		this.#completeEmitted = true;
+	}
+
+	notifySinkEnd(result: R | undefined, hasResult: boolean): void {
+		this.#hasEndResult = hasResult;
+		this.#endResult = result;
+		const sink = this.#sink;
+		if (!sink) return;
+		this.#sink = undefined;
+		if (!this.#completeEmitted) {
+			sink.onEnd(result, hasResult);
+		}
+	}
+
+	/**
+	 * Attach a synchronous consumer. Drains any queued events immediately and
+	 * routes subsequent `push`/`end`/`fail` calls straight to `sink` without
+	 * allocating queue entries or per-event iterator promises.
+	 */
+	setSink(sink: EventStreamSink<T, R>): void {
+		this.#sink = sink;
+		while (this.#queueHead < this.queue.length && this.#sink === sink) {
+			const event = this.dequeue();
+			sink.onEvent(event);
+		}
+		if (this.#sink !== sink) return;
+		if (this.#failed) {
+			this.#sink = undefined;
+			sink.onFail(this.#error);
+		} else if (this.done) {
+			this.#sink = undefined;
+			if (!this.#completeEmitted) {
+				sink.onEnd(this.#endResult, this.#hasEndResult);
+			}
+		}
+	}
+
+	clearSink(): void {
+		this.#sink = undefined;
+	}
+
 	push(event: T): void {
 		if (this.done) return;
 
 		if (this.isComplete(event)) {
 			this.done = true;
+			this.#completeEmitted = true;
 			this.resultSettled = true;
 			this.resolveFinalResult(this.extractResult(event));
 		}
 
-		// Deliver to waiting consumer or queue it
-		const waiter = this.waiting.shift();
-		if (waiter) {
-			waiter.resolve({ value: event, done: false });
-		} else {
-			this.queue.push(event);
-		}
+		this.deliver(event);
 	}
 
 	deliver(event: T): void {
+		const sink = this.#sink;
+		if (sink) {
+			if (this.done) this.#sink = undefined;
+			sink.onEvent(event);
+			return;
+		}
 		const waiter = this.waiting.shift();
 		if (waiter) {
 			waiter.resolve({ value: event, done: false });
@@ -107,11 +164,9 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
 				new AIError.ProviderResponseError("Stream ended without a final result", { kind: "envelope" }),
 			);
 		}
+		this.notifySinkEnd(result, result !== undefined);
 		// Notify all waiting consumers that we're done
-		while (this.waiting.length > 0) {
-			const waiter = this.waiting.shift()!;
-			waiter.resolve({ value: undefined, done: true });
-		}
+		this.endWaiting();
 	}
 
 	endWaiting(): void {
@@ -128,6 +183,11 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
 		this.#error = err;
 		this.resultSettled = true;
 		this.rejectFinalResult(err);
+		const sink = this.#sink;
+		if (sink) {
+			this.#sink = undefined;
+			sink.onFail(err);
+		}
 		while (this.waiting.length > 0) {
 			const waiter = this.waiting.shift()!;
 			waiter.reject(err);
@@ -139,7 +199,7 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
 	 * retaining the event, resets the queue once drained, and compacts it once
 	 * consumed slots are at least half of it (amortized O(1) per event).
 	 */
-	#dequeue(): T {
+	dequeue(): T {
 		const queue = this.queue;
 		const head = this.#queueHead;
 		const event = queue[head];
@@ -158,10 +218,25 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
 		return event;
 	}
 
+	hasQueued(): boolean {
+		return this.#queueHead < this.queue.length;
+	}
+
+	get failed(): boolean {
+		return this.#failed;
+	}
+
+	get failureError(): unknown {
+		return this.#error;
+	}
+
+	// Base EventStream keeps generator microtask timing because agent-loop's
+	// turn_end steering/follow-up poll relies on that scheduling; the hot
+	// provider stream subclass overrides this with a direct iterator.
 	async *[Symbol.asyncIterator](): AsyncIterator<T> {
 		while (true) {
-			if (this.#queueHead < this.queue.length) {
-				yield this.#dequeue();
+			if (this.hasQueued()) {
+				yield this.dequeue();
 			} else if (this.#failed) {
 				throw this.#error;
 			} else if (this.done) {
@@ -246,6 +321,7 @@ export class AssistantMessageEventStream extends EventStream<AssistantMessageEve
 		// Completion resolves the final result and still emits the terminal event.
 		if (this.isComplete(event)) {
 			this.done = true;
+			this.markCompleteEmitted();
 			this.resultSettled = true;
 			this.resolveFinalResult(this.extractResult(event));
 		}
@@ -281,6 +357,28 @@ export class AssistantMessageEventStream extends EventStream<AssistantMessageEve
 		}
 	}
 
+	override [Symbol.asyncIterator](): AsyncIterator<AssistantMessageEvent> {
+		// Direct iterator object skips the async-generator frame and extra microtask hops per token.
+		return {
+			next: (): Promise<IteratorResult<AssistantMessageEvent>> => {
+				if (this.hasQueued()) {
+					return Promise.resolve({ value: this.dequeue(), done: false });
+				}
+				if (this.failed) {
+					return Promise.reject(this.failureError);
+				}
+				if (this.done) {
+					return Promise.resolve({ value: undefined, done: true });
+				}
+				const { promise, resolve, reject } = Promise.withResolvers<IteratorResult<AssistantMessageEvent>>();
+				this.waiting.push({ resolve, reject });
+				return promise;
+			},
+			return: (): Promise<IteratorResult<AssistantMessageEvent>> =>
+				Promise.resolve({ value: undefined, done: true }),
+		};
+	}
+
 	override end(result?: AssistantMessage): void {
 		this.done = true;
 		if (result !== undefined) {
@@ -297,6 +395,7 @@ export class AssistantMessageEventStream extends EventStream<AssistantMessageEve
 				new AIError.ProviderResponseError("Stream ended without a final result", { kind: "envelope" }),
 			);
 		}
+		this.notifySinkEnd(result, result !== undefined);
 		this.endWaiting();
 	}
 }

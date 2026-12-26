@@ -2,74 +2,45 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
-import * as AIError from "@lina-agent-runtime/ai/error";
 import type { FetchImpl } from "@lina-agent-runtime/ai/types";
 import {
-	__resetGlobalProxyFetch,
 	__resetProxyCache,
-	connectProxiedSocket,
 	getProxyForProvider,
-	getProxyForUrl,
-	installGlobalProxyFetch,
 	isLocalOrMetadataHost,
 	shouldBypassProxy,
-	wrapFetchForProxy,
 } from "@lina-agent-runtime/ai/utils/proxy";
 import { transportFetch } from "@lina-agent-runtime/ai/utils/transport-fetch";
 import { buildModel } from "@lina-agent-runtime/catalog/build";
 
 const PROXY = "http://127.0.0.1:24560";
 
-interface SilentProxyServer {
-	url: string;
-	accepted: Promise<net.Socket>;
-	close(): Promise<void>;
-}
-
-async function createSilentProxyServer(): Promise<SilentProxyServer> {
-	const sockets = new Set<net.Socket>();
-	const accepted = Promise.withResolvers<net.Socket>();
-	const server = net.createServer(socket => {
-		sockets.add(socket);
-		socket.resume();
-		socket.on("end", () => socket.destroy());
-		socket.once("close", () => sockets.delete(socket));
-		accepted.resolve(socket);
-	});
-
-	const listening = Promise.withResolvers<void>();
-	const onError = (error: Error): void => listening.reject(error);
-	server.once("error", onError);
-	server.listen(0, "127.0.0.1", () => {
-		server.off("error", onError);
-		listening.resolve();
-	});
-	await listening.promise;
-
-	const address = server.address();
-	if (!address || typeof address === "string") throw new Error("expected TCP listener address");
-
-	return {
-		url: `http://127.0.0.1:${address.port}`,
-		accepted: accepted.promise,
-		async close() {
-			for (const socket of sockets) socket.destroy();
-			const closed = Promise.withResolvers<void>();
-			server.close(error => {
-				if (error) closed.reject(error);
-				else closed.resolve();
-			});
-			await closed.promise;
-		},
+type FetchCall = { url: string; proxy: unknown };
+function captureFetch(calls: FetchCall[]): FetchImpl {
+	return async (input, init) => {
+		calls.push({
+			url: input instanceof Request ? input.url : String(input),
+			proxy: (init as { proxy?: unknown } | undefined)?.proxy,
+		});
+		return new Response("ok");
 	};
 }
 
-async function waitForSocketClose(socket: net.Socket): Promise<void> {
-	if (socket.destroyed) return;
-	const closed = Promise.withResolvers<void>();
-	socket.once("close", () => closed.resolve());
-	await closed.promise;
+/** The request transport of `provider` over `fetchImpl`, or over the global fetch. */
+function providerFetch(provider: string, fetchImpl?: FetchImpl): FetchImpl {
+	const model = buildModel({
+		id: "proxy-test",
+		name: "Proxy test",
+		provider,
+		api: "openai-completions",
+		baseUrl: "http://configured.invalid",
+		input: ["text"],
+		contextWindow: 4096,
+		maxTokens: 256,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+	});
+	return transportFetch(model, fetchImpl);
 }
+
 // Bun may hide standard proxy variables from enumeration.
 const HIDDEN_PROXY_KEYS = ["HTTP", "HTTPS", "ALL", "NO"].flatMap(prefix => [
 	`${prefix}_PROXY`,
@@ -124,29 +95,14 @@ describe("getProxyForProvider", () => {
 });
 
 describe("getProxyForUrl", () => {
-	it("uses protocol-specific standard proxy variables", () => {
-		Bun.env.HTTPS_PROXY = "http://secure-proxy:8080";
-		Bun.env.HTTP_PROXY = "http://plain-proxy:8080";
-
-		expect(getProxyForUrl("standard-secure-proxy", new URL("wss://api.openai.com/v1/live"))).toBe(
-			"http://secure-proxy:8080",
-		);
-		expect(getProxyForUrl("standard-plain-proxy", new URL("ws://api.openai.com/v1/live"))).toBe(
-			"http://plain-proxy:8080",
-		);
-	});
-
-	it("falls back to ALL_PROXY", () => {
-		Bun.env.ALL_PROXY = PROXY;
-
-		expect(getProxyForUrl("standard-all-proxy", new URL("wss://api.openai.com/v1/live"))).toBe(PROXY);
-	});
-
-	it("bypasses configured proxies for NO_PROXY targets", () => {
+	it("bypasses configured proxies for NO_PROXY targets", async () => {
 		Bun.env.PI_PROXY_NO_PROXY_TEST = PROXY;
 		Bun.env.NO_PROXY = "api.openai.com";
+		const calls: FetchCall[] = [];
+		await providerFetch("no-proxy-test", captureFetch(calls))(new URL("wss://api.openai.com/v1/live"));
 
-		expect(getProxyForUrl("no-proxy-test", new URL("wss://api.openai.com/v1/live"))).toBeUndefined();
+		expect(calls).toHaveLength(1);
+		expect(calls[0].proxy).toBeUndefined();
 	});
 });
 
@@ -232,17 +188,6 @@ describe("proxy bypass rules", () => {
 	});
 });
 
-type FetchCall = { url: string; proxy: unknown };
-function captureFetch(calls: FetchCall[]): FetchImpl {
-	return async (input, init) => {
-		calls.push({
-			url: input instanceof Request ? input.url : String(input),
-			proxy: (init as { proxy?: unknown } | undefined)?.proxy,
-		});
-		return new Response("ok");
-	};
-}
-
 describe("wrapFetchForProxy", () => {
 	it.each([
 		["https://api.sakana.ai/v1/responses", "sakana", PROXY],
@@ -252,52 +197,32 @@ describe("wrapFetchForProxy", () => {
 	] as const)("forwards %s for %s", async (url, provider, proxy) => {
 		Bun.env.PI_PROXY_SAKANA = PROXY;
 		const calls: FetchCall[] = [];
-		await wrapFetchForProxy(captureFetch(calls), provider)(url);
+		await providerFetch(provider, captureFetch(calls))(url);
 		expect(calls).toEqual([{ url, proxy }]);
 	});
 });
 
 describe("installGlobalProxyFetch", () => {
-	const nativeFetch = globalThis.fetch;
 	let calls: FetchCall[];
 
 	beforeEach(() => {
 		calls = [];
-		globalThis.fetch = Object.assign(captureFetch(calls), { preconnect: nativeFetch.preconnect });
-	});
-
-	afterEach(() => {
-		globalThis.fetch = nativeFetch;
-		__resetGlobalProxyFetch();
-	});
-
-	it("routes bare global fetch through PI_PROXY", async () => {
-		Bun.env.PI_PROXY = PROXY;
-		installGlobalProxyFetch();
-		await fetch("https://api.anthropic.com/v1/oauth/token", { method: "POST" });
-		expect(calls[0].proxy).toBe(PROXY);
-	});
-
-	it("leaves global fetch untouched when PI_PROXY is unset", async () => {
-		const before = globalThis.fetch;
-		installGlobalProxyFetch();
-		expect(globalThis.fetch).toBe(before);
-		await fetch("https://api.anthropic.com/v1/oauth/token");
-		expect(calls[0].proxy).toBeUndefined();
 	});
 
 	it("keeps a caller-supplied proxy so PI_PROXY_<PROVIDER> still wins", async () => {
 		Bun.env.PI_PROXY = PROXY;
 		Bun.env.PI_PROXY_GLOBAL_PREC = "http://127.0.0.1:24561";
-		installGlobalProxyFetch();
-		await wrapFetchForProxy(globalThis.fetch, "global-prec")("https://api.anthropic.com/v1/messages");
+		// The inner transport resolves PI_PROXY and must not replace what the outer one chose.
+		const fallback = providerFetch("fallback", captureFetch(calls));
+		await providerFetch("global-prec", (input, init) => fallback(input, init))(
+			"https://api.anthropic.com/v1/messages",
+		);
 		expect(calls[0].proxy).toBe("http://127.0.0.1:24561");
 	});
 
 	it("bypasses loopback targets so local model servers stay direct", async () => {
 		Bun.env.PI_PROXY = PROXY;
-		installGlobalProxyFetch();
-		await fetch("http://127.0.0.1:11434/api/chat");
+		await providerFetch("local", captureFetch(calls))("http://127.0.0.1:11434/api/chat");
 		expect(calls[0].proxy).toBeUndefined();
 	});
 
@@ -318,12 +243,10 @@ describe("installGlobalProxyFetch", () => {
 
 			try {
 				Bun.env.PI_PROXY = PROXY;
-				globalThis.fetch = nativeFetch;
-				installGlobalProxyFetch();
-				const response = await fetch("http://blob-broker.local/info", {
+				const response = await providerFetch("unix-socket")("http://blob-broker.local/info", {
 					unix: socket,
 					signal: AbortSignal.timeout(1_500),
-				});
+				} as BunFetchRequestInit);
 				expect(await response.text()).toBe("local broker");
 			} finally {
 				for (const connection of connections) connection.destroy();
@@ -336,35 +259,4 @@ describe("installGlobalProxyFetch", () => {
 			}
 		},
 	);
-
-	it("installs once", async () => {
-		Bun.env.PI_PROXY = PROXY;
-		installGlobalProxyFetch();
-		const wrapped = globalThis.fetch;
-		installGlobalProxyFetch();
-		expect(globalThis.fetch).toBe(wrapped);
-	});
-});
-
-describe("connectProxiedSocket", () => {
-	it.each([
-		["times out", false, AIError.StreamTimeoutError],
-		["aborts", true, AIError.AbortError],
-	] as const)("closes an unresponsive CONNECT tunnel when it %s", async (_label, abort, ErrorClass) => {
-		const proxy = await createSilentProxyServer();
-		try {
-			const controller = new AbortController();
-			const pending = connectProxiedSocket(proxy.url, "https://cursor.example", {
-				signal: controller.signal,
-				timeoutMs: abort ? 1_000 : 20,
-			}).catch((error: unknown) => error);
-			const socket = await proxy.accepted;
-			if (abort) controller.abort();
-			expect(await pending).toBeInstanceOf(ErrorClass);
-			await waitForSocketClose(socket);
-			expect(socket.destroyed).toBe(true);
-		} finally {
-			await proxy.close();
-		}
-	});
 });

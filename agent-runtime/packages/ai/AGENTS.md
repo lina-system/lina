@@ -10,9 +10,9 @@ The streaming model client: it turns a context into a provider request and the r
 | `src/utils/` | Event stream, retries, timeouts, fetch, tool schemas (`src/utils/schema/`) |
 | `src/error/` | Error classes, classification, final messages |
 | `src/auth/`, `src/registry/` | Credential store and choice of key; provider definitions built from the catalog |
-| `src/dialect/` | Tool calls and thinking written as text, one file per model family |
+| `src/dialect/` | Tool calls and thinking written as text: shared parsers in `delimited.ts` and `xml-dialects.ts`, one `.md` template per model family |
 | `src/judgment/` | Judge questions and their JSON format |
-| `src/usage/` | Usage and limit reports of each provider |
+| `src/usage/` | Usage and limit reports of the providers LINA still reads |
 | `src/prompts/` | Texts sent when thinking has to continue |
 
 ## Where to look
@@ -44,7 +44,7 @@ The streaming model client: it turns a context into a provider request and the r
 - **`login` or `refreshToken` on a provider definition.** `agent-runtime/lina/test/no-provider-login.test.ts` checks the built registry.
 - **Calling the global `fetch` from an adapter.** It skips the proxy, the certificates and the abort check in `src/utils/transport-fetch.ts`.
 - **Deciding by model name.** Read the resolved `compat` and `thinking` fields of the model ([catalog guide](../catalog/AGENTS.md)).
-- **A static import of an adapter in `src/stream.ts`.** Adapters load on first use through `src/providers/register-builtins.ts`.
+- **A static import of an adapter in `src/stream.ts`.** `src/providers/register-builtins.ts` loads `anthropic` and `openai-responses` on first use; only `openai-completions` is loaded at once.
 
 ## Commands
 

@@ -194,7 +194,8 @@ function inspectSqliteStore(dbPath: string): "missing_or_empty" | "populated" | 
 	}
 }
 
-function isInitLockActive(dbPath: string): boolean {
+/** Whether an opener is still creating the store at `dbPath`. */
+export function isInitLockActive(dbPath: string): boolean {
 	try {
 		return isFileLockHeld(`${dbPath}${INIT_LOCK_SUFFIX}`);
 	} catch {
@@ -525,22 +526,34 @@ export async function initializeSqliteConnection<T>(
 }
 
 /**
- * Synchronous counterpart to {@link openSqliteDatabase}. It performs no BUSY
- * retry loop; corruption recovery, when enabled, is bounded to one replacement.
+ * Synchronous counterpart to {@link openSqliteDatabase}. It retries BUSY failures
+ * only with `retryBusy`, because each wait blocks the thread; corruption recovery,
+ * when enabled, is bounded to one replacement.
  */
 export function openSqliteDatabaseSync<T>(
 	dbPath: string,
 	initialize: (db: Database) => T,
-	options: SqliteOpenOptions = {},
+	options: SqliteOpenOptions & { retryBusy?: boolean } = {},
 ): T {
+	const open = (attemptOptions: SqliteOpenOptions): T => {
+		for (let attempt = 0; ; attempt++) {
+			try {
+				return openOnce(dbPath, initialize, attemptOptions);
+			} catch (error) {
+				const busy = error instanceof SqliteAttemptFailure && isSqliteBusyError(error.original);
+				if (!options.retryBusy || !busy || attempt + 1 >= BUSY_MAX_ATTEMPTS) throw error;
+				Bun.sleepSync(BUSY_BASE_DELAY_MS * 2 ** attempt);
+			}
+		}
+	};
 	try {
-		return openOnce(dbPath, initialize, options);
+		return open(options);
 	} catch (error) {
 		recoverCorruptDatabase(dbPath, error, options);
 	}
 
 	try {
-		return openOnce(dbPath, initialize, {});
+		return open({});
 	} catch (error) {
 		throw annotateSqliteError(error instanceof SqliteAttemptFailure ? error.original : error, dbPath);
 	}

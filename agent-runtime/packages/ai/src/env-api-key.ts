@@ -12,7 +12,6 @@ import { PROVIDER_REGISTRY } from "./registry";
 type KeyResolver = string | (() => string | undefined);
 
 const LEGACY_ENV_KEYS: Record<string, KeyResolver> = {
-	// Non-provider / search-tool keys and API-name keys not modeled as registry provider defs.
 	"azure-openai-responses": "AZURE_OPENAI_API_KEY",
 	jina: "JINA_API_KEY",
 	brave: "BRAVE_API_KEY",
@@ -22,60 +21,46 @@ const LEGACY_ENV_KEYS: Record<string, KeyResolver> = {
 	firecrawl: "FIRECRAWL_API_KEY",
 };
 
-/**
- * Env fallbacks derived from the catalog provider entries (`env` in
- * `providers/<id>.kdl`) — the single source for plain provider env-var names.
- * Registry defs override with computed resolvers (Foundry/ADC/Bedrock
- * probes); legacy non-provider keys merge last.
- */
-const CATALOG_ENTRY_ENV_KEYS = Object.values(providerEntries()).flatMap(provider => {
-	const envVars = provider.envVars;
-	if (!envVars || envVars.length === 0 || UNREGISTERED_PROVIDERS.has(provider.id)) return [];
-	const resolver: KeyResolver = envVars.length === 1 ? envVars[0] : () => $pickenv(...envVars);
-	return [[provider.id, resolver] as [string, KeyResolver]];
-});
+let cachedServiceProviderMap: Record<string, KeyResolver> | undefined;
 
-const serviceProviderMap: Record<string, KeyResolver> = {
-	...Object.fromEntries(CATALOG_ENTRY_ENV_KEYS),
-	...Object.fromEntries(
-		PROVIDER_REGISTRY.flatMap(provider =>
-			provider.envKeys != null ? [[provider.id, provider.envKeys] as [string, KeyResolver]] : [],
+function getServiceProviderMap(): Record<string, KeyResolver> {
+	if (cachedServiceProviderMap) return cachedServiceProviderMap;
+	const catalogEnvKeys = Object.values(providerEntries()).flatMap(provider => {
+		const envVars = provider.envVars;
+		if (!envVars || envVars.length === 0 || UNREGISTERED_PROVIDERS.has(provider.id)) return [];
+		const resolver: KeyResolver = envVars.length === 1 ? envVars[0] : () => $pickenv(...envVars);
+		return [[provider.id, resolver] as [string, KeyResolver]];
+	});
+	cachedServiceProviderMap = {
+		...Object.fromEntries(catalogEnvKeys),
+		...Object.fromEntries(
+			PROVIDER_REGISTRY.flatMap(provider =>
+				provider.envKeys != null ? [[provider.id, provider.envKeys] as [string, KeyResolver]] : [],
+			),
 		),
-	),
-	...LEGACY_ENV_KEYS,
-};
+		...LEGACY_ENV_KEYS,
+	};
+	return cachedServiceProviderMap;
+}
 
-/**
- * Get API key for provider from known environment variables, e.g. OPENAI_API_KEY.
- *
- * Will not return API keys for providers that require OAuth tokens.
- * Checks Bun.env, then cwd/.env, then ~/.env.
- */
+/** Get API key for provider from known environment variables, e.g. OPENAI_API_KEY. */
 export function getEnvApiKey(provider: string): string | undefined {
-	const resolver = serviceProviderMap[provider];
+	const map = getServiceProviderMap();
+	const resolver = Object.hasOwn(map, provider) ? map[provider] : undefined;
 	if (typeof resolver === "string") {
 		return $env[resolver];
 	}
 	return resolver?.();
 }
 
-/**
- * Name of the environment variable that backs `getEnvApiKey` for a provider,
- * when that provider maps to a single named variable (e.g. `github-copilot` →
- * `COPILOT_GITHUB_TOKEN`). Returns undefined for providers whose env fallback
- * is computed (multi-var pickers, Vertex ADC / Bedrock probes, …) since no
- * single variable name describes the source.
- */
+/** Name of the single env var backing `getEnvApiKey` for a provider, if static. */
 export function getEnvApiKeyName(provider: string): string | undefined {
-	const resolver = serviceProviderMap[provider];
+	const map = getServiceProviderMap();
+	const resolver = Object.hasOwn(map, provider) ? map[provider] : undefined;
 	return typeof resolver === "string" ? resolver : undefined;
 }
 
-/**
- * Enumerate every provider that has an env-var fallback for `getEnvApiKey`.
- * Used by `omp auth-broker migrate --include-env` to discover env-sourced keys
- * that should be uploaded to the broker.
- */
+/** Enumerate every provider that has an env-var fallback for `getEnvApiKey`. */
 export function listProvidersWithEnvKey(): string[] {
-	return Object.keys(serviceProviderMap);
+	return Object.keys(getServiceProviderMap());
 }

@@ -15,7 +15,6 @@ test("lightweight cache resolver matches every descriptor default and scoped inp
 	}
 	const scoped = {
 		litellm: "http://litellm.example:4100/v1",
-		ollama: "http://ollama.example:11434/v1/",
 		"muse-code": "https://api.meta.example/subscriber/v1",
 		"opencode-go": "https://opencode.example/go",
 		"opencode-zen": "https://opencode.example/zen/v1/",

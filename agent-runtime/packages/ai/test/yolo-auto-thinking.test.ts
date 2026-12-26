@@ -1,14 +1,26 @@
 import { describe, expect, test } from "bun:test";
-import type { Context, FetchImpl, Model } from "@lina-agent-runtime/ai/types";
-import { buildModel } from "../../catalog/src/build";
+import type { Context, FetchImpl } from "@lina-agent-runtime/ai/types";
 import { Effort } from "../../catalog/src/effort";
-import { seedModels } from "../../catalog/src/compat/providers";
 import { streamOpenAICompletions } from "../src/providers/openai-completions";
 import { userMessage } from "./helpers/uai7";
+import { modelFixture } from "./helpers/uai9";
 
-const seed = seedModels("yolo-auto").find(entry => entry.id === "qwen3.8-27b");
-if (!seed) throw new Error("Yolo-Auto qwen3.8-27b seed missing");
-const model = buildModel(seed) as Model<"openai-completions">;
+const model = modelFixture({
+	id: "qwen3.8-27b",
+	api: "openai-completions",
+	provider: "custom",
+	baseUrl: "https://gateway.example/v1",
+	reasoning: true,
+	thinking: {
+		mode: "effort",
+		efforts: [Effort.Minimal, Effort.Low, Effort.Medium, Effort.High, Effort.XHigh],
+	},
+	compat: {
+		supportsReasoningEffort: true,
+		thinkingFormat: "qwen-chat-template",
+		qwenTemplateReasoningEffort: true,
+	},
+});
 
 const context: Context = {
 	messages: [userMessage("hello")],

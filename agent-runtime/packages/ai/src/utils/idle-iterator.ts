@@ -91,40 +91,6 @@ export function getOpenAIStreamFirstEventTimeoutMs(
 	return Math.max(base, idleTimeoutMs);
 }
 
-/**
- * Arms a clearable pre-response (time-to-first-byte) abort guard for a streaming
- * fetch, combined with the caller's signal.
- *
- * `AbortSignal.timeout(ms)` is an *absolute* wall-clock deadline: once handed to
- * `fetch` it keeps governing the request after the response headers arrive, so
- * it aborts an actively-streaming body the moment it fires — not just a stalled
- * pre-response request (issue #2422 regression: large `write` tool-call streams
- * died at the budget with `TimeoutError: The operation timed out.` despite
- * deltas actively flowing). This arms a `clearTimeout`-able timer instead;
- * callers MUST `clear()` as soon as the guarded transport attempt settles so
- * the body stream is left to the iterator-level idle watchdog.
- *
- * Retrying callers MUST arm a fresh guard for each transport attempt and keep
- * the retry loop's base signal reserved for caller cancellation. Reusing the
- * guard as the loop signal makes its timeout indistinguishable from cancellation.
- *
- * Returns the caller signal unchanged (and a no-op `clear`) when no positive
- * timeout is configured.
- */
-export function armPreResponseTimeout(
-	callerSignal: AbortSignal | undefined,
-	timeoutMs: number | undefined,
-): { signal: AbortSignal | undefined; clear: () => void } {
-	if (timeoutMs === undefined || timeoutMs <= 0) return { signal: callerSignal, clear: () => {} };
-	const controller = new AbortController();
-	const timer = setTimeout(() => {
-		controller.abort(new DOMException("The operation timed out.", "TimeoutError"));
-	}, timeoutMs);
-	timer.unref?.();
-	const signal = callerSignal ? AbortSignal.any([callerSignal, controller.signal]) : controller.signal;
-	return { signal, clear: () => clearTimeout(timer) };
-}
-
 export interface IdleTimeoutIteratorOptions {
 	idleTimeoutMs?: number;
 	firstItemTimeoutMs?: number;

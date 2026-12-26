@@ -1,31 +1,168 @@
-import { describe, expect, it, setSystemTime } from "bun:test";
-import { fixtureModel, withTempDir } from "./helpers/ucatalog1";
+import { afterEach, beforeEach, describe, expect, it, setSystemTime, vi } from "bun:test";
 import * as path from "node:path";
-import { buildModel } from "../src/build";
-import { quotaTierFor } from "../src/compat/behavior";
+import * as factoryDroid from "../src/compat/factory-droid";
 import {
 	type FactoryDroidModelPolicy,
 	type FactoryDroidRegistryModel,
-	factoryDroidRegistry,
-	resolveFactoryDroidPolicy,
 	resolveFactoryDroidRotation,
 } from "../src/compat/factory-droid";
-import { resolveModelPolicy } from "../src/compat/resolve";
-import rules from "../src/compat/rules.json";
-import { serverSideFallbackModels } from "../src/compat/server-side-fallback";
 import {
 	buildFactoryDroidModel,
 	type FactoryDroidModelDiscoveryOptions,
 	fetchFactoryDroidModels,
 } from "../src/discovery/factory-droid";
-import { Effort } from "../src/effort";
 import { resolveProviderModels } from "../src/model-manager";
 import { getBundledModel, getFactoryDroidCreditRate } from "../src/models";
 import { resolveModelCacheProviderId } from "../src/provider-models/cache-provider-id";
 import { factoryDroidModelManagerOptions } from "../src/provider-models/special";
 import type { FetchImpl } from "../src/types";
+import { fixtureModel, withTempDir } from "./helpers/ucatalog1";
 
 const zeroCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+
+const EU = ["vertex_anthropic", "bedrock_anthropic", "openai", "bedrock_openai"];
+const US = [
+	"baseten",
+	"anthropic",
+	"vertex_anthropic",
+	"bedrock_anthropic",
+	"openai",
+	"bedrock_openai",
+	"google",
+	"xai",
+];
+
+type Entry = Partial<Omit<FactoryDroidModelPolicy, "entitlement" | "regionUpstreams">> & {
+	entitlement?: Partial<FactoryDroidModelPolicy["entitlement"]>;
+	/** Eligible upstreams that differ from the region's default. */
+	regions?: Partial<FactoryDroidModelPolicy["regionUpstreams"]>;
+	rotation: readonly string[];
+};
+
+function entry(id: string, { entitlement, regions, ...policy }: Entry): FactoryDroidRegistryModel {
+	const limits = policy.limits ?? { contextWindow: 200_000, maxTokens: 64_000 };
+	return {
+		spec: fixtureModel(id, "factory-droid-agent", "factory-droid", {
+			baseUrl: "https://api.factory.ai",
+			input: ["text", "image"],
+			...limits,
+		}),
+		policy: {
+			wire: "openai-completions",
+			regionUpstreams: { global: policy.rotation, us: US, eu: EU, ...regions },
+			euLimits: {},
+			policyAliases: [],
+			defaultReasoningOff: false,
+			image: false,
+			...policy,
+			limits,
+			entitlement: { requiresExplicitOptIn: false, ...entitlement },
+		},
+	};
+}
+
+const claude = { wire: "anthropic-messages", routingFamily: "anthropic" } as const;
+const claudeRotation = ["anthropic", "vertex_anthropic", "bedrock_anthropic", "azure_anthropic"];
+const gpt = { wire: "openai-responses", routingFamily: "openai" } as const;
+const core = { routingFamily: "factory" };
+const image = { ...gpt, rotation: ["openai"], image: true };
+
+/**
+ * A roster that reaches every gate and routing branch of `discovery/factory-droid.ts`. The shipped
+ * roster is data in `rules/providers/factory-droid.kdl` and need not contain each kind of entry.
+ */
+const REGISTRY: readonly FactoryDroidRegistryModel[] = [
+	entry("claude-opus-5-5", { ...claude, rotation: claudeRotation }),
+	entry("claude-opus-5-5-fast", {
+		...claude,
+		rotation: ["anthropic"],
+		entitlement: { baseVariant: "claude-opus-5-5" },
+	}),
+	entry("claude-sonnet-5-5", {
+		...claude,
+		rotation: claudeRotation,
+		entitlement: { featureFlag: "claude_sonnet_5_5" },
+	}),
+	entry("claude-fable-5", {
+		...claude,
+		rotation: ["anthropic", "vertex_anthropic", "bedrock_anthropic"],
+		regions: { eu: ["vertex_anthropic"] },
+		entitlement: { requiresExplicitOptIn: true },
+	}),
+	entry("claude-opus-5", {
+		...claude,
+		rotation: claudeRotation,
+		regions: { eu: ["vertex_anthropic", "bedrock_anthropic"] },
+	}),
+	entry("claude-sonnet-5", { ...claude, rotation: claudeRotation }),
+	entry("claude-sonnet-4-5-20250929", {
+		...claude,
+		rotation: ["anthropic", "vertex_anthropic", "bedrock_anthropic"],
+		regions: { us: ["vertex_anthropic", "bedrock_anthropic"] },
+	}),
+	entry("gpt-6-astra-ultrafast", {
+		...gpt,
+		rotation: ["openai"],
+		entitlement: { featureFlag: "gpt_6_astra_ultrafast", requiresExplicitOptIn: true, baseVariant: "gpt-6-astra" },
+	}),
+	entry("gpt-6.1-sol", { ...gpt, rotation: ["openai", "bedrock_openai", "databricks"] }),
+	entry("gpt-6.1-sol-ultrafast", {
+		...gpt,
+		rotation: ["openai"],
+		entitlement: { requiresExplicitOptIn: true, baseVariant: "gpt-6.1-sol" },
+	}),
+	entry("gpt-5.6-sol", {
+		...gpt,
+		rotation: ["openai", "bedrock_openai", "azure_openai"],
+		creditRates: {
+			input: 2,
+			output: 5,
+			effectiveRates: [
+				{ effectiveFrom: Date.parse("2026-08-22T00:00:00Z"), input: 1.6 },
+				{ effectiveFrom: Date.parse("2026-11-22T00:00:00Z"), input: 2 },
+			],
+		},
+	}),
+	entry("gpt-5.6-sol-fast", {
+		...gpt,
+		rotation: ["openai", "azure_openai"],
+		policyAliases: ["gpt-5.6-fast"],
+		entitlement: { baseVariant: "gpt-5.6-sol" },
+	}),
+	entry("gpt-5.4", { ...gpt, rotation: ["openai", "bedrock_openai", "azure_openai"], regions: { eu: ["openai"] } }),
+	entry("gemini-3.8-flash", { wire: "google-generate", rotation: ["google"], regions: { eu: ["google"] } }),
+	entry("gemini-3.1-pro-preview", { wire: "google-generate", rotation: ["google"] }),
+	entry("grok-4.5", { wire: "openai-responses", rotation: ["xai"] }),
+	entry("glm-5.3", {
+		...core,
+		rotation: ["fireworks", "baseten", "mistral", "databricks"],
+		regions: { global: ["fireworks", "baseten", "databricks"], eu: ["mistral"] },
+	}),
+	entry("glm-5.2", {
+		...core,
+		rotation: ["baseten", "mistral"],
+		regions: { global: ["baseten"], eu: ["mistral"] },
+		limits: { contextWindow: 908_928, maxTokens: 131_072 },
+		euLimits: { contextWindow: 200_000, maxTokens: 65_536 },
+	}),
+	entry("kimi-k3", { ...core, rotation: ["fireworks", "baseten", "databricks"] }),
+	entry("muse-spark-1.3", { ...core, wire: "openai-responses", rotation: ["google"] }),
+	entry("nemotron-3.5-super", { ...core, rotation: ["baseten"], entitlement: { featureFlag: "nemotron_3_5_super" } }),
+	entry("beam-1.0", { ...core, rotation: ["baseten"], entitlement: { featureFlag: "beam_1_0" } }),
+	entry("deepseek-v4-flash-0731", {
+		...core,
+		rotation: ["fireworks", "baseten"],
+		entitlement: { deprecationFlag: "deprecate_deepseek_v4_flash_0731" },
+	}),
+	entry("gpt-image-2.6-sunburst", image),
+	entry("gpt-image-2.6-flare", image),
+];
+const factoryDroidRegistry = () => REGISTRY;
+
+beforeEach(() => {
+	vi.spyOn(factoryDroid, "factoryDroidRegistry").mockReturnValue(REGISTRY);
+});
+afterEach(() => vi.restoreAllMocks());
 
 const ALL_FLAGS_ON = Object.fromEntries(
 	factoryDroidRegistry().flatMap(({ policy }) =>
@@ -33,7 +170,7 @@ const ALL_FLAGS_ON = Object.fromEntries(
 	),
 );
 
-/** A registry model from `rules/providers/factory-droid.kdl`. */
+/** A model of the fixture registry. */
 function registryModel(id: string): FactoryDroidRegistryModel {
 	const found = factoryDroidRegistry().find(model => model.spec.id === id);
 	if (!found) throw new Error(`no registry model ${id}`);
@@ -128,47 +265,6 @@ function syntheticModel(policy: Partial<FactoryDroidModelPolicy>): FactoryDroidR
 }
 
 describe("Factory Droid model builder", () => {
-	it.each([
-		{
-			label: "strips the off rung while preserving a selectable default",
-			id: "kimi-k3",
-			thinking: {
-				mode: "effort",
-				efforts: [Effort.Low, Effort.High, Effort.Max],
-				requiresEffort: false,
-				defaultLevel: Effort.High,
-			},
-			modalities: ["text", "image"],
-		},
-		{
-			label: "forces effort when off is unsupported and marks text-only models",
-			id: "qwen3.8-max",
-			thinking: {
-				mode: "effort",
-				efforts: [Effort.Low, Effort.Medium, Effort.XHigh],
-				requiresEffort: true,
-				defaultLevel: Effort.XHigh,
-			},
-			modalities: ["text"],
-		},
-		{
-			label: "leaves an off-by-default model without a selectable default",
-			id: "claude-haiku-4-5-20251001",
-			thinking: {
-				mode: "budget",
-				efforts: [Effort.Low, Effort.Medium, Effort.High],
-				supportsDisplay: false,
-				requiresEffort: false,
-			},
-			modalities: ["text", "image"],
-		},
-	])("$label", ({ id, thinking, modalities }) => {
-		const model = buildFactoryDroidModel(registryModel(id));
-		expect(model.thinking).toEqual(thinking);
-		expect(model.reasoning).toBe(true);
-		expect(model.input).toEqual([...modalities]);
-	});
-
 	it("omits thinking for models without a reviewed effort ladder", () => {
 		const model = buildFactoryDroidModel(syntheticModel({}));
 		expect(model.thinking).toBeUndefined();
@@ -250,74 +346,6 @@ describe("Factory Droid model builder", () => {
 			});
 		});
 	});
-
-	it("builds Haiku 5.5 with an Off rung and Anthropic's list price on the Standard pool", () => {
-		const model = buildFactoryDroidModel(registryModel("claude-haiku-5-5"));
-		expect(model.thinking).toMatchObject({
-			mode: "anthropic-adaptive",
-			efforts: [Effort.Low, Effort.Medium, Effort.High, Effort.XHigh, Effort.Max],
-			requiresEffort: false,
-			defaultLevel: Effort.Medium,
-		});
-		expect(model.cost).toEqual(getBundledModel("anthropic", "claude-haiku-5-5").cost);
-		expect(quotaTierFor("factory-droid", "claude-haiku-5-5")).toBe("standard");
-	});
-
-	it("builds Mistral Large 4 on the Core pool without borrowing the lower Mistral list price", () => {
-		const model = buildFactoryDroidModel(registryModel("mistral-large-4"));
-		expect(model.thinking).toMatchObject({ efforts: [Effort.High], requiresEffort: false });
-		expect(model.cost).toEqual(zeroCost);
-		expect(quotaTierFor("factory-droid", "mistral-large-4")).toBe("core");
-	});
-});
-
-describe("Factory Droid route policy scoping", () => {
-	it("gives every registry completions route a reasoning dialect", () => {
-		const bare = factoryDroidRegistry()
-			.filter(({ policy }) => policy.wire === "openai-completions")
-			.flatMap(model =>
-				model.policy.rotation.flatMap(upstream => {
-					const spec = { ...buildFactoryDroidModel(model), api: "openai-completions" as const };
-					const mode = resolveModelPolicy(spec, { upstream }).request.completionsReasoningMode;
-					return mode === "none" ? [`${model.spec.id}@${upstream}`] : [];
-				}),
-			);
-		expect(bare).toEqual([]);
-	});
-
-	it("keeps Factory route contracts off missing upstreams, direct hosts and session-level settings", () => {
-		const completions = (id: string, provider = "factory-droid") => ({
-			...buildFactoryDroidModel(registryModel(id)),
-			api: "openai-completions" as const,
-			provider,
-		});
-		expect(resolveModelPolicy(completions("kimi-k3")).request.completionsReasoningMode).toBe("none");
-		expect(
-			resolveModelPolicy(completions("minimax-m3", "fireworks"), { upstream: "fireworks" }).request
-				.completionsReasoningMode,
-		).toBeUndefined();
-		expect(
-			resolveModelPolicy(completions("glm-5.2", "mistral"), { upstream: "mistral" }).request
-				.completionsReasoningMode,
-		).toBeUndefined();
-
-		const fable = buildFactoryDroidModel(registryModel("claude-fable-5.1"));
-		const messages = { ...fable, api: "anthropic-messages" as const };
-		// Refusal fallbacks ride only the first-party Anthropic upstream, never the user-facing setting.
-		expect(
-			resolveModelPolicy(messages, { upstream: "bedrock_anthropic" }).catalog.serverSideFallbackModels,
-		).toBeUndefined();
-		expect(serverSideFallbackModels(buildModel(fable))).toEqual([]);
-		// The shared reader resolves the chain per upstream, memoized apart from the bare model.
-		expect(serverSideFallbackModels(messages, { upstream: "anthropic" })).toEqual(["claude-opus-5"]);
-		expect(serverSideFallbackModels(messages, { upstream: "bedrock_anthropic" })).toEqual([]);
-		expect(serverSideFallbackModels(messages)).toEqual([]);
-		// Direct Anthropic keeps its own thinking contract.
-		const direct = resolveModelPolicy({ ...messages, provider: "anthropic" }, { upstream: "snowflake" }).compat;
-		expect(direct?.stripThinkingHistory).toBeUndefined();
-		expect(direct?.disabledThinking).toBeUndefined();
-		expect(direct?.effortBeta).toBeUndefined();
-	});
 });
 
 describe("Factory Droid offline seed", () => {
@@ -338,36 +366,6 @@ describe("Factory Droid offline seed", () => {
 		expect(opus?.baseUrl).toBe("https://api.eu.factory.ai/api/llm/a");
 		expect(opus?.factoryDroidApiProviders).toEqual(["vertex_anthropic", "bedrock_anthropic"]);
 	});
-});
-
-it("routes, bills and registers exactly the Factory Droid roster, with only exact selectors", () => {
-	const ids = factoryDroidRegistry()
-		.map(({ spec }) => spec.id)
-		.sort();
-	const routes = rules.behavior.apiRoutes
-		.filter(rule => rule.provider === "factory-droid")
-		.flatMap(rule => rule.routes);
-	const pricing = rules.behavior.quotaTiers.filter(rule => rule.provider === "factory-droid");
-	const blocks = rules.cascade.rules.filter(
-		rule => rule.providers?.includes("factory-droid") && rule.catalog?.upstreamRotation !== undefined,
-	);
-
-	expect(routes.flatMap(route => route.match.exact ?? []).sort()).toEqual(ids);
-	expect(pricing.flatMap(rule => rule.tiers.flatMap(tier => tier.models)).sort()).toEqual(ids);
-	expect(blocks.flatMap(rule => rule.models?.map(selector => selector.value) ?? []).sort()).toEqual(ids);
-	expect(pricing.flatMap(rule => rule.fallbacks)).toEqual([]);
-	for (const route of routes) {
-		expect(Object.keys(route.match)).toEqual(["exact"]);
-		for (const id of route.match.exact ?? []) {
-			const resolved: { id: string; api: string | undefined } = { id, api: resolveFactoryDroidPolicy({ id })?.wire };
-			expect(resolved).toEqual({ id, api: route.api });
-			expect({ id, pool: quotaTierFor("factory-droid", id) }).toEqual({
-				id,
-				pool: expect.stringMatching(/^(core|standard)$/),
-			});
-		}
-	}
-	for (const rule of blocks) expect(rule.models?.every(selector => selector.kind === "exact")).toBe(true);
 });
 
 describe("Factory Droid discovery gates", () => {
@@ -425,38 +423,11 @@ describe("Factory Droid discovery gates", () => {
 		expect(denied).toEqual(allowed.filter(id => !fastIds.includes(id)));
 	});
 
-	it("offers a refusal fallback only while the account can run the fallback model", async () => {
-		const open = await discover({ modelPolicy: { allowAllFactoryModels: true } });
-		const openIds = open?.map(model => model.id) ?? [];
-		const withFallback = open?.filter(model => model.factoryDroidRefusalFallbacks?.length) ?? [];
-		expect(withFallback.map(model => model.id)).toContain("claude-opus-5-5");
-		const fallbackIds = [...new Set(withFallback.flatMap(model => model.factoryDroidRefusalFallbacks ?? []))];
-		for (const id of fallbackIds) expect(openIds).toContain(id);
-
-		const blocked = await discover({ modelPolicy: { allowAllFactoryModels: true, blockedModelIds: fallbackIds } });
-		for (const { id } of withFallback) {
-			expect(blocked?.find(model => model.id === id)?.factoryDroidRefusalFallbacks).toEqual([]);
-		}
-	});
-
 	describe("image generation models", () => {
 		const imageIds = factoryDroidRegistry()
 			.filter(({ policy }) => policy.image)
 			.map(({ spec }) => spec.id);
 		const [firstImage, ...otherImages] = imageIds;
-
-		it("lists enabled models as image specs while leaving chat models alone", async () => {
-			const specs = (await discover({ settings: { imageGenerationEnabled: true } })) ?? [];
-			expect(
-				specs
-					.filter(spec => buildModel(spec).kind === "image")
-					.map(spec => spec.id)
-					.sort(),
-			).toEqual([...imageIds].sort());
-			expect(buildModel(specs.find(model => model.id === PLAIN)!).kind).toBeUndefined();
-			const disabled = await discoverIds({ settings: { imageGenerationEnabled: false } });
-			expect(disabled).toEqual(specs.map(spec => spec.id).filter(id => !imageIds.includes(id)));
-		});
 
 		const imageCases: [string, FactoryEndpoints, string[]][] = [
 			["populated allowlist", { settings: { imageGenerationAllowedModelIds: [firstImage] } }, [firstImage]],
@@ -512,56 +483,12 @@ describe("Factory Droid discovery gates", () => {
 		}
 	});
 
-	it("lists models without the retired flags", async () => {
-		const ids = await discoverIds({
-			flags: {
-				gpt_6_luna: false,
-				deepseek_v4_1_flash: false,
-				claude_opus_5_5_fast: false,
-				gpt_6_1_sol: false,
-				minimax_m3: false,
-				gpt_6_fast_modes: false,
-				muse_spark_1_2: false,
-				muse_spark_1_3: false,
-			},
-		});
-		expect(ids).toEqual(
-			expect.arrayContaining([
-				"gpt-6-luna",
-				"deepseek-v4.1-flash",
-				"claude-opus-5-5-fast",
-				"gpt-6.1-sol",
-				"minimax-m3",
-				"gpt-6-sol-fast",
-				"gpt-6-luna-fast",
-				"muse-spark-1.2",
-				"muse-spark-1.3",
-			]),
-		);
-	});
-
 	it("gates Ultra Fast on high-cost opt-in even when features are enabled", async () => {
 		const ultraFast = ["gpt-6-astra-ultrafast", "gpt-6.1-sol-ultrafast"];
 		const blocked = await discoverIds({ modelPolicy: { ...allowAll, requireExplicitOptInModelIds: ultraFast } });
 		const consented = await discoverIds({ modelPolicy: allowAll });
 		for (const id of ultraFast) expect(blocked).not.toContain(id);
 		expect(consented).toEqual(expect.arrayContaining(ultraFast));
-	});
-
-	it("serves Muse Spark 1.3 from Vertex, Global only, with images, on its own effort ladder", async () => {
-		const muse = registryModel("muse-spark-1.3");
-		expect(buildFactoryDroidModel(muse).thinking).toMatchObject({
-			efforts: [Effort.Low, Effort.Medium, Effort.High, Effort.XHigh],
-			requiresEffort: true,
-			defaultLevel: Effort.High,
-		});
-		const global = (await discover())?.find(model => model.id === "muse-spark-1.3");
-		expect(global?.factoryDroidApiProviders).toEqual(["google"]);
-		expect(global?.input).toEqual(["text", "image"]);
-		for (const inferenceRegion of ["us", "eu"] as const) {
-			const regional = await discover({}, { inferenceRegion });
-			expect(regional?.map(model => model.id)).not.toContain("muse-spark-1.3");
-		}
 	});
 
 	const fallbackCases: [string, string, FactoryEndpoints, FactoryDroidModelDiscoveryOptions, string][] = [

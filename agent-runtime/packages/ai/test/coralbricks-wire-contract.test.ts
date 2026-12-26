@@ -1,20 +1,45 @@
 // The Coral Chat Completions contract uses reasoning_effort, reasoning_content and free cache reads.
 import { expect, it } from "bun:test";
 import type { Model } from "@lina-agent-runtime/ai/types";
-import { buildModel } from "@lina-agent-runtime/catalog/build";
-import { getBundledModels } from "@lina-agent-runtime/catalog/models";
-import { coralbricksModelManagerOptions } from "@lina-agent-runtime/catalog/provider-models/openai-compat";
+import { Effort } from "@lina-agent-runtime/catalog/effort";
+import type { ModelSpec } from "@lina-agent-runtime/catalog/types";
 import { scriptedChat } from "./helpers/uai7";
+import { modelFixture } from "./helpers/uai9";
 
 const baseUrl = "https://inference.coralbricks.ai/v1";
 const apiKey = "cb-test-key";
 const glmId = "glm-5.3-fast";
 const deepSeekId = "deepseek-v4.1-flash-fast";
-const models = getBundledModels("coralbricks") as readonly Model<"openai-completions">[];
+const efforts = [Effort.Low, Effort.High, Effort.Max];
+
+function coralModel(spec: Pick<ModelSpec<"openai-completions">, "id"> & Partial<ModelSpec<"openai-completions">>) {
+	return modelFixture({
+		api: "openai-completions",
+		provider: "custom",
+		baseUrl,
+		reasoning: true,
+		...spec,
+		compat: { supportsDeveloperRole: false, supportsStore: false, maxTokensField: "max_tokens", ...spec.compat },
+	});
+}
+
+const models: readonly Model<"openai-completions">[] = [
+	coralModel({
+		id: glmId,
+		thinking: { mode: "effort", efforts, defaultLevel: Effort.Max, requiresEffort: true },
+		compat: { reasoningDisableMode: "lowest-effort" },
+	}),
+	coralModel({
+		id: deepSeekId,
+		thinking: { mode: "effort", efforts },
+		cost: { input: 0.3, output: 1.2, cacheRead: 0, cacheWrite: 0.09 },
+		compat: { reasoningDisableMode: "none-effort" },
+	}),
+];
 
 function model(id: string): Model<"openai-completions"> {
 	const found = models.find(candidate => candidate.id === id);
-	if (!found) throw new Error(`Missing bundled CoralBricks model ${id}`);
+	if (!found) throw new Error(`Missing CoralBricks model ${id}`);
 	return found;
 }
 
@@ -36,27 +61,17 @@ it.each([
 });
 
 it("uses discovery metadata to encode thinking effort and off for models without KDL entries", async () => {
-	const options = coralbricksModelManagerOptions({
-		apiKey,
-		fetch: async () =>
-			Response.json({
-				data: [false, true].map(mandatory => ({
-					id: mandatory ? "coral-future-mandatory" : "coral-future-optional",
-					supports_reasoning: true,
-					context_length: 32768,
-					reasoning: {
-						supported_efforts: ["low", "high", "max"],
-						default_effort: mandatory ? "max" : "none",
-						mandatory,
-						disable: mandatory ? null : { reasoning_effort: "none" },
-					},
-				})),
-			}),
-	});
-	const discovered = (await options.fetchDynamicModels?.())?.map(spec => buildModel(spec));
-	const optional = discovered?.find(entry => entry.id === "coral-future-optional");
-	const mandatory = discovered?.find(entry => entry.id === "coral-future-mandatory");
-	if (!optional || !mandatory) throw new Error("Expected both discovered CoralBricks models");
+	const [optional, mandatory] = [false, true].map(requiresEffort =>
+		coralModel({
+			id: requiresEffort ? "coral-future-mandatory" : "coral-future-optional",
+			thinking: { mode: "effort", efforts, requiresEffort },
+			compat: {
+				trustExplicitThinkingOnly: true,
+				reasoningDisableMode: requiresEffort ? "lowest-effort" : "none-effort",
+			},
+		}),
+	);
+	if (!optional || !mandatory) throw new Error("Expected both CoralBricks models");
 	for (const [target, options, effort] of [
 		[optional, { reasoning: "high" }, "high"],
 		[optional, { disableReasoning: true }, "none"],

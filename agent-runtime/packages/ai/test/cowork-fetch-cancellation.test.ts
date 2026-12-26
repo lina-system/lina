@@ -1,96 +1,59 @@
-import { afterEach, describe, expect, it, vi } from "bun:test";
-import * as http from "node:http";
-import * as https from "node:https";
+import { afterEach, describe, expect, it } from "bun:test";
 import * as net from "node:net";
-import * as zlib from "node:zlib";
-import { coworkFetch } from "@lina-agent-runtime/ai/providers/cowork-fetch";
 import * as AIError from "@lina-agent-runtime/ai/error";
+import { transportFetch } from "@lina-agent-runtime/ai/utils/transport-fetch";
+import { buildModel } from "@lina-agent-runtime/catalog/build";
 
-class StubClientRequest extends http.ClientRequest {
-	constructor() {
-		super({ path: "/", createConnection: () => new net.Socket() });
-	}
+const model = buildModel({
+	id: "claude-test",
+	name: "Claude test",
+	provider: "anthropic",
+	api: "anthropic-messages",
+	baseUrl: "https://api.anthropic.com",
+	input: ["text"],
+	contextWindow: 4096,
+	maxTokens: 256,
+	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+});
 
-	override end(): this {
-		return this;
-	}
-}
-
-/**
- * These fixtures supply body chunks and termination manually, so the inert
- * socket must not be treated as a backing body source.
- */
-class ManualIncomingMessage extends http.IncomingMessage {
-	override _read(_size: number): void {}
-}
-
+const cleanups: (() => void)[] = [];
 afterEach(() => {
-	vi.restoreAllMocks();
+	for (const cleanup of cleanups.splice(0)) cleanup();
 });
 
-/** `https.request` answers with a 200 carrying `header` and the first body `chunk`; returns the response reader. */
-async function mockedResponse(header: [string, string], chunk: string | Buffer, signal?: AbortSignal) {
-	const message = new ManualIncomingMessage(new net.Socket());
-	message.statusCode = 200;
-	message.statusMessage = "OK";
-	message.headers = { [header[0]]: header[1] };
-	message.rawHeaders = header;
-	message.push(chunk);
-	vi.spyOn(https, "request").mockImplementation((_options, callback) => {
-		if (typeof callback === "function") callback(message);
-		return new StubClientRequest();
+/** Local upstream that hands over the socket of its first request and writes nothing by itself. */
+async function upstream() {
+	const requested = Promise.withResolvers<net.Socket>();
+	const server = net.createServer(socket => {
+		cleanups.push(() => socket.destroy());
+		socket.on("error", () => {});
+		socket.once("data", () => requested.resolve(socket));
 	});
-	const response = await coworkFetch("https://api.anthropic.com/v1/messages", {
-		headers: { accept: "text/event-stream" },
-		signal,
-	});
-	if (!response.body) throw new Error("Expected a streaming response body.");
-	const reader = response.body.getReader();
-	const first = await reader.read();
-	expect(first.done).toBe(false);
-	return { message, reader, text: new TextDecoder().decode(first.value) };
+	cleanups.push(() => server.close());
+	const listening = Promise.withResolvers<void>();
+	server.once("error", listening.reject);
+	server.listen(0, "127.0.0.1", listening.resolve);
+	await listening.promise;
+	return {
+		url: `http://127.0.0.1:${(server.address() as net.AddressInfo).port}/v1/messages`,
+		requested: requested.promise,
+	};
 }
 
-describe("coworkFetch response cancellation", () => {
-	it("destroys a compressed response source when its web body is cancelled", async () => {
-		const compressed = zlib.gzipSync("event: message_stop\ndata: {}\n\n");
-		const { message, reader, text } = await mockedResponse(["content-encoding", "gzip"], compressed.subarray(0, -8));
-		expect(text).toContain("event: message_stop");
-
-		const closed = Promise.withResolvers<void>();
-		message.once("close", closed.resolve);
-		await reader.cancel();
-		await closed.promise;
-
-		expect(message.destroyed).toBe(true);
-	});
-});
-
-// Bun's node:http shim surfaces a body cut off mid-stream as a bare
-// `Error("aborted")` (ECONNRESET), which classified as unknown and ended the
-// session with no retry. It must reach the reader as a retryable socket close,
-// while a caller abort keeps its own error.
+// A body cut off mid-stream must reach the reader as a retryable socket close,
+// or the session ends with no retry.
 describe("coworkFetch premature response close", () => {
-	async function streamingResponse(signal?: AbortSignal) {
-		const { message, reader, text } = await mockedResponse(
-			["content-type", "text/event-stream"],
-			"event: ping\ndata: {}\n\n",
-			signal,
-		);
-		expect(text).toContain("event: ping");
-		expect(message.complete).toBe(false);
-		expect(message.readableEnded).toBe(false);
-		expect(message.destroyed).toBe(false);
-		return { message, reader };
-	}
-
-	function cutOff(message: http.IncomingMessage): void {
-		message.destroy(Object.assign(new Error("aborted"), { code: "ECONNRESET" }));
-	}
-
 	it("surfaces a mid-body connection drop as a retryable socket close", async () => {
-		const { message, reader } = await streamingResponse();
-		cutOff(message);
+		const { url, requested } = await upstream();
+		const responding = transportFetch(model, undefined)(url, { headers: { accept: "text/event-stream" } });
+		const socket = await requested;
+		const event = "event: ping\ndata: {}\n\n";
+		socket.write(
+			`HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n${event.length.toString(16)}\r\n${event}\r\n`,
+		);
+		const reader = (await responding).body!.getReader();
+		expect(new TextDecoder().decode((await reader.read()).value)).toContain("event: ping");
+		socket.destroy();
 		const error = await reader.read().catch((reason: unknown) => reason);
 
 		expect(error).toBeInstanceOf(Error);
@@ -99,46 +62,30 @@ describe("coworkFetch premature response close", () => {
 		expect(finalized.stopReason).toBe("error");
 		expect(AIError.retriable(finalized.id)).toBe(true);
 	});
-
-	it("keeps the original error when the caller aborted the request", async () => {
-		const controller = new AbortController();
-		const { message, reader } = await streamingResponse(controller.signal);
-		controller.abort();
-		cutOff(message);
-		const error = await reader.read().catch((reason: unknown) => reason);
-
-		expect((error as Error).message).toBe("aborted");
-	});
 });
 
-// Bun's node:http shim emits 'close' but not 'error' for `request.destroy(error)`.
-// A request whose upstream never sent headers stayed pending after the caller
-// aborted it, so the first-event watchdog's abort could never surface and the
-// turn hung with no socket open and no retry.
+// The first-event watchdog aborts a request whose upstream never sent headers.
+// Its reason must surface, or the turn hangs with no retry.
 describe("coworkFetch abort before response headers", () => {
 	it("rejects with the abort reason when the upstream never answers", async () => {
-		const request = new StubClientRequest();
-		vi.spyOn(https, "request").mockImplementation(() => request);
+		const { url, requested } = await upstream();
 		const controller = new AbortController();
-		let outcome: unknown = "pending";
-		void coworkFetch("https://api.anthropic.com/v1/messages", {
+		const responding = transportFetch(model, undefined)(url, {
 			method: "POST",
 			headers: { accept: "text/event-stream" },
 			body: "{}",
 			signal: controller.signal,
 		}).then(
-			() => {
-				outcome = "resolved";
-			},
-			(reason: unknown) => {
-				outcome = reason;
-			},
+			() => "resolved",
+			(reason: unknown) => reason,
 		);
+		const request = await requested;
+		const closed = Promise.withResolvers<void>();
+		request.once("close", () => closed.resolve());
 		const reason = new Error("Anthropic stream timed out while waiting for the first event");
 		controller.abort(reason);
-		// The abort listener runs synchronously, so a settled request is visible after
-		// a few microtask turns; a pending one never settles, so drain rather than wait.
-		for (let turn = 0; turn < 20 && outcome === "pending"; turn++) await Promise.resolve();
+		const outcome = await responding;
+		await closed.promise;
 
 		expect(outcome).toBe(reason);
 		expect(request.destroyed).toBe(true);

@@ -1,10 +1,10 @@
+import * as zlib from "node:zlib";
 import { logger, slugify } from "@lina-agent-runtime/utils";
 import { collapseVariants, type EffortVariantFamily } from "../compat/collapse";
 import { Effort, THINKING_EFFORTS } from "../effort";
 import type { DevinCompat, FetchImpl, ModelCost, ModelSpec } from "../types";
 import { discoveryFetch } from "../utils";
 import { DEVIN_DEFAULT_BASE_URL, devinDiscoveryMetadata } from "../wire/devin";
-import { decodeDevinUnaryMessage } from "../wire/devin-proto";
 import {
 	type ClientModelConfig,
 	DisplayOption,
@@ -14,7 +14,22 @@ import {
 	MetadataSchema,
 	ModelDimensionKind,
 } from "./devin-proto";
-import { create, toBinary } from "./protobuf";
+import { create, fromBinary, type MessageCodec, type ProtoMessage, toBinary } from "./protobuf";
+
+function decodeDevinUnaryMessage<TMessage extends ProtoMessage>(
+	schema: MessageCodec<TMessage>,
+	payload: Uint8Array,
+): TMessage | null {
+	try {
+		return fromBinary(schema, payload);
+	} catch {
+		try {
+			return fromBinary(schema, zlib.gunzipSync(payload));
+		} catch {
+			return null;
+		}
+	}
+}
 
 const DEVIN_GET_CLI_MODEL_CONFIGS_PATH = "/exa.api_server_pb.ApiServerService/GetCliModelConfigs";
 
@@ -219,8 +234,11 @@ function collectDevinFamilyLane(lanes: Map<string, DevinFamilyLane>, config: Cli
 			oneMillionContext = value.order === DEVIN_FAMILY_CONTEXT_1M_ORDER;
 			continue;
 		}
-		if (DEVIN_FAMILY_EFFORT_KEYS[key]) {
-			effort = DEVIN_FAMILY_EFFORT_BY_NAME[value.name.toLowerCase().replace(/[^a-z0-9]+/g, "")];
+		if (Object.hasOwn(DEVIN_FAMILY_EFFORT_KEYS, key)) {
+			const normalized = value.name.toLowerCase().replace(/[^a-z0-9]+/g, "");
+			effort = Object.hasOwn(DEVIN_FAMILY_EFFORT_BY_NAME, normalized)
+				? DEVIN_FAMILY_EFFORT_BY_NAME[normalized]
+				: undefined;
 		}
 	}
 	// Claude's paired non-thinking and thinking configs share the same "High"

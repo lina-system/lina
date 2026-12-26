@@ -1,18 +1,10 @@
 import { providerEntry } from "../compat/providers";
-import { CHARM_HYPER_API_BASE_URL, normalizeCharmHyperBaseUrl } from "../wire/charm-hyper";
 import { CODEX_BASE_URL, isOfficialCodexApiUrl } from "../wire/codex";
 import { getCodexClientVersion } from "../wire/codex-version";
 import { CURSOR_DEFAULT_BASE_URL } from "../wire/cursor";
 import { type AccountScope, factoryDroidModelCacheProviderId } from "../wire/factory-droid";
 import { PERSONAL_GITHUB_COPILOT_BASE_URL } from "../wire/github-copilot";
 import { decodeKiroCredential, kiroCredentialCacheScope } from "../wire/kiro";
-import { normalizeModalBaseUrl } from "../wire/modal";
-import {
-	SINGULARITYAPI_DEV_API_BASE_URL,
-	SINGULARITYAPI_TECH_API_BASE_URL,
-	normalizeSingularityApiBaseUrl,
-} from "../wire/singularityapi";
-import { OTARI_US_BASE_URL } from "../wire/otari";
 
 export interface ModelCacheProviderIdOptions extends AccountScope {
 	apiKey?: string;
@@ -84,8 +76,6 @@ export function isCredentialScopedModelCacheProvider(providerId: string): boolea
 
 export function getDefaultModelDiscoveryBaseUrl(providerId: string): string | undefined {
 	switch (providerId) {
-		case "charm-hyper":
-			return CHARM_HYPER_API_BASE_URL;
 		case "meta":
 		case "muse-code":
 			return "https://api.meta.ai/v1";
@@ -93,16 +83,6 @@ export function getDefaultModelDiscoveryBaseUrl(providerId: string): string | un
 			return "http://127.0.0.1:11434";
 		case "litellm":
 			return Bun.env.LITELLM_BASE_URL ?? "http://localhost:4000/v1";
-		case "modal":
-			return normalizeModalBaseUrl(Bun.env.MODAL_BASE_URL);
-		case "arkanecloud":
-			return "https://console.arkanecloud.com/api/v2";
-		case "otari":
-			return Bun.env.OTARI_BASE_URL?.trim() || OTARI_US_BASE_URL;
-		case "refuseless":
-			return "https://api.refuseless.com/v1";
-		case "bifrost":
-			return Bun.env.BIFROST_BASE_URL?.trim() || "http://localhost:8080/v1";
 		case "opencode-go":
 			return "https://opencode.ai/inference/go/v1";
 		case "opencode-zen":
@@ -195,23 +175,6 @@ export function resolveModelCacheProviderId(providerId: string, options: ModelCa
 			const scope = `${jwtCredentialSubject(apiKey) ?? apiKey}\u0000${baseUrl}`;
 			return `cursor:rich-models-v6:${Bun.hash(scope).toString(36)}`;
 		}
-		case "charm-hyper": {
-			// Discovery is authoritative for this gateway, so a warm cache is served
-			// for its full TTL without re-probing: the namespace must follow the
-			// configured endpoint, or a self-hosted proxy keeps serving the canonical
-			// host's roster, capabilities and tariffs until expiry.
-			//
-			// Endpoint-only scope is deliberate. `/v1/models` is public here, so the
-			// roster does not vary by key, and `charm-hyper` is absent from
-			// CREDENTIAL_SCOPED_MODEL_CACHE_PROVIDERS — `ModelRegistry` resolves this
-			// namespace with no credential at all, so hashing one would split it
-			// against the namespace discovery computes and miss forever.
-			//
-			// Normalized through the shared helper because the registry passes the
-			// raw configured value while `charmHyperModelManagerOptions` passes a
-			// `/v1`-suffixed one; both must land on one namespace.
-			return `charm-hyper:models-v1:${Bun.hash(normalizeCharmHyperBaseUrl(options.baseUrl)).toString(36)}`;
-		}
 		case "kimi-code":
 		case "kimi-code-global": {
 			// The `/coding/v1/models` roster depends on the subscription plan behind
@@ -225,47 +188,11 @@ export function resolveModelCacheProviderId(providerId: string, options: ModelCa
 			const scope = `${jwtCredentialSubject(apiKey) ?? apiKey}\u0000${baseUrl}`;
 			return `${providerId}:models-v1:${Bun.hash(scope).toString(36)}`;
 		}
-		// Per-key rosters (Otari: one workspace's enabled models; Bifrost: one
-		// virtual key's allowed models; Refuseless: one account's private models
-		// and rates) behind a configurable endpoint: scope by both so switching
-		// either re-runs discovery.
-		case "muse-code":
-		case "otari":
-		case "arkanecloud":
-		case "bifrost":
-		case "refuseless":
-		case "verda": {
+		// Scope by credential and endpoint so switching either re-runs discovery.
+		case "muse-code": {
 			const baseUrl = options.baseUrl ?? getDefaultModelDiscoveryBaseUrl(providerId)!;
 			const scope = `${options.apiKey ?? ""}\u0000${baseUrl}`;
 			return `${providerId}:models-v1:${Bun.hash(scope).toString(36)}`;
-		}
-		case "singularityapi-dev":
-		case "singularityapi-tech": {
-			// Both products issue their roster per key, and a configured proxy
-			// publishes its own. Discovery is authoritative, so a shared namespace
-			// would serve the previous key's roster for the full 24h TTL — including
-			// ids the current key cannot call. Hashing the pair means switching
-			// either re-runs discovery instead, and the provider-id prefix keeps the
-			// two products from ever reading each other's rows behind one proxy.
-			//
-			// Both call paths must land on one namespace: `ModelRegistry` resolves
-			// this provider through the credential-scoped hydration pass (it is in
-			// CREDENTIAL_SCOPED_MODEL_CACHE_PROVIDERS), while discovery hashes the
-			// `/v1`-suffixed endpoint the matching `singularityApi*ModelManagerOptions`
-			// passes — which is why both normalize through
-			// `normalizeSingularityApiBaseUrl` against their own canonical host.
-			const canonical =
-				providerId === "singularityapi-tech" ? SINGULARITYAPI_TECH_API_BASE_URL : SINGULARITYAPI_DEV_API_BASE_URL;
-			const baseUrl = normalizeSingularityApiBaseUrl(options.baseUrl, canonical);
-			const scope = `${options.apiKey ?? ""}\u0000${baseUrl}`;
-			return `${providerId}:models-v1:${Bun.hash(scope).toString(36)}`;
-		}
-		case "modal": {
-			// The roster is the endpoints one proxy token may call on a deployment;
-			// switching either the token or MODAL_BASE_URL must re-run discovery.
-			const baseUrl = normalizeModalBaseUrl(options.baseUrl ?? Bun.env.MODAL_BASE_URL);
-			const scope = `${options.apiKey ?? ""}\u0000${baseUrl}`;
-			return `modal:models-v1:${Bun.hash(scope).toString(36)}`;
 		}
 		case "litellm": {
 			const baseUrl = (options.baseUrl ?? getDefaultModelDiscoveryBaseUrl(providerId)!).trim().replace(/\/+$/, "");

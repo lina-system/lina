@@ -1,13 +1,6 @@
 import { resolveCatalogPolicy } from "@lina-agent-runtime/catalog/compat/catalog-policy";
-import { resolveResponsesWebSocketPreference } from "@lina-agent-runtime/catalog/compat/responses-websocket";
 import type { Effort } from "@lina-agent-runtime/catalog/effort";
-import {
-	$flag,
-	cloneJsonTree,
-	isUnexpectedSocketCloseMessage,
-	logger,
-	structuredCloneJSON,
-} from "@lina-agent-runtime/utils";
+import { $flag, cloneJsonTree, logger } from "@lina-agent-runtime/utils";
 import * as AIError from "../error";
 import { getEnvApiKey } from "../env-api-key";
 import type {
@@ -41,7 +34,6 @@ import {
 import { wrapLeakedThinkingStream } from "../utils/leaked-thinking-stream";
 import { OpenAIHttpError, postOpenAIStream } from "../utils/openai-http";
 import { notifyProviderResponse } from "../utils/provider-response";
-import { getProxyForUrl } from "../utils/proxy";
 import { toolNamesByWire } from "../utils/tool-names";
 import { isOpenAIResponsesProgressEvent } from "../utils/websocket";
 import { wrapFetchForRequestCompression } from "../utils/request-compression";
@@ -89,7 +81,6 @@ import type {
 	ResponseInputContent,
 	ResponseStreamEvent,
 } from "./openai-responses-wire";
-import { type StandardResponsesWebSocketLease, OpenAIResponsesTransportSessions } from "./openai-responses-session";
 import {
 	applyCommonResponsesSamplingParams,
 	applyOpenAIExtraBody,
@@ -135,13 +126,11 @@ import {
 	type ProcessResponsesStreamOptions,
 	withStainlessTimeout,
 } from "./openai-shared";
-import { readOpenRouterGenerationError } from "./openrouter-generation";
 import {
 	OPENAI_RESPONSES_PROVIDER_SESSION_STATE_PREFIX,
 	resetOpenAIResponsesChainState,
 	storesResponsesServerSide,
 } from "./openai-responses-state";
-import { isResponsesWebSocketProgressEvent, ResponsesWebSocketTransportError } from "./responses-websocket-connection";
 import {
 	applyFinalizeResult,
 	assertStreamSucceeded,
@@ -151,13 +140,7 @@ import {
 
 // OpenAI Responses-specific options
 export interface OpenAIResponsesOptions extends StreamOptions {
-	/**
-	 * Prefer WebSocket response.create on the standard /responses endpoint.
-	 * Disabled unless this option or model.preferWebsockets is true; either
-	 * explicit false vetoes true. WebSockets always require catalog compatibility.
-	 * Reuses socket-local previous_response_id anchors when history is append-only.
-	 * Pre-send transport failures may fall back to HTTP; sent generations never replay.
-	 */
+	/** Accepted for compatibility; has no effect (WebSocket transport removed). */
 	preferWebsockets?: boolean;
 	reasoning?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 	reasoningSummary?: "auto" | "detailed" | "concise" | null;
@@ -264,191 +247,6 @@ function isRetryableOpenAIResponsesStreamFailure(error: unknown): boolean {
 	);
 }
 
-const OPENAI_RESPONSES_RESUME_POLL_INTERVAL_MS = 5_000;
-/** Wall-clock budget for the whole recovery: a long high-effort turn finishing server-side. */
-const OPENAI_RESPONSES_RESUME_DEADLINE_MS = 120_000;
-/** Backstop on request count, independent of the clock. */
-const OPENAI_RESPONSES_RESUME_MAX_POLLS = 24;
-const OPENAI_RESPONSES_RESUME_POLL_ATTEMPT_TIMEOUT_MS = 30_000;
-
-/** Decoded `GET /responses/{id}` body; only the fields resume needs. */
-interface OpenAIResponsesPolledResult {
-	id?: unknown;
-	status?: unknown;
-	output?: unknown;
-}
-
-/**
- * Poll a stored Responses result until it reaches an adoptable terminal state.
- * 404s, 5xx, and transport failures mean "not yet" (an in-flight run only
- * becomes retrievable once the server finishes it); any other status, a
- * mismatched id, or a failed/cancelled run ends the poll immediately. The
- * whole recovery is bounded by one wall-clock deadline: each request's timeout
- * is clamped to the time left, and no sleep may cross the deadline, so a
- * stalled host cannot hold an already-failed turn past it. Returns the
- * terminal object, or undefined on give-up/abort.
- *
- * @internal Exported for tests.
- */
-export async function pollOpenAIResponsesResultForCompletion(args: {
-	fetchImpl: NonNullable<StreamOptions["fetch"]>;
-	url: string;
-	headers: Record<string, string>;
-	responseId: string;
-	signal?: AbortSignal;
-	/** Sleep between polls; defaults to a real wait honoring `signal`. */
-	wait?: (ms: number, signal?: AbortSignal) => Promise<void>;
-}): Promise<Record<string, unknown> | undefined> {
-	const deadline = Date.now() + OPENAI_RESPONSES_RESUME_DEADLINE_MS;
-	for (let attempt = 0; attempt < OPENAI_RESPONSES_RESUME_MAX_POLLS; attempt++) {
-		if (args.signal?.aborted) return undefined;
-		if (attempt > 0) {
-			if (Date.now() + OPENAI_RESPONSES_RESUME_POLL_INTERVAL_MS >= deadline) return undefined;
-			try {
-				await waitForRetry(args.wait, OPENAI_RESPONSES_RESUME_POLL_INTERVAL_MS, args.signal);
-			} catch {
-				return undefined;
-			}
-			if (args.signal?.aborted) return undefined;
-		}
-		const remainingMs = deadline - Date.now();
-		if (remainingMs <= 0) return undefined;
-		const attemptTimeout = AbortSignal.timeout(
-			Math.min(OPENAI_RESPONSES_RESUME_POLL_ATTEMPT_TIMEOUT_MS, remainingMs),
-		);
-		let status: number | undefined;
-		let body: OpenAIResponsesPolledResult | undefined;
-		try {
-			const response = await args.fetchImpl(args.url, {
-				headers: args.headers,
-				signal: args.signal ? AbortSignal.any([args.signal, attemptTimeout]) : attemptTimeout,
-			});
-			status = response.status;
-			if (status === 200) {
-				const decoded: unknown = await response.json().catch(() => undefined);
-				if (decoded !== null && typeof decoded === "object") {
-					body = decoded as OpenAIResponsesPolledResult;
-				}
-			}
-		} catch {
-			body = undefined;
-		}
-		if (status === 200) {
-			if (body?.id !== args.responseId) return undefined;
-			if (
-				body.status === "completed" ||
-				(body.status === "incomplete" && Array.isArray(body.output) && body.output.length > 0)
-			) {
-				// Validated above (id match, adoptable terminal status): hand the
-				// decoded body to the event synthesizer as untyped wire JSON.
-				const record: Record<string, unknown> = body as unknown as Record<string, unknown>;
-				return record;
-			}
-			if (body.status === "failed" || body.status === "cancelled") return undefined;
-		} else if (status !== undefined && status !== 404 && status < 500) {
-			return undefined;
-		}
-	}
-	return undefined;
-}
-
-/**
- * Whether a failed attempt may resume the server-side run instead of replaying
- * the turn: the failure is a mid-stream socket close (or premature close), the
- * request stored its result, a response id was captured, and the dead partial
- * streamed only reasoning. Visible text is excluded: delta-only consumers (ACP)
- * already rendered it and cannot retract it, so an adopted answer that differs
- * would leave the client showing stale text. Tool/image/server-tool blocks are
- * excluded because they may already have side effects.
- */
-function canResumeOpenAIResponsesResultAfterDrop(args: {
-	responseId: string | undefined;
-	storeEnabled: boolean;
-	partialContent: AssistantMessage["content"];
-	failure: unknown;
-}): boolean {
-	if (!args.responseId || !args.storeEnabled) return false;
-	let hasThinking = false;
-	for (const block of args.partialContent) {
-		if (block.type === "thinking") {
-			if (block.thinking.trim().length > 0) hasThinking = true;
-			continue;
-		}
-		if (block.type === "text" && block.text.trim().length === 0) continue;
-		return false;
-	}
-	if (!hasThinking) return false;
-	const message = args.failure instanceof Error ? args.failure.message : String(args.failure ?? "");
-	const prematureClose =
-		args.failure instanceof AIError.ProviderResponseError && args.failure.kind === "incomplete-stream";
-	return isUnexpectedSocketCloseMessage(message) || prematureClose;
-}
-
-/**
- * Replays a polled terminal response through the normal item pipeline the way
- * a live stream would deliver it, so delta-only consumers render the adopted
- * answer: each item is announced (messages with empty content), message text
- * arrives as `output_text`/`refusal` deltas, then the item completes and the
- * terminal event closes the run. Reasoning is not re-streamed as deltas (the
- * dead partial's reasoning already reached the client); it lands in the final
- * message through `output_item.done`. The double assertion is load-bearing:
- * the polled body is untyped wire JSON whose items only become typed when the
- * pipeline validates them per item.
- */
-async function* resumeOpenAIResponsesEventStream(
-	response: Record<string, unknown>,
-): AsyncGenerator<ResponseStreamEvent> {
-	const items: unknown[] = Array.isArray(response.output) ? response.output : [];
-	let sequenceNumber = 0;
-	for (let index = 0; index < items.length; index++) {
-		const item = items[index];
-		const isRecord = item !== null && typeof item === "object";
-		const isMessage = isRecord && "type" in item && item.type === "message";
-		const parts: unknown[] = isMessage && "content" in item && Array.isArray(item.content) ? item.content : [];
-		const itemId = isRecord && "id" in item ? item.id : undefined;
-		yield {
-			type: "response.output_item.added",
-			output_index: index,
-			item: isMessage ? { ...item, content: [] } : item,
-			sequence_number: sequenceNumber++,
-		} as unknown as ResponseStreamEvent;
-		for (let partIndex = 0; partIndex < parts.length; partIndex++) {
-			const part = parts[partIndex];
-			if (part === null || typeof part !== "object" || !("type" in part)) continue;
-			if (part.type === "output_text" && "text" in part && typeof part.text === "string") {
-				yield {
-					type: "response.output_text.delta",
-					output_index: index,
-					item_id: itemId,
-					content_index: partIndex,
-					delta: part.text,
-					sequence_number: sequenceNumber++,
-				} as unknown as ResponseStreamEvent;
-			} else if (part.type === "refusal" && "refusal" in part && typeof part.refusal === "string") {
-				yield {
-					type: "response.refusal.delta",
-					output_index: index,
-					item_id: itemId,
-					content_index: partIndex,
-					delta: part.refusal,
-					sequence_number: sequenceNumber++,
-				} as unknown as ResponseStreamEvent;
-			}
-		}
-		yield {
-			type: "response.output_item.done",
-			output_index: index,
-			item,
-			sequence_number: sequenceNumber++,
-		} as unknown as ResponseStreamEvent;
-	}
-	yield {
-		type: "response.completed",
-		response,
-		sequence_number: sequenceNumber,
-	} as unknown as ResponseStreamEvent;
-}
-
 export interface OpenAIResponsesProviderSessionState
 	extends ProviderSessionState, OpenAIStrictToolsState, OpenAIReasoningEffortFallbackState {
 	/**
@@ -463,7 +261,6 @@ export interface OpenAIResponsesProviderSessionState
 	chains: Map<string, OpenAIResponsesChainState>;
 	/** `configuration_update` effort baselines, keyed by baseUrl/model/session. */
 	effortControls: Map<string, OpenAIEffortControlState<ResponsesStableEffort>>;
-	transports?: OpenAIResponsesTransportSessions;
 }
 
 /** Wire efforts a `configuration_update` can carry: every real tier, never `none`/null. */
@@ -527,15 +324,12 @@ function createOpenAIResponsesProviderSessionState(
 				if (chain.sessionId === normalizedSessionId) state.chains.delete(key);
 			}
 			releaseOpenAIEffortControlSession(state.effortControls, normalizedSessionId);
-			state.transports?.releaseSession(normalizedSessionId);
 		},
 		close: () => {
 			state.nativeHistoryReplayWarmed = false;
 			state.closeCount++;
 			state.chains.clear();
 			state.effortControls.clear();
-			state.transports?.close();
-			state.transports = undefined;
 			clearOpenAIStrictToolsState(state);
 			clearOpenAIReasoningEffortFallbackState(state);
 		},
@@ -569,19 +363,6 @@ function isOpenAIResponsesStatefulEnabled(
 	// `store: true`, and third-party /v1/responses proxies routinely ignore or
 	// reject `previous_response_id`.
 	return $flag("PI_OPENAI_STATEFUL", model.compat.statefulResponses ?? model.compat.officialEndpoint);
-}
-
-/**
- * Socket-local continuation needs no stored responses, so the official-endpoint
- * default does not apply. Explicit opt-outs (option, env, compat) still do: a
- * gateway that ignores `previous_response_id` would silently drop prior turns.
- */
-function isOpenAIResponsesWebSocketChainEnabled(
-	options: OpenAIResponsesOptions | undefined,
-	model: Model<"openai-responses">,
-): boolean {
-	if (options?.statefulResponses !== undefined) return options.statefulResponses;
-	return $flag("PI_OPENAI_STATEFUL", model.compat.statefulResponses ?? true);
 }
 
 function getOpenAIResponsesChainState(
@@ -695,10 +476,7 @@ function maybeAddOpenRouterAnthropicCacheControl(
 	params.cache_control = cacheRetention === "long" ? { type: "ephemeral", ttl: "1h" } : { type: "ephemeral" };
 }
 
-type ResponsesTransport = "websocket" | "sse";
-
 interface ResponsesAttemptContext {
-	mode: ResponsesTransport | undefined;
 	/** Set once the server refused replayed encrypted reasoning; later attempts build without it. */
 	dropEncryptedReasoning: boolean;
 	/**
@@ -706,52 +484,6 @@ interface ResponsesAttemptContext {
 	 * the map entry since (a model switch), and a retry must not put a fresh one back under that key.
 	 */
 	providerSessionState?: OpenAIResponsesProviderSessionState;
-}
-
-function isPreSendTransportFallback(error: unknown, signal: AbortSignal): boolean {
-	if (signal.aborted || !(error instanceof ResponsesWebSocketTransportError)) return false;
-	if (error.status !== undefined) return [404, 405, 426, 501].includes(error.status);
-	return (
-		error.reason === "closed" ||
-		error.reason === "socket-error" ||
-		error.reason === "timeout" ||
-		error.reason === "unavailable"
-	);
-}
-
-function isPostSendTransportFailure(error: unknown): boolean {
-	return (
-		error instanceof AIError.StreamTimeoutError ||
-		(error instanceof ResponsesWebSocketTransportError &&
-			(error.reason === "closed" ||
-				error.reason === "socket-error" ||
-				error.reason === "send" ||
-				error.reason === "unavailable"))
-	);
-}
-
-/** Prime inside parameter fallback handling, without another parser or stream deadline. */
-async function primeResponsesWebSocketStream(
-	events: AsyncIterable<ResponseStreamEvent>,
-): Promise<AsyncIterable<ResponseStreamEvent>> {
-	const iterator = events[Symbol.asyncIterator]();
-	let first: IteratorResult<ResponseStreamEvent>;
-	try {
-		first = await iterator.next();
-	} catch (error) {
-		await iterator.return?.();
-		throw error;
-	}
-	return (async function* (): AsyncGenerator<ResponseStreamEvent> {
-		try {
-			if (!first.done) {
-				yield first.value;
-				yield* { [Symbol.asyncIterator]: () => iterator };
-			}
-		} finally {
-			await iterator.return?.();
-		}
-	})();
 }
 
 /**
@@ -775,7 +507,6 @@ const streamOpenAIResponsesOnce = (
 		let chainState: OpenAIResponsesChainState | undefined;
 		let sentPreviousResponseId: string | undefined;
 		let lastSubmittedRequestWasFullReplay: boolean | undefined;
-		let webSocketLease: StandardResponsesWebSocketLease | undefined;
 		const abortTracker = createAbortSourceTracker(options?.signal);
 		const firstEventTimeoutAbortError = new AIError.StreamTimeoutError(OPENAI_RESPONSES_FIRST_EVENT_TIMEOUT_MESSAGE);
 		const { requestAbortController, requestSignal } = abortTracker;
@@ -809,10 +540,6 @@ const streamOpenAIResponsesOnce = (
 			));
 			const resolvedBaseUrl = (baseUrl ?? "https://api.openai.com/v1").replace(/\/+$/, "");
 			const requestUrl = `${resolvedBaseUrl}/responses`;
-			let transportSessions = providerSessionState?.transports;
-			attemptContext.mode ??= resolveResponsesWebSocketPreference(model, options?.preferWebsockets)
-				? "websocket"
-				: "sse";
 			const idleTimeoutMs =
 				options?.streamIdleTimeoutMs ?? getOpenAIStreamIdleTimeoutMs(model.compat.streamIdleTimeoutMs);
 			const firstEventTimeoutMs =
@@ -820,40 +547,13 @@ const streamOpenAIResponsesOnce = (
 				getOpenAIStreamFirstEventTimeoutMs(idleTimeoutMs, model.compat.streamFirstEventTimeoutMs);
 			const requestTimeoutMs =
 				firstEventTimeoutMs !== undefined && firstEventTimeoutMs > 0 ? firstEventTimeoutMs : undefined;
-			if (attemptContext.mode === "websocket") {
-				const endpoint = new URL(requestUrl);
-				const scope = {
-					url: endpoint.href,
-					modelId: model.id,
-					sessionId: providerSessionState ? normalizeOpenAIPromptCacheKey(options?.sessionId) : undefined,
-				};
-				if (transportSessions?.isSseOnly(scope)) {
-					attemptContext.mode = "sse";
-				} else {
-					transportSessions ??= new OpenAIResponsesTransportSessions();
-					if (providerSessionState) providerSessionState.transports = transportSessions;
-					webSocketLease = transportSessions.acquire({
-						scope,
-						headers,
-						proxy: getProxyForUrl(model.provider, endpoint),
-						connectTimeoutMs: Math.min(30_000, requestTimeoutMs ?? 30_000),
-						retainConnection: routingSessionId !== undefined,
-					});
-				}
-			}
-			let useWebSocket = attemptContext.mode === "websocket";
 			const closeCountAtStart = providerSessionState?.closeCount;
 			const strictToolsScope = getOpenAIStrictToolsScope(model, baseUrl);
 			const promptCacheBreakpointPolicy =
 				resolveCacheRetention(options?.cacheRetention) !== "none" && options?.promptCache?.mode === "explicit"
 					? (options.promptCache.breakpoint ?? "message-boundaries")
 					: undefined;
-			if (
-				!useWebSocket &&
-				isOpenAIResponsesStatefulEnabled(options, model) &&
-				routingSessionId &&
-				providerSessionState
-			) {
+			if (isOpenAIResponsesStatefulEnabled(options, model) && routingSessionId && providerSessionState) {
 				chainState = getOpenAIResponsesChainState(providerSessionState, model, baseUrl, routingSessionId);
 				if (chainState.canAppend && chainState.lastPromptCacheBreakpointPolicy !== promptCacheBreakpointPolicy) {
 					resetOpenAIResponsesChainState(chainState);
@@ -909,58 +609,10 @@ const streamOpenAIResponsesOnce = (
 				sentPreviousResponseId = chained.previousResponseId;
 				return { builtParams, chained: { ...chained, params: await applyPayloadReplacement(chained.params) } };
 			};
-			let { builtParams, chained } = await prepareRequest();
+			const { builtParams, chained: initialChained } = await prepareRequest();
+			let chained = initialChained;
 			let activeParams = builtParams.params;
 			let activeTrailingScaffoldingItems = builtParams.trailingScaffoldingItems;
-			if (webSocketLease) {
-				const connection = webSocketLease.session.connection;
-				const freshHandshake = !connection.isOpen();
-				try {
-					await connection.connect(requestSignal);
-					if (freshHandshake && connection.handshakeHeaders) {
-						await options?.onResponse?.(
-							{
-								status: 101,
-								headers: Object.fromEntries(connection.handshakeHeaders),
-								metadata: { transport: "websocket", phase: "handshake" },
-							},
-							model,
-						);
-					}
-				} catch (error) {
-					const upgrade = error instanceof ResponsesWebSocketTransportError ? error : undefined;
-					try {
-						if (!isPreSendTransportFallback(error, requestSignal)) {
-							if (upgrade?.status !== undefined && !requestSignal.aborted) {
-								throw new AIError.ProviderHttpError(upgrade.message, upgrade.status, {
-									headers: upgrade.headers,
-									cause: upgrade,
-								});
-							}
-							throw error;
-						}
-						// A definite upgrade rejection proves the endpoint lacks WS; a network
-						// failure or timeout may be a blip, so only repeated ones stick.
-						if (upgrade?.status !== undefined) webSocketLease.markSseOnly();
-						else webSocketLease.recordConnectFailure();
-						attemptContext.mode = "sse";
-						useWebSocket = false;
-						if (providerSessionState && routingSessionId) {
-							const state = getOpenAIResponsesChainState(providerSessionState, model, baseUrl, routingSessionId);
-							resetOpenAIResponsesChainState(state);
-							if (isOpenAIResponsesStatefulEnabled(options, model)) chainState = state;
-						}
-					} finally {
-						webSocketLease.release();
-						webSocketLease = undefined;
-					}
-					// A different transport is a different candidate: rebuild HTTP
-					// storage/chaining controls, then let the hook replace that body.
-					({ builtParams, chained } = await prepareRequest());
-					activeParams = builtParams.params;
-					activeTrailingScaffoldingItems = builtParams.trailingScaffoldingItems;
-				}
-			}
 			const activeRawRequestDump: RawHttpRequestDump = {
 				provider: model.provider,
 				api: output.api,
@@ -981,31 +633,13 @@ const streamOpenAIResponsesOnce = (
 				activeRequestParams = requestParams;
 				lastSubmittedRequestWasFullReplay = requestParams.previous_response_id === undefined;
 				let requestTimeout: NodeJS.Timeout | undefined;
-				if (!useWebSocket && requestTimeoutMs !== undefined) {
+				if (requestTimeoutMs !== undefined) {
 					requestTimeout = setTimeout(
 						() => abortTracker.abortLocally(firstEventTimeoutAbortError),
 						requestTimeoutMs,
 					);
 				}
 				try {
-					if (useWebSocket) {
-						if (requestParams.previous_response_id != null) {
-							throw new Error(
-								"OpenAI responses WebSocket previous_response_id is connection-owned and cannot be injected",
-							);
-						}
-						if ("background" in requestParams && requestParams.background === true) {
-							throw new Error("OpenAI responses WebSocket requests do not support background: true");
-						}
-						const lease = webSocketLease!;
-						return lease.session.events(requestParams, {
-							signal: requestSignal,
-							chain: isOpenAIResponsesWebSocketChainEnabled(options, model) && !lease.chainDisabled,
-							supportsImageDetailOriginal: model.compat.supportsImageDetailOriginal,
-							onSseEvent: rawSseObserver,
-							onChainResult: accepted => lease.recordChainResult(accepted),
-						});
-					}
 					const headersWithTimeout = withStainlessTimeout(
 						headers,
 						options?.omitStainlessTimeoutHeader ? undefined : requestTimeoutMs,
@@ -1040,38 +674,37 @@ const streamOpenAIResponsesOnce = (
 					clearTimeout(requestTimeout);
 				}
 			};
-			let webSocketFirstEventDeadline: number | undefined;
 			const timeResponsesStream = (
 				events: AsyncIterable<ResponseStreamEvent>,
-			): AsyncGenerator<ResponseStreamEvent> => {
-				let firstItemTimeoutMs = firstEventTimeoutMs;
-				if (useWebSocket && requestTimeoutMs !== undefined) {
-					webSocketFirstEventDeadline ??= Date.now() + requestTimeoutMs;
-					firstItemTimeoutMs = webSocketFirstEventDeadline - Date.now();
-					if (firstItemTimeoutMs <= 0) throw abortTracker.abortLocally(firstEventTimeoutAbortError);
-				}
-				return iterateWithIdleTimeout(events, {
+			): AsyncGenerator<ResponseStreamEvent> =>
+				iterateWithIdleTimeout(events, {
 					idleTimeoutMs,
-					firstItemTimeoutMs,
+					firstItemTimeoutMs: firstEventTimeoutMs,
 					firstItemErrorMessage: OPENAI_RESPONSES_FIRST_EVENT_TIMEOUT_MESSAGE,
 					errorMessage: "OpenAI responses stream stalled while waiting for the next event",
 					onFirstItemTimeout: () => abortTracker.abortLocally(firstEventTimeoutAbortError),
-					onIdle: () =>
-						useWebSocket
-							? abortTracker.abortLocally(
-									new AIError.StreamTimeoutError(
-										"OpenAI responses stream stalled while waiting for the next event",
-									),
-								)
-							: requestAbortController.abort(),
+					onIdle: () => requestAbortController.abort(),
 					abortSignal: options?.signal,
-					isProgressItem: useWebSocket ? isResponsesWebSocketProgressEvent : isOpenAIResponsesProgressEvent,
+					isProgressItem: isOpenAIResponsesProgressEvent,
 				});
-			};
 			let strictRetryAvailable = true;
 			let activeStrictToolsApplied = builtParams.strictToolsApplied;
 			let forceDisableStrictTools = false;
 			let encryptedReasoningRetryAvailable = true;
+			const applyPreparedRetry = (retry: {
+				chained: OpenAIResponsesChainedParams;
+				builtParams: {
+					params: OpenAIResponsesSamplingParams;
+					trailingScaffoldingItems: number;
+					strictToolsApplied: boolean;
+				};
+			}): void => {
+				chained = retry.chained;
+				activeRawRequestDump.body = chained.params;
+				activeParams = retry.builtParams.params;
+				activeTrailingScaffoldingItems = retry.builtParams.trailingScaffoldingItems;
+				activeStrictToolsApplied = retry.builtParams.strictToolsApplied;
+			};
 			// The server refused a replayed encrypted reasoning blob (key rotation,
 			// another credential): resending fails the same way, so rebuild the full
 			// transcript once without any earlier blob. Text, tool calls and results stay.
@@ -1087,12 +720,7 @@ const streamOpenAIResponsesOnce = (
 				encryptedReasoningRetryAvailable = false;
 				attemptContext.dropEncryptedReasoning = true;
 				if (chainState) resetOpenAIResponsesChainState(chainState);
-				const retry = await prepareRequest(forceDisableStrictTools);
-				chained = retry.chained;
-				activeRawRequestDump.body = chained.params;
-				activeParams = retry.builtParams.params;
-				activeTrailingScaffoldingItems = retry.builtParams.trailingScaffoldingItems;
-				activeStrictToolsApplied = retry.builtParams.strictToolsApplied;
+				applyPreparedRetry(await prepareRequest(forceDisableStrictTools));
 				logger.debug("OpenAI responses replayed encrypted reasoning refused; retrying without it", {
 					provider: model.provider,
 					model: model.id,
@@ -1106,9 +734,6 @@ const streamOpenAIResponsesOnce = (
 					while (true) {
 						try {
 							openaiStream = await openResponsesStream(chained.params);
-							if (useWebSocket) {
-								openaiStream = await primeResponsesWebSocketStream(timeResponsesStream(openaiStream));
-							}
 							if (pendingReasoningEffortFallback) {
 								// Explicit-disable fallbacks (none -> lowest allowed) are
 								// per-request: persisting them under the model key would
@@ -1168,11 +793,7 @@ const streamOpenAIResponsesOnce = (
 								strictRetryAvailable = false;
 								forceDisableStrictTools = true;
 								disableStrictToolsForScope(providerSessionState, strictToolsScope);
-								const fallback = await prepareRequest(true);
-								chained = fallback.chained;
-								activeRawRequestDump.body = chained.params;
-								activeParams = fallback.builtParams.params;
-								activeTrailingScaffoldingItems = fallback.builtParams.trailingScaffoldingItems;
+								applyPreparedRetry(await prepareRequest(true));
 								continue;
 							}
 							if (!chainState || !sentPreviousResponseId || requestSignal.aborted) {
@@ -1216,11 +837,7 @@ const streamOpenAIResponsesOnce = (
 							// breaker only trips when each retry stores and the next turn re-chains.
 							currentParams.store = !zdrRejection;
 							const retryParams = await applyPayloadReplacement(currentParams);
-							chained = { params: retryParams };
-							activeRawRequestDump.body = retryParams;
-							activeParams = currentParams;
-							activeTrailingScaffoldingItems = currentBuilt.trailingScaffoldingItems;
-							activeStrictToolsApplied = currentBuilt.strictToolsApplied;
+							applyPreparedRetry({ chained: { params: retryParams }, builtParams: currentBuilt });
 						}
 					}
 				} catch (error) {
@@ -1247,7 +864,7 @@ const streamOpenAIResponsesOnce = (
 					attemptStream.queue.length = 0;
 				};
 				nativeOutputItems.length = 0;
-				const timedOpenaiStream = useWebSocket ? openaiStream : timeResponsesStream(openaiStream);
+				const timedOpenaiStream = timeResponsesStream(openaiStream);
 				const observedOpenaiStream = (async function* (): AsyncGenerator<ResponseStreamEvent> {
 					for await (const event of timedOpenaiStream) {
 						if (isOpenAIResponsesReplayUnsafeEvent(event)) {
@@ -1299,157 +916,12 @@ const streamOpenAIResponsesOnce = (
 						);
 					}
 
-					// OpenRouter's Responses translation can hide a native failure behind
-					// "completed". Consult metadata only for stops with no progress the
-					// caller could act on: no visible output, no provider-hosted tool
-					// items, and (when a reasoning item is present) no billed reasoning
-					// tokens. An encrypted reasoning item with neither reasoning text
-					// nor reasoning tokens is not replayable progress and must not
-					// suppress the probe.
-					// Gate on the cheap flags first so ordinary non-OpenRouter
-					// completions never run the output scans below.
-					if (
-						model.compat.isOpenRouterHost &&
-						output.stopReason === "stop" &&
-						!output.stopDetails &&
-						output.responseId
-					) {
-						const hasVisibleOutput = output.content.some(block =>
-							block.type === "thinking" ? false : block.type === "text" ? block.text.trim().length > 0 : true,
-						);
-						const hasNonReasoningOutputItem = nativeOutputItems.some(
-							item => item.type !== "reasoning" && item.type !== "thinking",
-						);
-						const hasReasoningOutputItem = nativeOutputItems.some(
-							item => item.type === "reasoning" || item.type === "thinking",
-						);
-						if (
-							!hasVisibleOutput &&
-							!hasNonReasoningOutputItem &&
-							(!hasReasoningOutputItem || (output.usage.reasoningTokens ?? 0) === 0)
-						) {
-							const nativeError = await readOpenRouterGenerationError({
-								baseUrl: resolvedBaseUrl,
-								headers,
-								responseId: output.responseId,
-								outputTokens: output.usage.output,
-								reasoningTokens: output.usage.reasoningTokens,
-								fetch: options?.fetch,
-								signal: requestSignal,
-							});
-							if (abortTracker.wasCallerAbort()) throw new AIError.AbortError();
-							if (nativeError) {
-								throw new AIError.ProviderResponseError(nativeError, {
-									provider: model.provider,
-									kind: "output",
-								});
-							}
-						}
-					}
-
 					assertStreamSucceeded(output, model.provider, "runtime");
 					forwardAttemptEvents();
 					break;
 				} catch (error) {
 					const streamFailure = abortTracker.getLocalAbortReason() ?? error;
-					// A socket that died after the server accepted the run may still
-					// finish server-side: adopt the stored result instead of replaying
-					// the turn when the dead partial executed nothing. Falls through
-					// to the normal retry handling when resume is ineligible or the
-					// poll gives up, leaving all existing behavior unchanged.
-					const resumeId = output.responseId;
-					if (
-						!useWebSocket &&
-						resumeId !== undefined &&
-						canResumeOpenAIResponsesResultAfterDrop({
-							responseId: resumeId,
-							// Gate on the host contract, not the wire flag: stateful chaining
-							// forces `store: true` on official OpenAI too, where a dropped run
-							// is not known to finish server-side and polling would only park
-							// a turn that used to fail fast.
-							storeEnabled: storesResponsesServerSide(model, options),
-							partialContent: output.content,
-							failure: streamFailure,
-						})
-					) {
-						const resumedResponse = await pollOpenAIResponsesResultForCompletion({
-							fetchImpl: wrapFetchForCopilotFallback(
-								options?.fetch,
-								model.provider === "github-copilot",
-								resolveCopilotRequestIdentity(options?.headers),
-								copilotCacheKey,
-								copilotCacheSnapshot,
-							),
-							url: `${resolvedBaseUrl}/responses/${resumeId}`,
-							headers,
-							responseId: resumeId,
-							signal: options?.signal,
-							wait: options?.providerRetryWait,
-						});
-						if (resumedResponse !== undefined) {
-							const deadContent = [...output.content];
-							const deadResponseId = output.responseId;
-							const deadUsage = structuredCloneJSON(output.usage);
-							const deadUpstreamModel = output.upstreamModel;
-							const deadUpstreamProvider = output.upstreamProvider;
-							const deadStopDetails = output.stopDetails;
-							// The replay re-emits every output item, including any reasoning
-							// item that already hit `output_item.done` before the drop; keep a
-							// copy and start empty so no id is recorded twice for chaining.
-							const deadNativeItems = [...nativeOutputItems];
-							const deadQueueLength = attemptStream.queue.length;
-							let resumedSawTerminal = false;
-							try {
-								output.content.length = 0;
-								nativeOutputItems.length = 0;
-								output.stopReason = "stop";
-								output.stopDetails = undefined;
-								await processResponsesStream(
-									resumeOpenAIResponsesEventStream(resumedResponse),
-									output,
-									attemptStream,
-									model,
-									processOptions(() => {
-										resumedSawTerminal = true;
-									}),
-								);
-								const resumedLocalAbort = abortTracker.getLocalAbortReason();
-								if (resumedLocalAbort) throw resumedLocalAbort;
-								if (abortTracker.wasCallerAbort()) throw new AIError.AbortError();
-								if (!resumedSawTerminal) {
-									throw new AIError.ProviderResponseError(
-										"OpenAI responses resume poll returned a result without a terminal event",
-										{ provider: model.provider, kind: "incomplete-stream" },
-									);
-								}
-								assertStreamSucceeded(output, model.provider, "runtime");
-								forwardAttemptEvents();
-								break;
-							} catch (adoptError) {
-								logger.debug("OpenAI responses resume adoption failed; keeping the dead partial", {
-									provider: model.provider,
-									model: model.id,
-									responseId: resumeId,
-									error: adoptError instanceof Error ? adoptError.message : String(adoptError),
-								});
-								output.content.length = 0;
-								output.content.push(...deadContent);
-								output.responseId = deadResponseId;
-								output.usage = deadUsage;
-								output.upstreamModel = deadUpstreamModel;
-								output.upstreamProvider = deadUpstreamProvider;
-								output.stopDetails = deadStopDetails;
-								nativeOutputItems.length = 0;
-								nativeOutputItems.push(...deadNativeItems);
-								attemptStream.queue.length = deadQueueLength;
-								if (abortTracker.wasCallerAbort()) throw new AIError.AbortError();
-								const adoptLocalAbort = abortTracker.getLocalAbortReason();
-								if (adoptLocalAbort) throw adoptLocalAbort;
-							}
-						}
-					}
-					const replaySafe =
-						!useWebSocket && !sawReplayUnsafeOutput && !requestSignal.aborted && !abortTracker.wasCallerAbort();
+					const replaySafe = !sawReplayUnsafeOutput && !requestSignal.aborted && !abortTracker.wasCallerAbort();
 					// An in-stream refusal of replayed encrypted reasoning, before any output.
 					const encryptedReasoningRetry = replaySafe && (await prepareEncryptedReasoningRetry(streamFailure));
 					const transientRetryAllowed =
@@ -1475,19 +947,21 @@ const streamOpenAIResponsesOnce = (
 						});
 					}
 					const retryOutput = createInitialAssistantMessage(model.api, model.provider, model.id);
+					Object.assign(output, {
+						responseId: undefined,
+						upstreamProvider: undefined,
+						errorMessage: undefined,
+						errorStatus: undefined,
+						errorId: undefined,
+						stopDetails: undefined,
+						providerPayload: undefined,
+						usage: retryOutput.usage,
+						stopReason: "stop",
+						duration: undefined,
+						ttft: undefined,
+					});
 					output.content.length = 0;
-					output.responseId = undefined;
-					output.upstreamProvider = undefined;
-					output.errorMessage = undefined;
-					output.errorStatus = undefined;
-					output.errorId = undefined;
-					output.stopDetails = undefined;
-					output.providerPayload = undefined;
-					output.usage = retryOutput.usage;
 					if (premiumRequestsTotal !== undefined) output.usage.premiumRequests = premiumRequestsTotal;
-					output.stopReason = "stop";
-					output.duration = undefined;
-					output.ttft = undefined;
 					firstTokenTime = undefined;
 					nativeOutputItems.length = 0;
 
@@ -1559,28 +1033,8 @@ const streamOpenAIResponsesOnce = (
 		} catch (error) {
 			if (chainState) resetOpenAIResponsesChainState(chainState);
 			const failure = abortTracker.getLocalAbortReason() ?? error;
-			if (
-				attemptContext.mode === "websocket" &&
-				!abortTracker.wasCallerAbort() &&
-				isPostSendTransportFailure(failure)
-			) {
-				webSocketLease?.markSseOnly();
-			}
-			webSocketLease?.session.close();
-			const classifiedError =
-				attemptContext.mode === "websocket" &&
-				failure instanceof ResponsesWebSocketTransportError &&
-				(failure.reason === "closed" ||
-					failure.reason === "socket-error" ||
-					failure.reason === "send" ||
-					failure.reason === "unavailable")
-					? new AIError.ProviderResponseError(
-							"OpenAI responses stream closed before a terminal response event was received",
-							{ provider: model.provider, kind: "incomplete-stream", cause: failure },
-						)
-					: failure;
 			const capturedErrorResponse = error instanceof OpenAIHttpError ? error.captured : undefined;
-			const result = await AIError.finalize(classifiedError, {
+			const result = await AIError.finalize(failure, {
 				api: model.api,
 				provider: model.provider,
 				abortTracker,
@@ -1594,8 +1048,6 @@ const streamOpenAIResponsesOnce = (
 			// Some providers via OpenRouter include extra details here.
 			const rawMetadata = readOpenRouterRawMetadata(capturedErrorResponse);
 			if (rawMetadata) output.errorMessage += `\n${rawMetadata}`;
-		} finally {
-			webSocketLease?.release();
 		}
 		stampStreamTiming(output, startTime, firstTokenTime);
 		markMissingCopilotUsageFrame(model, output);
@@ -1616,14 +1068,14 @@ const streamOpenAIResponsesOnce = (
  * Responses request metadata remains stable.
  */
 export const streamOpenAIResponses: StreamFunction<"openai-responses"> = (model, context, options) => {
-	const attemptContext: ResponsesAttemptContext = { mode: undefined, dropEncryptedReasoning: false };
+	const attemptContext: ResponsesAttemptContext = { dropEncryptedReasoning: false };
 	const stream = withReplaySafeStreamRetry(
 		model,
 		context,
 		options,
 		(attemptModel, attemptContextMessages, attemptOptions) =>
 			streamOpenAIResponsesOnce(attemptModel, attemptContextMessages, attemptOptions, attemptContext),
-		{ retryEmptyCompletion: () => attemptContext.mode === "sse" },
+		{ retryEmptyCompletion: () => true },
 	);
 	// Kimi, DeepSeek and Qwen write tool calls as text on Responses hosts too
 	// (OpenRouter); heal them live like the chat-completions route does.
@@ -1658,14 +1110,9 @@ function markedResponsesContent<T extends object>(content: string | T[]): Respon
 
 /** A copy of `item` with its last cacheable block marked; undefined when nothing in it can carry a breakpoint. */
 function withResponsesItemBreakpoint(item: ResponseInput[number]): ResponseInput[number] | undefined {
-	// The SDK's two tool output types allow different input_file fields.
-	if (item.type === "custom_tool_call_output") {
+	if (item.type === "custom_tool_call_output" || item.type === "function_call_output") {
 		const output = markedResponsesContent(item.output);
-		return output && { ...item, output };
-	}
-	if (item.type === "function_call_output") {
-		const output = markedResponsesContent(item.output);
-		return output && { ...item, output };
+		return output ? ({ ...item, output } as ResponseInput[number]) : undefined;
 	}
 	if (!("role" in item) || item.role === "assistant" || !("content" in item)) return undefined;
 	const content = markedResponsesContent(item.content);

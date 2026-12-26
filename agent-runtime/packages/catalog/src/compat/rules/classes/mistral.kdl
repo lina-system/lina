@@ -6,12 +6,12 @@ class "mistral" {
 			thinking-efforts "minimal" "low" "medium" "high"
 		}
 	}
-	on "amazon-bedrock" "vercel-ai-gateway" {
+	on "amazon-bedrock" {
 		family "mistral" {
 			thinking-mode "budget"
 		}
 	}
-	on "kilo" "mistral" "nanogpt" "nvidia" "venice" "vercel-ai-gateway" {
+	on "kilo" "mistral" "nanogpt" "nvidia" "venice" {
 		family "mistral" {
 			thinking-efforts "minimal" "low" "medium" "high" "xhigh"
 		}

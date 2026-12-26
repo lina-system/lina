@@ -9,13 +9,7 @@ import { readBoundedJson } from "@lina-agent-runtime/utils/bounded-json";
 import { Effort } from "../effort";
 import type { FetchImpl, ModelSpec, ThinkingConfig } from "../types";
 import { discoveryFetch } from "../utils";
-import {
-	KIRO_BOOTSTRAP_REGIONS,
-	type KiroCredential,
-	kiroManagementBaseUrl,
-	kiroProfileRegion,
-	kiroRuntimeBaseUrl,
-} from "../wire/kiro";
+import { KIRO_BOOTSTRAP_REGIONS, type KiroCredential, kiroManagementBaseUrl, kiroRuntimeBaseUrl } from "../wire/kiro";
 import { kiroCliServiceHeaders } from "../wire/kiro-cli";
 
 const TIMEOUT_MS = 10_000;
@@ -42,7 +36,7 @@ interface ManagementOptions {
 }
 
 /** A non-2xx Kiro management response; `status` tells auth loss from transient failure. */
-export class KiroManagementHttpError extends Error {
+class KiroManagementHttpError extends Error {
 	constructor(
 		target: KiroManagementTarget,
 		readonly status: number,
@@ -53,7 +47,7 @@ export class KiroManagementHttpError extends Error {
 }
 
 /** One AWS JSON 1.0 POST to the region's management host; returns the bounded JSON body. */
-export async function kiroManagementRequest(
+async function kiroManagementRequest(
 	options: ManagementOptions & { target: KiroManagementTarget; body: unknown },
 ): Promise<unknown> {
 	const timeout = AbortSignal.timeout(TIMEOUT_MS);
@@ -89,24 +83,6 @@ async function* listPages(
 	}
 }
 
-export interface KiroProfile {
-	arn: string;
-	name?: string;
-}
-
-/** Every profile visible in `region`; entries without a valid profile ARN are skipped. */
-export async function listKiroProfiles(options: ManagementOptions): Promise<KiroProfile[]> {
-	const profiles: KiroProfile[] = [];
-	for await (const page of listPages({ ...options, target: "ListAvailableProfiles", body: {} })) {
-		for (const entry of Array.isArray(page.profiles) ? page.profiles : []) {
-			if (!isRecord(entry) || kiroProfileRegion(entry.arn) === undefined) continue;
-			const name = typeof entry.profileName === "string" && entry.profileName ? entry.profileName : undefined;
-			profiles.push({ arn: entry.arn as string, ...(name ? { name } : {}) });
-		}
-	}
-	return profiles;
-}
-
 /** The single bootstrap region whose `ListAvailableModels` succeeds, with its first page; zero or several → null. */
 async function probeApiKeyRegion(
 	options: Omit<ManagementOptions, "region">,
@@ -125,11 +101,6 @@ async function probeApiKeyRegion(
 	options.signal?.throwIfAborted();
 	const hits = results.flatMap(result => (result.status === "fulfilled" ? [result.value] : []));
 	return hits.length === 1 ? hits[0]! : null;
-}
-
-/** The region an API key without a pinned region belongs to, or null when no single bootstrap region accepts it. */
-export async function resolveKiroApiKeyRegion(options: Omit<ManagementOptions, "region">): Promise<string | null> {
-	return (await probeApiKeyRegion(options))?.region ?? null;
 }
 
 function isPositiveInteger(value: unknown): value is number {

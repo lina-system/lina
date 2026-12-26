@@ -1,73 +1,36 @@
 import { describe, expect, test } from "bun:test";
 import * as path from "node:path";
 import { buildModel } from "@lina-agent-runtime/catalog/build";
+import { fetchOpenAICompatibleModels } from "@lina-agent-runtime/catalog/discovery/openai-compatible";
 import { Effort } from "@lina-agent-runtime/catalog/effort";
 import { resolveProviderModels } from "@lina-agent-runtime/catalog/model-manager";
-import { basetenModelManagerOptions } from "@lina-agent-runtime/catalog/provider-models/openai-compat";
-import type { FetchImpl } from "@lina-agent-runtime/catalog/types";
 import { fixtureModel, withTempDir } from "./helpers/ucatalog1";
+import { listFetch } from "./helpers/ucatalog2";
 
-const baseUrl = "https://inference.baseten.co/v1";
-const apiKey = "baseten-test-key";
+/** Kilo restates no ladder for these ids, so the model-line rules in `rules/classes/` decide. */
+const provider = "kilo";
+const baseUrl = "https://api.kilo.ai/api/gateway";
 const glmIds = ["zai-org/GLM-5.3", "zai-org/GLM-5.3-Flash"];
 const fullLadder = [Effort.Low, Effort.High, Effort.Max];
 
-function row(id: string, overrides: Record<string, unknown> = {}) {
-	return { id, object: "model", supported_features: ["tools", "reasoning"], ...overrides };
-}
-
-async function discover(...data: { id: string }[]) {
-	const calls: [string, string | null][] = [];
-	const fetch: FetchImpl = async (input, init) => {
-		calls.push([String(input), new Headers(init?.headers).get("authorization")]);
-		return Response.json({ data });
-	};
-	const models = await basetenModelManagerOptions({ apiKey, fetch }).fetchDynamicModels?.();
-	return { calls, models };
+async function discover(id: string) {
+	const { fetch } = listFetch([{ id, object: "model", reasoning: true }]);
+	return { models: await fetchOpenAICompatibleModels({ api: "openai-completions", provider, baseUrl, fetch }) };
 }
 
 describe("Baseten provider discovery", () => {
-	test("authenticates model discovery and converts provider limits, image inputs and per-token prices", async () => {
-		const { calls, models } = await discover(
-			row("zai-org/GLM-5.3-Flash", {
-				context_length: 1_048_576,
-				max_completion_tokens: 131_072,
-				input_modalities: ["text", "image"],
-				pricing: { prompt: "0.00000015", completion: "0.0000005", input_cache_read: "0.00000003" },
-			}),
-		);
-		expect(calls).toEqual([[`${baseUrl}/models`, `Bearer ${apiKey}`]]);
-		expect(models?.[0]).toMatchObject({
-			provider: "baseten",
-			api: "openai-completions",
-			input: ["text", "image"],
-			contextWindow: 1_048_576,
-			maxTokens: 131_072,
-			cost: { input: 0.15, output: 0.5, cacheRead: 0.03, cacheWrite: 0 },
-		});
-	});
-
-	test.each(["moonshotai/Kimi-K2.7-Code", "zai-org/GLM-4.7"])(
-		"does not expose the reasoning flag from %s",
-		async id => {
-			const { models } = await discover(row(id));
-			expect(models?.[0]?.reasoning).toBe(false);
-		},
-	);
-
-	const cases: { id: string; feature?: string; efforts: readonly Effort[]; defaultLevel?: Effort }[] = [
-		{ id: "moonshotai/Kimi-K3", feature: "reasoning_effort", efforts: fullLadder, defaultLevel: Effort.Max },
+	const cases: { id: string; efforts: readonly Effort[]; defaultLevel?: Effort }[] = [
+		{ id: "moonshotai/Kimi-K3", efforts: fullLadder, defaultLevel: Effort.Max },
 		{ id: "deepseek-ai/DeepSeek-V4-Flash-0731", efforts: fullLadder },
 		{ id: "deepseek-ai/DeepSeek-V4.1-Flash", efforts: fullLadder },
-		{ id: "zai-org/GLM-5.2-Fast", efforts: [Effort.High, Effort.Max] },
 		...glmIds.map(id => ({ id, efforts: fullLadder, defaultLevel: Effort.Max })),
 	];
 	test.each(cases)(
 		"uses the model-specific reasoning ladder for $id (including V4 Flash, #11907)",
-		async ({ id, feature, efforts, defaultLevel }) => {
-			const { models } = await discover(row(id, { supported_features: ["tools", feature ?? "reasoning"] }));
+		async ({ id, efforts, defaultLevel }) => {
+			const { models } = await discover(id);
 			const model = models?.[0];
-			if (!model) throw new Error(`Baseten ${id} was not discovered`);
+			if (!model) throw new Error(`${id} was not discovered`);
 			expect(model.reasoning).toBe(true);
 			expect(buildModel(model).thinking).toMatchObject({
 				mode: "effort",
@@ -79,8 +42,14 @@ describe("Baseten provider discovery", () => {
 
 	test("invalidates cached GLM-5.3 reasoning metadata on upgrade", async () => {
 		await withTempDir(async dir => {
-			const options = { ...basetenModelManagerOptions({ apiKey }), cacheDbPath: path.join(dir, "models.db") };
-			const models = glmIds.map(id => fixtureModel(id, "openai-completions", "baseten", { baseUrl }));
+			const options = {
+				providerId: provider,
+				staticModels: [],
+				dynamicModelsAuthoritative: true,
+				dropCachedModelIdsOnStaticMismatch: glmIds,
+				cacheDbPath: path.join(dir, "models.db"),
+			};
+			const models = glmIds.map(id => fixtureModel(id, "openai-completions", provider, { baseUrl }));
 			await resolveProviderModels(
 				{
 					...options,
