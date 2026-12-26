@@ -13,6 +13,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::permissions::redact;
 use crate::store::{StoreError, Transaction};
 use crate::world::friendships;
 
@@ -885,11 +886,12 @@ pub fn extract_frozen_block(stored: &str) -> Option<&str> {
 
 /// The one rule for tastes of World origin while World is off: a request names none of them. Their rows and the stored
 /// prompt keep them, so a request names them again once World is on.
+/// The text is masked again here, because the mask can have learned a form of key since the prompt was stored.
 pub async fn prompt_for_request(tx: &Transaction<'_>, stored: &str) -> Result<String, StoreError> {
-    match without_world_tastes(stored) {
-        Some(without) if !friendships::is_enabled(tx).await? => Ok(without),
-        _ => Ok(stored.to_owned()),
-    }
+    Ok(match without_world_tastes(stored) {
+        Some(without) if !friendships::is_enabled(tx).await? => redact::stored(&without),
+        _ => redact::stored(stored),
+    })
 }
 
 /// Whether `line` of a block ends with tags that hold [`WORLD_TAG`].
