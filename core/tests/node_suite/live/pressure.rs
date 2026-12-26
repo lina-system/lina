@@ -251,6 +251,11 @@ async fn an_evicted_run_whose_pinned_commit_is_missing_from_origin_backs_off_on_
                 },
                 tool: Some("claude"),
                 brief: &brief,
+                // The nodes report the free memory of the machine the test runs on.
+                needs: super::super::Needs {
+                    memory: Some(128),
+                    ..Default::default()
+                },
                 ..TaskOpts::default()
             },
         )
