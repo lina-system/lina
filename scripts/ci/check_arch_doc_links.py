@@ -27,22 +27,15 @@ COMPONENT_DOCS = frozenset({
     "agents/README.md",
     "apps/README.md",
     "apps/native/README.md",
-    "cognition-engine/README.md",
     "contracts/README.md",
     "core/README.md",
-    "agent-runtime/README.md",
-    "toolbox/README.md",
     "services/README.md",
     "services/helper/macos/README.md",
-    "storage/README.md",
 })
 
 NON_ARCH_DOCS = frozenset({
-    "docs/core/bench.md",
     "docs/core/browser.md",
     "docs/core/grade.md",
-    "docs/core/mock.md",
-    "docs/core/voice.md",
 })
 
 MAP_EXTRA_SECTIONS = frozenset({
@@ -78,6 +71,7 @@ _TOP_LEVEL_HYGIENE_RULES = (
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 _LINK_RE = re.compile(r"\[[^\]]+\]\(([^)\s]+)\)")
+_EXTERNAL_RE = re.compile(r"[a-zA-Z][\w+.-]*:|//")
 _INLINE_CODE_RE = re.compile(r"(`+).+?\1")
 _EN_POINTER_RE = re.compile(r"^> Detailed docs:\s*(.+)$")
 _KO_POINTER_RE = re.compile(r"^> 세부 문서:\s*(.+)$")
@@ -140,21 +134,35 @@ def split_sections(text: str, headings: list[Heading]) -> list[tuple[Heading | N
     return sections
 
 
-def relative_links(lines: list[str]) -> list[str]:
-    targets: list[str] = []
+def markdown_links(lines: list[str]) -> list[str]:
+    prose: list[str] = []
     in_fence = False
     for line in lines:
         stripped = line.lstrip()
         if stripped.startswith(("```", "~~~")):
             in_fence = not in_fence
             continue
-        if in_fence:
-            continue
-        for target in _LINK_RE.findall(_INLINE_CODE_RE.sub("code", line)):
-            if re.match(r"[a-zA-Z][\w+.-]*:|//", target):
-                continue
-            targets.append(target)
+        if not in_fence:
+            prose.append(_INLINE_CODE_RE.sub("code", line))
+
+    definitions: dict[str, str] = {}
+    for line in prose:
+        if match := re.match(r"^\s{0,3}\[([^]]+)\]:\s+(\S+)\s*$", line):
+            definitions.setdefault(match[1].casefold(), match[2])
+    targets: list[str] = []
+    for line in prose:
+        if definitions:
+            line = re.sub(
+                r"(\[[^]]+\])\[([^]]+)\]",
+                lambda m: f"{m[1]}({definitions[m[2].casefold()]})" if m[2].casefold() in definitions else m[0],
+                line,
+            )
+        targets.extend(_LINK_RE.findall(line))
     return targets
+
+
+def relative_links(lines: list[str]) -> list[str]:
+    return [target for target in markdown_links(lines) if not _EXTERNAL_RE.match(target)]
 
 
 def resolve_target(root: Path, source_file: Path, raw_target: str) -> tuple[str | None, str | None, str | None]:
@@ -372,11 +380,13 @@ def check_repo(root: Path) -> list[str]:
         if len(primary_lines) != 1:
             errors.append(f"docs/README.md #{map_h.slug}: expected exactly one `- **Primary:**` line")
             continue
-        primary_targets = _LINK_RE.findall(primary_lines[0])
+        primary_targets = markdown_links(primary_lines)
         if not primary_targets:
             errors.append(f"docs/README.md #{map_h.slug}: `- **Primary:**` lists no docs")
             continue
         for target in primary_targets:
+            if _EXTERNAL_RE.match(target):
+                continue
             rel, _, err = resolve_target(root, map_path, target)
             if err or rel is None:
                 continue

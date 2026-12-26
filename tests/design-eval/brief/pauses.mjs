@@ -6,7 +6,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { decode, encode } from '../../../toolbox/skills/transcribe/scripts/synth.mjs';
+import { decode, encode } from './synth.mjs';
 
 const HEAD = 44;
 const PER_MS = 16; // 16 kHz

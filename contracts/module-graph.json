@@ -15,19 +15,22 @@
       "allowed_dependencies": []
     },
     "toolbox": {
-      "path": "toolbox",
+      "path": null,
+      "external": true,
       "allowed_dependencies": [
         "contracts"
       ]
     },
     "storage": {
-      "path": "storage",
+      "path": null,
+      "external": true,
       "allowed_dependencies": [
         "contracts"
       ]
     },
     "agent-runtime": {
-      "path": "agent-runtime",
+      "path": null,
+      "external": true,
       "allowed_dependencies": [
         "contracts"
       ]
@@ -40,7 +43,8 @@
       ]
     },
     "cognition-engine": {
-      "path": "cognition-engine",
+      "path": null,
+      "external": true,
       "allowed_dependencies": [
         "contracts",
         "agent-runtime"

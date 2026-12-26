@@ -4,11 +4,11 @@ How a change reaches `main` under GitHub required checks:
 
 1. **Issue.** Include `## Summary`, observable `## Done when` boxes, `## Context` (`Depends on: #n` or `none`), and `Size: S|M|L` ([template repo](https://github.com/lina-system/.github/tree/main/ISSUE_TEMPLATE)).
 2. **Start.** Only start an issue whose `Blocked by` dependencies are closed. Wait for chained dependencies to merge into `main`.
-3. **Labels & milestones.** Set milestone (`Upkeep (rolling)`, a topic's `<Topic> (later)`, or a version's when that release's scope includes the issue), kind, and size at open ([versioning](versioning.md#version-numbers)). An issue without a target version is reviewed [as below](#issues-without-a-target-version). Urgent blockers carry `priority/1` with a one-line reason.
+3. **Labels & milestones.** Set milestone (`Rolling`, a topic's `<Topic> (later)`, or a version's when that release's scope includes the issue), kind, and size at open ([versioning](versioning.md#version-numbers)). An issue without a target version is reviewed [as below](#issues-without-a-target-version). Urgent blockers carry `priority/1` with a one-line reason.
 4. **Pull request.** One PR into `main` from `<type>/<issue>-<slug>`, for one issue or a [bundle](#bundling) of small ones. The body has `Closes #<n>` for each issue, checked `## Done when`, and `## Verification` (commands + real output; see [Verification](#verification)). For a user-visible change, add `changelog.d/<issue>.md` with [one bullet per change](../../changelog.d/README.md). Otherwise add `no-changelog`. Small one-line fixes/typos may carry `no-issue`.
 5. **Parallel work.** Avoid concurrent edits on the same storage/wire/command contract; everything else runs in parallel.
 6. **Required checks.** See [CI](ci.md#required-checks-on-main) for the checks that `Lint` runs and the other required jobs. UI PRs (`ui` label) also run browser QA against `apps/.agents/skills/verify-lina-app/`. Automated reviews follow `## Code Review Rules` in [AGENTS.md](../../AGENTS.md).
-7. **Merge.** Use [auto-merge](#auto-merge) on the reviewed head. All required checks must pass, including `main green`. Sensitive PRs run full CI before merge. For a migration, first [check its number](../../.agents/skills/store-migration/SKILL.md) against fresh `main`.
+7. **Merge.** Use [auto-merge](#auto-merge) on the reviewed head. All required checks must pass, including `main green`. Sensitive PRs run full CI before merge.
 8. **Post-merge.** Unresolved P2/P3 findings either fix/decline in one small follow-up round or file a normal issue; never file bundle follow-up issues. If `main` turns red, see [When `main` turns red](#when-main-turns-red).
 9. **Release.** An epic closes when its issues are done and its exit check passed; during the alpha `0.1.0-alpha.N` is tagged, with the owner's approval, after an epic of `0.1.0` closes, and after it `0.M.P` once its version's milestones close ([versioning](versioning.md#making-a-release)).
 
@@ -62,7 +62,7 @@ GitHub can merge immediately if all requirements are met. Confirm `MERGED` with 
 Merge `main` into a branch only when:
 
 1. it conflicts with `main`;
-2. a migration number must move above `main`'s ([Store migrations](../../storage/postgres/migrations/README.md));
+2. a migration number must move above `main`'s ([Store migrations](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/storage/postgres/migrations/README.md));
 3. `main` carries a fix or change the branch needs;
 4. the branch depends on a change that just merged.
 
@@ -79,12 +79,12 @@ gh api --paginate 'repos/lina-system/lina/milestones?state=open&per_page=100' --
 gh issue list --repo lina-system/lina --state open --search 'no:milestone' --limit 200
 ```
 
-`Upkeep (rolling)` is maintenance that never finishes as a whole: flaky tests, CI, and follow-ups of merged work. A `<Topic> (later)` milestone groups work toward one outcome that has no version yet. Neither is a release.
+`Rolling` is maintenance that never finishes as a whole: flaky tests, CI, and follow-ups of merged work. A `<Topic> (later)` milestone groups work toward one outcome that has no version yet. Neither is a release.
 
 | Issue | What to do |
 | --- | --- |
-| **Rolling follow-up**, in `Upkeep (rolling)` | Keep it there while it is plain maintenance. Move it to an open topic when that topic's outcome depends on it. |
-| **Unassigned**, no milestone | Give it the open topic whose outcome it serves, or `Upkeep (rolling)` for maintenance. Add a missing kind, size, `## Done when` and `Depends on`. When no topic fits, leave it unassigned and ask in the issue. |
+| **Rolling follow-up**, in `Rolling` | Keep it there while it is plain maintenance. Move it to an open topic when that topic's outcome depends on it. |
+| **Unassigned**, no milestone | Give it the open topic whose outcome it serves, or `Rolling` for maintenance. Add a missing kind, size, `## Done when` and `Depends on`. When no topic fits, leave it unassigned and ask in the issue. |
 | **Explicit hold**, says it is on hold | Keep it open in its topic with the hold and its reason. Do not start it. Only a recorded decision lifts the hold; a review does not. |
 | **Deferred topic item with a trigger**, says what would start it | Check whether the trigger has happened. If not, leave it. If so, record the evidence in the issue, and it may start under step 2. If the text names no trigger, ask for one. |
 
@@ -95,11 +95,11 @@ The [roadmap](https://github.com/lina-system/lina/issues/1) is an index, not pro
 History stays as it is. Do not reopen, rename or empty a closed milestone, move its closed issues, or touch a published tag. Older names read as follows:
 
 - **`Later`** (closed) was the one place for all unscheduled work. The `(later)` topics replaced it. Its rule that an issue says why it waits and what would start it still helps, as the trigger above.
-- **The one-cycle limit** in the description of `Upkeep (rolling)`, with a sweep before each alpha tag, comes from an earlier version of this page. It is no longer a rule: an old item is not closed or moved for its age, and open upkeep does not hold back a tag.
+- **The one-cycle limit** in the description of `Rolling`, with a sweep before each alpha tag, comes from an earlier version of this page. It is no longer a rule: an old item is not closed or moved for its age, and open upkeep does not hold back a tag.
 - **Stage names** such as `M4` or `M5`, and closed milestones such as `0.2.0`, record an earlier plan. An open issue that mentions one is not assigned to that release.
 - **`follow-up`** and **`Upkeep`** labels say where an issue came from, not which milestone it belongs to. **`idea`** marks direction kept for later design, and no work starts from it alone. **`priority/1`** is urgency, not a target version.
 
-An issue that CI opened starts in `Upkeep (rolling)` or with no milestone, and may since have moved to a topic ([where CI files its issues](ci.md#where-ci-files-its-issues)). The topic it is in now is the one that counts.
+An issue that CI opened starts in `Rolling` or with no milestone, and may since have moved to a topic ([where CI files its issues](ci.md#where-ci-files-its-issues)). The topic it is in now is the one that counts.
 
 ## Verification
 

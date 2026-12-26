@@ -1,6 +1,6 @@
 # 0012. A lead agent fronts a team of any size up to nine
 
-**Accepted** · [Decision index](README.md) · [The person's assignments](../core/world.md#the-persons-assignments)
+**Accepted** · [Decision index](README.md) · [The person's assignments](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/world.md#the-persons-assignments)
 
 ## The choice
 

@@ -28,6 +28,6 @@ No device source feeds the day record yet, and the choice is not built. [Issue 1
 - The capture guide keeps ambient sound and screens as text only and plans an outside fallback for slow local transcription. That fallback must not override a local choice.
 - Messages the person types are masked [for credentials only](../core/capture.md#what-exists-today). Card and account numbers stay in them.
 
-Text masking [cannot catch every form of a secret](../core/secrets.md#worker-runs-and-current-limits). A stored credential that appears in a captured image has no safeguard yet. After a connection is removed or a device is lost, the next request with the old access must be refused. Nobody has tested this.
+Text masking [cannot catch every form of a secret](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/secrets.md#worker-runs-and-current-limits). A stored credential that appears in a captured image has no safeguard yet. After a connection is removed or a device is lost, the next request with the old access must be refused. Nobody has tested this.
 
 A later change may add places to process a record. The choice must stay with the person.

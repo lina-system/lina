@@ -1,8 +1,8 @@
 # Versioning and releases
 
-The core and its binaries (`lina-core`, `lina-node`, `lina-telegram`), the engine archive and the app carry one
-version. The engine (`agent-runtime/`) is maintained directly as part of LINA ([docs/core/engine.md](../core/engine.md)); a
-release archive names it by the release version.
+The core and its binaries (`lina-core`, `lina-node`, `lina-telegram`) and the app carry one
+version. [Psyche maintains the engine](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md).
+Earlier LINA releases named the engine archive by the release version.
 
 ## Version numbers
 
@@ -33,7 +33,7 @@ N is the last alpha released (`alpha.0` before the first), `<next>` the next rel
   milestone titled exactly with its version (`0.1.1`). The order is the order of the list, not part of a title.
   Adding, renaming or dropping one on GitHub changes the declaration in the same step, through a pull request: the
   release fails while the two differ. A milestone whose title does not end in a version
-  (`Native apps | Shared client, desktop and mobile (later)`, `Upkeep (rolling)`) is not planned for a release and is
+  (`Native apps | Shared client, desktop and mobile (later)`, `Rolling`) is not planned for a release and is
   never declared.
 - Work with no target version goes to a topic milestone titled `<Topic> (later)`, such as
   `Security: vault and post-quantum (later)`; there is no catch-all milestone. When a topic gets a target version, the
@@ -42,7 +42,7 @@ N is the last alpha released (`alpha.0` before the first), `<next>` the next rel
   whose epics the first two alphas shipped. Topics replaced it. It stays closed as their record.
 - M0 and M1 shipped as `0.0.1-alpha.1`, followed by the fix `0.0.1-alpha.1.1`. Those two tags stay as the record of
   the first alpha; every new version sorts above them.
-- `Upkeep (rolling)` holds maintenance that never finishes as a whole. It is neither a version's milestone nor a
+- `Rolling` holds maintenance that never finishes as a whole. It is neither a version's milestone nor a
   topic. [Delivery](delivery.md#issues-without-a-target-version) says how to review it and the `(later)` topics.
 
 Semantic Versioning orders them:
@@ -122,7 +122,7 @@ Before it builds anything for a tag, the Release workflow fails it (`scripts/rel
   milestone whose title ends in `(0.M.P)`, open or closed.
 - `v0.M.P`: the `## Milestones` table of `docs/releases/<version>.md` has no row whose state is `Done: <evidence>` for a
   declared milestone, names one twice, or lists them out of order. Another version's milestone the table names must be
-  closed too, and it names no `(later)` topic or `Upkeep (rolling)`.
+  closed too, and it names no `(later)` topic or `Rolling`.
 - The `## Epics` table (alpha) or `## Milestones` table (`0.M.P`) has a line after its header that is not a row of two
   cells, such as one whose title has a `|` that is not written `\|`.
 - The milestones, their declaration or the epics cannot be read.

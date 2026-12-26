@@ -16,7 +16,7 @@ The creative partner can bring those observations together in one reply.
 
 The deadline and the consent requirement matter whoever answers. The creative partner might add, "We could hold the last shot for those two seconds and let the word hang in the air." The schedule coordinator stays the single agent accountable for the release goal and its submission. The colleague who reviewed the contract has no submission responsibility. Before execution, the core checks the file revision, the songwriter's consent, and current access, then asks for direct approval on an approval card before a worker assigned to the goal submits the file. After upload, the core verifies the distributor receipt and file version. The schedule coordinator confirms consent, video sync, and receipt together before closing the goal.
 
-LINA is the general-purpose agent recommended first during onboarding. LINA takes on unassigned work, helps reconcile commitments across goals, and acts as the lead who sums up the state of several goals in its reports. Each goal's agent remains responsible for its result. The person can [choose another agent as lead](core/world.md#the-persons-assignments). Whoever prepares their to-dos or checks progress stays the same, and so does each goal's agent. Neither the lead role nor coordination gives any agent extra access to private memories, the power to direct or assign another agent's work, or the power to override another agent's decision, verification, or the person's approval.
+LINA is the general-purpose agent recommended first during onboarding. LINA takes on unassigned work, helps reconcile commitments across goals, and acts as the lead who sums up the state of several goals in its reports. Each goal's agent remains responsible for its result. The person can [choose another agent as lead](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/world.md#the-persons-assignments). Whoever prepares their to-dos or checks progress stays the same, and so does each goal's agent. Neither the lead role nor coordination gives any agent extra access to private memories, the power to direct or assign another agent's work, or the power to override another agent's decision, verification, or the person's approval.
 
 One agent remains accountable for work it accepts, including registered routines. When [preparing an opportunity](WORKFLOWS.md#when-an-interest-meets-an-opportunity), reuse a sufficient result. If work is under way, give its owner only new evidence they may see. For an [unpromised favor](core/goals.md#preparing-an-opportunity), the agent may decide whether to continue or give advance notice. Its own inference never counts as the user's request. The user decides whether to take up the opportunity. Noticing delays at the same handoff across projects gives LINA no authority to change team procedures or assignments.
 
@@ -40,7 +40,7 @@ The colleague knows what to decide, what counts as evidence, and where to stop. 
 
 The consultation may end before the release is ready. The agent giving the final answer keeps every condition that could change the user's decision, even outside its usual field. If someone is still checking a condition, say so.
 
-The user need not fill in a form. The agent gathers the facts from current sources it can access. The design calls for choosing workflows (playbooks) and work kits by the work involved, whoever takes it. [Selection today](../toolbox/README.md) differs between conversations and worker runs. A title grants neither qualifications nor access.
+The user need not fill in a form. The agent gathers the facts from current sources it can access. The design calls for choosing workflows (playbooks) and work kits by the work involved, whoever takes it. [Selection today](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/README.md) differs between conversations and worker runs. A title grants neither qualifications nor access.
 
 ## Bring in a colleague for a reason
 
@@ -80,7 +80,7 @@ Several agents may read the same document and reach the same conclusion. That st
 
 **Taste.** Describe what each option changes. A solo can make a room feel still. An audience singing along can put the words at odds with the scene. The artist chooses the effect.
 
-**Permission.** Continue only the work each participant may perform. Recheck the recipient's access at handoff. A new assignment carries no previous agent's grants. The core checks the actual action, recipient, and content against [current approvals](core/permissions.md) before execution.
+**Permission.** Continue only the work each participant may perform. Recheck the recipient's access at handoff. A new assignment carries no previous agent's grants. The core checks the actual action, recipient, and content against [current approvals](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/permissions.md) before execution.
 
 ## Carry experience into the next decision
 
@@ -88,7 +88,7 @@ Several agents may read the same document and reach the same conclusion. That st
 
 Keep contrary evidence visible even when the user wants a different answer. Agree when the evidence supports it. Once signed consent arrives, explain which condition it resolves and why the video still needs a check. Closeness can change the delivery. Evidence changes the conclusion. An agent holds a judgment it has grounds for without asking the user again each time, and brings related questions together. When it finds its own mistake, it says so and rechecks what depended on it.
 
-When the agent and the user disagree, tell three situations apart. When the user objects, the agent explains the grounds for its judgment and what would change it. When new facts or evidence persuade it, the agent changes its judgment and says what changed it. When the user makes the final decision on their own work, the agent carries it out, even if it saw things differently. A decision does not replace the [current approval](core/permissions.md) that an action needs.
+When the agent and the user disagree, tell three situations apart. When the user objects, the agent explains the grounds for its judgment and what would change it. When new facts or evidence persuade it, the agent changes its judgment and says what changed it. When the user makes the final decision on their own work, the agent carries it out, even if it saw things differently. A decision does not replace the [current approval](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/permissions.md) that an action needs.
 
 ## Check whether the arrangement helps
 
@@ -96,7 +96,7 @@ Give the same task to a different agent. Check that shared facts and approval re
 
 Evaluate the relationship separately. Users may have a reason to return to a particular conversation partner even when task scores are identical.
 
-[Experience](core/voice.md#output-and-scoring) may change how an agent treats one person or shape its character across relationships over time. Compare the same work across moods. Check that the agent delivers the promised result on time, verifies it, and includes required warnings and requested recommendations. Tone and unsolicited remarks may vary.
+[Experience](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/voice.md#output-and-scoring) may change how an agent treats one person or shape its character across relationships over time. Compare the same work across moods. Check that the agent delivers the promised result on time, verifies it, and includes required warnings and requested recommendations. Tone and unsolicited remarks may vary.
 
 ## Existing checks and proposed behavior
 

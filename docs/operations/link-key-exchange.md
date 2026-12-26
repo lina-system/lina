@@ -1,6 +1,6 @@
 # Key exchange on LINA's links
 
-[Server operations](README.md) · [Secrets](../core/secrets.md) · [Nodes](../core/nodes.md)
+[Server operations](README.md) · [Secrets](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/secrets.md) · [Nodes](../core/nodes.md)
 
 Traffic recorded today can be read later if its key exchange is broken. A hybrid key exchange adds ML-KEM-768 to X25519, and the traffic stays safe while either one holds. This page says which links can use it. Source links are pinned to the revision of `main` that was read on 2026-12-23. What #1992 changed after that is described here without a new link.
 

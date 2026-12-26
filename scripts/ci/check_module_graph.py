@@ -14,6 +14,7 @@ import tomllib
 from pathlib import Path
 
 GRAPH_PATH = "contracts/module-graph.json"
+EXTERNAL_MODULES = frozenset({"agent-runtime", "cognition-engine", "storage", "toolbox"})
 EXPECTED_MODULES = frozenset({
     "core",
     "agents",
@@ -138,11 +139,21 @@ def check_repo(repo: Path) -> list[str]:
             errors.append(f"{GRAPH_PATH}: module '{name}' must be an object")
             continue
         mod_path = entry.get("path")
-        if mod_path is not None:
-            if not isinstance(mod_path, str) or not (repo / mod_path).is_dir():
+        external = name in EXTERNAL_MODULES
+        if entry.get("external", False) is not external:
+            errors.append(f"{GRAPH_PATH}: module '{name}' must have external={external}")
+        if external:
+            # Keep recognizing edges to the former directory even when it is absent.
+            path_map[name] = name
+            if mod_path is not None:
+                errors.append(f"{GRAPH_PATH}: external module '{name}' must have a null path")
+        elif name != "world-engine" or mod_path is not None:
+            if mod_path != name:
+                errors.append(f"{GRAPH_PATH}: module '{name}' must have path '{name}'")
+            elif not (repo / mod_path).is_dir():
                 errors.append(f"{GRAPH_PATH}: module '{name}' path '{mod_path}' does not exist")
             else:
-                path_map[mod_path.rstrip("/")] = name
+                path_map[mod_path] = name
         deps = entry.get("allowed_dependencies")
         if not isinstance(deps, list) or not all(isinstance(d, str) for d in deps):
             errors.append(f"{GRAPH_PATH}: module '{name}' allowed_dependencies must be a list of strings")

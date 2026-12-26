@@ -1,7 +1,4 @@
-"""Merge-queue runs of CI (scripts/ci/classify_changes.py, .github/workflows/ci.yml merge_group).
-
-A queue entry follows its diff, like a pull request.
-"""
+"""Queue rollback keeps path selection, including full checks on unknown diffs."""
 
 from __future__ import annotations
 
@@ -11,65 +8,46 @@ import sys
 from pathlib import Path
 
 import pytest
+from ruamel.yaml import YAML
 
 _REPO = Path(__file__).resolve().parents[2]
 _CLASSIFIER = _REPO / "scripts" / "ci" / "classify_changes.py"
+_ALL = {"helper", "app", "glasses", "browser", "browser_service", "ci_scripts", "full"}
 
 
-def _output(paths: list[str]) -> list[str]:
-    env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_OUTPUT", "GITHUB_EVENT_PATH")}
-    env["EVENT_NAME"] = "merge_group"
+def test_queue_rollback_still_receives_pinned_merge_group_diffs():
+    yaml = YAML(typ="safe")
+    ci = yaml.load((_REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8-sig"))
+    assert "checks_requested" in ci["on"]["merge_group"]["types"]
+    assert {"main", "dev"} <= set(ci["on"]["merge_group"]["branches"])
+    action = yaml.load((_REPO / ".github/actions/detect-changes/action.yml").read_text(encoding="utf-8-sig"))
+    env = next(step for step in action["runs"]["steps"] if step["id"] == "classify")["env"]
+    assert env["BASE_SHA"] == "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}"
+    assert env["HEAD_SHA"] == "${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}"
+
+
+@pytest.mark.parametrize("paths,selected", [
+    (["README.md", "docs/development/ci.md"], set()),
+    (["services/helper/macos/Makefile"], {"helper"}),
+    (["contracts/masking/inputs.json"], {"helper"}),
+    (["apps/native/app/src/macos.rs", "apps/scripts/keychain.py"], {"app"}),
+    (["apps/glasses/src/lens.ts"], {"app", "glasses"}),
+    (["services/browser/src/main.ts"], {"browser", "browser_service"}),
+    (["tests/browser/src/gate.ts"], {"browser", "browser_service"}),
+    (["tests/ci/test_merge_group_lanes.py"], {"ci_scripts"}),
+    ([".github/workflows/ci.yml"], _ALL),
+    (["scripts/ci/queue_tested.py"], _ALL),
+    (["rust-toolchain.toml"], _ALL),
+    ([], _ALL),
+    ([f"docs/{i}.md" for i in range(300)], _ALL),
+])
+def test_queue_entry_starts_exactly_the_selected_lanes(paths, selected, tmp_path):
+    env = {k: v for k, v in os.environ.items() if k != "GITHUB_EVENT_PATH"}
+    output = tmp_path / "output"
+    env.update(EVENT_NAME="merge_group", GITHUB_OUTPUT=str(output))
     out = subprocess.run([sys.executable, str(_CLASSIFIER)], input="\n".join(paths) + "\n",
                          capture_output=True, text=True, env=env, cwd=_REPO, check=True, timeout=120)
-    return out.stdout.splitlines()
-
-
-def _lanes(lines: list[str]) -> dict[str, bool]:
-    return {k: v == "true" for k, v in (line.split("=", 1) for line in lines if "=" in line)}
-
-
-def test_a_plain_docs_entry_starts_no_code_lanes():
-    lanes = _lanes(_output(["README.md", "docs/development/ci.md"]))
-    assert [lane for lane, on in lanes.items() if on] == []
-
-
-def test_an_engine_doc_entry_runs_core_and_contract():
-    lanes = _lanes(_output(["docs/core/engine.md"]))
-    assert sorted(lane for lane, on in lanes.items() if on) == ["contract", "core"]
-
-
-def test_queue_entry_keeps_path_bound_lanes_from_the_diff():
-    lanes = _lanes(_output(["services/helper/macos/Makefile"]))
-    assert lanes["helper"] and lanes["macos"]
-    assert not lanes["ci_scripts"] and not lanes["app"]
-
-
-def test_empty_queue_diff_fails_open():
-    lanes = _lanes(_output([]))
-    assert not lanes.pop("dev_red_fix")
-    assert all(lanes.values())
-
-
-@pytest.mark.parametrize("path", [
-    "services/node/src/probe.rs",
-    "core/src/goals/check.rs",
-    "core/src/adapters/serve/oauth.rs",
-    "core/src/adapters/wire/worker.rs",
-    "core/tests/engine_local/precheck.rs",
-    "core/src/locale.rs",
-    "core/src/platform/linux.rs",
-    "rust-toolchain.toml",
-    "Cargo.lock",
-    "agent-runtime/crates/natives/src/rawproc.rs",
-    "agent-runtime/packages/coding-agent/src/subprocess/worker-runtime.ts",
-    "agent-runtime/packages/coding-agent/package.json",
-    "agent-runtime/lina/build.ts",
-])
-def test_one_platform_risk_selects_both_rust_jobs(path):
-    lanes = _lanes(_output([path]))
-    assert lanes["macos"] and lanes["arm64"]
-
-
-def test_ordinary_changes_leave_both_platform_jobs_off():
-    lanes = _lanes(_output(["docs/core/pages.md", "agent-runtime/lina/entry.ts", "apps/native/app/src/macos.rs"]))
-    assert not lanes["macos"] and not lanes["arm64"]
+    assert output.read_text(encoding="utf-8") == out.stdout
+    assert set(out.stdout.splitlines()) == {
+        f"{lane}={str(lane in selected).lower()}" for lane in _ALL | {"dev_red_fix"}
+    }

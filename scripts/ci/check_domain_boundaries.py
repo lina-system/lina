@@ -57,6 +57,7 @@ has, except for entries marked `# permanent: reason`, which --shrink preserves.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import sys
 from collections import Counter
 from pathlib import Path
@@ -157,9 +158,24 @@ def rust_findings(repo: Path, objects: set[tuple[str, str]]) -> Counter:
     return found
 
 
+def pinned_names() -> set[tuple[str, str]]:
+    """Keep Rust SQL coverage after removal of storage/postgres/migrations.
+
+    Generated at 2fa49eada47e1d248eda93511abf5953af4bbd08 through migration 0461
+    by printing ".".join(pair) for each pair in sorted(domain_sql.inventory(repo).names).
+    Include routines and historical names even when no current crossing names them.
+    """
+    path = Path(__file__).with_name("domain_sql_names.txt")
+    text = path.read_text(encoding="utf-8")
+    if hashlib.sha256(text.encode()).hexdigest() != "f013ec6593f952ce389a3051c28f38975ad6bafb8fc392b94c58bd0d43860f96":
+        raise SystemExit(f"{path}: restore the complete SQL inventory from migration 0461")
+    pairs = (line.split(".") for line in text.splitlines())
+    return {(schema, name) for schema, name in pairs}
+
+
 def findings(repo: Path) -> Counter:
     catalog = inventory(repo)
-    return rust_findings(repo, catalog.names) + migration_findings(catalog)
+    return rust_findings(repo, pinned_names() | catalog.names) + migration_findings(catalog)
 
 
 def read_allowlist(path: Path) -> tuple[Counter, Counter]:

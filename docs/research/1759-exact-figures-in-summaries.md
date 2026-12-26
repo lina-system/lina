@@ -10,7 +10,7 @@ Reproduce every measured row below with:
 cargo test --locked -p lina-core --test figures_in_summaries -- --test-threads=1 --nocapture
 ```
 
-Harness source: [`core/tests/figures_in_summaries.rs`](../../core/tests/figures_in_summaries.rs).
+Harness source: [`core/tests/figures_in_summaries.rs`](https://github.com/lina-system/lina/blob/5075d9bb562b6fdd7488013d9ede10d3bce24775/core/tests/figures_in_summaries.rs).
 
 ## 1. Current Summary Tree Mechanics Inspected
 

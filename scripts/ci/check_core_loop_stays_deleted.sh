@@ -29,7 +29,7 @@ for module in "${modules[@]}"; do
         declaring="$src/lib.rs"
     fi
     # Comment lines dropped; an attribute before the declaration does not hide it.
-    if grep -v -E '^[[:space:]]*//' "$declaring" | grep -q -E "(^|[^A-Za-z0-9_])mod[[:space:]]+$name([^A-Za-z0-9_]|\$)"; then
+    if [[ -f "$declaring" ]] && grep -v -E '^[[:space:]]*//' "$declaring" | grep -E "(^|[^A-Za-z0-9_])mod[[:space:]]+$name([^A-Za-z0-9_]|\$)" >/dev/null; then
         found+=("${declaring#"$repo/"} declares mod $name")
     fi
 done
@@ -39,6 +39,6 @@ fi
 
 if (( ${#found[@]} )); then
     printf '%s\n' "${found[@]}" >&2
-    echo "the core's own turn loop, MCP client, hook runner and web seed stay deleted: a turn runs on the engine (docs/core/engine.md)" >&2
+    echo "the core's own turn loop, MCP client, hook runner and web seed stay deleted. Psyche runs each turn." >&2
     exit 1
 fi

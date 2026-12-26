@@ -1,8 +1,4 @@
-"""The app and the core each run on their own paths (scripts/ci/classify_changes.py, ci.yml).
-
-An ordinary app-only PR skips the Rust suites. Its queue entry also needs Linux x64.
-A change to the core starts no app job.
-"""
+"""Replay the classifier through CI's job conditions for each retained package."""
 
 from __future__ import annotations
 
@@ -19,8 +15,8 @@ from tests.ci import _gha_expr as gha
 _REPO = Path(__file__).resolve().parents[2]
 _APP_CHECK = {"app", "app_shard"}
 _APP_JOBS = _APP_CHECK | {"app-glasses"}
-_CORE_JOBS = {"rust", "rust-macos", "rust-arm64", "helper-macos"}
-_TALK_JOB = {"core-talk-smoke", "core-talk"}
+_BROWSER_JOBS = {"browser", "browser-service"}
+_ALL = _APP_JOBS | _BROWSER_JOBS | {"helper-macos", "ci-scripts"}
 
 
 def _lanes(paths: list[str], event: str) -> dict[str, str]:
@@ -29,68 +25,75 @@ def _lanes(paths: list[str], event: str) -> dict[str, str]:
     out = subprocess.run([sys.executable, str(_REPO / "scripts/ci/classify_changes.py")],
                          input="".join(f"{p}\n" for p in paths), capture_output=True, text=True,
                          env=env, cwd=_REPO, check=True, timeout=120)
-    return dict(line.split("=", 1) for line in out.stdout.splitlines() if "=" in line)
+    return dict(line.split("=", 1) for line in out.stdout.splitlines())
 
 
 def _started(paths: list[str], event: str, detect: str = "success") -> set[str]:
-    """The app and core jobs of ci.yml whose ``if:`` is true for this diff."""
     jobs = YAML(typ="safe").load((_REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8-sig"))["jobs"]
-    outputs = _lanes(paths, event) if detect == "success" else {}
-    ctx = {"github": {"event_name": event},
+    outputs = {}
+    if detect == "success":
+        steps = {"classify": {"outputs": _lanes(paths, event)}, "tested": {"outputs": {"tested": "[]"}}}
+        outputs = {name: gha.render(expr, {"steps": steps}) for name, expr in jobs["detect"]["outputs"].items()}
+    ctx = {"github": {"event_name": event, "ref": "refs/heads/main"},
            "needs": {"detect": {"result": detect, "outputs": outputs}},
            "__status__": {"cancelled": False, "always": True}}
-    return {name for name in _APP_JOBS | _CORE_JOBS | _TALK_JOB if gha.condition(jobs[name].get("if"), ctx)}
+    return {name for name in _ALL if gha.condition(jobs[name].get("if"), ctx)}
 
 
-@pytest.mark.parametrize(("event", "rust_jobs"), [("pull_request", set()), ("merge_group", {"rust"})])
-def test_an_app_change_adds_only_linux_rust_in_the_queue(event, rust_jobs):
-    assert _started(["apps/web/src/app.tsx"], event) == _APP_CHECK | {"core-talk-smoke"} | rust_jobs
-    assert _started(["apps/glasses/src/lens.sim.ts"], event) == _APP_JOBS | {"core-talk-smoke"} | rust_jobs
+@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+@pytest.mark.parametrize("path,expected", [
+    ("README.md", set()),
+    ("apps/web/src/app.tsx", _APP_CHECK),
+    ("apps/glasses/src/lens.sim.ts", _APP_JOBS),
+    ("contracts/openapi/goals.yaml", _APP_JOBS),
+    ("contracts/masking/inputs.json", {"helper-macos"}),
+    ("tests/ci/test_classify_changes.py", {"ci-scripts"}),
+    ("tests/design-eval/correction/judge.mjs", {"ci-scripts"}),
+    ("services/browser/src/main.ts", _BROWSER_JOBS),
+    ("tests/browser/src/tasks/tabs.ts", _BROWSER_JOBS),
+    (".github/workflows/ci.yml", _ALL),
+])
+def test_jobs_follow_their_package_inputs(event, path, expected):
+    assert _started([path], event) == expected
+
+
+def test_app_aggregate_requires_unit_and_browser_parts():
+    jobs = YAML(typ="safe").load((_REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8-sig"))["jobs"]
+    assert "app_shard" in jobs["app"]["needs"]
+    assert sorted(jobs["app_shard"]["strategy"]["matrix"]["part"]) == ["browser-1", "browser-2", "unit"]
+
+
+@pytest.mark.parametrize("flag,job", [("browser", "browser"), ("browser_service", "browser-service")])
+def test_browser_jobs_follow_their_own_output(flag, job):
+    jobs = YAML(typ="safe").load((_REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8-sig"))["jobs"]
+    assert jobs["detect"]["outputs"][flag] == "${{ steps.classify.outputs." + flag + " }}"
+    ctx = {"github": {"event_name": "pull_request"},
+           "needs": {"detect": {"result": "success", "outputs": {flag: "true", "tested": "[]"}}},
+           "__status__": {"cancelled": False, "always": True}}
+    assert {name for name in _BROWSER_JOBS if gha.condition(jobs[name]["if"], ctx)} == {job}
 
 
 def test_platform_specific_app_code_runs_full_suites_before_merge():
     paths = ["apps/web/src/app.tsx", "apps/native/app/src/macos.rs"]
-    assert _started(paths, "pull_request") == _APP_JOBS | _CORE_JOBS | _TALK_JOB
-    assert _started(paths, "merge_group") == _APP_CHECK | {"rust", "core-talk-smoke"}
+    assert _started(paths, "pull_request") == _ALL
+    assert _started(paths, "merge_group") == _APP_CHECK
 
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
 @pytest.mark.parametrize("path", [
     "apps/client/src/words.ts", "apps/web/src/data/synthetic-source.ts", "apps/web/src/fixtures/synthetic.ts",
     "apps/client/src/model/todos.ts", "apps/web/src/screens/talk.tsx", "apps/scripts/version.ts",
+    "Cargo.toml", "contracts/models/efforts.json", "docs/design/tokens.json",
 ])
 def test_shared_lens_inputs_run_the_simulator(path: str, event: str) -> None:
-    rust_jobs = {"rust"} if event == "merge_group" else set()
-    assert _started([path], event) == _APP_JOBS | {"core-talk-smoke"} | rust_jobs
+    assert _started([path], event) == _APP_JOBS
 
 
 @pytest.mark.parametrize("event", ["pull_request", "merge_group"])
-def test_a_core_change_starts_no_app_job(event):
-    started = _started(["core/src/lib.rs"], event)
-    assert "rust" in started
-    assert not started & _APP_JOBS
+def test_a_failed_detect_starts_every_retained_lane(event):
+    assert _started(["README.md"], event, detect="failure") == _ALL
 
 
-@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
-def test_a_schema_change_starts_both_sides(event):
-    assert _started(["contracts/openapi/goals.yaml"], event) == _APP_JOBS | {"rust", "core-talk-smoke"}
-
-
-def test_a_failed_detect_skips_neither_required_side():
-    assert {"rust", "app"} <= _started(["apps/web/src/app.tsx"], "pull_request", detect="failure")
-
-
-@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
-def test_a_talk_route_change_starts_the_real_core_browser_test_and_no_app_job(event):
-    started = _started(["core/src/adapters/serve/talk.rs"], event)
-    assert {"rust", "core-talk-smoke"} <= started
-    assert not started & _APP_JOBS
-
-
-@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
-def test_another_core_change_starts_no_real_core_browser_test(event):
-    assert not _TALK_JOB & _started(["core/src/store.rs"], event)
-
-
-def test_a_failed_detect_still_runs_the_real_core_browser_test():
-    assert "core-talk-smoke" in _started(["README.md"], "pull_request", detect="failure")
+@pytest.mark.parametrize("event", ["push", "schedule", "workflow_dispatch"])
+def test_full_runs_start_every_retained_lane(event):
+    assert _started(["README.md"], event) == _ALL

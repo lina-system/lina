@@ -159,6 +159,47 @@ def test_a_planned_folder_and_a_covered_prompt_pass(tmp_path):
     assert cpn.check(_tree(tmp_path, files)) == []
 
 
+def test_only_absent_planned_folders_need_no_covered_files(tmp_path):
+    planned = "".join(f"planned {folder}\n" for folder in cpn.MODULE_FOLDERS)
+    root = _tree(tmp_path, {cpn.MODULE_LIST: planned, "engine/recall.rs": "fn recall() {}\n"})
+    assert cpn.check(root) == []
+
+    (root / cpn.MODULE_LIST).write_text(
+        planned + "folder engine/\nexcluded engine/recall.rs: utility\nexcluded engine/README.md: docs\n"
+    )
+    assert cpn.check(root) == [f"{cpn.MODULE_LIST}: names no covered file"]
+
+
+def test_reappearing_module_needs_a_coverage_entry(tmp_path):
+    planned = "".join(f"planned {folder}\n" for folder in cpn.MODULE_FOLDERS)
+    root = _tree(tmp_path, {
+        cpn.MODULE_LIST: planned,
+        "engine/recall.rs": "fn recall() {}\n",
+        "core/src/world/new.rs": "fn new() {}\n",
+    })
+    errors = cpn.check(root)
+    assert f"{cpn.MODULE_LIST}: names no covered file" in errors
+    assert any(error.startswith("core/src/world/new.rs: new in a folder") for error in errors)
+
+
+@pytest.mark.parametrize("part", ["inner_new.rs", "services.rs", "services/mcp.rs"])
+def test_planned_folders_still_require_review_of_new_application_parts(tmp_path, part):
+    planned = "".join(f"planned {folder}\n" for folder in cpn.MODULE_FOLDERS)
+    new = f"core/src/application/{part}"
+    root = _tree(tmp_path, {
+        cpn.MODULE_LIST: planned,
+        "engine/recall.rs": "fn recall() {}\n",
+        "core/src/application/intake/new.rs": "fn take() {}\n",
+        new: "fn new() {}\n",
+    })
+    errors = cpn.check(root)
+    assert len(errors) == 1 and errors[0].startswith(f"{new}: new in core/src/application/"), errors
+
+    (root / cpn.MODULE_LIST).write_text(planned + f"covered {new}\n")
+    (root / new).write_text(MODULE_LINE + "fn new() {}\n")
+    assert cpn.check(root) == []
+
+
 def test_a_mixed_folder_takes_covered_files_and_its_other_parts(tmp_path):
     files = {"core/src/application/inner_new.rs": MODULE_LINE, "core/src/application/intake.rs": "fn take() {}\n",
              "core/src/application/intake/new.rs": "fn new() {}\n",

@@ -2,6 +2,8 @@
 
 [Documentation map](../README.md)
 
+Psyche maintains the authoritative versions of [0033](https://github.com/thisisjun786/psyche/blob/main/docs/decisions/0033-psyche-system.md), [0034](https://github.com/thisisjun786/psyche/blob/main/docs/decisions/0034-psyche-proposes-core-commits.md) and [0036](https://github.com/thisisjun786/psyche/blob/main/docs/decisions/0036-riya-connects-models.md).
+
 Each record explains a choice that a future contributor might otherwise reverse without knowing the trade-off. Follow the linked design document for the current rule and its implementation status.
 
 | Record | Decision | Status |
