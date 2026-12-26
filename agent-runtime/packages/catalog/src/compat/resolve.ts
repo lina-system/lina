@@ -1494,15 +1494,16 @@ interface CachedModelPolicy {
 	requestNested: readonly string[];
 }
 
-let policyCache: LRUCache<string, CachedModelPolicy> | undefined;
+/** `null` marks a key resolved once: only a repeat pays for the isolated copy, since most models are resolved a single time. */
+let policyCache: LRUCache<string, CachedModelPolicy | null> | undefined;
 let policyCacheListenerAttached = false;
 
-function getPolicyCache(): LRUCache<string, CachedModelPolicy> {
+function getPolicyCache(): LRUCache<string, CachedModelPolicy | null> {
 	if (!policyCacheListenerAttached) {
 		policyCacheListenerAttached = true;
 		onCascadeRulesChange(() => policyCache?.clear());
 	}
-	return (policyCache ??= new LRUCache<string, CachedModelPolicy>({ max: 4096 }));
+	return (policyCache ??= new LRUCache<string, CachedModelPolicy | null>({ max: 4096 }));
 }
 
 function objectNestedKeys(record: object | undefined): readonly string[] {
@@ -1643,10 +1644,8 @@ export function resolveModelPolicy<TApi extends Api>(
 ): ResolvedModelPolicy<TApi>;
 export function resolveModelPolicy(input: ModelSpec<Api>, route?: ResolveRoute): ResolvedModelPolicy<Api> {
 	const cacheKey = isCascadeMemoBypassed() ? undefined : buildPolicyCacheKey(input, route);
-	if (cacheKey !== undefined) {
-		const cached = getPolicyCache().get(cacheKey);
-		if (cached !== undefined) return cloneModelPolicy(cached);
-	}
+	const cached = cacheKey === undefined ? undefined : getPolicyCache().get(cacheKey);
+	if (cached) return cloneModelPolicy(cached);
 	const spec = input.thinking?.unverified ? { ...input, reasoning: undefined, thinking: undefined } : input;
 	const identity = resolveIdentity(spec);
 	const facts = new IdentityFacts(identity);
@@ -1687,7 +1686,7 @@ export function resolveModelPolicy(input: ModelSpec<Api>, route?: ResolveRoute):
 		request: resolveRequestPolicy(axes),
 	};
 	if (cacheKey !== undefined) {
-		getPolicyCache().set(cacheKey, captureCachedPolicy(resolved));
+		getPolicyCache().set(cacheKey, cached === null ? captureCachedPolicy(resolved) : null);
 	}
 	return resolved;
 }
