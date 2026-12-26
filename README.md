@@ -30,13 +30,13 @@ Personal agents that carry conversation, experience, and work through to verifie
 - **Approval only where it counts.** Routine steps run without nagging. Spending, external delivery, and irreversible acts ask first. Silence is never taken for consent.
 - **Outlives any device or model.** Decisions, deliverables, and knowledge stay in your own core. Swap devices or upgrade models and keep your memory.
 
-## Core
+## LINA Core
 
 <img src="docs/assets/psyche/core.svg" alt="Core mark" width="96" align="left" hspace="16">
 
 **Psyche proposes. Core commits.**
 
-The [core](core/README.md) keeps identity, permissions, records and the proof that work is done. It hands the Psyche System only what is allowed, and records only what it has checked. When an engine stops, all of this is still there.
+Psyche says what a core must do, and each product brings its own. [LINA Core](core/README.md) is the one LINA brings. It keeps identity, permissions, records and the proof that work is done. It hands the engines only what is allowed, and records only what it has checked. When an engine stops, all of this is still there.
 
 <br clear="left">
 
@@ -44,7 +44,9 @@ The [core](core/README.md) keeps identity, permissions, records and the proof th
 
 <p align="center"><a href="docs/psyche-system.md"><img src="docs/assets/psyche/psyche-system.svg" alt="Psyche System and its six engines: Icarus, Pieria, Moirai, Cradle, Mnemosyne and Larnax" width="100%"></a></p>
 
-The engines that let LINA's agents act, think and live. They stand beside the core. Icarus runs the agent engines Pieria, Moirai and Cradle. Mnemosyne and Larnax are the foundation engines beneath them.
+An agent system designed to be complete on its own. It gives agents the ability to act, remember, live and work. LINA is a product built on it, and decides who the agents are and how you meet them.
+
+Icarus runs the agent engines Pieria, Moirai and Cradle. Mnemosyne and Larnax are the foundation engines beneath them.
 
 | Engine | What it does |
 | --- | --- |
@@ -55,7 +57,7 @@ The engines that let LINA's agents act, think and live. They stand beside the co
 | **Mnemosyne** | Keeps and recovers what the core commits |
 | **Larnax** | Finds, assembles and pins the right method for a job |
 
-The system is decided and partly built. [Meet the engines](docs/psyche-system.md) and see what exists today.
+The structure is decided and partly built. Psyche does not run without LINA yet. [Meet the engines](docs/psyche-system.md) and see what exists today.
 
 ## Install
 
