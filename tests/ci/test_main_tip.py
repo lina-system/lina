@@ -14,15 +14,15 @@ def run(conclusion, event="push", attempt=1):
     return {"id": 7, "event": event, "conclusion": conclusion, "run_attempt": attempt}
 
 
-def act(runs, age=timedelta(minutes=30)):
-    writes = []
+def act(runs, age=timedelta(minutes=30), tips=(TIP,)):
+    writes, seen = [], list(tips)
 
     def api(path, method="GET", body=None):
         if method == "POST":
             writes.append((path.removeprefix("repos/o/r/actions/"), body))
             return {}
         if path == "repos/o/r/commits/main":
-            return {"sha": TIP, "commit": {"committer": {"date": (NOW - age).isoformat()}}}
+            return {"sha": seen.pop(0) if len(seen) > 1 else seen[0], "commit": {"committer": {"date": (NOW - age).isoformat()}}}
         assert f"head_sha={TIP}" in path and "branch=main" in path
         return {"workflow_runs": runs if "/ci.yml/" in path else [run("success")]}
 
@@ -58,3 +58,9 @@ def test_the_push_run_is_repeated_before_its_replacement():
 
 def test_a_fresh_merge_is_left_alone():
     assert act([], age=timedelta(minutes=9)) == []
+
+
+@pytest.mark.parametrize("runs", [[], [run("cancelled")]])
+def test_a_merge_during_the_check_stops_the_write(runs):
+    """A run for the old commit would replace the waiting run of the new one."""
+    assert act(runs, tips=(TIP, "b" * 40)) == []

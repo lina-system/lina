@@ -23,6 +23,9 @@ def check(api: Api, repo: str, trunk: str, now: datetime) -> list[str]:
         runs = [run for run in found if run["event"] in ("push", "workflow_dispatch")]
         if any(run["conclusion"] != "cancelled" for run in runs):
             action = "has a run"
+        # Runs of one branch share a group. A write for an old commit would replace the newer one's waiting run.
+        elif api(f"repos/{repo}/commits/{trunk}")["sha"] != tip:
+            return [*lines, f"{trunk} moved past {tip}."]
         elif not runs:
             api(f"{path}/dispatches", method="POST", body={"ref": trunk})
             action = "had no run, started one"

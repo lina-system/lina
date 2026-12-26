@@ -29,3 +29,31 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -m scripts.ci.main_tip
+
+  # A run repeated with the workflow token may finish without waking the merge gates.
+  gates:
+    needs: check
+    if: always() && needs.check.result != 'skipped'
+    concurrency: merge-gates-all
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      issues: read
+      pull-requests: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          sparse-checkout: scripts/ci/codex_review_gate.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Refresh main green on open pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/ci/codex_review_gate.py --repo "$GITHUB_REPOSITORY" --trunk "$GITHUB_REF_NAME" --all \
+            --target-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
