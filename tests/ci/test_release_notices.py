@@ -19,12 +19,12 @@ ROW = "| Vendor | `vendor/` | example.org | MIT | `vendor/LICENSE` | None | `lin
 OWN = "| Path | What |\n| --- | --- |\n| `LICENSE` | Own. |\n"
 MODULE_CARRIED = f"{cpn.MODULE_TEXT} lina-server\n{cpn.MODULE_LIST} lina-server\n"
 RELEASE = "LICENSE lina-server lina-agent-runtime\nvendor/LICENSE lina-server\n" + MODULE_CARRIED
-TERMS = (REPO / cpn.MODULE_TEXT).read_text(encoding="utf-8")
+TERMS = (REPO / cpn.MODULE_TEXT).read_bytes()
 MODULE_LINE = f"// SPDX-License-Identifier: {cpn.MODULE}\n"
 MODULE_LIST = "".join(f"planned {f}\n" for f in cpn.MODULE_FOLDERS) + "# list\nfolder engine/\ncovered engine/recall.rs\nexcluded engine/README.md: documentation\n"
 
 
-def _tree(root: Path, files: dict[str, str]) -> Path:
+def _tree(root: Path, files: dict[str, str | bytes]) -> Path:
     base = {
         "LICENSE": "own\n",
         "vendor/LICENSE": "MIT\n",
@@ -40,7 +40,7 @@ def _tree(root: Path, files: dict[str, str]) -> Path:
     for name, text in {**base, **files}.items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        path.write_bytes(text if isinstance(text, bytes) else text.encode())
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
     for args in (["init", "-q"], ["add", "-A"]):
@@ -146,8 +146,8 @@ def test_the_module_license_and_its_list_agree_with_the_tree(tmp_path, files, na
     assert len(errors) == 1 and errors[0].startswith(named), errors
 
 
-@pytest.mark.parametrize("text", [TERMS.replace("written", "spoken", 1), TERMS + "\n", ""],
-                         ids=["a changed word", "an added line", "no text"])
+@pytest.mark.parametrize("text", [TERMS.replace(b"written", b"spoken", 1), TERMS + b"\n", TERMS.replace(b"\n", b"\r\n"), b""],
+                         ids=["a changed word", "an added line", "other line ends", "no text"])
 def test_terms_that_are_not_the_approved_text_fail(tmp_path, text):
     assert text != TERMS
     errors = cpn.check(_tree(tmp_path, {cpn.MODULE_TEXT: text}))
