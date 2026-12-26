@@ -27,6 +27,7 @@ TRUNK_CONTEXTS = ("dev green", "main green")
 FORMER_TRUNK = "dev"
 CI_WORKFLOW = ".github/workflows/ci.yml"
 RETRY_GRACE_SECONDS = 10 * 60
+INVESTIGATED_CONTEXT = "Retry investigated"
 QUICK_PR_CHECKS = {
     "Quick lint": "Lint",
     "Quick app types": "App (build, test and capture)",
@@ -247,11 +248,27 @@ def former_trunk_run(repo: str) -> dict[str, Any] | None:
         return None
     return max(same, key=lambda run: int(run.get("run_number") or 0))
 
-def _retry_overdue(run: dict[str, Any]) -> bool:
+def _retry_overdue(repo: str, run: dict[str, Any]) -> bool:
     if os.environ.get("INVESTIGATED_RUN_ID") == str(run["id"]):
         return True
     ended = datetime.fromisoformat(run["updated_at"].replace("Z", "+00:00"))
-    return time.time() - ended.timestamp() >= RETRY_GRACE_SECONDS
+    if time.time() - ended.timestamp() >= RETRY_GRACE_SECONDS:
+        return True
+    return f"{INVESTIGATED_CONTEXT} {run['id']}" in _latest_posted(repo, run["head_sha"])
+
+
+def _record_investigation(repo: str, target_url: str) -> bool:
+    """Mark the failed commit, so that refreshes without this run's environment reach the same verdict."""
+    run_id = os.environ.get("INVESTIGATED_RUN_ID")
+    if not run_id:
+        return True
+    status = Status("success", "The investigation of this failed run has ended")
+    try:
+        post_status(repo, os.environ["INVESTIGATED_SHA"], f"{INVESTIGATED_CONTEXT} {run_id}", status, target_url)
+    except _GH_ERRORS as exc:
+        _log_gh_failure(exc)
+        return False
+    return True
 
 
 def _main_verdict(repo: str, workflow: str, pushes: dict[str, Any]) -> dict[str, Any] | None:
@@ -270,7 +287,7 @@ def _main_verdict(repo: str, workflow: str, pushes: dict[str, Any]) -> dict[str,
                         return run
                     if end == "failure":
                         # A retry cancelled before any job started leaves the first failure standing.
-                        if attempt >= 2 or (current["status"] == "completed" and _retry_overdue(current)):
+                        if attempt >= 2 or (current["status"] == "completed" and _retry_overdue(repo, current)):
                             return run
                     elif gh_json(f"{path}/{attempt}/jobs?per_page=1")["total_count"]:
                         # A superseded waiting push has no jobs. An interrupted job blocks immediately.
@@ -523,10 +540,11 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--merge-group needs --sha")
     try:
         if args.all:
+            recorded = args.dry_run or _record_investigation(args.repo, args.target_url)
             missed = _sweep_all(args.repo, args.trunk, args.dry_run, args.target_url)
             if missed:
                 print("Could not judge " + ", ".join(f"#{n}" for n in dict.fromkeys(missed)))
-            return 1 if missed else 0
+            return 0 if recorded and not missed else 1
         numbers = [queue_pull_request(args.merge_group)] if args.merge_group else [args.pr]
         dev = latest_dev_run(args.repo, args.trunk)
     except _GH_ERRORS as exc:

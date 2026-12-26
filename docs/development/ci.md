@@ -134,7 +134,7 @@ Auto revert records the first nightly CI failure before requesting a retry. `nig
 
 ### Automatic revert proposals
 
-A first failure has ten minutes to start its retry (`RETRY_GRACE_SECONDS`). If investigation ends without starting one, the existing sweep immediately marks that run red. Other refreshes treat it as red once the ten minutes have elapsed. A running or successful second attempt does not turn the first failure into a blocker. A second attempt cancelled before any job started does not hide it, and the ten minutes then count from that cancellation.
+A first failure has ten minutes to start its retry (`RETRY_GRACE_SECONDS`). If investigation ends without starting one, the existing sweep immediately marks that run red and records `Retry investigated <run id>` on the failed commit, so later refreshes agree. Without that record they treat the run as red once the ten minutes have elapsed. A running or successful second attempt does not turn the first failure into a blocker. A second attempt cancelled before any job started does not hide it, and the ten minutes then count from that cancellation.
 
 A cancelled or timed-out Quick or full CI push to `main` blocks ordinary merges immediately if a job started. A waiting push replaced before any job started has no verdict. A startup failure blocks even with zero jobs. A manual retry keeps the previous red verdict until the retry finishes.
 
