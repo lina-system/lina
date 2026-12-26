@@ -643,6 +643,12 @@ export async function consumeOpenAISseStream<TEvent>(
 		lineCarry = "";
 	};
 
+	const processPiece = (piece: string): void => {
+		// Searching the unfinished line again for every small piece copies it each time.
+		if (lineCarry.length > 0 && !piece.includes("\n") && !piece.includes("\r")) lineCarry += piece;
+		else processText(lineCarry + piece, false);
+	};
+
 	const drainAfterEarlyStop = async (): Promise<boolean> => {
 		if (!finishedAtMs || finishedAtMs() === undefined) return false;
 		draining = true;
@@ -724,7 +730,7 @@ export async function consumeOpenAISseStream<TEvent>(
 			const decoded = decoder.decode(chunk, { stream: true });
 			if (decoded.length === 0) continue;
 			chunkSawProgress = false;
-			processText(lineCarry.length > 0 ? lineCarry + decoded : decoded, false);
+			processPiece(decoded);
 			if (chunkSawProgress) {
 				awaitingFirstEvent = false;
 				lastProgressAt = Date.now();
@@ -817,7 +823,7 @@ export async function consumeOpenAISseStream<TEvent>(
 			if (decoded.length === 0) continue;
 			chunkSawProgress = false;
 			deferFrames = abortSignal !== undefined;
-			processText(lineCarry.length > 0 ? lineCarry + decoded : decoded, false);
+			processPiece(decoded);
 			deferFrames = false;
 			if (queuedFrames) await flushQueuedFrames(false);
 			if (chunkSawProgress) {

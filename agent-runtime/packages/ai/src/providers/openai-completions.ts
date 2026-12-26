@@ -1579,22 +1579,11 @@ const streamOpenAICompletionsOnce = (
 						block[kStreamingLastParseLen] = throttled.parsedLen;
 					}
 				}
-				// Snapshot the partial tool-call carrier on string arg deltas so
-				// consumers dequeuing after a same-chunk `finish_reason` still see
-				// the partial JSON before `finishToolCallBlock` clears the symbol.
-				let emittedPartial: AssistantMessage = output;
-				if (toolDelta.length > 0 && typeof block.partialArgs === "string") {
-					const snap: ToolCallStreamBlock = { ...block, arguments: block.arguments };
-					setStreamingPartialJson(snap, block.partialArgs);
-					const snapContent = output.content.slice();
-					snapContent[currentBlockIndex] = snap;
-					emittedPartial = { ...output, content: snapContent };
-				}
 				stream.push({
 					type: "toolcall_delta",
 					contentIndex: currentBlockIndex,
 					delta: toolDelta,
-					partial: emittedPartial,
+					partial: output,
 				});
 			};
 
