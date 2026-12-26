@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from itertools import product
 from pathlib import Path
@@ -31,7 +32,7 @@ _ENGINE_TEST_JOBS = {
 }
 _ENGINE_JOBS = {"engine-check"} | _ENGINE_NATIVE_JOBS | _ENGINE_TEST_JOBS
 _PARTS = {"engine_talk", "engine_only"}
-_MACOS_JOBS = {key for key, job in _JOBS.items() if "macos" in str(job["runs-on"])}
+_MACOS_JOBS = {key for key, job in _JOBS.items() if "macos" in str(job.get("runs-on"))}
 
 
 def _api(*, parents=("dev", "head"), entry_tree="t-head", behind_by=0, runs=None, total=None):
@@ -82,10 +83,10 @@ def test_a_failure_on_a_later_page_of_check_runs_still_counts():
     assert _tested(runs=runs) == ["Lint", "Rust tests (macOS)"]
 
 
-def _started(tested: str, detect: str = "success", *, event: str = "merge_group",
+def _started(tested: str, detect: str = "success", *, event: str = "merge_group", ref: str = "refs/heads/dev",
              lanes: dict[str, str] | None = None, native_result: str = "success", build_result: str = "success") -> set[str]:
     outputs = {**(_ALL_LANES if lanes is None else lanes), "tested": tested}
-    ctx = {"github": {"event_name": event},
+    ctx = {"github": {"event_name": event, "ref": ref},
            "needs": {
                "detect": {"result": detect, "outputs": outputs},
                "engine-native-linux-x64": {"result": native_result},
@@ -100,6 +101,7 @@ def _started(tested: str, detect: str = "success", *, event: str = "merge_group"
     ("Engine contract (goal)", "goal_shard"),
     ("Rust tests (macOS)", "rust_macos_shard"),
     ("Rust tests (Linux arm64)", "rust_arm64_shard"),
+    ("App (build, test and capture)", "app_shard"),
 ])
 def test_required_check_requires_every_partition(name: str, worker: str) -> None:
     [gate_id] = [key for key, job in _JOBS.items() if job["name"] == name]
@@ -108,15 +110,17 @@ def test_required_check_requires_every_partition(name: str, worker: str) -> None
     assert set(gate["needs"]) == {"detect", worker}
     strategy = _JOBS[worker]["strategy"]
     assert strategy["fail-fast"] is False
-    parts = strategy["matrix"]["partition"]
-    assert len(parts) > 1
-    assert sorted(parts) == [f"hash:{i}/{len(parts)}" for i in range(1, len(parts) + 1)]
-    [selection] = [s["env"]["TEST_PARTITION"] for s in _JOBS[worker]["steps"] if "TEST_PARTITION" in s.get("env", {})]
-    assert [gha.render(selection, {"matrix": {"partition": part}}) for part in parts] == parts
+    if worker != "app_shard":  # test_the_app_parts_run_every_browser_spec_once
+        parts = strategy["matrix"]["partition"]
+        assert len(parts) > 1
+        assert sorted(parts) == [f"hash:{i}/{len(parts)}" for i in range(1, len(parts) + 1)]
+        [selection] = [s["env"]["TEST_PARTITION"] for s in _JOBS[worker]["steps"] if "TEST_PARTITION" in s.get("env", {})]
+        assert [gha.render(selection, {"matrix": {"partition": part}}) for part in parts] == parts
     for event in ("pull_request", "merge_group"):
         for tested, active, detect in (("[]", "true", "success"), ("[]", "false", "success"),
                                        (f'["{name}"]', "true", "success"), ("", "", "failure")):
-            started = _started(tested, detect, event=event, lanes={"core": active, "contract": active, "macos": active, "arm64": active})
+            started = _started(tested, detect, event=event, lanes={"core": active, "contract": active, "macos": active, "arm64": active,
+                                                                          "app": active})
             required = event == "merge_group" and name == "Rust tests (Linux)"
             expected = detect == "failure" or (tested == "[]" and (active == "true" or required))
             if name in ("Rust tests (macOS)", "Rust tests (Linux arm64)"):
@@ -133,6 +137,33 @@ def test_required_check_requires_every_partition(name: str, worker: str) -> None
         env = {key: gha.to_string(gha.render(value, ctx)) for key, value in step["env"].items()}
         check = subprocess.run(["bash", "-e", "-c", step["run"]], env=env, check=False)
         assert check.returncode == (0 if result == "success" else 1)
+
+
+@pytest.mark.parametrize("failing", [False, True])
+def test_the_app_parts_run_every_browser_spec_once(failing: bool, tmp_path: Path) -> None:
+    job = _JOBS["app_shard"]
+    [step] = [s for s in job["steps"] if "npx playwright test" in s.get("run", "")]
+    stubs = 'docker() { :; }\nip() { :; }\nsleep() { :; }\nnpx() { printf "%s\\n" "$@" > "$RUNNER_TEMP/args"; return "$FAIL"; }\n'
+    chosen = []
+    for part in job["strategy"]["matrix"]["part"]:
+        env = {key: gha.to_string(gha.render(value, {"matrix": {"part": part}})) for key, value in step["env"].items()}
+        result = subprocess.run(["bash", "-e", "-c", stubs + step["run"]], check=False, capture_output=True, timeout=30,
+                                env={**os.environ, **env, "RUNNER_TEMP": str(tmp_path), "FAIL": str(int(failing))})
+        assert result.returncode == int(failing), part
+        chosen.append((tmp_path / "args").read_text(encoding="utf-8").splitlines()[4:])
+    pattern, count = step["env"]["CORE_SPECS"], len(chosen) - 1
+    assert chosen == [["--grep", pattern], *(["--grep-invert", pattern, f"--shard={i}/{count}"] for i in range(1, count + 1))]
+    # Only the first part has a Rust toolchain and a Postgres for the specs that start a core.
+    specs = (_REPO / "apps/web/tests").rglob("*.spec.ts")
+    for spec in specs:
+        assert bool(re.search(pattern, spec.name)) == ("owner-core" in spec.read_text(encoding="utf-8")), spec.name
+
+
+def test_the_app_checks_and_tests_run_in_one_part() -> None:
+    job = _JOBS["app_shard"]
+    for command in ("npm run check:personal", "npm run generate", "npm test", "cargo --version"):
+        [step] = [s for s in job["steps"] if s.get("run", "").startswith(command)]
+        assert [p for p in job["strategy"]["matrix"]["part"] if gha.condition(step["if"], {"matrix": {"part": p}})] == ["core"], command
 
 
 @pytest.mark.parametrize("worker", ["rust_shard", "rust_arm64_shard"])
@@ -155,7 +186,7 @@ def test_the_queue_skips_exactly_the_jobs_named_as_passed():
     assert {"rust", "rust-macos", "app", "helper-macos", "ci-scripts", "engine_contract", "engine_contract_goal"} | _ENGINE_JOBS <= everything
     assert everything - _started(
         '["Rust tests (macOS)", "App (build, test and capture)", "Engine contract", "Engine contract (goal)", "Engine checks", "Engine tests (lina)"]'
-    ) == {"rust-macos", "rust_macos_build", "rust_macos_shard", "app", "engine_contract_goal", "goal_shard", "engine-check", "engine-test-lina"} | _PARTS
+    ) == {"rust-macos", "rust_macos_build", "rust_macos_shard", "app", "app_shard", "engine_contract_goal", "goal_shard", "engine-check", "engine-test-lina"} | _PARTS
 
 
 @pytest.mark.parametrize(("event", "detect", "lane", "tested", "skip"), [
@@ -169,10 +200,11 @@ def test_the_queue_skips_exactly_the_jobs_named_as_passed():
 ])
 def test_engine_contract_verdict(event, detect, lane, tested, skip):
     [gate] = [job for job in _JOBS.values() if job["name"] == "Engine contract"]
-    assert set(gate["needs"]) == {"detect", "installed_postgres"} | _PARTS
+    assert set(gate["needs"]) == {"detect", "installed_postgres", "rust-arm64", "core-talk", "core-talk-smoke",
+                                  "app-glasses", "browser", "engine-check-rs", "binaries-x64", "binaries-arm64"} | _PARTS
     started = _started(tested, detect, event=event, lanes={**_ALL_LANES, "contract": lane})
     assert started & _PARTS == (set() if skip else _PARTS)
-    step, _ = gate["steps"]
+    step, _, _ = gate["steps"]
     for talk, extra in product(("success", "failure", "cancelled", "skipped"), repeat=2):
         ctx = {
             "github": {"event_name": event},
@@ -196,7 +228,7 @@ def test_the_store_tests_on_the_installed_postgres_judge_every_queue_entry(event
     queued = event == "merge_group"
     for started in (_started(names, event=event, lanes=nothing), _started("", "failure", event=event, lanes={})):
         assert ("installed_postgres" in started) == queued and "engine_contract" in started
-    _, step = _JOBS["engine_contract"]["steps"]
+    _, step, _ = _JOBS["engine_contract"]["steps"]
     for result in ("success", "failure", "cancelled", "skipped"):
         ctx = {"github": {"event_name": event}, "needs": {"installed_postgres": {"result": result}},
                "__status__": {"always": True, "cancelled": result == "cancelled"}}
@@ -250,7 +282,7 @@ def test_push_to_dev_runs_only_post_merge_jobs_and_no_merge_queue_duplicates():
 
 
 def _rust_cache(job: dict) -> dict | None:
-    return next((step.get("with") or {} for step in job["steps"] if "Swatinem/rust-cache@" in step.get("uses", "")), None)
+    return next((step.get("with") or {} for step in job.get("steps", []) if "Swatinem/rust-cache@" in step.get("uses", "")), None)
 
 
 def _cache_env(job: dict) -> dict:
@@ -336,7 +368,7 @@ def test_arm64_cache_is_saved_once_nightly_and_binaries_jobs_drop_unused_caches(
 # browser task suite only when its files change. The cache-warming jobs only save the trunk's caches on a push.
 def test_the_nightly_run_uses_full_talk_and_a_push_no_macos_job():
     assert _started("[]", event="schedule") == set(_JOBS) - {
-        "browser", "core-talk-smoke", "installed_postgres", "rust-cache-linux", "rust-cache-contract",
+        "quick-proof", "browser", "core-talk-smoke", "installed_postgres", "rust-cache-linux", "rust-cache-contract",
     }
     assert not _started("[]", event="push") & _MACOS_JOBS
 
@@ -390,7 +422,19 @@ def test_engine_tests_skip_when_linux_native_build_fails():
 
 
 def test_workflow_dispatch_runs_every_suite_in_full():
-    assert _started("[]", event="workflow_dispatch") == set(_JOBS) - {"core-talk-smoke", "installed_postgres"}
+    assert _started("[]", event="workflow_dispatch", lanes={**_ALL_LANES, "full": "true"}) == set(_JOBS) - {"core-talk-smoke"}
+
+
+def test_main_and_sensitive_pull_requests_run_the_nightly_suites_and_installed_postgres():
+    full = {**_ALL_LANES, "full": "true"}
+    nightly = _started("[]", event="schedule", lanes=full)
+    for event in ("push", "pull_request"):
+        jobs = _started("[]", event=event, ref="refs/heads/main" if event == "push" else "refs/pull/1/merge", lanes=full)
+        assert (nightly - {"test-image"}) | {"installed_postgres", "browser"} <= jobs
+        assert _MACOS_JOBS <= jobs
+        step = _JOBS["engine_contract"]["steps"][1]
+        assert gha.condition(step["if"], {"github": {"event_name": event}, "needs": {"detect": {"outputs": full}},
+                                          "__status__": {"always": True}})
 
 
 @pytest.mark.parametrize("event", ["schedule", "workflow_dispatch", "pull_request", "merge_group"])

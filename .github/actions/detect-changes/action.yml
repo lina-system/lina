@@ -1,8 +1,8 @@
 name: Detect affected areas
 description: >-
   Classify a PR's changed files into CI work lanes so the orchestrator starts
-  only the jobs a diff can affect. Outputs are always "true" on push/dispatch
-  events and fail open (everything "true") when the diff cannot be computed.
+  only the jobs a diff can affect. Sensitive PRs, pushes, scheduled and manual
+  runs select all areas, as does an unavailable diff.
 
 inputs:
   github-token:
@@ -11,6 +11,9 @@ inputs:
     default: ${{ github.token }}
 
 outputs:
+  full:
+    description: Run the full set of checks, including macOS.
+    value: ${{ steps.classify.outputs.full }}
   helper:
     description: Run the LINA Helper macOS job (services/helper/ changes).
     value: ${{ steps.classify.outputs.helper }}
@@ -69,14 +72,17 @@ runs:
         GH_TOKEN: ${{ inputs.github-token || github.token }}
         REPO: ${{ github.repository }}
         EVENT_NAME: ${{ github.event_name }}
-        BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || (github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && github.event.before || '') }}
-        HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || (github.event_name == 'push' && github.sha || '') }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
       run: |
         set -euo pipefail
 
-        # pull_request, merge_group, and non-initial push events compare base..head so unaffected
-        # lanes skip. workflow_dispatch and initial/force pushes leave CHANGED empty and fail open.
-        if [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "merge_group" ] || { [ "$EVENT_NAME" = "push" ] && [ -n "$BASE_SHA" ]; }; then
+        if [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "merge_group" ]; then
+          paths='.files[]?.filename'
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            # A rename out of a sensitive directory still changes that directory.
+            paths='.files[]? | .filename, (.previous_filename // empty)'
+          fi
           # Use the compare endpoint with the pinned base/head SHAs from the
           # event payload instead of the "current PR files" endpoint. The SHAs
           # are frozen at trigger time, so the file list is deterministic even
@@ -97,7 +103,7 @@ runs:
             if CHANGED="$(gh api \
               --paginate \
               "repos/${REPO}/compare/${BASE_SHA}...${HEAD_SHA}" \
-              --jq '.files[]?.filename')"; then
+              --jq "$paths")"; then
               break
             fi
             if [ "$i" = 3 ]; then

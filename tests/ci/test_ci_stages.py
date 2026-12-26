@@ -23,9 +23,9 @@ _LANES = {lane: "true" for lane in ("core", "macos", "arm64", "helper", "ci_scri
 
 def started(event: str) -> set[str]:
     """The jobs an event starts when every lane is on, the dependencies succeed and nothing passed before."""
-    ctx = {"github": {"event_name": event},
+    ctx = {"github": {"event_name": event, "ref": "refs/heads/main"},
            "needs": {**{name: {"result": "success"} for name in _JOBS},
-                     "detect": {"result": "success", "outputs": {**_LANES, "dev_red_fix": "false", "tested": "[]"}}},
+                     "detect": {"result": "success", "outputs": {**_LANES, "full": "true" if event in ("push", "schedule") else "false", "dev_red_fix": "false", "tested": "[]"}}},
            "__status__": {"cancelled": False, "always": True}}
     return {name for name, job in _JOBS.items() if gha.condition(job.get("if", "true"), ctx)}
 
@@ -48,7 +48,13 @@ def test_every_job_has_one_row_with_its_stages_and_expected_minutes():
     assert set(_DECLARED["jobs"]) == set(_JOBS)
     for name, row in _DECLARED["jobs"].items():
         assert set(row["stages"]) <= set(_STAGES), name
-        assert 0 < row["minutes"] <= _JOBS[name]["timeout-minutes"], name
+        job = _JOBS[name]
+        if "uses" in job:
+            called = YAML(typ="safe").load((_REPO / job["uses"]).read_text())["jobs"]
+            limit = max(part["timeout-minutes"] for part in called.values())
+        else:
+            limit = job["timeout-minutes"]
+        assert 0 < row["minutes"] <= limit, name
 
 
 @pytest.mark.parametrize("event", _STAGES)

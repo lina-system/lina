@@ -22,6 +22,11 @@ _GLASSES_FILES = {
 }
 _COMPARE_CAP, _PULL_FILES_CAP = 300, 3000
 _WIDE_PATHS = (".github/workflows/ci.yml", ".github/actions/")
+_FULL_PR_PATHS = (
+    "storage/postgres/migrations/", "storage/postgres/renames.tsv",
+    ".github/workflows/", ".github/actions/", ".github/ci-stages.yml", "scripts/ci/",
+    ".github/release-milestones.json", "scripts/release/", "deploy/", "LICENSES/release-notices.txt",
+)
 _CI_SCRIPT_PATHS = (
     "tests/ci/", "scripts/ci/", ".github/", "deploy/server/install.sh", "core/tests/", "core/Cargo.toml",
     "toolbox/skills/", "scripts/dev/skill_reach.py", "scripts/dev/skill_reach_cases.json",
@@ -81,6 +86,7 @@ _PLATFORM_PREFIXES = (
     ".config/", "scripts/ci/cargo_test_parallel.py",
 )
 _MACOS_NAME_TOKENS = ("macos", "darwin", "launchd", "keychain")
+_PR_OS_TOKENS = (*_MACOS_NAME_TOKENS, "windows", "win32", "linux", "android", "/ios/", "arm64", "aarch64")
 _RUST_PLATFORM_TOKENS = ("locale", "linux", "arm64", "aarch64", "platform")
 # The node, goals and placement code whose tests start real nodes and read the machine's own capacity, which differs on
 # macOS: #1843 passed on Linux and turned the trunk's macOS run red only after it merged (lina#1947).
@@ -202,6 +208,19 @@ def platform_lane(files: list[str], *, red_fix: bool = False) -> bool:
     files = [f.strip() for f in files if f.strip()]
     return red_fix or not files or any(_platform_path(f) for f in files)
 
+
+def _full_pr_path(path: str) -> bool:
+    if path.startswith(_FULL_PR_PATHS):
+        return True
+    # The queue's Rust platform filter excludes apps and most runtime packages.
+    if not path.startswith((_APP, _ENGINE, "core/", "storage/", "cognition-engine/", "services/")):
+        return False
+    name = path.lower()
+    return not _is_plain_doc(path) and (
+        name.endswith((".swift", ".plist", ".entitlements", ".ps1")) or any(t in name for t in _PR_OS_TOKENS)
+    )
+
+
 def _event_payload() -> dict:
     event_path = os.environ.get("GITHUB_EVENT_PATH")
     if not event_path:
@@ -239,7 +258,8 @@ def pull_request_changed_files() -> list[str]:
     if os.environ.get("EVENT_NAME") != "pull_request":
         return []
     repo, pr = _pr_context()
-    return (_gh_lines("api", "--paginate", f"repos/{repo}/pulls/{pr}/files", "--jq", ".[].filename") or []) if repo and pr else []
+    return (_gh_lines("api", "--paginate", f"repos/{repo}/pulls/{pr}/files", "--jq",
+                      ".[] | .filename, (.previous_filename // empty)") or []) if repo and pr else []
 
 def pull_request_labels() -> list[str]:
     if os.environ.get("EVENT_NAME") not in ("pull_request", "merge_group"):
@@ -260,10 +280,17 @@ def main() -> int:
               file=sys.stderr)
     elif not files and (recovered := pull_request_changed_files()):
         print(f"compare API returned no files; recovered {len(recovered)} path(s) from the pull request files endpoint", file=sys.stderr)
-        files = recovered
+        files = recovered if len(recovered) < _PULL_FILES_CAP else []
     red_fix = not RED_FIX_LABELS.isdisjoint(pull_request_labels())
-    lanes = classify(files)
-    lanes["macos"] = lanes["arm64"] = platform_lane(files, red_fix=red_fix)
+    platform = platform_lane(files, red_fix=red_fix)
+    event = os.environ.get("EVENT_NAME")
+    full = not files or event in ("push", "workflow_dispatch", "schedule") or (
+        event == "pull_request" and (platform or any(_full_pr_path(f.strip()) for f in files))
+    )
+    # An empty diff already selects every area. Queue entries keep their own path filters.
+    lanes = classify([] if full else files)
+    lanes["macos"] = lanes["arm64"] = full or platform
+    lanes["full"] = full
     lanes["dev_red_fix"] = red_fix
     out = "\n".join(f"{key}={str(value).lower()}" for key, value in lanes.items())
     if dest := os.environ.get("GITHUB_OUTPUT"):

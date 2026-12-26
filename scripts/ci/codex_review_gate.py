@@ -24,6 +24,12 @@ TRUNK_CONTEXTS = ("dev green", "main green")
 # The trunk's name before the switch to main. Its push runs keep that name after the rename.
 FORMER_TRUNK = "dev"
 CI_WORKFLOW = ".github/workflows/ci.yml"
+QUICK_PR_CHECKS = {
+    "Quick lint": "Lint",
+    "Quick app types": "App (build, test and capture)",
+    "Quick Rust build": "Rust tests (Linux)",
+    "Quick engine types": "Engine checks",
+}
 FIX_LABELS = frozenset({"dev-red-fix", "main-red-fix"})
 APPROVED_LABELS = frozenset({"dev-red-approved", "main-red-approved"})
 FREEZE_CONTEXT = "Manifesto freeze"
@@ -145,7 +151,8 @@ def dev_green_status(dev_run: dict[str, Any] | None, dev_red: frozenset[str], la
     if owner_approved and labels & APPROVED_LABELS:
         return Status("success", _limit(f"Owner approved merging while {trunk} is red at {at} ({reds})"))
     if FIX_LABELS.isdisjoint(labels):
-        return Status("pending", _limit(f"{trunk} is red at {at} ({reds}); only a '{trunk}-red-fix' PR merges"))
+        state = "failure" if trunk == "main" else "pending"
+        return Status(state, _limit(f"{trunk} is red at {at} ({reds}); only a '{trunk}-red-fix' PR merges"))
     checks = [c for c in head_checks if c.get("name") != GATE_JOB]
     if added := sorted({c["name"] for c in checks if c.get("conclusion") in RED} - dev_red):
         return Status("failure", _limit("Adds red: " + ", ".join(added)))
@@ -239,18 +246,64 @@ def former_trunk_run(repo: str) -> dict[str, Any] | None:
         return None
     return max(same, key=lambda run: int(run.get("run_number") or 0))
 
+def _main_verdict(repo: str, workflow: str, pushes: dict[str, Any]) -> dict[str, Any] | None:
+    """Walk push order, not completion order. A first failure awaits its failed-job retry."""
+    page = 1
+    while True:
+        runs = pushes["workflow_runs"]
+        for run in runs:
+            attempt = int(run.get("run_attempt") or 1)
+            path = f"repos/{repo}/actions/runs/{run['id']}/attempts"
+            while attempt:
+                if run["status"] == "completed":
+                    end = run["conclusion"]
+                    if end == "success" or end == "startup_failure":
+                        return run
+                    if end == "failure":
+                        if attempt >= 2:
+                            return run
+                    elif gh_json(f"{path}/{attempt}/jobs?per_page=1")["total_count"]:
+                        # A superseded waiting push has no jobs. An interrupted job blocks immediately.
+                        return run
+                # A manual retry can start after a cancellation on the very first attempt.
+                attempt -= 1
+                if attempt:
+                    run = gh_json(f"{path}/{attempt}")
+        # Full CI replaces intermediate waiting pushes. Look past a whole page of them.
+        if not runs or page * 20 >= pushes.get("total_count", len(runs)):
+            return None
+        page += 1
+        pushes = gh_json(f"repos/{repo}/actions/workflows/{workflow}/runs?branch=main&event=push&per_page=20&page={page}")
+
+
 def latest_dev_run(repo: str, trunk: str) -> tuple[dict[str, Any] | None, frozenset[str]]:
     pushes = gh_json(f"repos/{repo}/actions/workflows/ci.yml/runs?branch={trunk}&event=push&per_page=20")
     if trunk == "main" and not pushes["workflow_runs"] and pushes.get("total_count") == 0:
         return former_trunk_run(repo), frozenset()
+    if trunk == "main":
+        full = _main_verdict(repo, "ci.yml", pushes)
+        quick = _main_verdict(repo, "quick.yml", gh_json(
+            f"repos/{repo}/actions/workflows/quick.yml/runs?branch=main&event=push&per_page=20"))
+        failures = [run for run in (full, quick) if run and run["conclusion"] != "success"]
+        if failures:
+            red = frozenset(QUICK_PR_CHECKS.get(job, job) if run is quick else job
+                            for run in failures for job in _red_jobs(repo, run, pinned=True))
+            return failures[0], red
+        return (full if quick else None), frozenset()
     run = pick_dev_run(pushes["workflow_runs"])
     if run is None or run.get("conclusion") == "success":
         return run, frozenset()
+    return run, _red_jobs(repo, run)
+
+
+def _red_jobs(repo: str, run: dict[str, Any], *, pinned: bool = False) -> frozenset[str]:
     attempt = int(run.get("run_attempt") or 1)
     suffix = f"/attempts/{attempt - 1}/jobs" if run.get("status") != "completed" and attempt > 1 else "/jobs"
+    if pinned:
+        suffix = f"/attempts/{attempt}/jobs"
     out = _gh("api", "--paginate", f"repos/{repo}/actions/runs/{run['id']}{suffix}?per_page=100",
               "--jq", ".jobs[] | select(.conclusion != null) | [.name, .conclusion] | @tsv")
-    return run, frozenset(name for name, _, conclusion in (line.partition("\t") for line in out.splitlines()) if conclusion in RED)
+    return frozenset(name for name, _, conclusion in (line.partition("\t") for line in out.splitlines()) if conclusion in RED)
 
 def _owner_labels(repo: str, pr: int, wanted: frozenset[str]) -> dict[str, dict[str, Any]]:
     """Keep the current admin's event so a new review round has a distinct identity."""
@@ -420,7 +473,7 @@ def _sweep_all(repo: str, trunk: str, dry_run: bool, target_url: str) -> list[in
             missed.append(number)
     run, _ = latest_dev_run(repo, trunk)
     if run is not None and run.get("conclusion") == "success":
-        queue = _gh_graphql(repo, _QUEUE_QUERY, trunk=trunk)["mergeQueue"]
+        queue = _gh_graphql(repo, _QUEUE_QUERY, trunk=trunk).get("mergeQueue")
         entries = [(int(n["pullRequest"]["number"]), n["headCommit"]["oid"]) for n in queue["entries"]["nodes"] if n["headCommit"] is not None] if queue else []
         for number, sha in entries:
             try:
@@ -430,7 +483,7 @@ def _sweep_all(repo: str, trunk: str, dry_run: bool, target_url: str) -> list[in
                           for item in reversed(history) if item.get("context") in TRUNK_CONTEXTS}
                 states = {item.state for item in posted.values()}
                 missing_alias = len(posted) < len(TRUNK_CONTEXTS) and states == {"success"}
-                if "pending" not in states and not missing_alias:
+                if "pending" not in states and not (trunk == "main" and "failure" in states) and not missing_alias:
                     continue
                 status = dev_green_status(*latest_dev_run(repo, trunk), frozenset(), [], False, trunk=trunk)
             except _GH_ERRORS as exc:

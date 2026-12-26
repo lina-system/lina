@@ -371,12 +371,22 @@ def test_a_part_that_hit_its_time_limit_is_recorded_and_one_cancelled_with_its_r
 
 
 def _only_reads_results(job):
-    return all("uses" not in step and re.search(r"needs\.\w+\.result", str(step.get("env"))) for step in job["steps"])
+    return all("uses" not in step and (
+        re.search(r"needs\.\w+\.result", str(step.get("env")))
+        or (step.get("env") == {"JOBS": "${{ toJSON(needs) }}"} and '.result == "success"' in step["run"])
+    ) for step in job["steps"])
 
 
 def test_of_all_failed_ci_jobs_only_those_that_just_read_the_result_of_others_are_not_recorded():
     workflow = Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml"
-    jobs = YAML(typ="safe").load(workflow.read_text(encoding="utf-8-sig"))["jobs"].values()
+    jobs = []
+    for job in YAML(typ="safe").load(workflow.read_text(encoding="utf-8-sig"))["jobs"].values():
+        if "uses" in job:
+            called = workflow.parents[2] / job["uses"]
+            for part in YAML(typ="safe").load(called.read_text(encoding="utf-8-sig"))["jobs"].values():
+                jobs.append({**part, "name": f"{job['name']} / {part['name']}"})
+        else:
+            jobs.append(job)
     repo = Repo()
     repo.run(2, "tree-b", "failure", [[(200 + i, job["name"], "failure") for i, job in enumerate(jobs)]])
     repo.run(4, "tree-b", "success", [[(400 + i, job["name"], "success") for i, job in enumerate(jobs)]])

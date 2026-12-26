@@ -1,23 +1,7 @@
 name: CI
 
-# LINA CI (docs/development/ci.md). One workflow, one run per pull request, merge-queue entry or push: `detect`
-# classifies the diff once (scripts/ci/classify_changes.py) and unaffected lanes skip. Pull
-# requests and merge-queue entries run Lint (including blob-size, Rust toolchain pin and
-# supply-chain diff checks), Rust tests (Linux), Engine contract, Engine contract (goal), CI script
-# tests, Library script tests, LINA Helper (macOS), App (build, test and capture), App glasses lens
-# (simulator), Core talk (browser) smoke and Browser task suite on affected paths.
-# Every queue entry needs Linux Rust. Platform risk also selects Rust on macOS and Linux arm64.
-# A push to the trunk warms the Linux engine and Postgres caches. Manual runs start every suite in full.
-# Nightly runs include the full talk suite, Linux binaries and macOS jobs, skipping the browser package self-tests.
-# A red nightly run opens an issue
-# (nightly-ci.yml) and blocks a release tag (scripts/release/ci_passed.py). A skipped job passes its check.
-#
-# Rust caches (Swatinem/rust-cache) are saved only on a push to the trunk, which every pull request and queue entry can
-# read; Rust cache (Linux) and Rust cache (engine contract) build there for the keys of the jobs that skip the push.
-#
-# The macOS jobs skip on a pull request (unless it carries a red-fix label) and run in its merge-queue entry, the gate
-# before the trunk: macOS runners are few, and a pull request ran them once more for no added check (lina#2003).
-#
+# Quick runs independently on every main push. CI finishes the active full run and keeps only the newest waiting push.
+# Sensitive pull requests run the full suites too. Keep merge_group active for the transition and rollback.
 # Runners: GitHub-hosted (ubuntu-24.04, ubuntu-24.04-arm, macos-latest).
 
 on:
@@ -48,6 +32,13 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  quick-proof:
+    name: Quick proof
+    if: github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/quick.yml
+    secrets:
+      PERSONAL_DATA_NAMES: ${{ secrets.PERSONAL_DATA_NAMES }}
+
   detect:
     name: Detect affected areas
     runs-on: ubuntu-24.04
@@ -58,6 +49,7 @@ jobs:
     outputs:
       # Merge queue: the checks this entry need not run again, a JSON list of check names.
       tested: ${{ steps.tested.outputs.tested }}
+      full: ${{ steps.classify.outputs.full }}
       helper: ${{ steps.classify.outputs.helper }}
       # Rust tests (macOS) on a pull request or queue entry.
       macos: ${{ steps.classify.outputs.macos }}
@@ -107,9 +99,9 @@ jobs:
 
   lint:
     # Required check. Runs on every pull request, merge-queue entry and manual run (never waits on
-    # detect). Skipped on push to the trunk because merge_group just ran it on the exact same commit.
+    # detect). Quick also runs lint for intermediate pushes that never start a full run.
     name: Lint
-    if: ${{ github.event_name != 'push' }}
+    if: ${{ (github.event_name != 'push' || github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -237,7 +229,7 @@ jobs:
     # Every queue entry needs a Linux result. Pull requests still follow the core lane.
     name: Linux workspace (${{ matrix.partition }})
     needs: detect
-    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux)') && (github.event_name == 'merge_group' || needs.detect.result != 'success' || needs.detect.outputs.core == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref == 'refs/heads/main') && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux)') && (github.event_name == 'merge_group' || needs.detect.result != 'success' || needs.detect.outputs.core == 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -283,7 +275,7 @@ jobs:
   rust:
     name: Rust tests (Linux)
     needs: [detect, rust_shard]
-    if: ${{ always() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux)') && (github.event_name == 'merge_group' || needs.detect.result != 'success' || needs.detect.outputs.core == 'true') }}
+    if: ${{ always() && (github.event_name != 'push' || github.ref == 'refs/heads/main') && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux)') && (github.event_name == 'merge_group' || needs.detect.result != 'success' || needs.detect.outputs.core == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -297,7 +289,7 @@ jobs:
     # Reuse only the combined check on an identical tree. Both runners build the same engine.
     name: Engine contract (talk)
     needs: detect
-    if: &contract_run ${{ !cancelled() && github.event_name != 'push' && (needs.detect.result != 'success' || (needs.detect.outputs.contract == 'true' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine contract'))) }}
+    if: &contract_run ${{ !cancelled() && (github.event_name != 'push' || github.ref == 'refs/heads/main') && (needs.detect.result != 'success' || (needs.detect.outputs.contract == 'true' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine contract'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env: &contract_env
@@ -371,7 +363,7 @@ jobs:
     # It runs for every queue entry, also when the pull request passed Rust tests (Linux) on the same tree, on 18.
     name: Store tests (installed PostgreSQL)
     needs: detect
-    if: ${{ !cancelled() && github.event_name == 'merge_group' }}
+    if: ${{ !cancelled() && (github.event_name == 'merge_group' || (needs.detect.outputs.full == 'true' && github.event_name != 'schedule')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -403,7 +395,7 @@ jobs:
   engine_contract:
     name: Engine contract
     # Required, and the only one of ci.yml's gates that runs for every queue entry, so installed_postgres blocks a merge through it.
-    needs: [detect, engine_talk, engine_only, installed_postgres]
+    needs: [detect, engine_talk, engine_only, installed_postgres, rust-arm64, core-talk, core-talk-smoke, app-glasses, browser, engine-check-rs, binaries-x64, binaries-arm64]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -413,16 +405,22 @@ jobs:
         env:
           TALK: ${{ needs.engine_talk.result }}
           EXTRA: ${{ needs.engine_only.result }}
-          SKIP: ${{ github.event_name == 'push' || (needs.detect.result == 'success' && (needs.detect.outputs.contract == 'false' || contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine contract'))) }}
+          SKIP: ${{ (github.event_name == 'push' && github.ref != 'refs/heads/main') || (needs.detect.result == 'success' && (needs.detect.outputs.contract == 'false' || contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine contract'))) }}
         run: |
           echo "talk=$TALK engine-only=$EXTRA skip=$SKIP"
           [[ "$TALK" == success && "$EXTRA" == success ]] ||
             [[ "$SKIP" == true && "$TALK" == skipped && "$EXTRA" == skipped ]]
-      - name: Require the store tests on the installed PostgreSQL in the queue
-        if: always() && github.event_name == 'merge_group'
+      - name: Require the installed PostgreSQL tests whenever selected
+        if: always() && (github.event_name == 'merge_group' || (needs.detect.outputs.full == 'true' && github.event_name != 'schedule'))
         env:
           RESULT: ${{ needs.installed_postgres.result }}
         run: test "$RESULT" = success
+
+      - name: Full pull requests must also pass the advisory suites
+        if: always() && github.event_name == 'pull_request' && (needs.detect.result != 'success' || needs.detect.outputs.full == 'true')
+        env:
+          JOBS: ${{ toJSON(needs) }}
+        run: jq -e 'all(.[]; .result == "success")' <<< "$JOBS"
 
   goal_shard:
     name: Goal contracts (${{ matrix.partition }})
@@ -431,7 +429,7 @@ jobs:
       matrix:
         partition: ["hash:1/3", "hash:2/3", "hash:3/3"]
     needs: detect
-    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine contract (goal)') && (needs.detect.result != 'success' || needs.detect.outputs.contract == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref == 'refs/heads/main') && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine contract (goal)') && (needs.detect.result != 'success' || needs.detect.outputs.contract == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
@@ -489,7 +487,7 @@ jobs:
   engine_contract_goal:
     name: Engine contract (goal)
     needs: [detect, goal_shard]
-    if: ${{ always() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine contract (goal)') && (needs.detect.result != 'success' || needs.detect.outputs.contract == 'true') }}
+    if: ${{ always() && (github.event_name != 'push' || github.ref == 'refs/heads/main') && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine contract (goal)') && (needs.detect.result != 'success' || needs.detect.outputs.contract == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -567,7 +565,7 @@ jobs:
     # core's tests start Postgres in Docker (the pgvector image is multi-arch).
     name: Linux arm64 workspace (${{ matrix.partition }})
     needs: detect
-    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux arm64)') && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.detect.outputs.dev_red_fix == 'true' || (github.event_name == 'merge_group' && (needs.detect.result != 'success' || needs.detect.outputs.arm64 == 'true'))) }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref == 'refs/heads/main') && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux arm64)') && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.detect.outputs.full == 'true' || needs.detect.outputs.dev_red_fix == 'true' || (github.event_name == 'merge_group' && (needs.detect.result != 'success' || needs.detect.outputs.arm64 == 'true'))) }}
     strategy:
       fail-fast: false
       matrix:
@@ -585,7 +583,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: rust-arm64
-          # No push runs arm64: save nightly from the Clippy part only so all four parts share one cache.
+          # Save nightly from the Clippy part only so all four parts share one cache.
           save-if: ${{ github.event_name == 'schedule' && strategy.job-index == 2 }}
       - name: Run Clippy
         if: strategy.job-index == 2
@@ -604,7 +602,7 @@ jobs:
   rust-arm64:
     name: Rust tests (Linux arm64)
     needs: [detect, rust_arm64_shard]
-    if: ${{ always() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux arm64)') && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.detect.outputs.dev_red_fix == 'true' || (github.event_name == 'merge_group' && (needs.detect.result != 'success' || needs.detect.outputs.arm64 == 'true'))) }}
+    if: ${{ always() && (github.event_name != 'push' || github.ref == 'refs/heads/main') && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (Linux arm64)') && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.detect.outputs.full == 'true' || needs.detect.outputs.dev_red_fix == 'true' || (github.event_name == 'merge_group' && (needs.detect.result != 'success' || needs.detect.outputs.arm64 == 'true'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -620,7 +618,7 @@ jobs:
     # Also checks engine coverage when the core's tests or manifest change.
     name: CI script tests
     needs: detect
-    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'CI script tests') && (needs.detect.result != 'success' || needs.detect.outputs.ci_scripts == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref == 'refs/heads/main') && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'CI script tests') && (needs.detect.result != 'success' || needs.detect.outputs.ci_scripts == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -652,7 +650,7 @@ jobs:
     # tests/design-eval/ or .github/ change, and when detect failed (fail open); skipped otherwise.
     name: Library script tests
     needs: detect
-    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Library script tests') && (needs.detect.result != 'success' || needs.detect.outputs.library == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref == 'refs/heads/main') && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Library script tests') && (needs.detect.result != 'success' || needs.detect.outputs.library == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -736,7 +734,7 @@ jobs:
     # (which passes) otherwise.
     name: Browser task suite
     needs: detect
-    if: ${{ !cancelled() && github.event_name != 'push' && github.event_name != 'schedule' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Browser task suite') && (needs.detect.result != 'success' || needs.detect.outputs.browser == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref == 'refs/heads/main') && github.event_name != 'schedule' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Browser task suite') && (needs.detect.result != 'success' || needs.detect.outputs.browser == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -772,7 +770,7 @@ jobs:
     # on repair pull requests and on queue entries when the macos lane is on or detect failed.
     name: macOS workspace build
     needs: detect
-    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (macOS)') && (github.event_name != 'pull_request' || needs.detect.outputs.dev_red_fix == 'true') && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.result != 'success' || needs.detect.outputs.macos == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref == 'refs/heads/main') && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (macOS)') && (github.event_name != 'pull_request' || needs.detect.outputs.full == 'true' || needs.detect.outputs.dev_red_fix == 'true') && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.result != 'success' || needs.detect.outputs.macos == 'true') }}
     runs-on: macos-latest
     timeout-minutes: 30
     env:
@@ -787,7 +785,6 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: rust-macos
-          # A push to the trunk runs no macOS job (lina#2003): its nightly run saves this cache instead.
           save-if: ${{ github.event_name == 'push' || github.event_name == 'schedule' }}
 
       - name: Install the test partitioner
@@ -818,7 +815,7 @@ jobs:
         # Each part takes one of the few macOS runners.
         partition: ["hash:1/2", "hash:2/2"]
     needs: [detect, rust_macos_build]
-    if: ${{ !cancelled() && needs.rust_macos_build.result == 'success' && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (macOS)') && (github.event_name != 'pull_request' || needs.detect.outputs.dev_red_fix == 'true') && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.result != 'success' || needs.detect.outputs.macos == 'true') }}
+    if: ${{ !cancelled() && needs.rust_macos_build.result == 'success' && (github.event_name != 'push' || github.ref == 'refs/heads/main') && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (macOS)') && (github.event_name != 'pull_request' || needs.detect.outputs.full == 'true' || needs.detect.outputs.dev_red_fix == 'true') && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.result != 'success' || needs.detect.outputs.macos == 'true') }}
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
@@ -868,7 +865,7 @@ jobs:
   rust-macos:
     name: Rust tests (macOS)
     needs: [detect, rust_macos_shard]
-    if: ${{ always() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (macOS)') && (github.event_name != 'pull_request' || needs.detect.outputs.dev_red_fix == 'true') && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.result != 'success' || needs.detect.outputs.macos == 'true') }}
+    if: ${{ always() && (github.event_name != 'push' || github.ref == 'refs/heads/main') && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Rust tests (macOS)') && (github.event_name != 'pull_request' || needs.detect.outputs.full == 'true' || needs.detect.outputs.dev_red_fix == 'true') && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || needs.detect.result != 'success' || needs.detect.outputs.macos == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
@@ -884,7 +881,7 @@ jobs:
     # otherwise.
     name: LINA Helper (macOS)
     needs: detect
-    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'LINA Helper (macOS)') && (github.event_name != 'pull_request' || needs.detect.outputs.dev_red_fix == 'true') && (needs.detect.result != 'success' || needs.detect.outputs.helper == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref == 'refs/heads/main') && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'LINA Helper (macOS)') && (github.event_name != 'pull_request' || needs.detect.outputs.full == 'true' || needs.detect.outputs.dev_red_fix == 'true') && (needs.detect.result != 'success' || needs.detect.outputs.helper == 'true') }}
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -899,14 +896,19 @@ jobs:
       - name: Build the app (ad-hoc signature)
         run: make -C services/helper/macos app
 
-  app:
+  app_shard:
     # The web client in apps/: its personal-data check, its API types against contracts/openapi, its tests,
     # its build and the captures at 1280 and 390 on the synthetic fixture (uploaded, never
     # committed). Runs on the `app` lane and when detect failed (fail open); skipped (which passes)
-    # otherwise.
-    name: App (build, test and capture)
+    # otherwise. The part `core` runs everything but the browser specs, and the specs that build a core;
+    # Playwright shares the other specs between the `browser` parts.
+    name: App tests (${{ matrix.part }})
     needs: detect
-    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'App (build, test and capture)') && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref == 'refs/heads/main') && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'App (build, test and capture)') && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [core, browser-1, browser-2]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -927,6 +929,7 @@ jobs:
         run: npm ci
 
       - name: Check personal data
+        if: matrix.part == 'core'
         env:
           # Names have no reliable shape, so the check takes them from a secret:
           # variables are not masked in logs and this repository's logs are public.
@@ -936,6 +939,7 @@ jobs:
         run: npm run check:personal
 
       - name: The committed API types match contracts/openapi
+        if: matrix.part == 'core'
         # apps/client/src/api/*.generated.ts are generated from the core's schema files in this checkout.
         run: |
           npm run generate
@@ -945,6 +949,7 @@ jobs:
           }
 
       - name: Test
+        if: matrix.part == 'core'
         env:
           # Same secret, same fork behaviour, for the fixture scan in the tests.
           PERSONAL_DATA_NAMES: ${{ secrets.PERSONAL_DATA_NAMES }}
@@ -961,17 +966,27 @@ jobs:
 
       # Both owner-core specs invoke Cargo. Finish rustup's first install before workers race for it.
       - name: Prepare the pinned Rust toolchain for browser tests
+        if: matrix.part == 'core'
         run: cargo --version
 
       # Chromium drops a page load (ERR_NETWORK_CHANGED) when a container's network interface comes or goes, so the
       # core behind the owner-core specs must not start its Postgres in a container (lina#2320).
       - name: Build pgvector for the runner's Postgres
+        if: matrix.part == 'core'
         uses: ./.github/actions/runner-postgres
 
       - name: Capture at 1280 and 390, chat layout at 1440, 1280 and 390, chat in WebKit at 1280 and 390
         # The log lists every container event and interface change during the specs, so a page load that failed for one
         # of them can be told from another failure.
+        env:
+          PART: ${{ matrix.part }}
+          # The specs that build and start a core (apps/web/tests/owner-core.ts).
+          CORE_SPECS: (numbered-reply|oauth)\.spec\.ts
         run: |
+          case "$PART" in
+            core) select=(--grep "$CORE_SPECS") ;;
+            *) select=(--grep-invert "$CORE_SPECS" --shard="${PART#browser-}/2") ;;
+          esac
           docker events --filter type=container --filter type=network > "$RUNNER_TEMP/docker-events.log" 2>&1 &
           ip -o -ts monitor link > "$RUNNER_TEMP/link-changes.log" 2>&1 &
           # A network made and removed on purpose must show up in both lists, or an empty list proves nothing.
@@ -989,7 +1004,7 @@ jobs:
           }
           probe lina-probe-0 || true
           status=0
-          npx playwright test -c web/playwright.config.ts || status=$?
+          npx playwright test -c web/playwright.config.ts "${select[@]}" || status=$?
           probe lina-probe-1 || true
           kill %1 %2 || true
           for list in docker-events link-changes; do
@@ -1001,23 +1016,38 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: captures
+          name: captures-${{ matrix.part }}
           path: apps/captures/
-          if-no-files-found: error
+          # The specs that build a core take no captures.
+          if-no-files-found: ${{ matrix.part == 'core' && 'ignore' || 'error' }}
 
       # What a failed Playwright test left: its screenshot and its attachments.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
-          name: playwright-failures
+          name: playwright-failures-${{ matrix.part }}
           path: apps/test-results/
           if-no-files-found: ignore
+
+  app:
+    name: App (build, test and capture)
+    needs: [detect, app_shard]
+    if: ${{ always() && (github.event_name != 'push' || github.ref == 'refs/heads/main') && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'App (build, test and capture)') && (needs.detect.result != 'success' || needs.detect.outputs.app == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require every part
+        if: always()
+        env:
+          RESULT: ${{ needs.app_shard.result }}
+        run: test "$RESULT" = success
 
   core-talk:
     # The app's browser test against a real core and the real engine, with a scripted model (apps/web/tests/core-talk.spec.ts,
     # scripts/mock-core.sh, docs/core/mock.md). Each script starts its own core.
     name: Core talk (browser)
-    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    needs: detect
+    if: ${{ needs.detect.outputs.full == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env: &talk_env
@@ -1124,7 +1154,7 @@ jobs:
     # The glasses client on the maker's simulator, on the `glasses` lane.
     name: App glasses lens (simulator)
     needs: detect
-    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'App glasses lens (simulator)') && (needs.detect.result != 'success' || needs.detect.outputs.glasses == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref == 'refs/heads/main') && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'App glasses lens (simulator)') && (needs.detect.result != 'success' || needs.detect.outputs.glasses == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
@@ -1169,7 +1199,8 @@ jobs:
     # and kept for 7 days. Not a required check. Not built: `mcp-fixture`
     # (a test fixture) and `lina-mock-magpie` (a mock model).
     name: Linux binaries (x64)
-    if: &binary_run ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    needs: detect
+    if: &binary_run ${{ needs.detect.outputs.full == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -1195,6 +1226,7 @@ jobs:
   binaries-arm64:
     # Same artifacts and schedule as x64, built on arm64.
     name: Linux binaries (arm64)
+    needs: detect
     if: *binary_run
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
@@ -1223,7 +1255,7 @@ jobs:
     # `engine` lane (agent-runtime/ or tests/mock-gateway/ changes); skipped (passes) otherwise.
     name: Engine checks
     needs: detect
-    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine checks') && (needs.detect.result != 'success' || needs.detect.outputs.engine == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref == 'refs/heads/main') && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine checks') && (needs.detect.result != 'success' || needs.detect.outputs.engine == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -1245,7 +1277,7 @@ jobs:
     # Runs the agent runtime's own Rust format and Clippy check when runtime Rust files change.
     name: Engine Rust checks
     needs: detect
-    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine Rust checks') && (needs.detect.result != 'success' || needs.detect.outputs.engine_rs == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref == 'refs/heads/main') && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine Rust checks') && (needs.detect.result != 'success' || needs.detect.outputs.engine_rs == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -1291,7 +1323,7 @@ jobs:
   engine-native-darwin-arm64:
     name: Engine add-on and binary (darwin-arm64)
     needs: detect
-    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine add-on and binary (darwin-arm64)') && (github.event_name != 'pull_request' || needs.detect.outputs.dev_red_fix == 'true') && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.detect.result != 'success' || needs.detect.outputs.engine == 'true' || needs.detect.outputs.dev_red_fix == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref == 'refs/heads/main') && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine add-on and binary (darwin-arm64)') && (github.event_name != 'pull_request' || needs.detect.outputs.full == 'true' || needs.detect.outputs.dev_red_fix == 'true') && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.detect.result != 'success' || needs.detect.outputs.engine == 'true' || needs.detect.outputs.dev_red_fix == 'true') }}
     runs-on: macos-15
     timeout-minutes: 75
     steps:
@@ -1328,7 +1360,7 @@ jobs:
     # buckets wait only on linux-x64 native rather than on darwin-arm64.
     name: Engine tests (lina)
     needs: [detect, engine-native-linux-x64]
-    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine tests (lina)') && (needs.detect.result != 'success' || needs.detect.outputs.engine == 'true') && (needs.engine-native-linux-x64.result == 'success' || needs.engine-native-linux-x64.result == 'skipped') }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref == 'refs/heads/main') && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine tests (lina)') && (needs.detect.result != 'success' || needs.detect.outputs.engine == 'true') && (needs.engine-native-linux-x64.result == 'success' || needs.engine-native-linux-x64.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1342,7 +1374,7 @@ jobs:
   engine-test-workspace:
     name: Engine tests (workspace)
     needs: [detect, engine-native-linux-x64]
-    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine tests (workspace)') && (needs.detect.result != 'success' || needs.detect.outputs.engine == 'true') && (needs.engine-native-linux-x64.result == 'success' || needs.engine-native-linux-x64.result == 'skipped') }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref == 'refs/heads/main') && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine tests (workspace)') && (needs.detect.result != 'success' || needs.detect.outputs.engine == 'true') && (needs.engine-native-linux-x64.result == 'success' || needs.engine-native-linux-x64.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1357,7 +1389,7 @@ jobs:
   engine-test-native-packages:
     name: Engine tests (native packages)
     needs: [detect, engine-native-linux-x64]
-    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine tests (native packages)') && (needs.detect.result != 'success' || needs.detect.outputs.engine == 'true') && (needs.engine-native-linux-x64.result == 'success' || needs.engine-native-linux-x64.result == 'skipped') }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref == 'refs/heads/main') && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine tests (native packages)') && (needs.detect.result != 'success' || needs.detect.outputs.engine == 'true') && (needs.engine-native-linux-x64.result == 'success' || needs.engine-native-linux-x64.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1372,7 +1404,7 @@ jobs:
   engine-test-coding-agent-singleton:
     name: Engine tests (coding-agent singleton)
     needs: [detect, engine-native-linux-x64]
-    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine tests (coding-agent singleton)') && (needs.detect.result != 'success' || needs.detect.outputs.engine == 'true') && (needs.engine-native-linux-x64.result == 'success' || needs.engine-native-linux-x64.result == 'skipped') }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref == 'refs/heads/main') && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine tests (coding-agent singleton)') && (needs.detect.result != 'success' || needs.detect.outputs.engine == 'true') && (needs.engine-native-linux-x64.result == 'success' || needs.engine-native-linux-x64.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1386,7 +1418,7 @@ jobs:
   engine-test-coding-agent-runtime:
     name: Engine tests (coding-agent runtime)
     needs: [detect, engine-native-linux-x64]
-    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine tests (coding-agent runtime)') && (needs.detect.result != 'success' || needs.detect.outputs.engine == 'true') && (needs.engine-native-linux-x64.result == 'success' || needs.engine-native-linux-x64.result == 'skipped') }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref == 'refs/heads/main') && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine tests (coding-agent runtime)') && (needs.detect.result != 'success' || needs.detect.outputs.engine == 'true') && (needs.engine-native-linux-x64.result == 'success' || needs.engine-native-linux-x64.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1401,7 +1433,7 @@ jobs:
   engine-test-coding-agent-native:
     name: Engine tests (coding-agent native)
     needs: [detect, engine-native-linux-x64]
-    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine tests (coding-agent native)') && (needs.detect.result != 'success' || needs.detect.outputs.engine == 'true') && (needs.engine-native-linux-x64.result == 'success' || needs.engine-native-linux-x64.result == 'skipped') }}
+    if: ${{ !cancelled() && (github.event_name != 'push' || github.ref == 'refs/heads/main') && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Engine tests (coding-agent native)') && (needs.detect.result != 'success' || needs.detect.outputs.engine == 'true') && (needs.engine-native-linux-x64.result == 'success' || needs.engine-native-linux-x64.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
