@@ -1434,7 +1434,9 @@ export function resolveOpenAISamplingParameters(
 	const target = buildResolveTarget(model, resolveIdentity(model));
 	if (model.thinking?.unverified) target.reasoning = false;
 	const allowed = resolveCascadeWireAxis(target, "samplingParameters");
-	return Array.isArray(allowed) && allowed.every(isSamplingParameterName) ? allowed : STANDARD_SAMPLING_PARAMETERS;
+	return Array.isArray(allowed) && allowed.every(isSamplingParameterName)
+		? allowed
+		: [...STANDARD_SAMPLING_PARAMETERS];
 }
 
 function isSamplingParameterName(value: unknown): value is SamplingParameterName {

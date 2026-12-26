@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { packCascade } from "../scripts/compat-compiler/pack-cascade";
 import { buildModel } from "../src/build";
 import { unpackCascade } from "../src/compat/cascade";
-import { resolveModelPolicy } from "../src/compat/resolve";
+import { resolveModelPolicy, resolveOpenAISamplingParameters } from "../src/compat/resolve";
 import type { CompiledCascade } from "../src/compat/types";
 import { Effort } from "../src/effort";
 import type { ModelSpec } from "../src/types";
@@ -165,6 +165,7 @@ describe("resolveModelPolicy cache isolation", () => {
 			expect(samplingParameters.length).toBeGreaterThan(0);
 			expect(efforts.length).toBeGreaterThan(0);
 			(first.compat.samplingParameters as string[]).length = 0;
+			(resolveOpenAISamplingParameters(model("unknown-helper", api), undefined) as string[]).length = 0;
 			(first.thinking?.efforts as Effort[]).length = 0;
 
 			const other = resolveModelPolicy(model("unknown-other", api));
