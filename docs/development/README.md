@@ -12,7 +12,7 @@
 | Find a required check or investigate a failure | [CI checks](ci.md) and [lint rules](ci.md#anti-slop-lint-rules) |
 | Change a screen | [Web app design](../design/web-app.md) and [prototype checks](../design/prototype/README.md#check-a-change) |
 | Change an API | [Schemas and core references](../api/README.md) |
-| Change the database | [Schema migrations](../store.md#migrations) and the [migration procedure](../../.agents/skills/store-migration/SKILL.md) |
+| Change the database | [Schema migrations](../store.md#migrations) and [Psyche's migration procedure](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/.agents/skills/store-migration/SKILL.md) |
 | Record a design decision | [Required sections](../design/README.md#required-sections) and [where each rule belongs](../design/README.md#where-each-rule-belongs) |
 | Prepare a release | [Versioning](versioning.md), [release checklist](versioning.md#making-a-release), and [release notes](../releases/README.md) |
 

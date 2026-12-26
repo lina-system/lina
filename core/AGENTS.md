@@ -38,7 +38,7 @@
 | Change | Skill |
 | --- | --- |
 | A route, an event or a field the app or a node reads | `.agents/skills/api-contract/SKILL.md` |
-| A table, a column or a stored function | `.agents/skills/store-migration/SKILL.md` |
+| A table, a column or a stored function | [Psyche's migration procedure](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/.agents/skills/store-migration/SKILL.md) |
 
 ## Checks
 

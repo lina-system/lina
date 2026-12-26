@@ -8,6 +8,10 @@ description: "Run the pre-release upgrade-safety audit before tagging a v<versio
 Run this audit on the exact candidate release commit before pushing its `v<version>` tag. Release versioning rules live in [docs/development/versioning.md](../../../docs/development/versioning.md)
 and store migration rules live in [docs/store.md](../../../docs/store.md).
 
+Server releases are on hold until [the new core can run](../../../docs/development/not-running-yet.md).
+Sections 1 and 2 describe pre-split releases. For a new release, verify migrations against
+the matching Psyche revision and exercise the upgrade with LINA's new core before tagging.
+
 ## Gates (run from repository root)
 
 ### 1. Migration immutability and hygiene
@@ -24,7 +28,7 @@ python3 scripts/ci/check_release_migrations.py
 python3 scripts/ci/check_old_names.py
 ```
 
-If any released SQL file under `storage/postgres/migrations/` changed, revert it and ship a new
+If any released SQL file in the [migration history](https://github.com/thisisjun786/psyche/tree/995242520892a07d3242651888b3018eab69d300/storage/postgres/migrations) changed, revert it and ship a new
 forward migration instead.
 
 ### 2. Schema upgrade and rollback readiness
@@ -39,12 +43,12 @@ cargo test --locked --package lina-core --test store_rules
 
 Confirm before tagging:
 
-1. Any renamed store table or column is recorded in `storage/postgres/renames.tsv` so
+1. Any renamed store table or column is recorded in [Psyche's rename table](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/storage/postgres/renames.tsv) so
    `data report --before` accounts for moved rows.
 2. Any reviewed `DROP` in a new migration is explicitly listed in `REVIEWED_DROPS` in
    `scripts/ci/check_migration_data.py` with no `CASCADE`, `DELETE`, or `TRUNCATE`.
-3. Rollback readiness: PostgreSQL migrations in `storage/postgres/migrations/` are forward-only;
-   verify release notes call out taking a database dump before upgrading whenever schema changes
+3. PostgreSQL migrations are forward-only.
+   Verify release notes call out taking a database dump before upgrading whenever schema changes
    cannot be served by the previous binary.
 
 ### 3. Version, pinned toolchains, dependencies, and public text
@@ -52,7 +56,7 @@ Confirm before tagging:
 Verify `Cargo.toml`, `apps/package.json`, `Cargo.lock`, and `apps/package-lock.json` agree on the
 release version, `changelog.d/` fragments are folded into `CHANGELOG.md` via
 `scripts/release/fold_changelog.py`, toolchains stay pinned (`rust-toolchain.toml`,
-`agent-runtime/rust-toolchain.toml`, `apps/native/rust-toolchain.toml`), dependency policy (`deny.toml`,
+`apps/native/rust-toolchain.toml`), dependency policy (`deny.toml`,
 `.github/workflows/cargo-deny.yml`) and inherited-source notices are clean, and public text leaks
 no personal data:
 

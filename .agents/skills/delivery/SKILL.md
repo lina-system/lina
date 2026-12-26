@@ -29,13 +29,10 @@ Plan small related issues as one [bundle](../../../docs/development/delivery.md#
 5. Wait for all required checks on the head commit, including `main green`. Sensitive PRs run full CI:
    `gh pr checks <pr> --required --watch`
 6. On any P0 or P1 review finding, fix it on the branch and push; the new head gets its own review.
-7. If the pull request adds a store migration, run the
-   [migration number check](../store-migration/SKILL.md) against fresh `main`
-   before the last push and again before enabling auto-merge.
-8. Check `main` directly because `main green` refreshes asynchronously. Use the
+7. Check `main` directly because `main green` refreshes asynchronously. Use the
    [auto-merge command](../../../docs/development/delivery.md#auto-merge) on the reviewed head
    and confirm `MERGED`. Never use `--admin`.
-9. Watch quick checks on every push to `main` and full CI on the newest `main`. If a check fails,
+8. Watch quick checks on every push to `main` and full CI on the newest `main`. If a check fails,
    follow [manual recovery](../../../docs/development/delivery.md#when-main-turns-red) with `main-red-fix`.
 
 Merge `main` into the branch only in the cases of
