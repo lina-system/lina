@@ -457,7 +457,21 @@ static FIELD_PATTERNS: LazyLock<(Vec<Quoted>, Regex)> = LazyLock::new(|| {
 
 /// Redacts `text` read from a file. `secret_file` also masks shell assignments (e.g. rc files).
 pub fn file_content(text: &str, secret_file: bool) -> String {
-    let mut text = prefixed(text);
+    joined_keys(unjoined(text, secret_file))
+}
+
+/// [`prefixed`] for the keys a hyphen joins to a word. Every caller runs it last: a mask inside a longer secret would hide
+/// that one from the other rules and leave its rest readable.
+fn joined_keys(text: String) -> String {
+    match prefixed(&text, true) {
+        Cow::Owned(masked) => masked,
+        Cow::Borrowed(_) => text,
+    }
+}
+
+/// [`file_content`] without [`joined_keys`].
+fn unjoined(text: &str, secret_file: bool) -> String {
+    let mut text = prefixed(text, false);
     for (pattern, mask) in PATTERNS.iter() {
         if let Cow::Owned(next) = pattern.replace_all(&text, mask.as_str()) {
             text = Cow::Owned(next);
@@ -912,17 +926,19 @@ fn readable_key(name: &str, value: &str) -> bool {
     {
         return false;
     }
-    // Random letters change case every few letters, words do not.
-    let b = value.as_bytes();
-    let flips = b
-        .windows(2)
-        .filter(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase())
-        .count();
     NAMES.is_match(value)
-        && value.len() >= 4 * (flips + 1)
+        && value.len() >= 4 * (case_flips(value) + 1)
         && value
             .split(|c: char| !c.is_ascii_lowercase())
             .any(|w| w.len() >= 3)
+}
+
+/// How often `text` goes from a small to a capital letter. Random letters do so every few letters, words do not.
+fn case_flips(text: &str) -> usize {
+    text.as_bytes()
+        .windows(2)
+        .filter(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase())
+        .count()
 }
 
 /// Whether `line` ends in what stands before a value: a plain field name alone, or a label of [`korean_labels`] or
@@ -1113,8 +1129,8 @@ pub fn stored(text: &str) -> String {
     static INLINE_PASSWORD: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?i)(?:^|\s)(?P<name>password|passwd|pw)=(?P<value>[^\s,;&|"']+)"#).unwrap()
     });
-    let text = url_credentials(&file_content(&key_blocks(&text.replace('\0', "")), true));
-    mask_fields(&text, &INLINE_PASSWORD, true).into_owned()
+    let text = url_credentials(&unjoined(&key_blocks(&text.replace('\0', "")), true));
+    joined_keys(mask_fields(&text, &INLINE_PASSWORD, true).into_owned())
 }
 
 /// Masks what [`stored`] does and also card, bank account and national ID numbers, for text a device collected.
@@ -1221,18 +1237,22 @@ fn url_param_label(name: &str) -> Option<Label> {
     known(&folded).or_else(|| known(&folded.replace('-', "_")))
 }
 
-fn prefixed(text: &str) -> Cow<'_, str> {
+/// Masks the keys that begin with a known prefix: those that stand by themselves or, when `joined`, those that a hyphen
+/// joins to the word before them.
+/// An underscore joins no key: it holds the parts of one identifier together, and `sk_`, `am_` or `npm_` can be such a part.
+fn prefixed(text: &str, joined: bool) -> Cow<'_, str> {
     let matcher = &*PREFIX;
     let bytes = text.as_bytes();
     let mut out: Option<String> = None;
     let (mut last, mut i) = (0, 0);
+    let mut names = joined.then(|| vec![0; matcher.bodies.len()]);
     while i + 1 < bytes.len() {
         let (b0, b1) = (bytes[i] as usize, bytes[i + 1] as usize);
         if b0 < 128 && b1 < 128 {
             let slot = matcher.starts[b0][b1];
             if slot != 0 {
                 let bucket = &matcher.buckets[usize::from(slot - 1)];
-                if let Some(end) = match_prefix_at(matcher, text, bytes, i, bucket) {
+                if let Some(end) = match_prefix_at(matcher, text, i, bucket, names.as_deref_mut()) {
                     let buf = out.get_or_insert_with(|| String::with_capacity(text.len()));
                     buf.push_str(&text[last..i]);
                     let label = bucket
@@ -1260,29 +1280,73 @@ fn prefixed(text: &str) -> Cow<'_, str> {
     }
 }
 
+/// The end of the key that begins at `i`. `names` is given for joined keys: for each kind of body, the end of the last one
+/// that read as a name. A prefix whose text begins inside it is followed by a part of that name, so a long line is read only once.
 fn match_prefix_at(
     matcher: &PrefixMatcher,
     text: &str,
-    bytes: &[u8],
     i: usize,
     bucket: &[usize],
+    mut names: Option<&mut [usize]>,
 ) -> Option<usize> {
-    let rest = &bytes[i..];
+    let rest = &text.as_bytes()[i..];
     for &idx in bucket {
         let (prefix, body_idx) = matcher.rules[idx];
         if !rest.starts_with(prefix.as_bytes()) {
             continue;
         }
         // Reject here so the caller advances one byte and a match inside a word (`task-a.sk-…`) cannot swallow a real key.
-        if text[..i].chars().next_back().is_some_and(token_char) {
+        let before = text[..i].chars().next_back();
+        let starts = if names.is_some() {
+            before == Some('-')
+        } else {
+            !before.is_some_and(token_char)
+        };
+        if !starts {
+            return None;
+        }
+        let name_end = names
+            .as_deref_mut()
+            .filter(|_| has_part(NAME_PREFIXES, prefix))
+            .map(|ends| &mut ends[body_idx]);
+        if name_end
+            .as_ref()
+            .is_some_and(|end| i + prefix.len() < **end)
+        {
             return None;
         }
         if let Some(found) = matcher.bodies[body_idx].find(&text[i + prefix.len()..]) {
             let end = i + prefix.len() + found.end();
+            if let Some(name_end) = name_end
+                && reads_as_name(found.as_str())
+            {
+                *name_end = end;
+                return None;
+            }
             return (!text[end..].chars().next().is_some_and(token_char)).then_some(end);
         }
     }
     None
+}
+
+/// Prefixes whose letters ordinary names hold too: a language (`messages-sk-translations`), a country
+/// (`messages-en-SG.properties`), a CSS class, a tool or a product. No name has a part such as `glpat-` or `AKIA`.
+const NAME_PREFIXES: &str =
+    "sk- SG. pypi- fal_ pplx- fc- hf_ r8_ npm_ exa_ mem0_ sk_ am_ xai- fw- fw_";
+
+/// Whether the text after one of [`NAME_PREFIXES`] goes on as a name: its parts are words, numbers and times, and one of
+/// them can be the short hash of a built file. A key has a long part that mixes digits and cases.
+fn reads_as_name(body: &str) -> bool {
+    static PART: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\A(?:[A-Za-z]{0,24}\d{0,4}|\d{1,14}[A-Za-z]{0,2}|\d{8}T\d{4,6}Z?)\z").unwrap()
+    });
+    let plain = |part: &&str| {
+        PART.is_match(part) && (part.len() < 8 || part.len() >= 4 * (case_flips(part) + 1))
+    };
+    let mut others = body
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|part| !plain(part));
+    others.next().is_none_or(|hash| hash.len() <= 8) && others.next().is_none()
 }
 
 fn assigned(name: &str, value: &str) -> String {
@@ -2212,6 +2276,76 @@ mod tests {
         let read = file_content(&with_eq, false);
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
         assert_eq!(read, with_eq);
+    }
+
+    #[test]
+    fn a_key_that_a_hyphen_joins_to_a_word_is_masked_in_logs_errors_and_tool_output() {
+        // Joined here so that no line of this file has the form of a key.
+        let random = "q7Rk2Zp9Lw4Xv8Bn3Td6";
+        for (prefix, body) in [
+            ("sk-", format!("proj-{random}_{random}")),
+            ("sk-", "abcdefghij0123456789".to_owned()),
+            ("ghp_", random.to_owned()),
+            ("github_pat_", format!("{random}_{random}")),
+            // No ordinary name holds these prefixes, so what follows them is not judged.
+            ("glpat-", "Vr7uUsv-xBClA81-QzD1".to_owned()),
+            ("AKIA", "QWERTYUIOPASDFGH".to_owned()),
+            ("SG.", random.to_owned()),
+            ("npm_", random.to_owned()),
+            ("fc-", "3f3d166b3507302c73e73bd519eb98cc".to_owned()),
+            ("am_", random.to_owned()),
+        ] {
+            let text = format!("open /srv/backup-{prefix}{body}/notes.txt failed");
+            let masked = format!("open /srv/backup-«redacted:{prefix}…»/notes.txt failed");
+            assert_eq!(file_content(&text, false), masked, "tool output");
+            assert_eq!(card(&text, &[]), masked, "log line");
+            assert_eq!(stored(&text), masked, "stored error");
+            assert_eq!(stored_json(&serde_json::json!({"cause": text})), serde_json::json!({"cause": masked}));
+        }
+    }
+
+    #[test]
+    fn a_name_that_holds_the_letters_of_a_prefix_after_a_hyphen_stays() {
+        for text in [
+            "docs/risk-management-plan-2026.md",
+            "desk-booking-overview and disk-space-report-20241215T101500",
+            "locales/messages-sk-translations.json",
+            "dist/messages-sk-DfG3kLm9.js",
+            "web-sk-SK-messages-2024-01-15",
+            "messages-en-SG.properties",
+            "app-zh-SG.translation-file.json",
+            "run-npm_configuration.log",
+            "site-fc-toolbarChunkPrimary",
+            "publish-pypi-package-v1beta1",
+        ] {
+            assert_eq!(file_content(text, true), text);
+            assert_eq!(stored(text), text);
+        }
+    }
+
+    #[test]
+    fn a_joined_key_inside_a_longer_secret_leaves_no_part_of_it() {
+        let key = ["-ghp", "_q7Rk2Zp9Lw4X"].concat();
+        let jwt = ["eyJ", "hbGciOiJIUzI1NiJ9.cGF5bG9hZA", &key, ".c2lnbmF0dXJl"].concat();
+        let bot = ["110201543", ":AAHdqTcvCH1vGWJ", &key].concat();
+        for text in [file_content(&jwt, false), stored(&jwt)] {
+            assert_eq!(text, SECRET);
+        }
+        for text in [file_content(&bot, false), stored(&bot)] {
+            assert_eq!(text, format!("110201543:{SECRET}"));
+        }
+    }
+
+    /// Every prefix in these lines follows a hyphen and goes on as a name, so judging each one to its end takes minutes.
+    #[test]
+    fn a_mib_line_of_joined_prefixes_is_read_within_two_seconds() {
+        for unit in ["a-sk-", "a-sk-b-pypi-c.d-fal_e"] {
+            let line = unit.repeat(1024 * 1024 / unit.len());
+            let started = std::time::Instant::now();
+            let read = file_content(&line, false);
+            assert!(started.elapsed() < std::time::Duration::from_secs(2), "{unit}: {:?}", started.elapsed());
+            assert_eq!(read, line);
+        }
     }
 
     #[test]
