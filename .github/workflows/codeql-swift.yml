@@ -1,14 +1,8 @@
 name: Swift static analysis
 
 on:
-  pull_request:
-    branches: [dev, main]
-    paths: ["services/helper/macos/**", "!services/helper/macos/AGENTS.md", "!services/helper/macos/**/AGENTS.md"]
   push:
-    branches: [dev, main]
-    paths: ["services/helper/macos/**"]
-  schedule:
-    - cron: "0 7 * * 1"
+    branches: [trial/swift-diag]
 
 permissions:
   contents: read
@@ -18,31 +12,153 @@ permissions:
 
 concurrency:
   group: codeql-swift-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 jobs:
   analyze:
-    name: Analyze (swift, ${{ matrix.part }})
+    name: Analyze (swift, ${{ matrix.mode }})
     strategy:
       fail-fast: false
       matrix:
-        part: [test, release]
+        mode:
+          - baseline-release
+          - baseline-test
+          - prewarm-x86-release
+          - untraced-swiftpm-release
+          - untraced-swiftpm-test
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           persist-credentials: false
-      # Load SwiftPM's manifest before tracing. No target is built here.
-      - run: swift package --package-path services/helper/macos/app describe
+      - name: Describe package before tracing
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          if [[ "$MODE" == "prewarm-x86-release" ]]; then
+            arch -x86_64 swift package --package-path services/helper/macos/app describe > /dev/null
+          else
+            swift package --package-path services/helper/macos/app describe > /dev/null
+          fi
       - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: swift
           build-mode: manual
+      - name: Pre-build tracing environment
+        if: always()
+        run: |
+          echo "=== SYSTEM ==="
+          echo "uname -m: $(uname -m)"
+          echo "proc_translated: $(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)"
+          echo "hw.ncpu: $(sysctl -n hw.ncpu)"
+          echo "swift: $(which swift) ($(swift --version | head -n 1))"
+          echo "swiftc: $(xcrun -f swiftc)"
+          echo "=== TRACING ENV FILES ==="
+          echo "--- start-tracing.sh ---"
+          cat "$RUNNER_TEMP/codeql_databases/temp/tracingEnvironment/start-tracing.sh" || true
+          echo "--- end-tracing.sh ---"
+          cat "$RUNNER_TEMP/codeql_databases/temp/tracingEnvironment/end-tracing.sh" || true
+          echo "=== EXTRACTOR TOOLS ==="
+          ls -la "$CODEQL_DIST/tools/osx64/" || true
+          ls -la "$CODEQL_EXTRACTOR_SWIFT_ROOT/tools/osx64/" || true
+          file "$SEMMLE_PRELOAD_libtrace" "$CODEQL_RUNNER" "$CODEQL_EXTRACTOR_SWIFT_ROOT/tools/osx64/extractor" || true
       - name: Build the helper's Swift
         env:
-          PART: ${{ matrix.part }}
-        run: scripts/ci/codeql_swift_build.sh "$PART"
+          MODE: ${{ matrix.mode }}
+        run: bash scripts/ci/codeql_swift_diag.sh "$MODE"
+      - name: Post-build diagnostics
+        if: always()
+        run: |
+          echo "=== WRAPPER LOG ==="
+          if [[ -f "$RUNNER_TEMP/swift_exec_wrapper.log" ]]; then
+            cat "$RUNNER_TEMP/swift_exec_wrapper.log" | head -n 80
+            echo "wrapper total lines: $(wc -l < "$RUNNER_TEMP/swift_exec_wrapper.log")"
+          else
+            echo "(no wrapper log)"
+          fi
+          echo "=== BUILD TRACER LOG ==="
+          tlog="${CODEQL_TRACER_LOG:-$RUNNER_TEMP/codeql_databases/log/build-tracer.log}"
+          echo "path: $tlog"
+          if [[ -f "$tlog" ]]; then
+            echo "lines: $(wc -l < "$tlog") bytes: $(wc -c < "$tlog")"
+            echo "--- first 25 lines ---"
+            head -n 25 "$tlog"
+            echo "--- gaps >= 2s and exe summary ---"
+            python3 -I - "$tlog" <<'PY'
+          import re, sys
+          from collections import Counter
+          path = sys.argv[1]
+          prev = None
+          exes = Counter()
+          gaps = []
+          with open(path, errors="replace") as f:
+              for line in f:
+                  s = line.strip()
+                  m = re.match(r"\[T (\d\d):(\d\d):(\d\d) (\d+)\] (.*)", s)
+                  if not m:
+                      continue
+                  t = int(m[1])*3600 + int(m[2])*60 + int(m[3]) + int(m[4])/1e6
+                  msg = m[5]
+                  for em in re.findall(r"Executing[: ]+([^ ,\"']+)", msg):
+                      exes[em] += 1
+                  for em in re.findall(r"exec[a-z]*\(([^),]+)", msg):
+                      exes[em] += 1
+                  if prev is not None and t - prev[0] >= 2.0:
+                      gaps.append((t - prev[0], prev[1], s))
+                  prev = (t, s)
+          print(f"total gaps >= 2s: {len(gaps)}")
+          for dt, a, b in sorted(gaps, key=lambda x: -x[0])[:60]:
+              print(f"GAP {dt:.2f}s\n  FROM: {a[:220]}\n  TO:   {b[:220]}")
+          print("top executables:")
+          for k, v in exes.most_common(30):
+              print(f"  {v:5d} {k}")
+          PY
+            echo "--- last 25 lines ---"
+            tail -n 25 "$tlog"
+          else
+            echo "(tracer log not found)"
+            find "$RUNNER_TEMP/codeql_databases" -name '*tracer*' || true
+          fi
+          echo "=== EXTRACTOR LOGS ==="
+          find "$RUNNER_TEMP/codeql_databases/swift/log" -type f 2>/dev/null | sort || true
+          for f in $(find "$RUNNER_TEMP/codeql_databases/swift/log" -type f -name '*.log' 2>/dev/null | sort); do
+            echo "--- $f ---"
+            python3 -I - "$f" <<'PY'
+          import re, sys
+          from datetime import datetime
+          p = sys.argv[1]
+          lines = open(p, errors="replace").read().splitlines()
+          first = lines[0] if lines else ""
+          last = lines[-1] if lines else ""
+          mod = ""
+          cnt = 0
+          cmd = ""
+          for l in lines:
+              if not mod:
+                  mm = re.search(r"-module-name\s+([A-Za-z0-9_]+)", l)
+                  if mm: mod = mm.group(1)
+              if "extractor/main. > " in l:
+                  cnt += 1
+              if not cmd and ("swift-frontend" in l or "swiftc" in l or "Command line" in l or "Executing" in l):
+                  cmd = l[:260]
+          t0 = first[:23]
+          t1 = last[:23]
+          print(f"lines={len(lines)} first={t0} last={t1} module={mod} extracted_lines={cnt}")
+          if cmd:
+              print(f"  cmd: {cmd}")
+          PY
+          done
+          echo "=== COPY ROOT ==="
+          if [[ -d "$RUNNER_TEMP/codeql_databases/working/copy-root" ]]; then
+            du -sh "$RUNNER_TEMP/codeql_databases/working/copy-root" || true
+            find "$RUNNER_TEMP/codeql_databases/working/copy-root" -type f -exec ls -lh {} + 2>/dev/null | head -n 60 || true
+          else
+            echo "(no copy-root)"
+          fi
+          echo "=== EXTRACTED SOURCES ==="
+          find "$RUNNER_TEMP/codeql_databases" -path '*log*' -name '*.log' -exec grep -h -o -E 'main. > .*[.]swift' {} + 2>/dev/null | sed 's|.*/app/||' | sort | uniq -c | sed 's/^/SOURCE /' || true
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
-          category: "/language:swift/${{ matrix.part }}"
+          category: "/language:swift/${{ matrix.mode }}"
+          upload: never
