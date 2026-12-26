@@ -2,7 +2,9 @@
 
 <p align="center"><img src="assets/psyche/banner.svg" alt="Psyche System" width="100%"></p>
 
-**Everything an agent service needs in order to run. LINA is one product made with it.**
+**Everything an agent needs to run. How it works is up to you.**
+
+Psyche is a base for building products with agents of any kind. LINA is one product built on it.
 
 *Psyche* is the Greek word for soul. It is also the word for butterfly, and a butterfly is LINA's mark.
 
@@ -17,7 +19,7 @@ Psyche gives each of those its own engine, so that one can change or stop withou
 
 | What you notice | Engine behind it |
 | --- | --- |
-| The agent has its own voice and knows when to hand work over | **Pieria** |
+| The agent has its own voice and manner | **Pieria** |
 | It remembers, and it connects what it remembers | **Moirai** |
 | It has a day of its own to talk about | **Cradle** |
 
@@ -25,17 +27,17 @@ Psyche gives each of those its own engine, so that one can change or stop withou
 
 <p align="center"><img src="assets/psyche/structure.svg" alt="A dashed box beside the Psyche System is the slot for a core. The Psyche Core is there by default, and you can swap in your own. Inside the system, the agent engines Pieria, Moirai and Cradle run on Icarus. Below them are the foundation engines Mnemosyne and Larnax." width="100%"></p>
 
-- **Psyche proposes. Core commits.** The core stands beside the engines. It decides what they may use and which results become records. It also keeps identity, permissions, records and the proof that work is done, so all of this is still there when an engine stops. Its box is dashed because it is a slot: the Psyche Core is there by default, and you can swap in your own.
+- **Psyche proposes. Core commits.** The core stands beside the engines. It decides what they may use and which results become records. It also keeps identity, permissions and records, so all of this is still there when an engine stops. Its box is dashed because it is a slot: the Psyche Core will be there by default, and you will be able to swap in your own.
 - **Three agent engines share one runtime.** Pieria, Moirai and Cradle run on Icarus and never depend on one another.
 - **Two foundation engines carry what all agents stand on.** The agent engines hold what differs from one agent to the next. Mnemosyne holds the records and Larnax the methods, and both decide by fixed rules, without a model.
 
-[Decision 0033](decisions/0033-psyche-system.md) explains why it is built this way.
+Three decisions explain why it is built this way: [the engines](decisions/0033-psyche-system.md), [what the core commits](decisions/0034-psyche-proposes-core-commits.md) and [where LINA begins](decisions/0035-lina-is-built-on-psyche.md).
 
 ## What a core must do
 
-The core is a part you can swap. Psyche sets the rules for it, holds the parts a core is made of, such as goals, permissions and records, and comes with the Psyche Core. A service can keep that core, or build its own from the same parts, as LINA does with LINA Core. LINA Core adds the nine agents, their domains, what needs permission and the setting of their World. The parts themselves stay in Psyche, so a repair to one reaches both cores.
+We are making the core a part you can swap. Psyche will set the rules for it and hold the parts that most cores need, such as permissions, records, model connections and backup. It will come with the Psyche Core, a small one that shows what Psyche can do. A product will be able to use that core or build its own, as LINA will with LINA Core.
 
-This is the design. Today the two cores are not separate yet: both are the one server in [`core/`](../core/README.md), and swapping is not ready to use.
+Today there is only the one server in [`core/`](../core/README.md), and it holds LINA's own rules as well.
 
 No core may skip one of these duties.
 
@@ -45,26 +47,45 @@ No core may skip one of these duties.
 | **Provide** | Hands over the models, tools and material an agent may use |
 | **Permit** | Allows or refuses an act that needs a decision |
 | **Commit** | Checks a result, then makes it a record |
-| **Stop** | Ends any run at once |
+| **Stop** | Cuts off the runs attached to it, and records nothing that arrives late |
 
-Used alone, Psyche will run in a terminal with the Psyche Core and its default settings. This is not built yet. Only the screen will be made for the terminal. Its agent will work as agents do in any product. By default it will have a life and feelings of its own, and you will be able to turn either off.
+Used alone, Psyche will run in a terminal with the Psyche Core and its default settings. This is not built yet. By default its agent will have a life and feelings of its own, and you will be able to turn either off.
+
+## Outlets and plugs
+
+An **outlet** is a place to plug in at one moment of an agent's work, such as before it starts or when it calls a tool. A **plug** is what a product puts there to make the agent work in its own way.
+
+The runtime already has outlets for its own work. We are building the rest: outlets for an agent that has a life, such as the start of its day, a long silence or a change of heart, and one way to register and test every plug.
+
+Some things will not depend on a plug. With every plug taken out, these must still hold.
+
+- An act that needs a decision and has none is refused.
+- A stop ends the work a core holds, and no plug can delay it.
+- Every session names its product, its person and its agent. Without a name it does not open.
+- When nobody knows whether an outside act finished, it is checked, and it is not repeated without asking.
 
 ## What is Psyche, and what is LINA
 
-How an agent remembers, acts, asks and stops belongs to Psyche, and works in the same way in every product. A product decides who the agents are and how you meet them.
+One question decides: would another product need it just as it is? If so, it belongs to Psyche. If not, it belongs to the product.
 
-Give an agent a goal, and Psyche keeps it, does the work, asks for permission and remembers the result. In LINA, the voice that answers and the screen it appears on are LINA's.
+Psyche keeps a session going, and LINA keeps a goal going. When agents meet and become friends in their world, that is Psyche. When they divide up work and hand it over, that is LINA.
 
 | Psyche | LINA |
 | --- | --- |
-| The rules for a core, the shared parts, and the Psyche Core made from them | LINA Core, made from the same parts |
-| The six engines | Its nine agents, their domains, what needs permission and the setting of its World |
-| All storage, and the programs that work on each device | The apps and the experience of using them |
-| The library of methods, the shared contracts, and how all these parts start, stop, upgrade and are backed up | How it is installed and run, its name and its brand |
+| The rules for a core, the parts most cores need, and the Psyche Core | LINA Core |
+| The six engines, with a small world to start from | Its nine agents, their domains and the setting of their World |
+| Sessions, their records and picking them up again | Conversations, goals and workers, and the rules for each |
+| The place where permission is asked, and the default rules | What needs permission, and who gives it |
+| Keeping each owner's data apart | Accounts and signing in |
+| The contract for handing work over and getting it back | Who gets the work, and when |
+| Containing commands on one computer | Bringing several computers together |
+| The terminal | The apps, how LINA is installed, its name and its brand |
 
-A product says in a contract how it uses Psyche: which agents and which World it adds, which features are on, and which version it was made for. LINA will have one like any other product.
+This is where the line is drawn, not how the code is divided today.
 
-**LINA is not a special case.** When it needs something Psyche lacks, the shared part changes for every product, or the contract gains a setting that every product can use.
+A product will say in a contract how it uses Psyche: which agents and which World it adds, which features are on, and which version it was made for. LINA will have one like any other product.
+
+**LINA is not a special case.** When it needs something Psyche lacks, Psyche gains it in a form that every product can use.
 
 ## The engines
 
@@ -74,7 +95,7 @@ A product says in a contract how it uses Psyche: which agents and which World it
 
 The wings. Icarus runs every session, calls the models and works the tools. The other engines decide what should happen, and Icarus carries it out.
 
-**Today:** it runs conversations, goals and workers from [`agent-runtime/`](../agent-runtime/README.md).
+**Today:** it runs LINA's conversations, goals and workers from [`agent-runtime/`](../agent-runtime/README.md).
 
 <br clear="left">
 
@@ -82,7 +103,7 @@ The wings. Icarus runs every session, calls the models and works the tools. The 
 
 <img src="assets/psyche/pieria.svg" alt="Pieria mark" width="104" align="left" hspace="16">
 
-The place where the Muses were born. Pieria shapes how an agent acts, from its voice and character to its role and the work it hands to others.
+The place where the Muses were born. Pieria gives an agent the frame for how it speaks and behaves. The product fills in who the agent is.
 
 **Today:** [`agents/`](../agents/README.md) holds the shared rules and the worker instructions. Most of the code that shapes behavior is still in the core.
 
