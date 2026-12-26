@@ -45,7 +45,7 @@ A product can choose and add. It cannot leave out one of these duties.
 
 ## Consequences
 
-Psyche gets a repository of its own in the owner's personal account, and is finished there ahead of LINA `0.1.0`. The code moves with its history, and the repository becomes public at that time. Until then the work stays in this repository.
+Psyche gets a repository of its own in the owner's personal account, and is finished there ahead of LINA `0.1.0`. The code moves with its history, and the repository becomes public at that time. Until then the work stays in this repository, which remains LINA's afterwards. Its name, its releases and the address an installed LINA upgrades from do not change.
 
 Psyche must not depend on LINA. Nothing in it uses LINA's apps, agents or installation, and where Psyche Core says "LINA" to a person or to a model today, it takes the name from the product. LINA takes one fixed version of Psyche and is tested with it.
 
