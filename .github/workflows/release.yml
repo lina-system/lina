@@ -1,7 +1,7 @@
 name: Release
 
 # Keep the app build and release checks running while the server awaits the new core.
-# nightly-ci.yml reports scheduled failures by workflow name. Tags must fail until
+# Nightly Release resumes with 0.0.1. CI still runs nightly. Tags must fail until
 # the server archives can be built, installed, upgraded and published again.
 
 on:
@@ -26,8 +26,6 @@ on:
         description: "Candidate number K after the alpha, on the trunk or release/0.M: the app reports <version>-rc.K"
         required: false
         default: ""
-  schedule:
-    - cron: "17 17 * * *"
 
 permissions:
   contents: read

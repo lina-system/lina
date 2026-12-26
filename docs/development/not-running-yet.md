@@ -9,6 +9,8 @@ restore it in CI and remove its entry here in the same pull request.
 
 ## Jobs that need the new core
 
+Restore the nightly `release.yml` schedule with LINA 0.0.1. CI continues nightly. Release still checks selected pull requests, manual runs and tags, and blocks publication until the server checks below return.
+
 | What | Why | When it comes back |
 | --- | --- | --- |
 | Root Cargo workspace on Linux and macOS, including format, Clippy, dependency checks and tests | The manifests and lockfile now describe three members. Their Rust source still uses modules moved to Psyche. | When the new core defines its dependencies and supplies those modules. `apps/native/` has its own workspace. |

@@ -32,7 +32,7 @@ def _scheduled(jobs, event, ref_type, failed=None):
     return scheduled
 
 
-@pytest.mark.parametrize("event", ["pull_request", "schedule", "workflow_dispatch"])
+@pytest.mark.parametrize("event", ["pull_request", "workflow_dispatch"])
 def test_branch_runs_check_the_app_and_public_text_with_the_resolved_version(event):
     workflow = _workflow()
     assert event in workflow["on"]
@@ -41,10 +41,13 @@ def test_branch_runs_check_the_app_and_public_text_with_the_resolved_version(eve
     assert _scheduled(jobs, event, "branch", failed="version") == {"version"}
 
 
-def test_nightly_report_tracks_release():
+def test_only_release_pauses_its_schedule_and_the_report_stays_ready():
     report = YAML(typ="safe").load(WORKFLOW.with_name("nightly-ci.yml").read_text())
     workflow = _workflow()
-    assert workflow["on"]["schedule"]
+    ci = YAML(typ="safe").load(WORKFLOW.with_name("ci.yml").read_text())
+    assert set(workflow["on"]) == {"push", "pull_request", "workflow_dispatch"}
+    assert ci["on"]["schedule"]
+    assert ci["name"] in report["on"]["workflow_run"]["workflows"]
     assert workflow["name"] in report["on"]["workflow_run"]["workflows"]
 
 

@@ -126,11 +126,11 @@ After a passing CI run, `flaky-checks.yml` compares earlier attempts. For queue 
 
 Every night at 17:17 UTC (02:17 KST) `ci.yml` runs on the default branch, `main`, including both browser packages and the helper. It has its own concurrency group, so a push cannot replace a waiting nightly run.
 
-`release.yml` runs at the same time, on manual dispatch, on selected release and version changes in pull requests and on `v*` tags. `Version` checks the version, `Public text` checks the README, changelog and available release notes, and `App` builds and verifies the versioned bundle. The `app` artifact includes npm notices and lasts seven days.
+Nightly Release is paused until 0.0.1. `release.yml` still runs on manual dispatch, on selected release and version changes in pull requests and on `v*` tags. `Version` checks the version, `Public text` checks the README, changelog and available release notes, and `App` builds and verifies the versioned bundle. The `app` artifact includes npm notices and lasts seven days.
 
 Tags still require release eligibility and a passing latest finished nightly or manual CI run on the trunk plus a passing nightly or manual CI run on the tagged commit (`scripts/release/ci_passed.py`). Push and queue runs never count. Even if these checks pass, **Server release unavailable** fails the tag until packaging, installation and upgrade checks return. No server archive or release page is published.
 
-Auto revert records the first nightly CI failure before requesting a retry. `nightly-ci.yml` reports subsequent results and nightly Release failures. It opens or updates "CI: the nightly CI run on main is red" or "CI: the nightly Release run on main is red" with the failed jobs. The next green nightly run of the same workflow closes it. An issue still titled "on dev" from before the switch is the same issue.
+Auto revert records the first nightly CI failure before requesting a retry. `nightly-ci.yml` reports subsequent results and will report nightly Release failures again when the schedule resumes. It opens or updates "CI: the nightly CI run on main is red" or "CI: the nightly Release run on main is red" with the failed jobs. The next green nightly run of the same workflow closes it. An issue still titled "on dev" from before the switch is the same issue.
 
 ### Automatic revert proposals
 
