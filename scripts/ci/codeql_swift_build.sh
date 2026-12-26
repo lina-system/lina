@@ -75,7 +75,19 @@ fi
 # Fail closed if required CodeQL variables, layout, or tracing-config.lua drifted.
 python3 -I "$extract_py" preflight
 
-if lsof -p "$$" 2>/dev/null | grep -qi 'libtrace\.dylib'; then
+lsof_bin="$(command -v lsof || true)"
+if [[ -z $lsof_bin && -x /usr/sbin/lsof ]]; then
+    lsof_bin=/usr/sbin/lsof
+fi
+lsof_out=""
+if [[ -n $lsof_bin ]]; then
+    lsof_out="$("$lsof_bin" -p "$$" 2>/dev/null || true)"
+fi
+if [[ -z $lsof_out ]]; then
+    echo "ERROR: could not inspect loaded libraries for shell pid=$$" >&2
+    exit 1
+fi
+if grep -qi 'libtrace\.dylib' <<< "$lsof_out"; then
     echo "ERROR: libtrace.dylib is still loaded in shell pid=$$" >&2
     exit 1
 fi

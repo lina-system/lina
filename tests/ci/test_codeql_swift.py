@@ -217,6 +217,8 @@ def _stub_toolchain(
         'fi\n'
     ),
 ) -> Path:
+    if not (tmp_path / "lsof").exists():
+        _stub(tmp_path, "lsof", 'echo "bash $$ user txt REG /bin/bash"')
     frontend = _stub(tmp_path, "swift-frontend", "exit 0")
     swiftc = _stub(tmp_path, "swiftc", swiftc_body)
     _stub(tmp_path, "xcrun", f'if [[ $2 == swiftc ]]; then echo "{swiftc}"; else echo "{frontend}"; fi')
@@ -517,13 +519,27 @@ def test_fails_closed_when_libtrace_is_still_loaded(tmp_path):
     files = _tracked_swift("release")
     _populate_archive(src_archive, files)
     _populate_traps(trap_dir, files)
-    _stub(tmp_path, "lsof", 'echo "bash 123 runner txt REG /tmp/libtrace.dylib"')
+    _stub(tmp_path, "lsof", 'echo "bash 123 runner txt REG /tmp/libtrace.dylib"; exit 1')
     env["PATH"] = f"{tmp_path}:/usr/bin:/bin"
     env["SWIFT"] = str(_stub_toolchain(tmp_path))
 
     proc = subprocess.run(["bash", _BUILD_SCRIPT, "--extract", "release"], cwd=_ROOT, env=env, capture_output=True, text=True)
     assert proc.returncode != 0
     assert "libtrace.dylib" in proc.stderr
+
+
+def test_fails_closed_when_lsof_returns_empty(tmp_path):
+    env, _, src_archive, trap_dir = _codeql_env(tmp_path)
+    files = _tracked_swift("release")
+    _populate_archive(src_archive, files)
+    _populate_traps(trap_dir, files)
+    _stub(tmp_path, "lsof", "exit 1")
+    env["PATH"] = f"{tmp_path}:/usr/bin:/bin"
+    env["SWIFT"] = str(_stub_toolchain(tmp_path))
+
+    proc = subprocess.run(["bash", _BUILD_SCRIPT, "--extract", "release"], cwd=_ROOT, env=env, capture_output=True, text=True)
+    assert proc.returncode != 0
+    assert "could not inspect loaded libraries" in proc.stderr
 
 
 def test_verify_extractor_logs_rejects_unexpected_unparseable_and_empty(tmp_path):
@@ -604,6 +620,8 @@ def test_frontend_wrapper_preserves_nonzero_exit_code(tmp_path):
     files = _tracked_swift("release")
     _populate_archive(src_archive, files)
     _populate_traps(trap_dir, files)
+    if not (tmp_path / "lsof").exists():
+        _stub(tmp_path, "lsof", 'echo "bash $$ user txt REG /bin/bash"')
     _stub(tmp_path, "swift-frontend", "exit 7")
     swiftc = _stub(
         tmp_path,
