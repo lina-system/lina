@@ -71,7 +71,7 @@ Unified LLM API with automatic model discovery, provider configuration, token an
 - **ZenMux** (requires `ZENMUX_API_KEY`)
 - **QwenCloud Token Plan** (requires `ALIBABA_TOKEN_PLAN_API_KEY` or `BAILIAN_TOKEN_PLAN_API_KEY`)
 - **Cloudflare AI Gateway** (requires `CLOUDFLARE_AI_GATEWAY_API_KEY` with `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_GATEWAY_ID`)
-- **Ollama** (local OpenAI-compatible runtime; optional `OLLAMA_API_KEY`)
+- **Ollama** (use a custom model with an OpenAI-compatible endpoint)
 - **Ollama Cloud** (hosted native Ollama API; requires `OLLAMA_CLOUD_API_KEY`)
 - **llama.cpp** (local OpenAI and Anthropic compatible inference server)
 - **vLLM** (OpenAI-compatible server; `VLLM_API_KEY` for secured deployments)
@@ -438,10 +438,8 @@ import { getModel, streamSimple, completeSimple } from "@lina-agent-runtime/ai";
 const model = getModel("anthropic", "claude-sonnet-4-20250514");
 // or getModel('openai', 'gpt-5-mini');
 // or getModel('google', 'gemini-2.5-flash');
-// or getModel('xai', 'grok-code-fast-1');
 // or getModel('groq', 'openai/gpt-oss-20b');
 // or getModel('cerebras', 'gpt-oss-120b');
-// or getModel('openrouter', 'z-ai/glm-4.5v');
 
 // Check if model supports reasoning
 if (model.reasoning) {
@@ -689,7 +687,7 @@ console.log(`Using ${model.name} via ${model.api} API`);
 
 You can create custom models for local inference servers or custom endpoints.
 
-For local Ollama, `OLLAMA_API_KEY` is optional and mainly needed for authenticated/self-hosted gateways. `ollama` remains the local OpenAI-compatible runtime integration.
+For local Ollama, `OLLAMA_API_KEY` is optional and mainly needed for authenticated/self-hosted gateways. Set `baseUrl` on the custom model.
 
 ```typescript
 import { Model, stream } from "@lina-agent-runtime/ai";
@@ -932,12 +930,9 @@ In Node.js environments, you can set environment variables to avoid passing API 
 | Groq                  | `GROQ_API_KEY`                                                                                                      |
 | Cerebras              | `CEREBRAS_API_KEY`                                                                                                  |
 | Together              | `TOGETHER_API_KEY`                                                                                                  |
-| Qianfan               | `QIANFAN_API_KEY`                                                                                                   |
-| Hugging Face          | `HUGGINGFACE_HUB_TOKEN` or `HF_TOKEN`                                                                               |
 | Synthetic             | `SYNTHETIC_API_KEY`                                                                                                 |
 | NVIDIA                | `NVIDIA_API_KEY`                                                                                                    |
 | NanoGPT               | `NANO_GPT_API_KEY`                                                                                                  |
-| Novita                | `NOVITA_API_KEY`                                                                                                    |
 | DeepInfra             | `DEEPINFRA_API_KEY`                                                                                                 |
 | Venice                | `VENICE_API_KEY`                                                                                                    |
 | Moonshot              | `MOONSHOT_API_KEY`                                                                                                  |
@@ -946,7 +941,6 @@ In Node.js environments, you can set environment variables to avoid passing API 
 | LiteLLM               | `LITELLM_API_KEY`                                                                                                   |
 | Ollama                | `OLLAMA_API_KEY` (optional for local deployments)                                                                   |
 | Ollama Cloud          | `OLLAMA_CLOUD_API_KEY`                                                                                              |
-| Qwen Portal           | `QWEN_OAUTH_TOKEN` or `QWEN_PORTAL_API_KEY`                                                                         |
 | QwenCloud Token Plan  | `ALIBABA_TOKEN_PLAN_API_KEY` or `BAILIAN_TOKEN_PLAN_API_KEY`                                                        |
 | zAI                   | `ZAI_API_KEY`                                                                                                       |
 | Umans AI              | `UMANS_AI_CODING_PLAN_API_KEY`                                                                                      |
@@ -956,7 +950,6 @@ In Node.js environments, you can set environment variables to avoid passing API 
 | ZenMux                | `ZENMUX_API_KEY`                                                                                                    |
 | vLLM                  | `VLLM_API_KEY`                                                                                                      |
 | Cloudflare AI Gateway | `CLOUDFLARE_AI_GATEWAY_API_KEY` + `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_GATEWAY_ID`                                 |
-| Snowflake Cortex      | `SNOWFLAKE_PAT` + `SNOWFLAKE_ACCOUNT`                                                                               |
 | GitHub Copilot        | `COPILOT_GITHUB_TOKEN` or `GH_TOKEN` or `GITHUB_TOKEN`                                                              |
 
 Set all three Cloudflare values above. OMP derives provider endpoints from the account and gateway IDs.
@@ -976,24 +969,20 @@ Provider endpoint defaults for the current OpenAI-compatible integrations:
 
 - Together: `https://api.together.xyz/v1`
 - Moonshot: `https://api.moonshot.ai/v1`
-- Qianfan: `https://qianfan.baidubce.com/v2`
 - NVIDIA: `https://integrate.api.nvidia.com/v1`
 - NanoGPT: `https://nano-gpt.com/api/v1`
-- Novita: `https://api.novita.ai/openai/v1`
 - DeepInfra: `https://api.deepinfra.com/v1/openai`
-- Hugging Face Inference: `https://router.huggingface.co/v1`
 - Venice: `https://api.venice.ai/api/v1`
 - Xiaomi MiMo: `https://api.xiaomimimo.com/anthropic`
 - ZenMux (OpenAI): `https://zenmux.ai/api/v1`
 - ZenMux (Anthropic models): `https://zenmux.ai/api/anthropic`
 - Umans AI: `https://api.code.umans.ai`
 - vLLM: `http://127.0.0.1:8000/v1`
-- Ollama: local OpenAI-compatible runtime (`http://127.0.0.1:11434/v1`)
 - Ollama Cloud: native Ollama API host (`https://ollama.com/api`, configured here as base URL `https://ollama.com`)
 - LiteLLM: `http://localhost:4000/v1`
 - Cloudflare AI Gateway: native Anthropic, OpenAI, and Workers AI routes under `https://gateway.ai.cloudflare.com/v1/<account>/<gateway>`
-- Qwen Portal: `https://portal.qwen.ai/v1`
-  When set, the library automatically uses these keys:
+
+When set, the library automatically uses these keys:
 
 ```typescript
 // Uses OPENAI_API_KEY from environment
@@ -1017,7 +1006,7 @@ const key = getEnvApiKey("openai"); // checks OPENAI_API_KEY
 
 ## OAuth Credentials
 
-LINA reaches models through its gateway with an API key. No provider sign-in is part of this package. A caller that already holds OAuth credentials can still use and refresh them, see [Using OAuth Tokens](#using-oauth-tokens).
+LINA reaches models through its gateway with an API key. No provider sign-in is part of this package. If you supply OAuth credentials, handle refresh in your own code.
 
 ### Vertex AI (ADC)
 
