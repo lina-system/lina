@@ -48,6 +48,14 @@ final class MaskInputTests: XCTestCase {
         }
     }
 
+    /// A copied file can be one word of this length. Read again from each of its letters it took minutes.
+    func testALongWordIsReadOnce() {
+        let start = Date()
+        let text = String(repeating: "q7Rk2Zp9Lw", count: 20_000) + " password: " + "orchard42"
+        XCTAssertFalse(CaptureMask.masked(text).contains("orchard42"))
+        XCTAssertLessThan(Date().timeIntervalSince(start), 10)
+    }
+
     func testEverySharedInputIsMaskedAsItSays() throws {
         // The app package is in services/helper/macos/app.
         let repository = (0..<4).reduce(packageRoot()) { folder, _ in folder.deletingLastPathComponent() }

@@ -64,8 +64,9 @@ enum CaptureMask {
         // "Asia" is a word, so its case and the length of the key count.
         Rule(#"(?<![A-Za-z0-9_])(?-i:ASIA[A-Z0-9]{16})(?![A-Za-z0-9_-])"#),
         Rule(#"eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_=-]{4,}){0,2}"#),
-        Rule(#"[a-z][a-z0-9+.-]*://[^\s/@:]*:([^\s@/]+)@"#),
-        Rule(#"[a-z][a-z0-9+.-]*://([^\s:@/]{8,})@"#),
+        // The scheme is bounded, so a long word without one is read once and not again from each of its letters.
+        Rule(#"[a-z][a-z0-9+.-]{0,30}://[^\s/@:]*:([^\s@/]+)@"#),
+        Rule(#"[a-z][a-z0-9+.-]{0,30}://([^\s:@/]{8,})@"#),
         Rule(#"(?<![A-Za-z0-9])(?:bearer|basic)[ \t]+([A-Za-z0-9._~+/=-]{8,})"#),
         Rule(#"authorization:\s*(?:[a-z][\w.+-]*[ \t]+)?([^\s"']+)"#),
         Rule(#"(?<!\S)(?:-u|--user|--proxy-user)(?:=|[ \t]+)["']?[^\s"':]+:([^\s"']+)"#),
