@@ -347,4 +347,126 @@ describe("XlsxConverter", () => {
 		const soloResult = await new XlsxConverter().convert(solo, { extension: ".xlsx" });
 		expect(soloResult.markdown).toBe(["## Data", "", "| solo |", "| --- |"].join("\n"));
 	});
+
+	it("ignores quoted and escaped format tokens when classifying custom number formats", async () => {
+		const literalStyles = `<styleSheet xmlns="${NS}">
+<numFmts count="9">
+	<numFmt numFmtId="164" formatCode="0 &quot;[h]&quot;"/>
+	<numFmt numFmtId="165" formatCode="0 &quot;[m]&quot;"/>
+	<numFmt numFmtId="166" formatCode="0 &quot;[s]&quot;"/>
+	<numFmt numFmtId="167" formatCode="0 \\[\\h\\]"/>
+	<numFmt numFmtId="168" formatCode="0 &quot;[$-f800]&quot;"/>
+	<numFmt numFmtId="169" formatCode="0 &quot;[$-f400]&quot;"/>
+	<numFmt numFmtId="170" formatCode="0 &quot;[&gt;40000]&quot;;yyyy-mm-dd"/>
+	<numFmt numFmtId="171" formatCode="[h]:mm:ss"/>
+	<numFmt numFmtId="172" formatCode="[$-F800]yyyy"/>
+</numFmts>
+<cellXfs count="9">
+	<xf numFmtId="164"/>
+	<xf numFmtId="165"/>
+	<xf numFmtId="166"/>
+	<xf numFmtId="167"/>
+	<xf numFmtId="168"/>
+	<xf numFmtId="169"/>
+	<xf numFmtId="170"/>
+	<xf numFmtId="171"/>
+	<xf numFmtId="172"/>
+</cellXfs>
+</styleSheet>`;
+		const input = await workbook(
+			["Case", "Value"],
+			[
+				`<c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c>`,
+				`<c r="A2" t="inlineStr"><is><t>quoted-h</t></is></c><c r="B2" s="0"><v>2</v></c>`,
+				`<c r="A3" t="inlineStr"><is><t>quoted-m</t></is></c><c r="B3" s="1"><v>2</v></c>`,
+				`<c r="A4" t="inlineStr"><is><t>quoted-s</t></is></c><c r="B4" s="2"><v>2</v></c>`,
+				`<c r="A5" t="inlineStr"><is><t>escaped-h</t></is></c><c r="B5" s="3"><v>2</v></c>`,
+				`<c r="A6" t="inlineStr"><is><t>quoted-f800</t></is></c><c r="B6" s="4"><v>46361</v></c>`,
+				`<c r="A7" t="inlineStr"><is><t>quoted-f400</t></is></c><c r="B7" s="5"><v>0.5</v></c>`,
+				`<c r="A8" t="inlineStr"><is><t>quoted-cond</t></is></c><c r="B8" s="6"><v>2</v></c>`,
+				`<c r="A9" t="inlineStr"><is><t>real-elapsed</t></is></c><c r="B9" s="7"><v>2</v></c>`,
+				`<c r="A10" t="inlineStr"><is><t>real-f800</t></is></c><c r="B10" s="8"><v>46361</v></c>`,
+			],
+			{ stylesXml: literalStyles },
+		);
+
+		const { markdown } = await new XlsxConverter().convert(input, { extension: ".xlsx" });
+
+		expect(markdown).toBe(
+			[
+				"## Data",
+				"",
+				"| Case | Value |",
+				"| --- | --- |",
+				"| quoted-h | 2 |",
+				"| quoted-m | 2 |",
+				"| quoted-s | 2 |",
+				"| escaped-h | 2 |",
+				"| quoted-f800 | 46361 |",
+				"| quoted-f400 | 0.5 |",
+				"| quoted-cond | 2 |",
+				"| real-elapsed | 48:00:00 |",
+				"| real-f800 | 2026-12-05 |",
+			].join("\n"),
+		);
+	});
+
+	it("escapes backslashes before pipes without adding noise to plain Windows paths", async () => {
+		const samples = ["a\\|b", "a\\\\|b", "C:\\Users\\alice\\docs", "C:\\dir\\"];
+		const input = await workbook(
+			["Sample", "Ok", ...samples],
+			[
+				`<c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c>`,
+				...samples.map(
+					(_, i) =>
+						`<c r="A${i + 2}" t="s"><v>${i + 2}</v></c><c r="B${i + 2}" t="inlineStr"><is><t>ok</t></is></c>`,
+				),
+			],
+		);
+
+		const { markdown } = await new XlsxConverter().convert(input, { extension: ".xlsx" });
+
+		expect(markdown).toBe(
+			[
+				"## Data",
+				"",
+				"| Sample | Ok |",
+				"| --- | --- |",
+				"| a\\\\\\|b | ok |",
+				"| a\\\\\\\\\\|b | ok |",
+				"| C:\\Users\\alice\\docs | ok |",
+				"| C:\\dir\\ | ok |",
+			].join("\n"),
+		);
+		const html = Bun.markdown.html(markdown);
+		expect(html.match(/<td>/g)).toHaveLength(samples.length * 2);
+		for (const sample of samples) expect(html).toContain(`<td>${sample}</td>`);
+	});
+
+	it("resolves locale-dependent built-in date/time ids 34, 35, 52, 53, 55, and 56 from the value", async () => {
+		const ids = [34, 35, 52, 53, 55, 56];
+		const localeStyles = `<styleSheet xmlns="${NS}"><cellXfs count="${ids.length}">${ids
+			.map(id => `<xf numFmtId="${id}"/>`)
+			.join("")}</cellXfs></styleSheet>`;
+		const rows = [
+			`<c r="A1" t="inlineStr"><is><t>Id</t></is></c><c r="B1" t="inlineStr"><is><t>Time</t></is></c><c r="C1" t="inlineStr"><is><t>Date</t></is></c><c r="D1" t="inlineStr"><is><t>DateTime</t></is></c><c r="E1" t="inlineStr"><is><t>Neg</t></is></c>`,
+			...ids.map(
+				(id, i) =>
+					`<c r="A${i + 2}" t="inlineStr"><is><t>${id}</t></is></c><c r="B${i + 2}" s="${i}"><v>0.5</v></c><c r="C${i + 2}" s="${i}"><v>46361</v></c><c r="D${i + 2}" s="${i}"><v>46361.5</v></c><c r="E${i + 2}" s="${i}"><v>-5</v></c>`,
+			),
+		];
+		const input = await workbook([], rows, { stylesXml: localeStyles });
+
+		const { markdown } = await new XlsxConverter().convert(input, { extension: ".xlsx" });
+
+		expect(markdown).toBe(
+			[
+				"## Data",
+				"",
+				"| Id | Time | Date | DateTime | Neg |",
+				"| --- | --- | --- | --- | --- |",
+				...ids.map(id => `| ${id} | 12:00:00 | 2026-12-05 | 2026-12-05 12:00:00 | -5 (serial number) |`),
+			].join("\n"),
+		);
+	});
 });

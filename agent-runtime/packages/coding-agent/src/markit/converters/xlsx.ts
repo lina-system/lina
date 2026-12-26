@@ -1,6 +1,7 @@
 // Adapted from markit-ai (MIT). See ../NOTICE.
 
 import { type ConversionResult, type Converter, type StreamInfo, streamMatches } from "../types";
+import { formatMarkdownTable } from "./table";
 import { createConverterXmlParser } from "./xml";
 import { ZipPackage } from "@lina-agent-runtime/utils/ar";
 
@@ -24,12 +25,15 @@ const FORMAT_CONDITION_RE = /\[\s*(?:<>|<=|>=|<|>|=)\s*-?\d/;
 const BUILTIN_NUMBER_FORMATS = new Set([
 	0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 37, 38, 39, 40, 41, 42, 43, 44, 48, 49,
 ]);
-const BUILTIN_DATE_FORMATS = new Set([14, 15, 16, 17, 27, 28, 29, 30, 31, 36, 50, 51, 52, 53, 54, 55, 56, 57, 58]);
-const BUILTIN_TIME_FORMATS = new Set([18, 19, 20, 21, 32, 33, 34, 35, 45, 47]);
+const BUILTIN_DATE_FORMATS = new Set([14, 15, 16, 17, 27, 28, 29, 30, 31, 36, 50, 51, 54, 57, 58]);
+const BUILTIN_TIME_FORMATS = new Set([18, 19, 20, 21, 32, 33, 45, 47]);
+// ECMA-376 Part 1, 18.8.30: these ids are dates in some CJK locales (e.g. ja-JP, ko-KR, zh-CN for 52/53)
+// and times in others (zh-TW/zh-CN for 34/35/55/56, zh-TW for 52/53).
+const BUILTIN_LOCALE_DATE_OR_TIME_FORMATS = new Set([34, 35, 52, 53, 55, 56]);
 const BUILTIN_DATETIME_FORMAT = 22;
 const BUILTIN_ELAPSED_TIME_FORMAT = 46;
 
-type ValueKind = "number" | "date" | "datetime" | "time" | "elapsed_time" | "ambiguous_date";
+type ValueKind = "number" | "date" | "datetime" | "time" | "elapsed_time" | "date_or_time" | "ambiguous_date";
 
 /** A text value: bare string, or a `{ "#text" }` node when the element carries attributes. */
 type XmlText = string | { "#text"?: string };
@@ -171,16 +175,9 @@ export class XlsxConverter implements Converter {
 			}
 			const columns = projectColumns(usedColSet);
 			if (columns.length === 0) continue;
-			const tableRows = parsedRows.map(row => columns.map(col => escapeMarkdownCell(row.get(col) ?? "")));
+			const tableRows = parsedRows.map(row => columns.map(col => row.get(col) ?? ""));
 			sections.push(`## ${sheetName}`);
-			const [header, ...body] = tableRows;
-			const lines: string[] = [];
-			lines.push(`| ${header.join(" | ")} |`);
-			lines.push(`| ${header.map(() => "---").join(" | ")} |`);
-			for (const row of body) {
-				lines.push(`| ${row.join(" | ")} |`);
-			}
-			sections.push(lines.join("\n"));
+			sections.push(formatMarkdownTable(tableRows));
 		}
 		return { markdown: sections.join("\n\n") };
 	}
@@ -269,6 +266,7 @@ function classifyCellStyle(styleAttr: string | undefined, styles: StyleInfo, raw
 	if (BUILTIN_DATE_FORMATS.has(numFmtId)) return "date";
 	if (numFmtId === BUILTIN_DATETIME_FORMAT) return "datetime";
 	if (BUILTIN_TIME_FORMATS.has(numFmtId)) return "time";
+	if (BUILTIN_LOCALE_DATE_OR_TIME_FORMATS.has(numFmtId)) return "date_or_time";
 	if (numFmtId === BUILTIN_ELAPSED_TIME_FORMAT) return "elapsed_time";
 	return "number";
 }
@@ -280,7 +278,7 @@ function classifyFormatCode(code: string, rawValue: string): ValueKind {
 	const kinds = new Set<ValueKind>(nonEmpty.map(classifyFormatSection));
 	if (kinds.size === 1) return kinds.values().next().value ?? "number";
 	if (![...kinds].some(kind => kind !== "number")) return "number";
-	if (nonEmpty.some(section => FORMAT_CONDITION_RE.test(section))) return "ambiguous_date";
+	if (nonEmpty.some(section => FORMAT_CONDITION_RE.test(stripFormatLiterals(section)))) return "ambiguous_date";
 	const num = Number(rawValue);
 	if (!Number.isFinite(num)) return "number";
 	const chosen =
@@ -308,7 +306,7 @@ function splitFormatSections(code: string): string[] {
 			if (ch === '"') inQuote = false;
 			continue;
 		}
-		if (ch === "\\") {
+		if (ch === "\\" || ch === "_" || ch === "*") {
 			i++;
 			continue;
 		}
@@ -333,21 +331,39 @@ function splitFormatSections(code: string): string[] {
 	return sections;
 }
 
+function stripFormatLiterals(section: string): string {
+	let out = "";
+	let inQuote = false;
+	for (let i = 0; i < section.length; i++) {
+		const ch = section[i]!;
+		if (inQuote) {
+			if (ch === '"') inQuote = false;
+			continue;
+		}
+		if (ch === '"') {
+			inQuote = true;
+			continue;
+		}
+		if (ch === "\\" || ch === "_" || ch === "*") {
+			i++;
+			continue;
+		}
+		out += ch;
+	}
+	return out;
+}
+
 function classifyFormatSection(section: string): ValueKind {
-	const trimmed = section.trim();
+	const clean = stripFormatLiterals(section);
+	const trimmed = clean.trim();
 	if (/^general$/i.test(trimmed)) return "number";
-	if (/\[\$-f800\]/i.test(section)) return "date";
-	if (/\[\$-f400\]/i.test(section)) return "time";
-	const hasElapsed = /\[(?:h+|m+|s+)\]/i.test(section);
-	// Strip quoted literals, escaped chars, spacing/fill directives, bracket tokens, and scientific exponents.
-	const withoutLiterals = section
-		.replace(/"[^"]*"/g, "")
-		.replace(/\\./g, "")
-		.replace(/[_*]./g, "")
-		.replace(/\[[^\]]*\]/g, "")
-		.replace(/e[+-]/gi, "");
-	const hasAmPm = /am\/pm|a\/p/i.test(withoutLiterals);
-	const tokens = withoutLiterals.replace(/am\/pm|a\/p/gi, "").toLowerCase();
+	if (/\[\$-f800\]/i.test(clean)) return "date";
+	if (/\[\$-f400\]/i.test(clean)) return "time";
+	const hasElapsed = /\[(?:h+|m+|s+)\]/i.test(clean);
+	// Strip bracket tokens and scientific exponents after literal text has already been removed.
+	const withoutBrackets = clean.replace(/\[[^\]]*\]/g, "").replace(/e[+-]/gi, "");
+	const hasAmPm = /am\/pm|a\/p/i.test(withoutBrackets);
+	const tokens = withoutBrackets.replace(/am\/pm|a\/p/gi, "").toLowerCase();
 	const hasTime = hasAmPm || hasElapsed || /[hs]/.test(tokens);
 	const hasDate = /[yd]/.test(tokens) || /e{2,}/.test(tokens) || (!hasTime && /m/.test(tokens));
 	if (hasElapsed && !hasDate) return "elapsed_time";
@@ -361,6 +377,18 @@ function formatExcelSerial(raw: string, kind: Exclude<ValueKind, "number">, date
 	const serial = Number(raw);
 	if (!Number.isFinite(serial)) return raw;
 	if (kind === "ambiguous_date") return `${raw} (serial number)`;
+	if (kind === "date_or_time") {
+		if (serial >= 0 && serial < 1) return formatHms(Math.round(serial * SECONDS_PER_DAY) % SECONDS_PER_DAY);
+		const inBounds = date1904
+			? serial >= MIN_1904_SERIAL && serial <= MAX_1904_SERIAL
+			: serial >= 1 && serial <= MAX_1900_SERIAL;
+		if (!inBounds) return `${raw} (serial number)`;
+		if (Number.isInteger(serial)) return formatExcelDay(serial, date1904);
+		const totalSec = Math.round(serial * SECONDS_PER_DAY);
+		const day = Math.floor(totalSec / SECONDS_PER_DAY);
+		const secOfDay = ((totalSec % SECONDS_PER_DAY) + SECONDS_PER_DAY) % SECONDS_PER_DAY;
+		return `${formatExcelDay(day, date1904)} ${formatHms(secOfDay)}`;
+	}
 	if (kind === "elapsed_time") {
 		if (Math.abs(serial) > MAX_1900_SERIAL) return `${raw} (serial number)`;
 		const sign = serial < 0 ? "-" : "";
@@ -436,10 +464,6 @@ function projectColumns(usedColSet: Set<number>): number[] {
 		prev = col;
 	}
 	return columns;
-}
-
-function escapeMarkdownCell(value: string): string {
-	return value.replace(/\r\n|\r|\n/g, " ").replace(/\|/g, "\\|");
 }
 
 function isTruthyXmlBool(val: string | undefined): boolean {
