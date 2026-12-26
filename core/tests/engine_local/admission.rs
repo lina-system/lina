@@ -760,7 +760,7 @@ async fn a_failed_turn_and_two_forgets_all_finish_when_the_first_withdraws_a_res
         let asking: Uuid = scalar(
             &owner,
             "WITH chat AS (INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
-                    VALUES (gen_random_uuid(), 'alpha', 'app', 'You are alpha.') RETURNING conversation_id),
+                    VALUES (gen_random_uuid(), 'alpha', 'goal', 'You drive one goal of alpha.') RETURNING conversation_id),
                 turns AS (INSERT INTO talk.turns (turn_id, conversation_id, agent_id, state, model, reasoning_effort)
                     SELECT gen_random_uuid(), conversation_id, 'alpha', state, 'test-model', 'medium'
                     FROM chat, unnest(ARRAY['complete', 'running']) AS state RETURNING turn_id, state),
