@@ -4,7 +4,7 @@
 
 [Design notes](README.md) · [Goals](../core/goals.md#when-a-step-starts-and-what-a-retry-uses) · [Issue #675](https://github.com/lina-system/lina/issues/675)
 
-A goal is the multi-step run, a task is a step, and a run is one attempt at a step. There is no second workflow model. This note follows [Authority and recovery](../ARCHITECTURE.md#authority-and-recovery): PostgreSQL holds what is needed to go on, one core at a time holds the [exclusive core lock](../core/README.md#shared-core-platform), and a restart alone never repeats a send or a change.
+A goal is the multi-step run, a task is a step, and a run is one attempt at a step. There is no second workflow model. This note follows [Authority and recovery](../ARCHITECTURE.md#authority-and-recovery): PostgreSQL holds what is needed to go on, one core at a time holds the [exclusive core lock](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/README.md#shared-core-platform), and a restart alone never repeats a send or a change.
 
 ## Invariant
 
@@ -43,7 +43,7 @@ The owner has not decided these three rules. The code holds a working default fo
 
 ## Proof
 
-The tests start their own PostgreSQL container. Set `LINA_AGENT_RUNTIME` to a [built `lina-agent-runtime`](../core/engine.md), and build the node first:
+The tests start their own PostgreSQL container. Set `LINA_AGENT_RUNTIME` to a [built `lina-agent-runtime`](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md), and build the node first:
 
 ```sh
 cargo build --locked --bin lina-node --features lina-node/test-tools --bin lina-telegram

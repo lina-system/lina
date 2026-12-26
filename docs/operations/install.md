@@ -67,7 +67,7 @@ Everything is in `~/lina-server`, which is also `LINA_HOME`:
 | `apps/` | The web app's build, which `lina-core` serves. |
 | `backups/` | One folder per [upgrade](#upgrade): the backup taken before it, the programs it replaced and the script that goes back. |
 | `skills/`, `store/`, `licenses/` | The skills shipped with Larnax, the store's Compose file and first-start script, and the licence files. |
-| `repos/` | The bare Git repositories of Forge. The core makes `inbox` as it starts and a Desk area's repository on the first write into it. The Brain's `brain` repository is optional: the core makes it for the first correction of an area page, or run `git init --bare ~/lina-server/repos/brain.git` to turn the Brain on before that. One that is lost [is not made again](../core/storage.md#current-storage-layout). |
+| `repos/` | The bare Git repositories of Forge. The core makes `inbox` as it starts and a Desk area's repository on the first write into it. The Brain's `brain` repository is optional: the core makes it for the first correction of an area page, or run `git init --bare ~/lina-server/repos/brain.git` to turn the Brain on before that. One that is lost [is not made again](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/storage.md#current-storage-layout). |
 
 The store's data is in the Docker volume `lina-server-pgdata`.
 
@@ -78,7 +78,7 @@ The store's data is in the Docker volume `lina-server-pgdata`.
 `systemctl --user restart lina-server`. Open `<address>/app/`; the app asks for `LINA_APP_TOKEN` once.
 
 Settings, approvals and other owner-only changes are taken only from your own devices on a Tailscale network
-([docs/core/README.md](../core/README.md#owner-client-gate)), so a new install refuses them until you name your devices.
+([docs/core/README.md](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/README.md#owner-client-gate)), so a new install refuses them until you name your devices.
 To name your devices, or to give `lina-core serve` any other flag, put the flags on the `LINA_SERVE_FLAGS` line of
 `~/lina-server/env` and restart the service:
 
@@ -91,7 +91,7 @@ and the core does not. Otherwise add `--local-proxy <the user id tailscaled runs
 service, `ps -o uid= -p "$(systemctl show -p MainPID --value tailscaled)"` prints that id. Do not look it up by program
 name: a Tailscale SSH session can run a `tailscaled` process as the user who signed in. If the core runs as the same
 user as the service, any command an agent runs can then act as your device
-([docs/core/README.md](../core/README.md#owner-client-gate)). Without the flag, owner-only changes from the app answer `403`.
+([docs/core/README.md](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/README.md#owner-client-gate)). Without the flag, owner-only changes from the app answer `403`.
 Use Tailscale 1.98 or later, and do not make the user that runs the core the Tailscale operator: a command an agent runs
 could then reach the core through `tailscaled`.
 
@@ -100,7 +100,7 @@ The install command never rewrites `env`, so the line stays through later runs.
 Files above 8 MiB go to the large-file store instead of Git. To move that limit, add `--large-files-threshold <bytes>` to
 the same line, from `1048576` (1 MiB) to `14680064` (14 MiB). The core does not start with another value and says so in its
 log (`journalctl --user -u lina-server`). The app, `lina-telegram` and `lina-node` read the value from the core, and files saved
-earlier stay readable ([docs/core/storage.md](../core/storage.md#large-file-threshold)). Clients from before this setting always
+earlier stay readable ([docs/core/storage.md](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/storage.md#large-file-threshold)). Clients from before this setting always
 split at 8 MiB, so upgrade every `lina-node` and `lina-telegram` before you change the value.
 
 ## Back up and recover
@@ -179,7 +179,7 @@ needs no app and no account:
    `lina-core agent set <agent> --self-refiner off` before the first start.
 
    Then start `lina-server`. If you switched World off after the backup, switch it off again first
-   ([world.md](../core/world.md#world-switch)). That works only on the running server, so a first message that was waiting
+   ([world.md](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/world.md#world-switch)). That works only on the running server, so a first message that was waiting
    at the backup can go out before it. In the two cases above, switch the source off
    ([capture.md](../core/capture.md#another-tools-screen-summaries)) and put the question on hold, give the flags back
    their old values, and restart.
@@ -192,7 +192,7 @@ needs no app and no account:
    `LINA_HOME` set. Until then the new
    server leaves that folder alone and says so in a to-do, so a drill cannot replace the backups of a server in use.
 
-The [restore command](../core/storage.md#lina-core-storage-restore) says what each check covers.
+The [restore command](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/storage.md#lina-core-storage-restore) says what each check covers.
 
 ## Upgrade
 
@@ -244,7 +244,7 @@ newer one, and names the newer one after it.
 
 An install cut short before it had a store has nothing to back up; the command says so and goes on. One cut short later,
 before its server ever started, is first finished with its own release, then upgraded. A backup leaves out large files
-([docs/core/storage.md](../core/storage.md#recovery-and-forgetting-design)); an upgrade does not touch them. Upgrade
+([docs/core/storage.md](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/storage.md#recovery-and-forgetting-design)); an upgrade does not touch them. Upgrade
 `lina-node` on each node afterwards.
 
 **These backups can hold what you made LINA forget for longer than 30 days.** Only a run of the command that gets to its
@@ -261,12 +261,12 @@ bash ~/lina-server/backups/<UTC time>-from-<old version>/restore.sh
 ```
 
 It stops the server, restores the database, puts back the old programs and service unit, gives the engine's state folder
-the name the old release uses ([docs/core/engine.md](../core/engine.md#engine-state)), and starts the old release.
+the name the old release uses ([docs/core/engine.md](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md#engine-state)), and starts the old release.
 If it is cut short, run it again; the install command refuses until it has finished.
 
 **What you made LINA forget, told it not to keep, left out or revoked after the backup stays that way.** The script sets the store in place
 aside, puts the old one back and makes sure of this before the server can start. When the old release and the one in place
-both keep the [list of withdrawals](../core/storage.md#lina-core-storage-withdrawals), the old release applies it.
+both keep the [list of withdrawals](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/storage.md#lina-core-storage-withdrawals), the old release applies it.
 An old release that does not know exclusions refuses a list that holds one, and the old store then stays closed. Releasing
 the detail again does not open it. Releases up to `v0.1.0-alpha.2` cannot apply a list, so there the script compares the two stores and goes back only when nothing was forgotten or
 excluded and no room left out since, and the store in place still has every access that the old one gives. Tool servers of an agent,
@@ -299,8 +299,8 @@ since; run `storage check` as in step 4 below to compare them with the database.
 ### Upgrade by hand
 
 These steps are for an install that the command did not make, and for checking the data around an upgrade
-([docs/core/storage.md](../core/storage.md), [docs/core/engine.md](../core/engine.md#cut-over-a-database),
-[docs/core/README.md](../core/README.md)). Nothing takes the backup here but you.
+([docs/core/storage.md](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/storage.md), [docs/core/engine.md](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md#cut-over-a-database),
+[docs/core/README.md](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/README.md)). Nothing takes the backup here but you.
 
 1. Confirm no worker run or conversation turn is in flight: check registered nodes with
    `GET /api/lina/nodes` (read-only; it lists nodes and active runs, not chat turns), check open goals with
@@ -340,7 +340,7 @@ These steps are for an install that the command did not make, and for checking t
 3. Clear `~/lina-server/skills` and `~/lina-server/app`, unpack the new `lina-server` archive into `~/lina-server`,
    apply pending migrations, and backfill session lines for any conversation that has none
    yet (`data lines` skips conversations that already have session lines; see
-   [Cut over a database](../core/engine.md#cut-over-a-database)):
+   [Cut over a database](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md#cut-over-a-database)):
 
    ```sh
    rm -rf ~/lina-server/skills ~/lina-server/app
@@ -373,7 +373,7 @@ These steps are for an install that the command did not make, and for checking t
    `data read-back` starts the engine from a folder in `TMPDIR` (`/tmp` when unset); where `/tmp` does not allow
    programs to run (`noexec`), the engine never starts and every agent fails with `no_hello`, so run it with
    `TMPDIR=~/lina-server/tmp` (make the folder first). If a check fails unexpectedly, or
-   if the new release does not serve as expected, follow [The way back](../core/engine.md#the-way-back): stop
+   if the new release does not serve as expected, follow [The way back](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md#the-way-back): stop
    `lina-core`, drop the database, restore `<backup folder>/<UTC date>/db.dump` with
    `pg_restore --create --dbname postgres <backup>` as the owner role (never pass `--no-owner`), with the store's
    container's own tools when the machine has none:
@@ -446,7 +446,7 @@ To go back to the previous release after this migration, stop `lina-server`, put
 and `apps/`, remove `--local-proxy` from `LINA_SERVE_FLAGS` if that release does not know it, and start it. Do not restore the dump for this: the store still holds the 1,024-dimensional vectors, without
 those of sources deleted or changed since, and the name of their model, which the previous release reads. The previous
 release embeds the rows added since in the background. Until it has, search finds those rows by their words. This holds between a release with `memory.embeddings_2048` and the one
-before it. For any other migration, follow [The way back](../core/engine.md#the-way-back).
+before it. For any other migration, follow [The way back](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md#the-way-back).
 
 After upgrading again, the release finds the rows the previous one embedded and searches the 1,024-dimensional vectors
 until you run the command once more. It embeds those rows and switches back.
@@ -490,4 +490,4 @@ an empty database. Choose one path:
   `data report --before`, `data read-back`, and `storage check`).
 
 The core's other flags and variables (large files, secrets, push, outside channels) are in
-[docs/core/README.md](../core/README.md).
+[docs/core/README.md](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/README.md).

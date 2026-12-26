@@ -142,7 +142,7 @@ Use [auto-merge](delivery.md#auto-merge). The `merge_group` hooks remain availab
 - **Pull request and `merge_group`** run the affected required and [advisory checks](#advisory-checks) above. In `merge_group`, `scripts/ci/queue_tested.py` skips jobs already passed on an identical pull-request tree.
 - **Push to `main`** starts Quick without a concurrency group. Full CI finishes the active run and keeps the newest waiting push. It runs the nightly suites plus the browser package and installed PostgreSQL tests.
 - Only nightly and manual runs upload `lina-darwin-arm64`. Extract `lina-darwin-arm64.tar.gz` from the download and unpack it with `tar -xzf lina-darwin-arm64.tar.gz`. The archive preserves executable permissions. Run `./lina-node --version` and `./lina-agent-runtime --version` to check the pair before use.
-- **`workflow_dispatch`:** runs every suite in full. The core starts one on a `lina-checks-` branch for a [Forge merge candidate](../core/storage.md#current-storage-layout). `Lint` and `CI script tests` then read the release tags from `refs/lina/tags/` when they are there.
+- **`workflow_dispatch`:** runs every suite in full. The core starts one on a `lina-checks-` branch for a [Forge merge candidate](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/storage.md#current-storage-layout). `Lint` and `CI script tests` then read the release tags from `refs/lina/tags/` when they are there.
 - **Nightly (`schedule`):** see [Nightly run](#nightly-run).
 
 ### Nightly run

@@ -8,7 +8,7 @@ How a change reaches `main` under GitHub required checks:
 4. **Pull request.** One PR into `main` from `<type>/<issue>-<slug>`, for one issue or a [bundle](#bundling) of small ones. The body has `Closes #<n>` for each issue, checked `## Done when`, and `## Verification` (commands + real output; see [Verification](#verification)). For a user-visible change, add `changelog.d/<issue>.md` with [one bullet per change](../../changelog.d/README.md). Otherwise add `no-changelog`. Small one-line fixes/typos may carry `no-issue`.
 5. **Parallel work.** Avoid concurrent edits on the same storage/wire/command contract; everything else runs in parallel.
 6. **Required checks.** See [CI](ci.md#required-checks-on-main) for the checks that `Lint` runs and the other required jobs. UI PRs (`ui` label) also run browser QA against `apps/.agents/skills/verify-lina-app/`. Automated reviews follow `## Code Review Rules` in [AGENTS.md](../../AGENTS.md).
-7. **Merge.** Use [auto-merge](#auto-merge) on the reviewed head. All required checks must pass, including `main green`. Sensitive PRs run full CI before merge. For a migration, first [check its number](../../.agents/skills/store-migration/SKILL.md) against fresh `main`.
+7. **Merge.** Use [auto-merge](#auto-merge) on the reviewed head. All required checks must pass, including `main green`. Sensitive PRs run full CI before merge.
 8. **Post-merge.** Unresolved P2/P3 findings either fix/decline in one small follow-up round or file a normal issue; never file bundle follow-up issues. If `main` turns red, see [When `main` turns red](#when-main-turns-red).
 9. **Release.** An epic closes when its issues are done and its exit check passed; during the alpha `0.1.0-alpha.N` is tagged, with the owner's approval, after an epic of `0.1.0` closes, and after it `0.M.P` once its version's milestones close ([versioning](versioning.md#making-a-release)).
 
@@ -62,7 +62,7 @@ GitHub can merge immediately if all requirements are met. Confirm `MERGED` with 
 Merge `main` into a branch only when:
 
 1. it conflicts with `main`;
-2. a migration number must move above `main`'s ([Store migrations](../../storage/postgres/migrations/README.md));
+2. a migration number must move above `main`'s ([Store migrations](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/storage/postgres/migrations/README.md));
 3. `main` carries a fix or change the branch needs;
 4. the branch depends on a change that just merged.
 

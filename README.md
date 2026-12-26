@@ -21,7 +21,7 @@
 Personal agents that carry conversation, experience, and work through to verified outcomes. LINA is more than a single agent: inside it are agents with different names and voices that share one memory, pick their own tools, and see the work through.
 
 > [!WARNING]
-> **Alpha: under active development.** LINA does not yet work reliably end to end for daily use. Expect breaking changes and unfinished flows while core milestones land on the [Roadmap](https://github.com/lina-system/lina/issues/1).
+> **The server cannot start from this checkout.** The runtime, memory, world, storage and tool library moved to [Psyche](https://github.com/thisisjun786/psyche). The core, node and Telegram bridge await the new core. See [what does not run yet](docs/development/not-running-yet.md).
 
 ## What LINA does
 
@@ -32,13 +32,8 @@ Personal agents that carry conversation, experience, and work through to verifie
 
 ## Install
 
-On one Linux machine (x86_64 or arm64) with Docker and a Magpie model gateway:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/lina-system/lina/main/deploy/server/install.sh | bash
-```
-
-The [install guide](docs/operations/install.md) lists everything you need and what the command does.
+The [install guide](docs/operations/install.md) describes releases from before the split.
+For local development, the [apps](apps/README.md) have independent type and unit checks.
 
 To change things from the app, register your own device: set `LINA_SERVE_FLAGS=--owner-login <Tailscale login> --owner-devices <device>` in `~/lina-server/env` and run `systemctl --user restart lina-server` ([docs/operations/install.md](docs/operations/install.md)).
 
@@ -51,22 +46,18 @@ The [documentation map](docs/README.md) connects the product design to implement
 
 | Path | What lives here |
 | --- | --- |
-| `core/` | [Central Rust server](core/README.md) (`lina-core`): core domains (`talk`, `goals`, `memory`, `world`, `permissions`, `channels`) and internal layers (`platform/`, `adapters/`, `application/`, `cli/`) |
-| `agents/` | [Shared behavior rules and worker prompts](agents/README.md) in [`prompts/base/`](agents/prompts/base/) and [`prompts/workers/`](agents/prompts/workers/) |
-| `agent-runtime/` | [Agent runtime (`lina-agent-runtime`, Icarus)](agent-runtime/README.md), built on [oh-my-pi](https://github.com/can1357/oh-my-pi) |
-| `cognition-engine/` | [Cognition engine (`lina-cognition`, Moirai)](cognition-engine/README.md): ontology, trust ranking, and recall packing |
-| `storage/` | [Storage (`lina-storage`, Mnemosyne)](storage/README.md): PostgreSQL pool, RLS scoping, large-file blob store (`src/`), and immutable migrations (`postgres/`) |
+| `core/` | [LINA server code](core/README.md) for conversations, goals, outside messengers, devices and the app API |
+| `agents/` | [LINA worker prompts](agents/prompts/workers/) |
 | `apps/` | [Owner clients](apps/README.md): shared client (`client/`), web app (`web/`), Even Realities G2 glasses client (`glasses/`), and [native skeleton](apps/native/README.md) (`native/`) |
 | `services/` | [Runtime services and device hosts](services/README.md): `node/` (`lina-node`), `telegram/` (`lina-telegram`), [`helper/macos/`](services/helper/macos/README.md) (`lina-helper`), and `browser/` (`lina-browser-host`) |
 | `contracts/` | [Shared contracts](contracts/README.md): OpenAPI HTTP/WebSocket schemas (`openapi/`), `module-graph.json` DAG, and model effort constants (`models/`) |
-| `toolbox/` | [Larnax](toolbox/README.md): workflows (`workflows/`), skills (`skills/`), and work kit manifests (`kits/`) |
 | `deploy/` | Server and node install scripts, systemd unit, AppArmor profile (`server/`), and slot container image (`slot/`) |
-| `docs/` | [Documentation map](docs/README.md), [Core docs](docs/core/README.md), [module map](docs/development/modules.md), [install and upgrade guide](docs/operations/install.md), and [delivery rules](docs/development/delivery.md) |
+| `docs/` | [Documentation map](docs/README.md), [LINA core docs](docs/core/), [module map](docs/development/modules.md), [install and upgrade guide](docs/operations/install.md), and [delivery rules](docs/development/delivery.md) |
 | `scripts/` | CI, release, and tooling scripts |
-| `tests/` | CI script tests (`ci/`), browser task suite (`browser/`), and mock model gateway (`mock-gateway/`, `lina-mock-magpie`) |
+| `tests/` | CI script tests, browser task suite and design evaluation |
 | `.agents/` | Skills for agents developing this repository |
 
-The tenth product module, `world-engine` (Cradle), is specified in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#world-engine-cradle); identity access currently lives in `core/src/world/`.
+The [Psyche core guides](https://github.com/thisisjun786/psyche/tree/995242520892a07d3242651888b3018eab69d300/docs/core) cover the moved components.
 
 </details>
 
@@ -74,6 +65,6 @@ The tenth product module, `world-engine` (Cradle), is specified in [docs/ARCHITE
 
 ## License and contributions
 
-LINA is licensed under the Sustainable Use License 1.0 ([LICENSE](LICENSE)). You may use and modify it for your own internal business, non-commercial or personal use; you may not sell it or offer it as a service to others. The cognition engine (Moirai) and the world engine (Cradle) have their own terms ([LINA Module License 1.0](LICENSES/LINA-Module-1.0.txt)): use them as part of LINA for the same purposes; taking them out of LINA or using them apart from LINA needs a separate written grant. [LICENSES/module-files.txt](LICENSES/module-files.txt) lists what they cover. Inherited sources (`Hermes Agent`, `LCM-X`, `paperthin`, `pstack`, `oh-my-pi`), their pinned commits, licences, notice files, and the release archives that carry them are listed in [docs/licenses.md](docs/licenses.md) and [toolbox/NOTICES.md](toolbox/NOTICES.md).
+LINA is licensed under the [Sustainable Use License 1.0](LICENSE). You may use and modify it for your own internal business, non-commercial or personal use. You may not sell it or offer it as a service to others. The [licence guide](docs/licenses.md) records inherited sources, notices and the separate [LINA Module License 1.0](LICENSES/LINA-Module-1.0.txt) for the cognition and world engines in earlier releases. Psyche keeps the [tool library notices](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/NOTICES.md).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Report a problem or an idea in this repository's Issues.

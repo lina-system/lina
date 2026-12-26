@@ -1,8 +1,7 @@
 import XCTest
 @testable import HelperCore
 
-/// Runs the shared inputs of `contracts/masking/inputs.json`. The Rust rules run against the
-/// same file (`contracts/masking/tests/inputs.rs`).
+/// Runs the same masking cases as the Rust rules in Psyche.
 final class MaskInputTests: XCTestCase {
     private struct Inputs: Decodable { let cases: [Case] }
 
@@ -57,9 +56,8 @@ final class MaskInputTests: XCTestCase {
     }
 
     func testEverySharedInputIsMaskedAsItSays() throws {
-        // The app package is in services/helper/macos/app.
-        let repository = (0..<4).reduce(packageRoot()) { folder, _ in folder.deletingLastPathComponent() }
-        let file = repository.appendingPathComponent("contracts/masking/inputs.json")
+        let fixtures = try XCTUnwrap(Bundle.module.url(forResource: "Fixtures", withExtension: nil))
+        let file = fixtures.appendingPathComponent("inputs.json")
         let cases = try JSONDecoder().decode(Inputs.self, from: Data(contentsOf: file)).cases
         XCTAssertFalse(cases.isEmpty)
         for item in cases {

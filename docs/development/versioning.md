@@ -1,8 +1,8 @@
 # Versioning and releases
 
-The core and its binaries (`lina-core`, `lina-node`, `lina-telegram`), the engine archive and the app carry one
-version. The engine (`agent-runtime/`) is maintained directly as part of LINA ([docs/core/engine.md](../core/engine.md)); a
-release archive names it by the release version.
+The core and its binaries (`lina-core`, `lina-node`, `lina-telegram`) and the app carry one
+version. [Psyche maintains the engine](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md).
+Earlier LINA releases named the engine archive by the release version.
 
 ## Version numbers
 

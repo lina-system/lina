@@ -1,4 +1,0 @@
-# The browser and computer kit's sample owner config. The kit is general method only and reads no owner setting, so
-# this empty sample is the whole config a new owner needs. Accounts, sites and personal limits are owner data in core
-# storage. A browser profile is never named here: the core finds it from the account a task names in `plan`.
-{}

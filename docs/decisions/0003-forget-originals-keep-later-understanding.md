@@ -1,6 +1,6 @@
 # 0003. Forgetting removes the original and its direct copies, and does not rewind what followed
 
-**Accepted** · [Decision index](README.md) · [Originals and forgetting](../core/world.md#originals-correction-forgetting-and-excluded-rooms)
+**Accepted** · [Decision index](README.md) · [Originals and forgetting](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/world.md#originals-correction-forgetting-and-excluded-rooms)
 
 ## The choice
 
@@ -8,7 +8,7 @@ In spring a person tells an agent about a failed audition. The conversation is s
 
 The message goes, together with everything taken directly from it, such as copies, quotes, summaries and search entries. The quiet mornings stay, because the person settled them later in their own words. Events in the agents' World stay as well. On its next turn, an agent works from the records that remain.
 
-A request to stop keeping a kind of detail from now on is [a different request](../core/pages.md#forgetting-the-past-and-excluding-the-future). It leaves older records in place.
+A request to stop keeping a kind of detail from now on is [a different request](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/pages.md#forgetting-the-past-and-excluding-the-future). It leaves older records in place.
 
 ## Alternatives
 
@@ -22,8 +22,8 @@ A request to stop keeping a kind of detail from now on is [a different request](
 
 Every direct copy needs a link to its original, so that a forget can find it. A restored backup must apply later requests before anyone can read it. LINA has to say what it removed, which copies await deletion and what lies outside its control. It cannot promise to recognize every paraphrase.
 
-[Restore](../core/storage.md#recovery-and-forgetting-design) applies a list of later withdrawals and stops if the list is missing. An operator can override that stop and is warned that forgotten material may return. Repository tests cover restoring after a forget. A check on a real installation is still due.
+[Restore](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/storage.md#recovery-and-forgetting-design) applies a list of later withdrawals and stops if the list is missing. An operator can override that stop and is warned that forgotten material may return. Repository tests cover restoring after a forget. A check on a real installation is still due.
 
-Current behavior differs in three places. A memory line goes when any one of its sources is forgotten, even if another source supports it. A [habit](../core/pages.md#habits-from-repeated-corrections-memoryhabits) ends when fewer than two of its corrections remain. The [architecture](../ARCHITECTURE.md#authority-and-recovery) removes all derivatives and lets only general temperament persist, while this decision also keeps settings and understanding settled later. The [forgetting matrix](https://github.com/lina-system/lina/issues/1933) tracks what each store must do.
+Current behavior differs in three places. A memory line goes when any one of its sources is forgotten, even if another source supports it. A [habit](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/pages.md#habits-from-repeated-corrections-memoryhabits) ends when fewer than two of its corrections remain. The [architecture](../ARCHITECTURE.md#authority-and-recovery) removes all derivatives and lets only general temperament persist, while this decision also keeps settings and understanding settled later. The [forgetting matrix](https://github.com/lina-system/lina/issues/1933) tracks what each store must do.
 
 A later change may find more direct copies to remove. It must leave what the person settled separately.

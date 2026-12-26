@@ -1279,14 +1279,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lina-cognition"
-version = "0.1.0-alpha.2"
-dependencies = [
- "serde_json",
- "uuid",
-]
-
-[[package]]
 name = "lina-core"
 version = "0.1.0-alpha.2"
 dependencies = [
@@ -1309,14 +1301,10 @@ dependencies = [
  "image",
  "jsonschema",
  "libc",
- "lina-cognition",
  "lina-core",
- "lina-mock-magpie",
- "lina-storage",
  "num-bigint 0.5.1",
  "p256",
  "percent-encoding",
- "psyche-masking",
  "pulldown-cmark",
  "regex",
  "reqwest",
@@ -1340,14 +1328,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lina-mock-magpie"
-version = "0.1.0-alpha.2"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "lina-node"
 version = "0.1.0-alpha.2"
 dependencies = [
@@ -1361,7 +1341,6 @@ dependencies = [
  "libc",
  "lina-core",
  "p256",
- "psyche-masking",
  "regex",
  "reqwest",
  "rustix",
@@ -1377,31 +1356,6 @@ dependencies = [
  "url",
  "uuid",
  "webpki-roots",
-]
-
-[[package]]
-name = "lina-storage"
-version = "0.1.0-alpha.2"
-dependencies = [
- "axum",
- "base16ct",
- "base64 0.23.1",
- "chrono",
- "deadpool-postgres",
- "futures-util",
- "getrandom 0.4.4",
- "hmac",
- "regex",
- "reqwest",
- "rustls",
- "serde",
- "sha2",
- "subtle",
- "thiserror",
- "tokio",
- "tokio-postgres",
- "url",
- "uuid",
 ]
 
 [[package]]
@@ -1811,17 +1765,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
-]
-
-[[package]]
-name = "psyche-masking"
-version = "0.1.0-alpha.2"
-dependencies = [
- "regex",
- "serde",
- "serde_json",
- "url",
- "uuid",
 ]
 
 [[package]]

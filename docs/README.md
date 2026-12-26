@@ -19,19 +19,21 @@ If an example conflicts with the architecture, follow the architecture. Check th
 | Trace a memory or simulated event | [Cognition](#cognition-engine-moirai) · [World simulation](#world-engine-cradle) · [Access](#authority-and-recovery) |
 | Identify a program or store | [Apps](#apps) · [Services](#services) · [Storage](#storage-mnemosyne) |
 | Give an agent a specific assignment | [Assignment examples](design/agent-roles-guide.md) ([한국어](design/agent-roles-guide.ko.md)) |
-| Add a reusable method to Larnax | [Larnax guide](../toolbox/LIBRARY-GUIDE.md) ([한국어](../toolbox/LIBRARY-GUIDE.ko.md)) |
+| Add a reusable method to Larnax | [Larnax guide][guide] ([한국어][guide-ko]) |
 | Design a screen or workflow | [Design guide](../DESIGN.md) · [UX laws](design/ux-laws.md) · [Design](design/README.md) · [Apps](#apps) · [Larnax](#library) |
 | Submit or operate a change | [Development](development/README.md) · [Server operations](operations/README.md) · [Releases](releases/README.md) |
 
 ## Product modules
 
-- **Primary:** [Core server](core/README.md)
+The [module map](development/modules.md) distinguishes LINA source from shared code in Psyche. Links to Psyche point to the revision that holds the moved code and documentation.
+
+- **Primary:** [Core server](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/README.md)
 - [Architecture](ARCHITECTURE.md#product-modules) · [Module names](development/modules.md) · [Module boundaries](#shared-contracts) · [API index](api/README.md)
 
 ### Core
 
-- **Primary:** [Core module](../core/README.md) · [Conversation](core/talk.md) · [Goals and evidence](core/goals.md) · [Multi-step goals](design/multi-step-execution.md) · [External messages](core/channels.md) · [Capture](core/capture.md) · [Permissions](core/permissions.md) · [Views](core/views.md)
-- [Architecture](ARCHITECTURE.md#core) · [Goal API](../contracts/openapi/goals.yaml) · [Conversation API](../contracts/openapi/talk.yaml) · [Core data](store.md#schemas) · [Voice evaluation](core/voice.md)
+- **Primary:** [Core module](../core/README.md) · [Conversation](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/talk.md) · [Goals and evidence](core/goals.md) · [Multi-step goals](design/multi-step-execution.md) · [External messages](core/channels.md) · [Capture](core/capture.md) · [Permissions](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/permissions.md) · [Views](core/views.md)
+- [Architecture](ARCHITECTURE.md#core) · [Goal API](../contracts/openapi/goals.yaml) · [Conversation API](../contracts/openapi/talk.yaml) · [Core data](store.md#schemas) · [Voice evaluation](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/voice.md)
 
 ### Agents
 
@@ -40,55 +42,58 @@ If an example conflicts with the architecture, follow the architecture. Check th
 
 ### Agent runtime (Icarus)
 
-- **Primary:** [Execution protocol](core/engine.md) · [Model selection](core/model-uses.md) · [Runtime workspace](../agent-runtime/README.md)
-- [Architecture](ARCHITECTURE.md#agent-runtime-icarus) · [Subagents](core/engine.md#subagents) · [Process isolation](core/engine.md#process-isolation-and-lina-entry) · [Test gateway](core/mock.md)
+- **Primary:** [Execution protocol](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md) · [Model selection](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/model-uses.md) · [Runtime workspace in Psyche](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/agent-runtime/README.md)
+- [Architecture](ARCHITECTURE.md#agent-runtime-icarus) · [Subagents](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md#subagents) · [Process isolation](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md#process-isolation-and-lina-entry) · [Test gateway](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/mock.md)
 
 ### Cognition engine (Moirai)
 
-- **Primary:** [Cognition engine](../cognition-engine/README.md) · [Memory and Brain](core/pages.md) · [Information feed](core/feed.md) · [Learning](core/learn.md) · [Ontology](core/ontology.md)
-- [Architecture](ARCHITECTURE.md#cognition-engine-moirai) · [Briefings](core/pages.md#frozen-session-briefing) · [Source records](core/channels.md)
+- **Primary:** [Cognition engine in Psyche](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/cognition-engine/README.md) · [Memory and Brain](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/pages.md) · [Information feed](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/feed.md) · [Learning](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/learn.md) · [Ontology](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/ontology.md)
+- [Architecture](ARCHITECTURE.md#cognition-engine-moirai) · [Briefings](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/pages.md#frozen-session-briefing) · [Source records](core/channels.md)
 
 ### World engine (Cradle)
 
-- **Primary:** [Identity and world simulation](core/world.md)
-- [Architecture](ARCHITECTURE.md#world-engine-cradle) · [World API](../contracts/openapi/world.yaml) · [Memory](core/pages.md)
+- **Primary:** [Identity and world simulation](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/world.md)
+- [Architecture](ARCHITECTURE.md#world-engine-cradle) · [World API](../contracts/openapi/world.yaml) · [Memory](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/pages.md)
 
 ### Storage (Mnemosyne)
 
-- **Primary:** [Storage module](../storage/README.md) · [Files and backup](core/storage.md) · [Database](store.md)
+- **Primary:** [Storage module in Psyche](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/storage/README.md) · [Files and backup](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/storage.md) · [Database](store.md)
 - [Architecture](ARCHITECTURE.md#storage-mnemosyne) · [Deployment](operations/install.md)
 
 ### Apps
 
 - **Primary:** [Web client](../apps/README.md) · [Native clients](../apps/native/README.md) · [Chat](design/chat.md) · [Web screens](design/web-app.md) · [Cards](design/cards.md) · [UX laws](design/ux-laws.md) · [Views](core/views.md)
-- [Architecture](ARCHITECTURE.md#apps) · [Pending questions](core/goals.md#questions-nobody-answers) · [Sending to a goal](core/talk.md#message-destinations)
+- [Architecture](ARCHITECTURE.md#apps) · [Pending questions](core/goals.md#questions-nobody-answers) · [Sending to a goal](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/talk.md#message-destinations)
 
 ### Services
 
 - **Primary:** [Services module](../services/README.md) · [Worker nodes](core/nodes.md) · [Machines](core/machines.md) · [Previews](core/preview.md) · [Helper](../services/helper/macos/README.md) · [Bridges](core/channels.md)
-- [Architecture](ARCHITECTURE.md#services) · [Node API](../contracts/openapi/platform-node.yaml) · [Telegram bridge](core/README.md#telegram-bridge-lina-telegram) · [Screen access](core/README.md#owner-client-gate)
+- [Architecture](ARCHITECTURE.md#services) · [Node API](../contracts/openapi/platform-node.yaml) · [Telegram bridge](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/README.md#telegram-bridge-lina-telegram) · [Screen access](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/README.md#owner-client-gate)
 
 ### Shared contracts
 
-- **Primary:** [Frame protocol](core/engine.md) · [Server API](core/README.md) · [Event stream](core/events.md) · [Contracts module](../contracts/README.md)
+- **Primary:** [Frame protocol](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md) · [Server API](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/README.md) · [Event stream](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/events.md) · [Contracts module](../contracts/README.md)
 - [Architecture](ARCHITECTURE.md#shared-contracts) · [Platform](../contracts/openapi/platform.yaml) · [Permissions](../contracts/openapi/permissions.yaml) · [Goals](../contracts/openapi/goals.yaml) · [Memory](../contracts/openapi/memory.yaml) · [Nodes](../contracts/openapi/platform-node.yaml)
 
 ### Library
 
-Larnax is the module for reusable methods. Its source directory is `toolbox/`.
+Psyche maintains Larnax, the library of reusable methods.
 
-- **Primary:** [Built-in assets](../toolbox/README.md) · [External connectors](core/mcp.md)
-- [Architecture](ARCHITECTURE.md#library) · [Larnax guide](../toolbox/LIBRARY-GUIDE.md) · [라르낙스 작성 기준](../toolbox/LIBRARY-GUIDE.ko.md) · [Scenarios](../toolbox/README.md#scenario-review) · [Routing](core/talk.md#two-axis-request-routing-and-kind-labels)
+- **Primary:** [Built-in assets](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/README.md) · [External connectors](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/mcp.md)
+- [Architecture](ARCHITECTURE.md#library) · [Larnax guide][guide] · [라르낙스 작성 기준][guide-ko] · [Scenarios](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/README.md#scenario-review) · [Routing](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/talk.md#two-axis-request-routing-and-kind-labels)
+
+[guide]: https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/LIBRARY-GUIDE.md
+[guide-ko]: https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/LIBRARY-GUIDE.ko.md
 
 ## From request to verification
 
-- **Primary:** [Goal completion](core/goals.md) · [Conversation turns](core/talk.md) · [Routine results](core/routines.md)
-- [Architecture](ARCHITECTURE.md#from-request-to-verification) · [Workflows](WORKFLOWS.md) · [워크플로](WORKFLOWS.ko.md) · [Worker grants](core/secrets.md#worker-runs-and-current-limits)
+- **Primary:** [Goal completion](core/goals.md) · [Conversation turns](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/talk.md) · [Routine results](core/routines.md)
+- [Architecture](ARCHITECTURE.md#from-request-to-verification) · [Workflows](WORKFLOWS.md) · [워크플로](WORKFLOWS.ko.md) · [Worker grants](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/secrets.md#worker-runs-and-current-limits)
 
 ## Authority and recovery
 
-- **Primary:** [Grants](core/permissions.md) · [Budgets](core/spend.md) · [Secrets](core/secrets.md) · [Domain strings and signatures](core/crypto.md) · [Recovery](core/README.md) · [Backup](core/storage.md)
-- [Architecture](ARCHITECTURE.md#authority-and-recovery) · [Approval cards](design/cards.md#questions-and-approvals) · [Permission API](../contracts/openapi/permissions.yaml) · [Recovery](core/talk.md)
+- **Primary:** [Grants](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/permissions.md) · [Budgets](core/spend.md) · [Secrets](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/secrets.md) · [Domain strings and signatures](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/crypto.md) · [Recovery](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/README.md) · [Backup](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/storage.md)
+- [Architecture](ARCHITECTURE.md#authority-and-recovery) · [Approval cards](design/cards.md#questions-and-approvals) · [Permission API](../contracts/openapi/permissions.yaml) · [Recovery](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/talk.md)
 
 ## Development and evaluation tools
 
