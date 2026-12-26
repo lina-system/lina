@@ -16,11 +16,11 @@ impl<T: Define + Provide + Permit + Commit + Stop + Send + Sync> Core for T {}
 /// `model`, `effort` and `domains` of an [`Agent`] stay empty in these answers: the core chooses the model, and
 /// [`Define::areas`] says who handles what.
 pub trait Define {
-    /// The agents that can take work now, in the order of their ids. `voice` and `timezone` may be empty here, because
+    /// The agents that can take work now, in an order of the core's own: an engine keeps it. `voice` and `timezone` may be empty here, because
     /// they can be the agent's own: ask [`Define::agent`] for them.
     fn agents(&self) -> impl Future<Output = Result<Vec<Agent>, Refusal>> + Send;
 
-    /// One agent with all its fields, or none when it cannot take work.
+    /// One agent with all its fields, also one that cannot take work now, or none when there is no such agent.
     fn agent(&self, id: &str) -> impl Future<Output = Result<Option<Agent>, Refusal>> + Send;
 
     /// The areas as they are saved, with agents that cannot take work now.
