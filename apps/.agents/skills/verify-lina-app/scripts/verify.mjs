@@ -2044,6 +2044,26 @@ const drivers = {
 
   async "phone-nav"(page, step) {
     const wide = page.viewportSize().width >= 900;
+    const tabTo = async (id, key = "Tab") => {
+      const icon = page.getByTestId(id);
+      for (let tab = 0; tab < 20; tab += 1) {
+        await page.keyboard.press(key);
+        if (await icon.evaluate(el => el.matches(":focus-visible"))) return icon;
+      }
+      throw new Error(`${key} did not reach ${id}`);
+    };
+    const iconName = async (icon, shown) => {
+      const state = await icon.evaluate(el => ({
+        focused: el.matches(":focus-visible"),
+        label: el.getAttribute("aria-label"),
+        name: getComputedStyle(el, "::after").content,
+        pointer: getComputedStyle(el, "::before").content,
+      }));
+      check(state.focused && state.label && (shown
+        ? state.name.replace(/^"|"( \/ "")?$/g, "") === state.label
+        : state.name === "none" && state.pointer === "none"), `expected ${shown ? "a name" : "no name or pointer"}: ${JSON.stringify(state)}`);
+      return state;
+    };
     await step("Home and the same destinations", async () => {
       await openApp(page, "#/talk");
       const tabs = page.getByTestId(wide ? "rail" : "tab-bar");
@@ -2069,12 +2089,14 @@ const drivers = {
       const overlay = page.getByTestId("search-palette");
       await overlay.waitFor();
       check(await overlay.getByRole("textbox").evaluate(el => document.activeElement === el), "search not focused");
+      const besideSearch = wide ? await iconName(await tabTo("nav-settings", "Shift+Tab"), false) : undefined;
+      check(await overlay.isVisible(), "search closed before Back");
       await page.goBack();
       await overlay.waitFor({ state: "detached" });
       check(new URL(page.url()).hash === "#/talk/ag-2", "lost chat");
       await page.goBack();
       await page.getByTestId("goal-list").waitFor();
-      return new URL(page.url()).hash;
+      return { hash: new URL(page.url()).hash, besideSearch };
     });
     await step("a tab remembers its child until re-tapped", async () => {
       await page.getByTestId("nav-settings").click();
@@ -2096,14 +2118,15 @@ const drivers = {
       await page.getByTestId("goal-strip").waitFor();
       await page.getByTestId("nav-home").hover();
       await page.mouse.down();
-      const list = page.locator(".recent-tabs");
+      const list = page.getByRole("region", { name: "최근 항목" });
       try { await list.waitFor(); } finally { await page.mouse.up(); }
-      const cell = page.locator(".strip-cell:focus-visible");
-      for (let tab = 0; tab < 20 && !await cell.count(); tab += 1) await page.keyboard.press("Tab");
-      check(await cell.count() === 1 && await list.isVisible(), "Tab lost the folded goal list or the recent screens");
+      const clear = await iconName(await tabTo("nav-settings"), true);
+      const todos = await tabTo("home-todos");
+      const beside = await iconName(todos, false);
+      check(await list.isVisible(), "Tab closed the recent screens");
       await page.keyboard.press("Escape");
       await list.waitFor({ state: "detached" });
-      return new URL(page.url()).hash;
+      return { hash: new URL(page.url()).hash, clear, beside, afterEscape: await iconName(todos, true) };
     });
   },
 

@@ -10,11 +10,13 @@ Home shows the agent groups and goals. A phone has five tabs, with to-dos beside
 
 Below 600 px the floating bar stays put while scrolling. It hides in conversations and goal threads, where search moves to the header. From 600 px the rail stays visible. At 900 px a goal column joins the body. At 1280 px a chat detail can stand beside the conversation.
 
+Holding a destination other than the to-dos tab opens its recent screens if it has any. Escape closes the list and returns focus to the destination unless the person has moved on to another control. A focused rail or folded goal list icon shows its name above or below the list. Neither name nor pointer appears level with the list or beside open search.
+
 ## Sub-features
 
 Home filters and Feed views replace the current address. Each tab has its own six-level path, except that Home and the phone's to-dos share one: pressing one of the two opens it at its first screen. In-screen links push, selecting a sibling replaces, and revisiting a screen rewinds. Re-tapping a tab shows its first screen. Back from another tab’s first screen goes Home. Reload restores the path in this session.
 
-Holding a destination, except the to-dos tab, opens the list of its recent screens if it has any. Escape closes the list and returns the focus to the destination. On the rail and in the folded goal list an icon with the keyboard focus shows its name beside it, but not while that list is open level with the icon.
+- `nav-names` keeps recent screens and search clear while the keyboard moves through the icons.
 
 ## How to get to it (user POV)
 
@@ -22,7 +24,16 @@ Open Home and choose `내 할 일` below the face row. Its count disappears at z
 
 ## Driving it with verify.mjs
 
-Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive phone-nav`. At both widths check the destinations, the to-do count (also in the to-dos tab's name on a phone), quick add, focused search, native Back, tab switching and re-tap. For the recent screens, open a conversation on a wide window and hold Home until the list opens. Press Escape: Home has the focus and shows its name. Hold Home again: nothing lies over the list. Then open a goal's conversation, fold the goal list, hold Home and press Tab through the rail and the goal list: no name lies over the list, and an icon above or below it shows its name. `tests/workspace-focus.spec.ts` checks this. The browser geometry and scroll assertions are in `tests/m4-navigation-journey.spec.ts`, `tests/layout-design.spec.ts` and `tests/chat-layout.spec.ts`.
+Preconditions:
+
+- `verify.mjs doctor` reports `"healthy": true` for the disposable run at `/app/?source=synthetic`.
+
+- **Navigation.** Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive phone-nav`. At both widths check the destinations, the to-do count (also in the to-dos tab's name on a phone), quick add, focused search, native Back, tab switching and re-tap.
+- **Search.** At 1280 open search from a conversation. Press Shift+Tab back to the last rail icon. Search stays open and the icon shows neither name nor pointer.
+- **Recent screens.** At 1280 open a conversation, fold the goal list and hold Home until `최근 항목` opens. Tab to the last rail icon. Its name appears below the list. Tab on to the folded to-dos. The list stays open and the to-dos show neither name nor pointer.
+- **Escape.** Press Escape. The list closes and the same to-do link keeps focus and shows its name. `tests/workspace-focus.spec.ts` also checks that Home shows its name when Escape closes the list from Home.
+
+The browser geometry and scroll assertions are in `tests/m4-navigation-journey.spec.ts`, `tests/layout-design.spec.ts` and `tests/chat-layout.spec.ts`.
 
 ## Gotchas
 

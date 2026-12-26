@@ -26,8 +26,8 @@ Whatever a person opens from an agent's chat (a card, a goal, a report, the agen
 - On a phone the system's back and the edge swipe close an open sidebar first.
 - Resizing: crossing 900 px in either direction keeps the open item, the browser's visits, the block being read in a report, the selected words and the keyboard focus. A sidebar that comes to cover the chat takes the focus from it, on its head's first button.
 - Focus: closing the sidebar returns the focus to what opened it, or to the chat head's panel button when the sidebar was opened by its address. A step inside the sidebar keeps the focus inside it. When the goal list and its strip replace each other, the focus moves to the same agent or to-do link in the other.
-- Escape closes one layer at a time: the search, then the recent screens, then the sidebar. Closing the recent screens returns the focus to the button that opened them.
-- An icon-only control in the rail or the folded goal list shows its name beside itself while the keyboard is on it. The name never lies over an open list, menu or dialog, and the open search shows none beside it.
+- Escape closes one layer at a time: the search, then the recent screens, then the sidebar. Closing the recent screens returns focus to the button that opened them unless the person has moved on to another control.
+- A rail or folded goal list icon with keyboard focus shows its name below open lists, menus and dialogs. Neither name nor pointer appears beside open search or level with the recent screens. Icons above and below the recent screens keep their names.
 
 ## Sub-features
 
@@ -40,6 +40,7 @@ Whatever a person opens from an agent's chat (a card, a goal, a report, the agen
 - `side-forms` checks desktop inspector, narrow desktop sheet and phone page
 - `side-page` checks full viewport coverage and a one-step return to chat
 - `side-focus` checks the focus, reading place, selection and visits across widths, layers and the list's strip
+- `side-names` keeps names clear of search and recent screens
 
 ## How to get to it (user POV)
 
@@ -68,6 +69,7 @@ Preconditions:
 - **Forms.** At 1280 the sidebar has `data-form="aside"`. At 900 the goal list folds to its strip and the sidebar stays `aside`; unfold the list and it uses `page`. At 390 it uses `page`, covers the viewport and has no grabber. One browser Back returns to chat.
 - **The list's order and dot.** On `#/talk` the wide goal groups and phone Home groups read Pesk, Quenna, Mirel, newest message first. A fresh phone shows unseen dots on Pesk and Quenna. A wide window already shows Pesk's chat, so only Quenna has a dot. Open Quenna and reload. Her dot stays clear.
 - **Spec.** `npx playwright test tests/chat-sidebar.spec.ts` (after `npm run build`) drives all of it at 1280 light and dark and 390, with the search, the footer, the first screens and the words each surface shows.
+- **Icon names.** Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive phone-nav` on the same healthy instance with `/app/?source=synthetic`. At 1280 Shift+Tab from open search to the last rail icon shows neither name nor pointer. With Home's recent screens open, Tab to that icon shows its name. Tab to the folded to-dos shows neither name nor pointer until Escape closes the list and the name appears.
 - **Focus and resizing.** `npx playwright test tests/workspace-focus.spec.ts --project=wide` (after `npm run build`) opens a goal's report and resizes through 1024, 900, 899 and 390 and back. It also checks Tab order, Escape, 200% zoom, no agents and sixty agents, and an approval card with doubled text.
 - **Proof.** `verify-runs/$VERIFY_RUN_ID/evidence/sidebar/sidebar-1280.{png,aria.yml,json}` and `sidebar-390.{png,aria.yml,json}`.
 

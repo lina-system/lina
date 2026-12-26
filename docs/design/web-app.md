@@ -155,7 +155,13 @@ The app serves Pretendard Variable 1.3.9 from its own origin. It loads only the 
 | `--t-body` messages, reports and fields | 15 / 24 | 16 / 26 | −0.01em |
 | `--t-title` page headings | 17 / 22 | 18 / 24 | −0.02em |
 
-Phone fields use at least 16 px so focus does not zoom the page. Keep 44 px touch targets and visible keyboard focus: a ring outside the control with the page color as its inner edge, drawn inside for full-width rows that sit in clipping lists. A control that shows only an icon or a face in the icon menu or the folded goal list says its name beside itself while the keyboard is on it, outside the strip's clip. A line height grows with enlarged text, to at least 1.25 times the size on an approval card, so no word is cut. Use `--separator` for decoration, `--field-line` for field edges and `--ring` for focus. `--on-accent` follows the accent and is dark on the dark scheme's light accent, so white words on a red or agent fill take `--on-fill`. Use text shades for red and orange state words. Pair color with a visible mark and accessible state. Keep [literal exceptions](../../apps/web/src/design/value-exceptions.json) specific to a file, value, count and reason.
+Phone fields use at least 16 px so focus does not zoom the page. Keep 44 px touch targets and visible keyboard focus: a ring outside the control with the page color as its inner edge, drawn inside for full-width rows that sit in clipping lists.
+
+In the icon menu and the folded goal list, an icon or face with keyboard focus shows its name beside it, outside the strip, above the page and below open lists, menus and dialogs. Hide the name and its pointer while search is open or the icon is level with the open list of recent screens. Keep the name visible above and below that list.
+
+In [#3087](https://github.com/lina-system/lina/issues/3087) the name of the folded list's to-dos covered the first recent title, and icons clear of the list lost their names. `AppSidebar` in `apps/web/src/screens/chat-list.tsx` checks where the focus falls. `apps/web/src/app.css` and `apps/web/src/chat.css` set the order of the layers. [Workspace focus tests](../../apps/web/tests/workspace-focus.spec.ts) check the names with recent screens open and after Escape. [Prototype tests](../../apps/web/tests/prototype.spec.ts) check that the Desk and goal menus stay clear.
+
+A line height grows with enlarged text, to at least 1.25 times the size on an approval card, so no word is cut. Use `--separator` for decoration, `--field-line` for field edges and `--ring` for focus. `--on-accent` follows the accent and is dark on the dark scheme's light accent, so white words on a red or agent fill take `--on-fill`. Use text shades for red and orange state words. Pair color with a visible mark and accessible state. Keep [literal exceptions](../../apps/web/src/design/value-exceptions.json) specific to a file, value, count and reason.
 
 ## Proof
 
