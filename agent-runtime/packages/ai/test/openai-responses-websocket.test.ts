@@ -32,8 +32,9 @@ function endpoint(setup?: EndpointSetup) {
 	return {
 		...wire,
 		providerSessionState,
-		run: (extra: OpenAIResponsesOptions = {}) =>
-			streamOpenAIResponses(model, context, { ...options, ...extra }).result(),
+		model,
+		run: (extra: OpenAIResponsesOptions = {}, target = model) =>
+			streamOpenAIResponses(target, context, { ...options, ...extra }).result(),
 		counts: () => ({ ws: wire.requests.length, upgrades: wire.upgrades.length, http: wire.httpRequests.length }),
 	};
 }
@@ -112,5 +113,18 @@ describe("standard OpenAI Responses WebSocket opt-in", () => {
 		expectText(await f.run({ preferWebsockets: false, providerRetryWait: async () => {} }), "HTTP RETRIED");
 		expect(f.httpRequests).toHaveLength(2);
 		expect(f.providerSessionState.size).toBe(0);
+	});
+
+	it("opts out of stream obfuscation over HTTP while preserving payload hooks", async () => {
+		const f = endpoint();
+		const model = { ...f.model, compat: { ...f.model.compat, supportsObfuscationOptOut: true } };
+		const hooks: OpenAIResponsesOptions = {
+			extraBody: { custom_gateway_field: "same" },
+			onPayload: payload => ({ ...(payload as object), metadata: { source: "hook" } }),
+		};
+		expectText(await f.run({ ...hooks, preferWebsockets: false }, model), "HTTP");
+		const shared = { custom_gateway_field: "same", metadata: { source: "hook" } };
+		expect(f.httpRequests[0]).toMatchObject({ ...shared, stream: true });
+		expect(f.httpRequests[0]?.stream_options).toMatchObject({ include_obfuscation: false });
 	});
 });
