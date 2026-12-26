@@ -24,7 +24,6 @@ import {
 	readSalvageableRows,
 } from "@lina-agent-runtime/utils";
 import type { OAuthCredentials } from "../registry/oauth/types";
-import type { Provider } from "../types";
 import {
 	CredentialCipher,
 	credentialVaultAvailable,

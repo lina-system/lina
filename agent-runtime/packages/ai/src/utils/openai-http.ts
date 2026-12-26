@@ -16,7 +16,6 @@
  */
 import {
 	fetchWithRetry,
-	isRecord,
 	parseStreamingJson,
 	readSseJsonOrText,
 	type ServerSentEvent,

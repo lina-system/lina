@@ -1632,7 +1632,6 @@ const streamAnthropicOnce = (
 				return created.client;
 			};
 			let client = resolveClient();
-			let replayResponse: AnthropicResponseReplay | undefined;
 			const wireRequestDump = (body: MessageCreateParamsStreaming): RawHttpRequestDump => ({
 				provider: model.provider,
 				api: output.api,
@@ -1662,7 +1661,6 @@ const streamAnthropicOnce = (
 				// The last build wins: a retry may rebuild with different controls.
 				if (built.requestControls) output.requestControls = built.requestControls;
 				else delete output.requestControls;
-				replayResponse = built.replayResponse;
 				// Counted by the encoder before `onPayload`: on the wire a demoted block is plain text.
 				demotedReasoningBlocks = built.demotedReasoningBlocks;
 				if (disableStrictTools) {
@@ -3424,16 +3422,12 @@ function anthropicToolChangeBlocks(
 	}));
 }
 
-/** Serializes a response as the next request's history will, for message-thread continuation. */
-type AnthropicResponseReplay = (message: AssistantMessage) => MessageParam | undefined;
-
 /** A built request body plus what its turn needs after the response. */
 type AnthropicBuiltParams = {
 	params: MessageCreateParamsStreaming;
 	requestControls: AnthropicRequestControls | undefined;
 	/** Other models' reasoning blocks the history replays as text, reported on a refusal. */
 	demotedReasoningBlocks: number;
-	replayResponse: AnthropicResponseReplay;
 };
 
 type AnthropicParamBuildOptions = {
@@ -3842,15 +3836,7 @@ function buildParams(
 	ensureMaxTokensForThinking(params, maxOutputTokens);
 	applyPromptCaching(params, cacheControl);
 
-	return {
-		params,
-		requestControls,
-		demotedReasoningBlocks,
-		replayResponse: message =>
-			encodeAnthropicMessages([message], effectiveModel, conversion).messages.find(
-				param => param.role === "assistant",
-			),
-	};
+	return { params, requestControls, demotedReasoningBlocks };
 }
 
 const EMPTY_ERROR_TOOL_RESULT_TEXT = "Tool failed with no output.";

@@ -39,7 +39,6 @@ const EXACT_NEEDLE_LEN = 128;
 const SEGMENT_CHAR_CAP = 700;
 const SEGMENT_MIN_NORM_CHARS = 60;
 const SEGMENT_WINDOW = 16;
-const SEGMENT_SIMILARITY = 0.8;
 const SEGMENT_MIN_COUNT = 8;
 const SEGMENT_MIN_CLUSTER = 4;
 
@@ -784,7 +783,7 @@ function trigramShingles(words: readonly string[]): Set<string> {
 	return shingles;
 }
 
-/** Exact integer test for `intersection / union >= SEGMENT_SIMILARITY` (0.8 = 4/5 -> 9*i >= 4*(a+b)). */
+/** Exact integer test for `intersection / union >= 0.8` (4/5 -> 9*i >= 4*(a+b)). */
 function meetsSimilarityFloor(a: Set<string>, b: Set<string>): boolean {
 	if (a.size === 0 || b.size === 0) return false;
 	const [small, large] = a.size < b.size ? [a, b] : [b, a];

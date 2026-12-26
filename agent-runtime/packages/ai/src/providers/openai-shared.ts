@@ -4288,13 +4288,6 @@ export function applyCommonResponsesSamplingParams<P extends CommonResponsesPara
 	applyOpenAIServiceTier(params, options?.serviceTier, model);
 }
 
-type ReasoningOptions = {
-	reasoning?: string;
-	reasoningSummary?: "auto" | "detailed" | "concise" | null;
-	disableReasoning?: boolean;
-	toolChoice?: unknown;
-};
-
 /**
  * Resolve the caller's reasoning-summary request against catalog compat.
  * Hosts that reject `reasoning.summary` get an explicit `null` (wire omission)
