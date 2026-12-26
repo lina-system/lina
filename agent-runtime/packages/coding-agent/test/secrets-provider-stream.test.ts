@@ -204,6 +204,25 @@ describe("provider secret stream", () => {
 		expect(JSON.stringify(events)).not.toContain("synthetic-stream");
 	});
 
+	it("streams no part of a key that a hyphen joins to the word before it", async () => {
+		const { raw, inner } = fixture();
+		const obfuscator = new SecretObfuscator(builtinCredentialSecretEntries(), "Q".repeat(43));
+		const stream = obfuscateProviderStream(obfuscator, inner);
+		const keys = [
+			["sk-proj", "AbCd1234EfGh5678IjKl9012MnOp3456QrSt"].join("-"),
+			["AKIA", "QWERTYUIOPASDFGH"].join(""),
+		];
+		const text = `The copy is in backup-${keys[0]} and the older one is in archive-${keys[1]} for now, as agreed.`;
+		inner.push({ type: "start", partial: raw });
+		pushBlockDeltas(inner, raw, "text", text, 3);
+		inner.push({ type: "done", reason: "stop", message: raw });
+
+		const events = await collect(stream);
+		const streamed = deltasOf(events, "text_delta").map(event => event.delta);
+		expect(streamed.join("")).toBe(obfuscator.obfuscate(text));
+		for (const key of keys) expect(JSON.stringify(events)).not.toContain(key.slice(0, 8));
+	});
+
 	it("streams compact redacted tool JSON that the finished arguments extend", async () => {
 		const { raw, obfuscator, inner, stream } = fixture("toolUse");
 		const args = { command: `echo one two three ${LITERAL} four five six seven eight`, i: "print the words" };

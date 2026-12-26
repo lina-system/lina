@@ -1727,7 +1727,6 @@ async fn assemble_open_prompt_with_slots(
         })
         .await
         .map_err(Failure::store)?;
-    let base = crate::permissions::redact::stored(&base);
     let slot = world_slot(
         store,
         world_state,
