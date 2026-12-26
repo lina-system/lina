@@ -24,6 +24,7 @@ The database side of what agents remember: lines, pages, summaries, sources, cor
 | Fixed rules and cards in the stored prompt | `briefing.rs` |
 | Stop keeping a detail from now on | `exclusion.rs`; erasing what is already kept is `forget.rs` |
 | Which memory a turn or run received | `reads.rs` |
+| Affection and mood, friendships, tastes | `bonds.rs`, `friendships.rs`, `tastes.rs`; joined with World in `core/src/application` (`affection.rs`, `friendships.rs`, `tastes.rs`) |
 | Rebuild the vector index | `reembed.rs` |
 | Model calls of the inner layer, self refiner | `core/src/application/inner_deriver.rs`, `core/src/application/self_refiner.rs` |
 | What a restore must forget again | `forget/withdrawn.rs`, called by `core/src/application/upkeep/withdrawals.rs` |

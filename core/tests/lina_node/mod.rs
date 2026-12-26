@@ -531,6 +531,34 @@ impl Runner {
             env_vars,
         )
     }
+    pub fn start_live(
+        folder: &Path,
+        core: &Core,
+        token: &str,
+        cap: u32,
+        bin: &Path,
+        flags: &[&str],
+    ) -> Self {
+        Self::start_with(
+            folder,
+            &serde_json::json!({
+                "core": base(core),
+                "token": token,
+                "room": cap,
+                "capacity": {
+                    "cap": cap,
+                    "host_mib": 0,
+                    "extra_reserve_mib": 0,
+                    "role_mib": 0,
+                    "host_cpus": 0,
+                    "floor_mib": 0
+                }
+            }),
+            bin,
+            flags,
+            &[],
+        )
+    }
     /// The next line of the node that contains `text`, once it is written.
     pub async fn logged(&mut self, text: &str) -> String {
         loop {

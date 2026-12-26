@@ -20,10 +20,13 @@ use tokio::sync::{Notify, mpsc};
 use tokio_postgres::{Client, Config, NoTls};
 use uuid::Uuid;
 
+use crate::application::affection;
+use crate::application::context;
 use crate::application::display_rule::{self, Reading};
 use crate::application::inner_layer::{LiveInner, StoredInner};
 use crate::application::inner_life::Refusals;
 use crate::goals;
+use crate::memory::bonds::{BondEventInput, EventKind};
 use crate::memory::briefing;
 use crate::model::{Magpie, ModelError, Purpose, Request};
 use crate::permissions::ask::todo;
@@ -41,8 +44,6 @@ use crate::talk::running::Running;
 use crate::talk::shells::Shells;
 use crate::talk::steer::Steers;
 use crate::talk::{self, Admission, Target};
-use crate::world::bonds::{self, BondEventInput, EventKind};
-use crate::world::context;
 use checks::{Check, ConversationCheck};
 use variety::{Spread, Variety};
 
@@ -1067,7 +1068,7 @@ async fn feel(store: &Store, id: &AgentId, at: usize, felt: &Felt) -> Result<(),
     event.about_phrase.clone_from(&felt.about);
     event.expected_phrase.clone_from(&felt.expected);
     store
-        .scoped(id, async |tx| Ok(bonds::apply(tx, &event).await))
+        .scoped(id, async |tx| Ok(affection::apply(tx, &event).await))
         .await?
         .map_err(|error| refused(error.to_string()))?;
     Ok(())

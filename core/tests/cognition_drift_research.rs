@@ -11,7 +11,7 @@
 //!   starting temperament profiles are descriptive prose and all verdicts separate
 //!   structural pass/fail invariants from reported counts.
 //! - `store_rules/relationship_cases.rs` replays the seed's relationship cases on the real
-//!   `world.bonds` / `world.bond_events` (#179) in a throwaway database. `BondState` below is the
+//!   `memory.bonds` / `memory.bond_events` (#179) in a throwaway database. `BondState` below is the
 //!   in-memory baseline written before those tables existed; where they differ, the store counts.
 //! - The inner layer (#567) and inner deriver (#568) choose an event's kind with a model and are
 //!   not run here.
@@ -1572,7 +1572,7 @@ fn build_five_year_hypothetical_cases() -> Vec<FiveYearHypotheticalCase> {
             forced_reset_at_year_5: false,
             early_source_withdrawn_in_year_4: false,
             expected_pass: true,
-            open_question: "Cross-relationship spillover threshold (if any) requires live world.bonds state (#179).",
+            open_question: "Cross-relationship spillover threshold (if any) requires live memory.bonds state (#179).",
         },
         FiveYearHypotheticalCase {
             id: "5y-withdrawn-early-memory",

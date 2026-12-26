@@ -9,7 +9,8 @@ import { overlayTitleSlotContent, type SessionTitleUpdate } from "../packages/co
 import { type EngineFrame, sendFrame } from "./frames";
 
 const linesOf = (chunk: string) => chunk.split("\n").filter(line => line.length > 0);
-const contentOf = (lines: readonly string[]) => (lines.length === 0 ? "" : `${lines.join("\n")}\n`);
+// The break goes onto each line: adding it to the joined text copies the whole session a second time.
+const contentOf = (lines: readonly string[]) => lines.map(line => `${line}\n`).join("");
 
 export class FrameSessionStorage extends MemorySessionStorage {
 	#held: string[] = [];

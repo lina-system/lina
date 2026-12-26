@@ -4,7 +4,7 @@ use tokio_postgres::error::SqlState;
 
 use crate::{agent as app, *};
 
-const TASTE: &str = "INSERT INTO world.tastes (agent_id, target_kind, label, status, valence, strength, origin) VALUES ($1, 'method', $2, $3::text, 'like', 0.6, 'outcome') RETURNING id";
+const TASTE: &str = "INSERT INTO memory.tastes (agent_id, target_kind, label, status, valence, strength, origin) VALUES ($1, 'method', $2, $3::text, 'like', 0.6, 'outcome') RETURNING id";
 
 #[tokio::test]
 async fn a_row_gets_its_speakers_grade_and_no_writer_raises_it() {
@@ -67,10 +67,10 @@ async fn another_agent_can_neither_forget_nor_write_an_agents_taste() {
     let (db, o) = open_owner("heart_forget_other_agent").await;
     let taste: i64 = one(&o, TASTE, &[&"alpha", &"수채화", &"active"]).await;
     let beta = app(&db, "beta").await;
-    let upd = "UPDATE world.tastes SET status = 'forgotten', forgotten_by = 'owner' WHERE agent_id = 'alpha' AND id = $1 RETURNING id";
+    let upd = "UPDATE memory.tastes SET status = 'forgotten', forgotten_by = 'owner' WHERE agent_id = 'alpha' AND id = $1 RETURNING id";
     check! {
         beta.query(upd, &[&taste]).await.unwrap().is_empty() => true;
-        q2::<String, String>(&o, "SELECT status::text, label FROM world.tastes", &[]).await => [("active".into(), "수채화".into())];
+        q2::<String, String>(&o, "SELECT status::text, label FROM memory.tastes", &[]).await => [("active".into(), "수채화".into())];
     }
     errs! { beta.query(TASTE, &[&"alpha", &"foreign write", &"active"]).await => SqlState::INSUFFICIENT_PRIVILEGE; }
 }
@@ -82,16 +82,16 @@ async fn a_forgotten_taste_keeps_only_its_labels_hash_and_reserves_its_target() 
         INSERT INTO talk.messages (uid, source, agent_id, native, content, content_sha256) VALUES ('sole', 'heart', 'alpha', '{"evidence": ["turn"]}', 'x', 'x'), ('shared', 'heart', 'alpha', '{"evidence": ["turn"]}', 'x', 'x');"#).await;
     let target: i64 = one(&o, TASTE, &[&"alpha", &"수채화", &"active"]).await;
     let surviving: i64 = one(&o, TASTE, &[&"alpha", &"oil painting", &"core"]).await;
-    let ev = "INSERT INTO world.taste_evidence (agent_id, taste_id, journal_uid, message_uids, observed_on, route, sign, weight) VALUES ('alpha', $1, $2, ARRAY['turn'], CURRENT_DATE, 'outcome', 1, 0.225)";
+    let ev = "INSERT INTO memory.taste_evidence (agent_id, taste_id, journal_uid, message_uids, observed_on, route, sign, weight) VALUES ('alpha', $1, $2, ARRAY['turn'], CURRENT_DATE, 'outcome', 1, 0.225)";
     table! { |(t, j)| { run(&o, ev, &[&t, &j]).await; }; (target, "sole"); (target, "shared"); (surviving, "shared"); }
     let a = app(&db, "alpha").await;
     run(
         &a,
-        "UPDATE world.tastes SET status = 'forgotten', forgotten_by = 'owner' WHERE id = $1",
+        "UPDATE memory.tastes SET status = 'forgotten', forgotten_by = 'owner' WHERE id = $1",
         &[&target],
     )
     .await;
-    let q = "SELECT status::text, label, label_hash = sha256(convert_to('수채화', 'UTF8')), forgotten_by, forgotten_on = CURRENT_DATE FROM world.tastes WHERE id = $1";
+    let q = "SELECT status::text, label, label_hash = sha256(convert_to('수채화', 'UTF8')), forgotten_by, forgotten_on = CURRENT_DATE FROM memory.tastes WHERE id = $1";
     let r = a.query_one(q, &[&target]).await.unwrap();
     let got = (
         r.get::<_, String>(0),
@@ -102,8 +102,8 @@ async fn a_forgotten_taste_keeps_only_its_labels_hash_and_reserves_its_target() 
     );
     check! {
         got => ("forgotten".into(), None, true, "owner".into(), true);
-        q2::<i64, String>(&a, "SELECT taste_id, journal_uid FROM world.taste_evidence", &[]).await => [(surviving, "shared".into())];
-        q2::<String, String>(&a, "SELECT reason, changed_by FROM world.taste_events WHERE taste_id = $1", &[&target]).await => [("forgotten".into(), "owner".into())];
+        q2::<i64, String>(&a, "SELECT taste_id, journal_uid FROM memory.taste_evidence", &[]).await => [(surviving, "shared".into())];
+        q2::<String, String>(&a, "SELECT reason, changed_by FROM memory.taste_events WHERE taste_id = $1", &[&target]).await => [("forgotten".into(), "owner".into())];
     }
     errs! { a.query(TASTE, &[&"alpha", &"수채화", &"candidate"]).await => SqlState::EXCLUSION_VIOLATION; }
 }

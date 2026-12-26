@@ -24,7 +24,7 @@ pub struct TurnContext {
     pub routine: bool,
     pub owner_talk: bool,
     /// True when the reply must pass the check: an eligible social turn, or an extra turn in the owner's talk, whose
-    /// request carries no private feeling (`world::context::reply_is_checked`).
+    /// request carries no private feeling (`application::context::reply_is_checked`).
     pub checked: bool,
     /// The held lines this attempt's request carries.
     pub held_lines: Vec<String>,

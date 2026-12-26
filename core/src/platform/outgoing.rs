@@ -497,7 +497,7 @@ pub async fn record(
     if new.kind == Kind::Risk {
         return Err(OutgoingError::RiskCoreOnly);
     }
-    if new.kind == Kind::ReachOut && crate::world::friendships::active_since(tx).await?.is_none() {
+    if new.kind == Kind::ReachOut && crate::world::switch::active_since(tx).await?.is_none() {
         return Err(OutgoingError::WorldOff);
     }
     let purpose = new.purpose.ok_or(OutgoingError::MissingPurpose)?;

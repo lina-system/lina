@@ -19,9 +19,15 @@ covered cognition-engine/src/ontology.rs
 covered cognition-engine/src/ontology/tests.rs
 covered cognition-engine/src/recall.rs
 covered cognition-engine/src/trust.rs
+covered core/src/application/affection.rs
+covered core/src/application/context.rs
+covered core/src/application/friendships.rs
 covered core/src/application/inner_deriver.rs
+covered core/src/application/tastes.rs
 covered core/src/memory/ask.rs
+covered core/src/memory/bonds.rs
 covered core/src/memory/expand.rs
+covered core/src/memory/friendships.rs
 covered core/src/memory/impact.rs
 covered core/src/memory/inner.rs
 covered core/src/memory/inner_deriver.rs
@@ -43,15 +49,16 @@ covered core/src/memory/refine/promote.rs
 covered core/src/memory/refine/reads.rs
 covered core/src/memory/refine/summary.rs
 covered core/src/memory/summaries.rs
+covered core/src/memory/tastes.rs
 covered core/src/memory/trust.rs
 covered core/src/talk/bond_guard.rs
-covered core/src/world/bonds.rs
-covered core/src/world/context.rs
+covered core/src/world/character.rs
+covered core/src/world/encounters.rs
 covered core/src/world/events.rs
-covered core/src/world/friendships.rs
 covered core/src/world/models.rs
 covered core/src/world/runner.rs
-covered core/src/world/tastes.rs
+covered core/src/world/switch.rs
+covered core/src/world/whereabouts.rs
 
 excluded cognition-engine/Cargo.toml: package manifest
 excluded cognition-engine/README.md: documentation

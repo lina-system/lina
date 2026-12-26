@@ -7,17 +7,18 @@ mod support;
 
 use std::sync::{Arc, Mutex};
 
+use lina_core::application::affection;
+use lina_core::application::context::{
+    Disabled, PrivateFeeling, Provider, Snapshot, SnapshotFuture, SourceRef, WorldEventRecall,
+};
 use lina_core::application::inner_layer::LiveInner;
 use lina_core::goals;
+use lina_core::memory::bonds::{BondEventInput, EventKind};
 use lina_core::memory::briefing;
 use lina_core::memory::inner::{self, InnerSource, NewInnerNote};
 use lina_core::store::{AgentId, Store};
 use lina_core::talk;
-use lina_core::world::bonds::{self, BondEventInput, EventKind};
-use lina_core::world::context::{
-    Disabled, FictionOrigin, PrivateFeeling, Provider, Snapshot, SnapshotFuture, SourceRef,
-    WorldEventRecall,
-};
+use lina_core::world::events::FictionOrigin;
 use serde_json::json;
 use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;
@@ -938,7 +939,7 @@ async fn a_stored_mood_and_note_reach_the_social_request_and_leave_every_other_r
     event.expected_phrase = Some("calm feedback".to_owned());
     store
         .scoped(&alpha, async |tx| {
-            bonds::apply(tx, &event).await.unwrap();
+            affection::apply(tx, &event).await.unwrap();
             inner::record(
                 tx,
                 &NewInnerNote {

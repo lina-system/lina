@@ -4,18 +4,24 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
+use lina_core::application::affection;
+use lina_core::application::context;
+use lina_core::application::context::RequestKind;
+use lina_core::application::friendships;
+use lina_core::application::friendships::{HeardSignal, PostReadSignal};
 use lina_core::goals;
+use lina_core::memory::bonds;
+use lina_core::memory::bonds::{AffectionStep, BondEventInput, MoodName, OWNER_PERSON_ID};
+use lina_core::memory::friendships as stances;
+use lina_core::memory::friendships::{SourceKind, Stance};
 use lina_core::memory::interpretations::{self, NewInterpretation};
 use lina_core::platform::outgoing::dispatch;
 use lina_core::store::{AgentId, OwnerStore, Store, StoreError};
 use lina_core::talk;
-use lina_core::world::bonds::{self, AffectionStep, BondEventInput, MoodName, OWNER_PERSON_ID};
-use lina_core::world::context::{self, FictionOrigin, RequestKind};
+use lina_core::world::encounters::{Effect, PeerUpdate};
 use lina_core::world::events::{self, EventKind, NewEvent, PrivateExchangeOutcome, TrustGrade};
-use lina_core::world::friendships::{
-    self, Effect, HeardSignal, PeerUpdate, PostReadSignal, SourceKind, Stance,
-};
 use lina_core::world::read;
+use lina_core::world::switch;
 use serde_json::Value;
 use tokio_postgres::Client;
 use tokio_postgres::error::SqlState;
@@ -184,7 +190,7 @@ async fn pair_and_group_exchanges_leave_only_world_state_and_keep_absent_agents_
 
     let mut oc = owner_store.client().await.unwrap();
     let otx = oc.transaction().await.unwrap();
-    let state = friendships::set_enabled(&otx, true, Some("2026-12-01T08:00:00Z"))
+    let state = switch::set_enabled(&otx, true, Some("2026-12-01T08:00:00Z"))
         .await
         .unwrap();
     assert!(state.enabled);
@@ -266,7 +272,7 @@ async fn pair_and_group_exchanges_leave_only_world_state_and_keep_absent_agents_
         &owner,
         "SELECT table_name || '.' || column_name
          FROM information_schema.columns
-         WHERE table_schema = 'world'
+         WHERE table_schema IN ('world', 'memory')
            AND table_name IN ('friendships', 'friendship_events', 'shared_events')
            AND column_name IN ('transcript', 'messages', 'conversation_id', 'room_id', 'score', 'weight')",
     )
@@ -278,40 +284,51 @@ async fn pair_and_group_exchanges_leave_only_world_state_and_keep_absent_agents_
     refused! { &alpha_sql, SqlState::INSUFFICIENT_PRIVILEGE =>
         "SELECT * FROM world.shared_events";
         "SELECT * FROM world.engine_state";
-        "INSERT INTO world.friendships (agent_id, peer_agent_id) VALUES ('alpha', 'delta')";
-        "UPDATE world.friendships SET stance = 'warm'";
-        "DELETE FROM world.friendship_events";
+        "INSERT INTO memory.friendships (agent_id, peer_agent_id) VALUES ('alpha', 'delta')";
+        "UPDATE memory.friendships SET stance = 'warm'";
+        "DELETE FROM memory.friendship_events";
         "SELECT world.set_enabled(false, now())";
     }
     refused! { &owner, SqlState::CHECK_VIOLATION =>
-        "UPDATE world.friendships SET origin = 'real'";
-        "UPDATE world.friendship_events SET origin = 'real'";
-        "SELECT world.record_private_exchange(NULL, NULL, '2026-12-01T12:00:00Z', ARRAY['alpha','beta'], 'c', NULL, 's', '{\"summary\":\"ok\"}', '{}', 'external', '{\"alpha\":\"a\",\"beta\":\"b\"}', '[{\"agent_id\":\"alpha\",\"peer_agent_id\":\"beta\",\"effect\":\"closer\",\"note\":\"hi\",\"transcript\":[\"a: hi\"]}]')";
-        "SELECT world.record_private_exchange(NULL, NULL, '2026-12-01T12:00:00Z', ARRAY['alpha','beta'], 'c', NULL, 's', '{\"summary\":\"ok\"}', '{}', 'external', '{\"alpha\":\"a\",\"beta\":\"b\"}', '[{\"agent_id\":\"alpha\",\"peer_agent_id\":\"beta\",\"effect\":\"closer\",\"note\":\"hi\",\"score\":1}]')";
+        "UPDATE memory.friendships SET origin = 'real'";
+        "UPDATE memory.friendship_events SET origin = 'real'";
+    }
+
+    // What a meeting changed names two agents, an effect and a note, and carries nothing of what was said or a score.
+    for extra in ["\"transcript\":[\"a: hi\"]", "\"score\":1"] {
+        let sql = format!(
+            "SELECT memory.apply_peer_updates(event_id, 'direct_exchange',
+                '[{{\"agent_id\":\"alpha\",\"peer_agent_id\":\"beta\",\"effect\":\"closer\",\"note\":\"hi\",{extra}}}]', occurred_at)
+             FROM world.shared_events WHERE participants @> ARRAY['alpha', 'beta'] LIMIT 1"
+        );
+        let refused = owner.query_one(&sql, &[]).await.unwrap_err();
+        let refused = refused.as_db_error().unwrap();
+        assert_eq!(refused.code(), &SqlState::CHECK_VIOLATION);
+        assert!(refused.message().contains("must contain only"), "{refused}");
     }
 
     // Per-agent RLS isolates friendships, and absent delta learns nothing.
     let alpha_fs = app_store
         .scoped(&AgentId::new("alpha"), async |tx| {
-            friendships::list_for_agent(tx).await
+            stances::list_for_agent(tx).await
         })
         .await
         .unwrap();
     let beta_fs = app_store
         .scoped(&AgentId::new("beta"), async |tx| {
-            friendships::list_for_agent(tx).await
+            stances::list_for_agent(tx).await
         })
         .await
         .unwrap();
     let gamma_fs = app_store
         .scoped(&AgentId::new("gamma"), async |tx| {
-            friendships::list_for_agent(tx).await
+            stances::list_for_agent(tx).await
         })
         .await
         .unwrap();
     let delta_fs = app_store
         .scoped(&AgentId::new("delta"), async |tx| {
-            friendships::list_for_agent(tx).await
+            stances::list_for_agent(tx).await
         })
         .await
         .unwrap();
@@ -396,7 +413,7 @@ async fn asymmetric_two_sided_updates_never_copy_and_respect_fake_clock() {
     let (owner_store, app_store) = stores(&db).await;
     let mut oc = owner_store.client().await.unwrap();
     let otx = oc.transaction().await.unwrap();
-    let state = friendships::set_enabled(&otx, true, Some("2026-12-01T08:00:00Z"))
+    let state = switch::set_enabled(&otx, true, Some("2026-12-01T08:00:00Z"))
         .await
         .unwrap();
 
@@ -450,7 +467,7 @@ async fn asymmetric_two_sided_updates_never_copy_and_respect_fake_clock() {
 
     let alpha_row = app_store
         .scoped(&AgentId::new("alpha"), async |tx| {
-            friendships::list_for_agent(tx).await
+            stances::list_for_agent(tx).await
         })
         .await
         .unwrap()
@@ -458,7 +475,7 @@ async fn asymmetric_two_sided_updates_never_copy_and_respect_fake_clock() {
         .unwrap();
     let beta_row = app_store
         .scoped(&AgentId::new("beta"), async |tx| {
-            friendships::list_for_agent(tx).await
+            stances::list_for_agent(tx).await
         })
         .await
         .unwrap()
@@ -469,11 +486,11 @@ async fn asymmetric_two_sided_updates_never_copy_and_respect_fake_clock() {
         alpha_row.stance => Stance::Warm;
         alpha_row.direct_event_count => 2;
         alpha_row.revision => 2;
-        alpha_row.origin => FictionOrigin::World;
+        alpha_row.origin => "world";
         beta_row.stance => Stance::Guarded;
         beta_row.direct_event_count => 1;
         beta_row.revision => 1;
-        beta_row.origin => FictionOrigin::World;
+        beta_row.origin => "world";
     }
     assert_eq!(alpha_row.updated_at, "2026-12-02T15:00:00Z");
     assert_eq!(beta_row.updated_at, "2026-12-01T10:00:00Z");
@@ -496,7 +513,7 @@ async fn retelling_counts_once_stays_distinct_from_direct_and_outlives_its_sourc
 
     let mut oc = owner_store.client().await.unwrap();
     let otx = oc.transaction().await.unwrap();
-    let state = friendships::set_enabled(&otx, true, Some("2026-12-01T08:00:00Z"))
+    let state = switch::set_enabled(&otx, true, Some("2026-12-01T08:00:00Z"))
         .await
         .unwrap();
 
@@ -674,7 +691,7 @@ async fn retelling_counts_once_stays_distinct_from_direct_and_outlives_its_sourc
 
     let gamma_before = app_store
         .scoped(&AgentId::new("gamma"), async |tx| {
-            friendships::list_for_agent(tx).await
+            stances::list_for_agent(tx).await
         })
         .await
         .unwrap()
@@ -682,7 +699,7 @@ async fn retelling_counts_once_stays_distinct_from_direct_and_outlives_its_sourc
         .unwrap();
     let alpha_before = app_store
         .scoped(&AgentId::new("alpha"), async |tx| {
-            friendships::list_for_agent(tx).await
+            stances::list_for_agent(tx).await
         })
         .await
         .unwrap()
@@ -750,7 +767,7 @@ async fn retelling_counts_once_stays_distinct_from_direct_and_outlives_its_sourc
         BondEventInput::deriver_reading(bonds::EventKind::Thanks, "maps", at.date_naive(), at);
     app_store
         .scoped(&AgentId::new("alpha"), async |tx| {
-            bonds::apply(tx, &thanks).await.unwrap();
+            affection::apply(tx, &thanks).await.unwrap();
             Ok(())
         })
         .await
@@ -763,7 +780,7 @@ async fn retelling_counts_once_stays_distinct_from_direct_and_outlives_its_sourc
         let id = AgentId::new(name);
         let bond = app_store
             .scoped(&id, async |tx| {
-                bonds::read(tx, &id, OWNER_PERSON_ID, at).await
+                affection::read(tx, &id, OWNER_PERSON_ID, at).await
             })
             .await
             .unwrap();
@@ -781,8 +798,8 @@ async fn retelling_counts_once_stays_distinct_from_direct_and_outlives_its_sourc
                 app_store
                     .scoped(&AgentId::new(name), async |tx| {
                         Ok((
-                            friendships::list_for_agent(tx).await?,
-                            friendships::list_events_for_agent(tx).await?,
+                            stances::list_for_agent(tx).await?,
+                            stances::list_events_for_agent(tx).await?,
                         ))
                     })
                     .await
@@ -868,7 +885,7 @@ async fn shared_work_and_posts_stay_separate_from_work_records_workers_and_calen
             held.push(
                 app_store
                     .scoped(&agent, async |tx| {
-                        bonds::read(tx, &agent, OWNER_PERSON_ID, at).await
+                        affection::read(tx, &agent, OWNER_PERSON_ID, at).await
                     })
                     .await
                     .unwrap(),
@@ -879,7 +896,7 @@ async fn shared_work_and_posts_stay_separate_from_work_records_workers_and_calen
     let standing_before = standing().await;
     let mut oc = owner_store.client().await.unwrap();
     let otx = oc.transaction().await.unwrap();
-    let state = friendships::set_enabled(&otx, true, Some("2026-12-01T08:30:00Z"))
+    let state = switch::set_enabled(&otx, true, Some("2026-12-01T08:30:00Z"))
         .await
         .unwrap();
 
@@ -988,7 +1005,7 @@ async fn shared_work_and_posts_stay_separate_from_work_records_workers_and_calen
     otx.commit().await.unwrap();
 
     assert_eq!(standing().await, standing_before);
-    let bond_events: i64 = one(&owner, "SELECT count(*) FROM world.bond_events", &[]).await;
+    let bond_events: i64 = one(&owner, "SELECT count(*) FROM memory.bond_events", &[]).await;
     assert_eq!(
         bond_events, 0,
         "a post or its reading became an event between agent and person"
@@ -1043,7 +1060,7 @@ async fn shared_work_and_posts_stay_separate_from_work_records_workers_and_calen
     // Shared work counts separately from private exchanges and posts.
     let alpha_fs = app_store
         .scoped(&AgentId::new("alpha"), async |tx| {
-            friendships::list_for_agent(tx).await
+            stances::list_for_agent(tx).await
         })
         .await
         .unwrap()
@@ -1051,7 +1068,7 @@ async fn shared_work_and_posts_stay_separate_from_work_records_workers_and_calen
         .unwrap();
     let gamma_ev = app_store
         .scoped(&AgentId::new("gamma"), async |tx| {
-            friendships::list_events_for_agent(tx).await
+            stances::list_events_for_agent(tx).await
         })
         .await
         .unwrap();
@@ -1147,7 +1164,7 @@ async fn world_off_restart_keeps_work_and_reminders_identical_and_resumes_withou
     // 1. Enable World (gen1) and commit an exchange at T1.
     let mut oc = owner_store.client().await.unwrap();
     let otx = oc.transaction().await.unwrap();
-    let on_state = friendships::set_enabled(&otx, true, Some("2026-12-01T08:00:00Z"))
+    let on_state = switch::set_enabled(&otx, true, Some("2026-12-01T08:00:00Z"))
         .await
         .unwrap();
     let gen_before_off = on_state.generation;
@@ -1217,7 +1234,7 @@ async fn world_off_restart_keeps_work_and_reminders_identical_and_resumes_withou
 
     // 2. Turn World OFF mid-flight (gen_before_off -> gen_off) and restart with fresh pools.
     let otx = oc.transaction().await.unwrap();
-    let off_state = friendships::set_enabled(&otx, false, Some("2026-12-01T12:00:00Z"))
+    let off_state = switch::set_enabled(&otx, false, Some("2026-12-01T12:00:00Z"))
         .await
         .unwrap();
     otx.commit().await.unwrap();
@@ -1236,8 +1253,8 @@ async fn world_off_restart_keeps_work_and_reminders_identical_and_resumes_withou
     // After restart, World stays OFF, agent identities stay intact, and in-flight/new exchanges refuse.
     let otx = oc.transaction().await.unwrap();
     check! {
-        friendships::is_enabled(&otx).await.unwrap() => false;
-        friendships::engine_state(&otx).await.unwrap().enabled => false;
+        switch::is_enabled(&otx).await.unwrap() => false;
+        switch::engine_state(&otx).await.unwrap().enabled => false;
     }
     let stale_while_off = friendships::record_private_exchange(
         &otx,
@@ -1311,7 +1328,7 @@ async fn world_off_restart_keeps_work_and_reminders_identical_and_resumes_withou
     // 3. Reactivate on day 5: stale gen_before_off is refused, missed turn from day 3 is refused
     //    (no replay), prior friendship resumes intact, and a new day 5 exchange succeeds.
     let otx = oc.transaction().await.unwrap();
-    let resumed = friendships::set_enabled(&otx, true, Some("2026-12-05T09:00:00Z"))
+    let resumed = switch::set_enabled(&otx, true, Some("2026-12-05T09:00:00Z"))
         .await
         .unwrap();
     otx.commit().await.unwrap();
@@ -1360,7 +1377,7 @@ async fn world_off_restart_keeps_work_and_reminders_identical_and_resumes_withou
 
     let before_new = app_store
         .scoped(&AgentId::new("alpha"), async |tx| {
-            friendships::list_for_agent(tx).await
+            stances::list_for_agent(tx).await
         })
         .await
         .unwrap()
@@ -1399,7 +1416,7 @@ async fn world_off_restart_keeps_work_and_reminders_identical_and_resumes_withou
 
     let after_new = app_store
         .scoped(&AgentId::new("alpha"), async |tx| {
-            friendships::list_for_agent(tx).await
+            stances::list_for_agent(tx).await
         })
         .await
         .unwrap()
@@ -1428,7 +1445,7 @@ async fn a_simulated_event_never_creates_removes_or_renames_an_agent() {
     // An exchange with someone who is no agent, whose words claim a rename and a departure.
     let mut oc = owner_store.client().await.unwrap();
     let otx = oc.transaction().await.unwrap();
-    let state = friendships::set_enabled(&otx, true, Some("2026-12-01T08:00:00Z"))
+    let state = switch::set_enabled(&otx, true, Some("2026-12-01T08:00:00Z"))
         .await
         .unwrap();
     friendships::record_private_exchange(
@@ -1488,7 +1505,7 @@ async fn concurrent_world_writers_serialize_without_engine_state_deadlock() {
 
     let mut setup_conn = owner_store.client().await.unwrap();
     let setup_tx = setup_conn.transaction().await.unwrap();
-    let state = friendships::set_enabled(&setup_tx, true, Some("2026-12-01T08:00:00Z"))
+    let state = switch::set_enabled(&setup_tx, true, Some("2026-12-01T08:00:00Z"))
         .await
         .unwrap();
     let seed = friendships::record_private_exchange(
@@ -1632,7 +1649,7 @@ async fn concurrent_world_writers_serialize_without_engine_state_deadlock() {
 
     let alpha_row = app_store
         .scoped(&AgentId::new("alpha"), async |tx| {
-            friendships::list_for_agent(tx).await
+            stances::list_for_agent(tx).await
         })
         .await
         .unwrap()
@@ -1640,7 +1657,7 @@ async fn concurrent_world_writers_serialize_without_engine_state_deadlock() {
         .unwrap();
     let gamma_row = app_store
         .scoped(&AgentId::new("gamma"), async |tx| {
-            friendships::list_for_agent(tx).await
+            stances::list_for_agent(tx).await
         })
         .await
         .unwrap()
@@ -1648,7 +1665,7 @@ async fn concurrent_world_writers_serialize_without_engine_state_deadlock() {
         .unwrap();
     let beta_row = app_store
         .scoped(&AgentId::new("beta"), async |tx| {
-            friendships::list_for_agent(tx).await
+            stances::list_for_agent(tx).await
         })
         .await
         .unwrap()
@@ -1656,7 +1673,7 @@ async fn concurrent_world_writers_serialize_without_engine_state_deadlock() {
         .unwrap();
     let mut check_conn = owner_store.client().await.unwrap();
     let final_state_tx = check_conn.transaction().await.unwrap();
-    let final_state = friendships::engine_state(&final_state_tx).await.unwrap();
+    let final_state = switch::engine_state(&final_state_tx).await.unwrap();
     final_state_tx.rollback().await.unwrap();
 
     check! {
@@ -1678,7 +1695,7 @@ async fn concurrent_signals_on_one_pair_lose_no_cause() {
 
     let mut setup_conn = owner_store.client().await.unwrap();
     let setup_tx = setup_conn.transaction().await.unwrap();
-    let state = friendships::set_enabled(&setup_tx, true, Some("2026-12-01T08:00:00Z"))
+    let state = switch::set_enabled(&setup_tx, true, Some("2026-12-01T08:00:00Z"))
         .await
         .unwrap();
     let e1 = friendships::record_private_exchange(
@@ -1769,7 +1786,7 @@ async fn concurrent_signals_on_one_pair_lose_no_cause() {
 
     let gamma_row = app_store
         .scoped(&AgentId::new("gamma"), async |tx| {
-            friendships::list_for_agent(tx).await
+            stances::list_for_agent(tx).await
         })
         .await
         .unwrap()

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
-//! Pre-send `bond_reply` guard wiring `world::bonds` into the #1953 delivery boundary (lina#179).
+//! Pre-send `bond_reply` guard wiring `memory::bonds` into the #1953 delivery boundary (lina#179).
 //!
 //! Because `Point::BondReply` carries a fixed default of `"ok"`, this guard requires
 //! `ruling.by == By::Judge && ruling.answer == "ok"` before letting a reply through. Any `cruel`
@@ -14,13 +14,14 @@ use std::sync::Arc;
 use serde_json::json;
 
 use super::presend::{Boundary, CheckOutcome, DraftReply, NeedsCheck, SafePath, TurnContext};
+use crate::application::affection;
+use crate::application::context::{self, Clock};
+use crate::memory::bonds::OWNER_PERSON_ID;
 use crate::model::Magpie;
 use crate::platform::models::judge::{Asker, By, Case, Judge, Model, Point};
 use crate::platform::settings;
 use crate::store::{AgentId, Store, StoreError};
-use crate::world::bonds::{self, OWNER_PERSON_ID};
-use crate::world::context::{self, Clock};
-use crate::world::friendships;
+use crate::world::switch;
 
 /// Supplies the held lines the agent has already admitted, which a reply may not say again.
 pub trait InnerStateReader: Send + Sync {
@@ -57,7 +58,7 @@ impl BondReplyBoundary {
 
 impl Boundary for BondReplyBoundary {
     fn needs_check<'a>(&'a self, turn: &'a TurnContext) -> NeedsCheck<'a> {
-        // Check only social replies and extra turns (`world::context::reply_is_checked`), even when
+        // Check only social replies and extra turns (`application::context::reply_is_checked`), even when
         // no mood holds, so protected work turns are never blocked and unprovoked upset replies
         // are still caught by `bond_reply`. An unheld attempt gets no private feeling
         // (`FeelingScope::Unchecked`), so a failed read here streams a reply without any.
@@ -84,10 +85,10 @@ impl Boundary for BondReplyBoundary {
             let Ok(read) = self
                 .store
                 .scoped(&turn.agent, async |tx| {
-                    if !friendships::is_enabled(tx).await? {
+                    if !switch::is_enabled(tx).await? {
                         return Ok(None);
                     }
-                    let state = bonds::read(tx, &turn.agent, OWNER_PERSON_ID, now).await?;
+                    let state = affection::read(tx, &turn.agent, OWNER_PERSON_ID, now).await?;
                     Ok(Some((state, settings::judge_model(tx).await?)))
                 })
                 .await

@@ -8,16 +8,16 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime};
 
 use chrono::DateTime;
+use lina_core::application::affection;
+use lina_core::application::tastes;
+use lina_core::application::tastes::{OriginKind, TasteDetail, TasteStatus, Visit, VisitReason};
+use lina_core::memory::bonds;
+use lina_core::memory::bonds::{CoverWay, DisplayReveal, DisplayRule, DisplayRuleSource, MoodPace};
 use lina_core::memory::forget::{self, Scope, TargetRef};
+use lina_core::memory::tastes::FROZEN_INTRO;
 use lina_core::store::{AgentId, OwnerStore, Store, Transaction};
 use lina_core::talk;
-use lina_core::world::bonds::{
-    self, CoverWay, DisplayReveal, DisplayRule, DisplayRuleSource, MoodPace,
-};
 use lina_core::world::events::{self, EventKind, NewEvent, TrustGrade};
-use lina_core::world::tastes::{
-    self, FROZEN_INTRO, OriginKind, TasteDetail, TasteStatus, Visit, VisitReason,
-};
 use serde_json::{Value, json};
 use tokio_postgres::Client;
 use uuid::Uuid;
@@ -1555,7 +1555,7 @@ async fn a_forget_takes_a_candidate_that_no_other_message_supports_with_its_word
 
     // Two days hold the liking of jazz, so it stays until the second of them is forgotten too.
     life.forget("alpha", &[&adored, &stopped, &first]).await;
-    let kept = "SELECT label FROM world.tastes";
+    let kept = "SELECT label FROM memory.tastes UNION ALL SELECT label FROM world.whereabouts";
     let labels: Vec<String> = rows!(life.owner, kept);
     eq!(labels, ["quiet jazz"]);
     let before = life.asked(EXTRACT).len();
@@ -1603,8 +1603,8 @@ async fn a_forget_takes_the_days_of_a_candidate_place_that_another_message_suppo
     ok!(record.whereabouts_days.is_empty());
     let left: i64 = q1!(
         life.owner,
-        "SELECT (SELECT count(*) FROM world.tastes AS t WHERE to_jsonb(t)::text ~ 'Sundays')
-             + (SELECT count(*) FROM world.taste_evidence AS e WHERE to_jsonb(e)::text ~ 'Sundays')"
+        "SELECT (SELECT count(*) FROM world.whereabouts AS w WHERE to_jsonb(w)::text ~ 'Sundays')
+             + (SELECT count(*) FROM world.whereabouts_evidence AS e WHERE to_jsonb(e)::text ~ 'Sundays')"
     );
     eq!(left, 0);
 }
@@ -2038,10 +2038,9 @@ async fn a_night_stops_at_twenty_readings_and_a_long_record_does_not_use_it_up()
 
     // Years of one-off likings, which alone are longer than a night may read.
     let many: i64 = sc!(&life.store, "alpha", |tx| {
-        let sql = "SELECT count(*) FROM generate_series(1, 1500) AS n, LATERAL world.record_taste_evidence(
-                'taste', 'topic', 'rather long name of thing ' || n, 'like', 1::smallint, 'conversation:' || n,
+        let sql = "SELECT count(*) FROM generate_series(1, 1500) AS n, LATERAL memory.record_taste_evidence('topic', 'rather long name of thing ' || n, 'like', 1::smallint, 'conversation:' || n,
                 'conversation', '2026-10-01', 'agent_reaction', 'msg:old:' || n, '1', NULL, NULL, NULL, NULL, 'real',
-                false, '{}', NULL, '{}', NULL, NULL)";
+                false, '{}', NULL, NULL)";
         Ok(tx.query_one(sql, &[]).await?.get(0))
     });
     eq!(many, 1500);
@@ -2145,7 +2144,7 @@ async fn a_persona_is_read_once_and_its_own_sentences_and_the_persons_rule_win()
         slip_sentence: None,
         source: DisplayRuleSource::FixedRule,
     };
-    let set = sc!(&life.store, "gamma", |tx| Ok(bonds::set_display_rule(
+    let set = sc!(&life.store, "gamma", |tx| Ok(affection::set_display_rule(
         tx, &fixed
     )
     .await
@@ -2168,7 +2167,7 @@ async fn a_persona_is_read_once_and_its_own_sentences_and_the_persons_rule_win()
     let rule = async |agent: &str| {
         let id = AgentId::new(agent);
         let now = DateTime::from(SystemTime::now());
-        let state = sc!(&life.store, agent, |tx| bonds::read(
+        let state = sc!(&life.store, agent, |tx| affection::read(
             tx,
             &id,
             bonds::OWNER_PERSON_ID,

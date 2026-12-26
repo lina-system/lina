@@ -32,7 +32,7 @@ function fieldsOf(name: string): Field[] {
   return found;
 }
 
-// core/src/world/bonds.rs: MoodName and AffectionStep, and the fields that hold them.
+// core/src/memory/bonds.rs: MoodName and AffectionStep, and the fields that hold them.
 const STATE_FIELD = /mood|affection|bond|closeness|intimacy|feeling|emotion|energy|strength/i;
 const STATE_WORDS = ["annoyed", "hurt", "lonely", "glad", "flustered", "distant", "guarded", "steady", "warm", "close"];
 

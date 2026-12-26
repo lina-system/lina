@@ -7,18 +7,19 @@
 
 use chrono::{DateTime, TimeDelta, Utc};
 
+use crate::application::affection;
 use crate::application::inner_deriver::{
     self as appraisal, AppraisalConfig, DeriverError, StepOutcome,
 };
 use crate::goals;
+use crate::memory::bonds::{self, BondEventInput, EventKind, OWNER_PERSON_ID};
 use crate::memory::inner::InnerSource;
 use crate::memory::inner_deriver::{self, DeriverEventKind, NewDeriverJob, NewTimer, TimerKind};
 use crate::model::Magpie;
 use crate::platform::settings;
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::talk::records;
-use crate::world::bonds::{self, BondEventInput, EventKind, OWNER_PERSON_ID};
-use crate::world::friendships;
+use crate::world::switch;
 
 /// The cursor over the agent's conversation with the person.
 const STREAM: &str = "talk";
@@ -140,7 +141,7 @@ async fn record_and_appraise(
     {
         let state = store
             .scoped(agent, async |tx| {
-                bonds::read(tx, agent, OWNER_PERSON_ID, at).await
+                affection::read(tx, agent, OWNER_PERSON_ID, at).await
             })
             .await?;
         let fact = BondEventInput::unanswered_first_message(&state, message, at.date_naive(), at);
@@ -189,7 +190,7 @@ async fn look(
     now: DateTime<Utc>,
     config: AppraisalConfig,
 ) -> Result<Option<Seen>, StoreError> {
-    let Some(active_since) = friendships::active_since(tx).await? else {
+    let Some(active_since) = switch::active_since(tx).await? else {
         return Ok(None);
     };
     let since = active_since.max(now - TimeDelta::hours(FRESH_HOURS));
@@ -243,7 +244,7 @@ async fn wait_for_answer(
 ) -> Result<(), StoreError> {
     // The switch before the timer rows (0427_world_switch.sql). Turned off, or off and on again, since the look: the switch
     // has cancelled the timers, and what waited before it is not made up for.
-    if friendships::active_since(tx).await? != Some(seen.active_since) {
+    if switch::active_since(tx).await? != Some(seen.active_since) {
         return Ok(());
     }
     let question = match seen.first_message.is_some() {
@@ -306,10 +307,7 @@ async fn appraise(
     let on = store
         .scoped(agent, async |tx| {
             // The switch before the job rows; the store refuses a job from before World was turned on.
-            if friendships::active_since(tx)
-                .await?
-                .is_none_or(|on| on > since)
-            {
+            if switch::active_since(tx).await?.is_none_or(|on| on > since) {
                 return Ok(false);
             }
             let old = records::last_message_before(tx, since).await?;
@@ -343,7 +341,7 @@ async fn appraise(
     // A refused job comes due again later, so each round takes another one. World may be turned off during a call.
     loop {
         let active_since = store
-            .scoped(agent, async |tx| friendships::active_since(tx).await)
+            .scoped(agent, async |tx| switch::active_since(tx).await)
             .await?;
         if active_since.is_none_or(|on| on > since) {
             return Ok(());

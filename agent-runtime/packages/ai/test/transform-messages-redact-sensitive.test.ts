@@ -100,6 +100,14 @@ describe("transformMessages credential redaction", () => {
 		expect(block.type === "toolCall" && block.thoughtSignature).toBeFalsy();
 	});
 
+	it("redacts a token that a hyphen joins to a word and keeps an ordinary name", () => {
+		const token = ["sk-proj", "AbCd1234EfGh5678IjKl9012MnOp3456QrSt"].join("-");
+		const name = "messages-sk-translations-for-the-settings-and-the-first-run-screens.json";
+		expect(transformMessages([user(`open backup-${token}/notes and ${name}`)], model)[0]).toMatchObject({
+			content: `open backup-[openai_token_redacted]/notes and ${name}`,
+		});
+	});
+
 	it("preserves credential-shaped prose that is not a plausible live token", () => {
 		const content = "The example key is sk-abcdefghijklmnopqrstuvwxyz.";
 		expect(transformMessages([user(content)], model)[0]).toMatchObject({ content });

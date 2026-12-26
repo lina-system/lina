@@ -1,20 +1,22 @@
 // SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
-//! Gate-managed per-agent tastes and whereabouts (`docs/core/world.md`, lina#96, lina#2224).
+//! Gate-managed per-agent tastes, and how tastes and whereabouts show in a prompt (`docs/core/world.md`, lina#96,
+//! lina#2224). Where an agent spends its time is World's (`world::whereabouts`); the core joins the two
+//! (`application::tastes`).
 //!
-//! Only the World domain writes episode-backed rows in `world.tastes`, `world.taste_evidence`, and
-//! `world.taste_events` through validated `SECURITY DEFINER` SQL functions. No strength score,
+//! Only this domain writes episode-backed rows in `memory.tastes`, `memory.taste_evidence`, and
+//! `memory.taste_events`, through validated `SECURITY DEFINER` SQL functions. No strength score,
 //! decay, or evidence weight exists for these records: each is `candidate`, `adopted`, or
 //! `forgotten`. Direct `lina_app` DML on episode-backed rows is blocked at the database layer.
 
 use std::fmt::Write as _;
 use std::sync::LazyLock;
+use std::time::SystemTime;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::store::{StoreError, Transaction};
-use crate::world::friendships;
 
 /// Ceiling on the frozen taste and whereabouts block rendered into a conversation prompt.
 pub const FROZEN_BLOCK_CAP: usize = 1_200;
@@ -45,7 +47,7 @@ pub const GOAL_INTRO: &str = intro!(
 );
 
 /// What an agent with a self refiner says of a liking nobody finds on record (lina#96).
-const NOTHING_UNLISTED: &str = "You have only the likes and dislikes that your persona names or that are listed for you as adopted tastes. Asked for your own opinion on anything else, say that you have none there yet and claim no liking. You may still help to choose, by the person's taste and the purpose.";
+pub(crate) const NOTHING_UNLISTED: &str = "You have only the likes and dislikes that your persona names or that are listed for you as adopted tastes. Asked for your own opinion on anything else, say that you have none there yet and claim no liking. You may still help to choose, by the person's taste and the purpose.";
 
 /// The Korean particles that may follow a label in a sentence.
 const PARTICLES: &str = "은|는|이|가|을|를|의|에|에서|로|으로|과|와|랑|이랑|도|만|까지|부터";
@@ -116,7 +118,7 @@ impl RecordKind {
         }
     }
 
-    fn parse(raw: &str) -> Self {
+    pub(crate) fn parse(raw: &str) -> Self {
         match raw {
             "taste" => Self::Taste,
             "whereabouts" => Self::Whereabouts,
@@ -168,7 +170,7 @@ impl TasteKind {
         }
     }
 
-    fn parse(raw: &str) -> Self {
+    pub(crate) fn parse(raw: &str) -> Self {
         match raw {
             "work" | "task_type" => Self::Work,
             "tool" => Self::Tool,
@@ -206,7 +208,7 @@ impl Valence {
         }
     }
 
-    fn parse(raw: &str) -> Self {
+    pub(crate) fn parse(raw: &str) -> Self {
         match raw {
             "like" => Self::Like,
             "dislike" => Self::Dislike,
@@ -224,7 +226,7 @@ pub enum TasteStatus {
 }
 
 impl TasteStatus {
-    fn parse(raw: &str) -> Self {
+    pub(crate) fn parse(raw: &str) -> Self {
         match raw {
             "candidate" => Self::Candidate,
             "adopted" => Self::Adopted,
@@ -249,7 +251,7 @@ impl OriginKind {
         }
     }
 
-    fn parse(raw: &str) -> Self {
+    pub(crate) fn parse(raw: &str) -> Self {
         match raw {
             "real" => Self::Real,
             "world" => Self::World,
@@ -334,7 +336,7 @@ impl VisitReason {
         }
     }
 
-    fn parse(raw: &str) -> Self {
+    pub(crate) fn parse(raw: &str) -> Self {
         Self::ALL
             .into_iter()
             .find(|reason| reason.as_str() == raw)
@@ -368,7 +370,7 @@ impl Visit {
     }
 }
 
-/// Reason a candidate label was refused before entering `world.tastes`.
+/// Reason a candidate label was refused before entering `memory.tastes`.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum LabelError {
     #[error("taste label must not be blank")]
@@ -436,13 +438,6 @@ pub fn is_protected_ground(label: &str) -> bool {
     PROTECTED_EN.is_match(label) || PROTECTED_KO.is_match(label)
 }
 
-/// Whether the store takes every one of `words` as a label. Its rule and the two above read a few letters differently,
-/// such as an accent written as a character of its own, and a refused write would end the caller's transaction.
-pub(crate) async fn takes_words(tx: &Transaction<'_>, words: &[&str]) -> Result<bool, StoreError> {
-    let sql = "SELECT world.takes_taste_words($1)";
-    Ok(tx.query_one(sql, &[&words]).await?.get(0))
-}
-
 /// Input to record one episode reaction (or non-qualifying attempt) against a taste or
 /// episode-backed whereabouts target.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -468,20 +463,6 @@ pub struct EpisodeEvidenceInput {
     pub whereabouts_time: Option<String>,
     pub whereabouts_days: Vec<String>,
     pub visit: Option<Visit>,
-    pub note: Option<String>,
-    pub at_rfc3339: Option<String>,
-}
-
-/// Input to record a whereabouts place stated directly by the owner (kept as given).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StatedWhereaboutsInput {
-    pub place: String,
-    pub time_of_day: Option<String>,
-    pub days: Vec<String>,
-    pub observed_on: String,
-    pub source_ref: String,
-    pub source_revision: String,
-    pub message_id: i64,
     pub note: Option<String>,
     pub at_rfc3339: Option<String>,
 }
@@ -541,257 +522,10 @@ pub struct TasteEvidenceRow {
     pub goal_id: Option<Uuid>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TasteEventRow {
-    pub taste_id: i64,
-    pub event_id: i64,
-    pub reason: String,
-    pub changed_by: String,
-    pub from_status: Option<String>,
-    pub to_status: Option<String>,
-    pub source_ref: Option<String>,
-    pub source_revision: Option<String>,
-    pub note: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TasteDetail {
-    pub record: TasteRecord,
-    pub evidence: Vec<TasteEvidenceRow>,
-    pub events: Vec<TasteEventRow>,
-}
-
-/// Records an episode reaction and re-runs the 7-rule adoption gate in the calling agent's scope. While World is off the
-/// store takes a real conversation only (`world.forms_taste_while_off`, `0427_world_switch.sql`).
-pub async fn record_evidence(
-    tx: &Transaction<'_>,
-    input: &EpisodeEvidenceInput,
-) -> Result<RecordedEvidence, StoreError> {
-    // The switch before the message, event and taste rows.
-    friendships::active_since(tx).await?;
-    let row = tx
-        .query_one(
-            "SELECT taste_id, status, origin_kind, eligible, support_episodes, support_days, contrary_episodes
-             FROM world.record_taste_evidence(
-                 $1, $2, $3, $4, $5, $6, $7, $8::text::date, $9, $10, $11,
-                 $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22::text::timestamptz,
-                 $23, $24
-             )",
-            &[
-                &input.record_kind.as_str(),
-                &input.target_kind.as_str(),
-                &input.label,
-                &input.valence.as_str(),
-                &input.reaction_valence.sign(),
-                &input.episode_key,
-                &input.episode_kind.as_str(),
-                &input.observed_on,
-                &input.source_kind.as_str(),
-                &input.source_ref,
-                &input.source_revision,
-                &input.message_id,
-                &input.goal_id,
-                &input.world_event_id,
-                &input.observation_id,
-                &input.origin_kind.as_str(),
-                &input.person_asserted,
-                &input.made_from_keys,
-                &input.whereabouts_time,
-                &input.whereabouts_days,
-                &input.note,
-                &input.at_rfc3339,
-                &input.visit.map(|visit| visit != Visit::NotThere),
-                &input.visit.and_then(Visit::reason).map(VisitReason::as_str),
-            ],
-        )
-        .await?;
-    Ok(RecordedEvidence {
-        taste_id: row.get(0),
-        status: TasteStatus::parse(row.get(1)),
-        origin_kind: OriginKind::parse(row.get(2)),
-        eligible: row.get(3),
-        support_episodes: row.get(4),
-        support_days: row.get(5),
-        contrary_episodes: row.get(6),
-    })
-}
-
-/// Records a whereabouts place stated directly by the owner (kept as given until forgotten).
-pub async fn state_whereabouts(
-    tx: &Transaction<'_>,
-    input: &StatedWhereaboutsInput,
-) -> Result<i64, StoreError> {
-    let row = tx
-        .query_one(
-            "SELECT world.state_whereabouts($1, $2, $3, $4::text::date, $5, $6, $7, $8, $9::text::timestamptz)",
-            &[
-                &input.place,
-                &input.time_of_day,
-                &input.days,
-                &input.observed_on,
-                &input.source_ref,
-                &input.source_revision,
-                &input.message_id,
-                &input.note,
-                &input.at_rfc3339,
-            ],
-        )
-        .await?;
-    Ok(row.get(0))
-}
-
-/// Records the person disagreeing with a taste without removing or barring it.
-pub async fn record_disagreement(
-    tx: &Transaction<'_>,
-    taste_id: i64,
-    source_ref: &str,
-    source_revision: &str,
-    note: Option<&str>,
-    at_rfc3339: Option<&str>,
-) -> Result<(), StoreError> {
-    tx.execute(
-        "SELECT world.record_taste_disagreement($1, $2, $3, $4, $5::text::timestamptz)",
-        &[&taste_id, &source_ref, &source_revision, &note, &at_rfc3339],
-    )
-    .await?;
-    Ok(())
-}
-
-/// Records an owner-grade fact correction, marking the taste contested without deleting it.
-pub async fn record_fact_correction(
-    tx: &Transaction<'_>,
-    taste_id: i64,
-    source_ref: &str,
-    source_revision: &str,
-    note: Option<&str>,
-    at_rfc3339: Option<&str>,
-) -> Result<(), StoreError> {
-    tx.execute(
-        "SELECT world.record_taste_fact_correction($1, $2, $3, $4, $5::text::timestamptz)",
-        &[&taste_id, &source_ref, &source_revision, &note, &at_rfc3339],
-    )
-    .await?;
-    Ok(())
-}
-
-/// Pauses or resumes mentioning a taste topic without treating it as contrary evidence.
-pub async fn set_topic_stopped(
-    tx: &Transaction<'_>,
-    taste_id: i64,
-    stopped: bool,
-    source_ref: Option<&str>,
-    at_rfc3339: Option<&str>,
-) -> Result<(), StoreError> {
-    tx.execute(
-        "SELECT world.set_taste_topic_stopped($1, $2, $3, $4::text::timestamptz)",
-        &[&taste_id, &stopped, &source_ref, &at_rfc3339],
-    )
-    .await?;
-    Ok(())
-}
-
-/// Lists all episode-managed tastes and whereabouts visible to the calling agent's scope.
-pub async fn list_for_agent(tx: &Transaction<'_>) -> Result<Vec<TasteRecord>, StoreError> {
-    let rows = tx
-        .query(
-            "SELECT id, agent_id, record_kind, target_kind, label, valence, status, origin_kind,
-                    contested, topic_stopped_at IS NOT NULL, whereabouts_time, whereabouts_days,
-                    is_person_entry, adopted_on::text, last_evidenced_at::text,
-                    coalesce(turned_from <> valence, false)
-             FROM world.tastes
-             WHERE entry_mode = 'episode' AND status <> 'forgotten'
-             ORDER BY coalesce(last_evidenced_at, adopted_at, first_seen::timestamptz) DESC, id DESC",
-            &[],
-        )
-        .await?;
-    Ok(rows.into_iter().map(decode_record).collect())
-}
-
-/// The records that came from the agent's World: of World origin, or with nothing but World evidence, whether or not it
-/// counts. A record whose World evidence does not count has no World origin yet.
-pub(crate) async fn from_world(tx: &Transaction<'_>) -> Result<Vec<i64>, StoreError> {
-    let rows = tx
-        .query(
-            "SELECT t.id FROM world.tastes AS t
-             WHERE t.entry_mode = 'episode' AND t.status <> 'forgotten'
-               AND (t.origin_kind = 'world' OR (
-                   SELECT bool_and(e.origin_kind = 'world') FROM world.taste_evidence AS e
-                   WHERE e.agent_id = t.agent_id AND e.taste_id = t.id AND NOT e.is_legacy))",
-            &[],
-        )
-        .await?;
-    Ok(rows.iter().map(|r| r.get(0)).collect())
-}
-
-/// Lists adopted real-origin tastes eligible to break ties in work.
-/// Tastes whose adoption depends on any `world` episode are excluded.
-pub async fn work_tie_break_tastes(tx: &Transaction<'_>) -> Result<Vec<TasteRecord>, StoreError> {
-    let rows = tx
-        .query(
-            "SELECT id, agent_id, record_kind, target_kind, label, valence, status, origin_kind,
-                    contested, topic_stopped_at IS NOT NULL, whereabouts_time, whereabouts_days,
-                    is_person_entry, adopted_on::text, last_evidenced_at::text,
-                    coalesce(turned_from <> valence, false)
-             FROM world.tastes
-             WHERE entry_mode = 'episode'
-               AND record_kind = 'taste'
-               AND status = 'adopted'
-               AND origin_kind = 'real'
-               AND topic_stopped_at IS NULL
-             ORDER BY coalesce(last_evidenced_at, adopted_at) DESC, id DESC",
-            &[],
-        )
-        .await?;
-    Ok(rows.into_iter().map(decode_record).collect())
-}
-
-/// The block of a goal session: the agent's own adopted tastes that rest on real episodes alone. `said` is what the
-/// agent has said in that goal so far.
-pub async fn goal_block(
-    tx: &Transaction<'_>,
-    said: &[String],
-) -> Result<Option<String>, StoreError> {
-    let records = work_tie_break_tastes(tx).await?;
-    Ok(render_block(&records, GOAL_INTRO, |t| {
-        (t.valence == Valence::Dislike && names(said, &t.label)).then_some("already said")
-    }))
-}
-
-/// Internal inspection read showing the record, source/revision evidence, and event history.
-pub async fn inspect_internal(
-    tx: &Transaction<'_>,
-    taste_id: i64,
-) -> Result<Option<TasteDetail>, StoreError> {
-    let Some(row) = tx
-        .query_opt(
-            "SELECT id, agent_id, record_kind, target_kind, label, valence, status, origin_kind,
-                    contested, topic_stopped_at IS NOT NULL, whereabouts_time, whereabouts_days,
-                    is_person_entry, adopted_on::text, last_evidenced_at::text,
-                    coalesce(turned_from <> valence, false)
-             FROM world.tastes
-             WHERE id = $1 AND entry_mode = 'episode' AND status <> 'forgotten'",
-            &[&taste_id],
-        )
-        .await?
-    else {
-        return Ok(None);
-    };
-    let record = decode_record(row);
-    let ev_rows = tx
-        .query(
-            "SELECT taste_id, episode_key, episode_kind, observed_on::text, source_kind,
-                    source_ref, source_revision, sign, origin_kind, person_asserted,
-                    root_source_keys, made_from_keys, eligible, world_event_id,
-                    observation_id, message_id, goal_id, is_visit, visit_reason::text
-             FROM world.taste_evidence
-             WHERE taste_id = $1 AND NOT is_legacy
-             ORDER BY observed_on, created_at, journal_uid",
-            &[&taste_id],
-        )
-        .await?;
-    let evidence = ev_rows
-        .into_iter()
-        .map(|r| TasteEvidenceRow {
+impl TasteEvidenceRow {
+    /// From a row in the column order of [`inspect`], which the core also reads whereabouts in.
+    pub(crate) fn decode(r: &tokio_postgres::Row) -> Self {
+        Self {
             taste_id: r.get(0),
             episode_key: r.get(1),
             episode_kind: r.get(2),
@@ -810,21 +544,27 @@ pub async fn inspect_internal(
             message_id: r.get(15),
             goal_id: r.get(16),
             visit: Visit::decode(r.get(17), r.get(18)),
-        })
-        .collect();
-    let hist_rows = tx
-        .query(
-            "SELECT taste_id, event_id, reason, changed_by, from_status::text, to_status::text,
-                    source_ref, source_revision, note
-             FROM world.taste_events
-             WHERE taste_id = $1
-             ORDER BY event_id",
-            &[&taste_id],
-        )
-        .await?;
-    let events = hist_rows
-        .into_iter()
-        .map(|r| TasteEventRow {
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TasteEventRow {
+    pub taste_id: i64,
+    pub event_id: i64,
+    pub reason: String,
+    pub changed_by: String,
+    pub from_status: Option<String>,
+    pub to_status: Option<String>,
+    pub source_ref: Option<String>,
+    pub source_revision: Option<String>,
+    pub note: Option<String>,
+}
+
+impl TasteEventRow {
+    /// From a row in the column order of [`inspect`], which the core also reads whereabouts in.
+    pub(crate) fn decode(r: &tokio_postgres::Row) -> Self {
+        Self {
             taste_id: r.get(0),
             event_id: r.get(1),
             reason: r.get(2),
@@ -834,8 +574,231 @@ pub async fn inspect_internal(
             source_ref: r.get(6),
             source_revision: r.get(7),
             note: r.get(8),
-        })
-        .collect();
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TasteDetail {
+    pub record: TasteRecord,
+    pub evidence: Vec<TasteEvidenceRow>,
+    pub events: Vec<TasteEventRow>,
+}
+
+/// Records an episode reaction to a taste and re-runs the 7-rule adoption gate in the calling agent's scope. The caller
+/// holds the World switch: while it is off the store takes a real conversation only (`public.forms_while_off`).
+pub(crate) async fn record(
+    tx: &Transaction<'_>,
+    input: &EpisodeEvidenceInput,
+) -> Result<RecordedEvidence, StoreError> {
+    let row = tx
+        .query_one(
+            "SELECT taste_id, status, origin_kind, eligible, support_episodes, support_days, contrary_episodes
+             FROM memory.record_taste_evidence(
+                 $1, $2, $3, $4, $5, $6, $7::text::date, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
+                 $18, $19::text::timestamptz, $20, $21
+             )",
+            &[
+                &input.target_kind.as_str(),
+                &input.label,
+                &input.valence.as_str(),
+                &input.reaction_valence.sign(),
+                &input.episode_key,
+                &input.episode_kind.as_str(),
+                &input.observed_on,
+                &input.source_kind.as_str(),
+                &input.source_ref,
+                &input.source_revision,
+                &input.message_id,
+                &input.goal_id,
+                &input.world_event_id,
+                &input.observation_id,
+                &input.origin_kind.as_str(),
+                &input.person_asserted,
+                &input.made_from_keys,
+                &input.note,
+                &input.at_rfc3339,
+                &input.visit.map(|visit| visit != Visit::NotThere),
+                &input.visit.and_then(Visit::reason).map(VisitReason::as_str),
+            ],
+        )
+        .await?;
+    Ok(RecordedEvidence {
+        taste_id: row.get(0),
+        status: TasteStatus::parse(row.get(1)),
+        origin_kind: OriginKind::parse(row.get(2)),
+        eligible: row.get(3),
+        support_episodes: row.get(4),
+        support_days: row.get(5),
+        contrary_episodes: row.get(6),
+    })
+}
+
+/// Records the person disagreeing with a taste without removing or barring it.
+pub(crate) async fn record_disagreement(
+    tx: &Transaction<'_>,
+    taste_id: i64,
+    source_ref: &str,
+    source_revision: &str,
+    note: Option<&str>,
+    at_rfc3339: Option<&str>,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "SELECT memory.record_taste_disagreement($1, $2, $3, $4, $5::text::timestamptz)",
+        &[&taste_id, &source_ref, &source_revision, &note, &at_rfc3339],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Records an owner-grade fact correction, marking the taste contested without deleting it.
+pub(crate) async fn record_fact_correction(
+    tx: &Transaction<'_>,
+    taste_id: i64,
+    source_ref: &str,
+    source_revision: &str,
+    note: Option<&str>,
+    at_rfc3339: Option<&str>,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "SELECT memory.record_taste_fact_correction($1, $2, $3, $4, $5::text::timestamptz)",
+        &[&taste_id, &source_ref, &source_revision, &note, &at_rfc3339],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Pauses or resumes mentioning a taste topic without treating it as contrary evidence.
+pub(crate) async fn set_topic_stopped(
+    tx: &Transaction<'_>,
+    taste_id: i64,
+    stopped: bool,
+    source_ref: Option<&str>,
+    at_rfc3339: Option<&str>,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "SELECT memory.set_taste_topic_stopped($1, $2, $3, $4::text::timestamptz)",
+        &[&taste_id, &stopped, &source_ref, &at_rfc3339],
+    )
+    .await?;
+    Ok(())
+}
+
+/// The episode-managed tastes of the calling agent, each with when it was last borne out.
+pub(crate) async fn list(
+    tx: &Transaction<'_>,
+) -> Result<Vec<(SystemTime, TasteRecord)>, StoreError> {
+    let rows = tx
+        .query(
+            "SELECT id, agent_id, record_kind, target_kind, label, valence, status, origin_kind,
+                    contested, topic_stopped_at IS NOT NULL, whereabouts_time, whereabouts_days,
+                    is_person_entry, adopted_on::text, last_evidenced_at::text,
+                    coalesce(turned_from <> valence, false),
+                    coalesce(last_evidenced_at, adopted_at, first_seen::timestamptz)
+             FROM memory.tastes
+             WHERE entry_mode = 'episode' AND status <> 'forgotten'",
+            &[],
+        )
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.get(16), decode_record(&row)))
+        .collect())
+}
+
+/// The records that came from the agent's World: of World origin, or with nothing but World evidence, whether or not it
+/// counts. A record whose World evidence does not count has no World origin yet.
+pub(crate) async fn from_world(tx: &Transaction<'_>) -> Result<Vec<i64>, StoreError> {
+    let rows = tx
+        .query(
+            "SELECT t.id FROM memory.tastes AS t
+             WHERE t.entry_mode = 'episode' AND t.status <> 'forgotten'
+               AND (t.origin_kind = 'world' OR (
+                   SELECT bool_and(e.origin_kind = 'world') FROM memory.taste_evidence AS e
+                   WHERE e.agent_id = t.agent_id AND e.taste_id = t.id AND NOT e.is_legacy))",
+            &[],
+        )
+        .await?;
+    Ok(rows.iter().map(|r| r.get(0)).collect())
+}
+
+/// Lists adopted real-origin tastes eligible to break ties in work.
+/// Tastes whose adoption depends on any `world` episode are excluded.
+pub async fn work_tie_break_tastes(tx: &Transaction<'_>) -> Result<Vec<TasteRecord>, StoreError> {
+    let rows = tx
+        .query(
+            "SELECT id, agent_id, record_kind, target_kind, label, valence, status, origin_kind,
+                    contested, topic_stopped_at IS NOT NULL, whereabouts_time, whereabouts_days,
+                    is_person_entry, adopted_on::text, last_evidenced_at::text,
+                    coalesce(turned_from <> valence, false)
+             FROM memory.tastes
+             WHERE entry_mode = 'episode'
+               AND status = 'adopted'
+               AND origin_kind = 'real'
+               AND topic_stopped_at IS NULL
+             ORDER BY coalesce(last_evidenced_at, adopted_at) DESC, id DESC",
+            &[],
+        )
+        .await?;
+    Ok(rows.iter().map(decode_record).collect())
+}
+
+/// The block of a goal session: the agent's own adopted tastes that rest on real episodes alone. `said` is what the
+/// agent has said in that goal so far.
+pub async fn goal_block(
+    tx: &Transaction<'_>,
+    said: &[String],
+) -> Result<Option<String>, StoreError> {
+    let records = work_tie_break_tastes(tx).await?;
+    Ok(render_block(&records, GOAL_INTRO, |t| {
+        (t.valence == Valence::Dislike && names(said, &t.label)).then_some("already said")
+    }))
+}
+
+/// Internal inspection read of a taste: the record, source/revision evidence, and event history.
+pub(crate) async fn inspect(
+    tx: &Transaction<'_>,
+    taste_id: i64,
+) -> Result<Option<TasteDetail>, StoreError> {
+    let Some(row) = tx
+        .query_opt(
+            "SELECT id, agent_id, record_kind, target_kind, label, valence, status, origin_kind,
+                    contested, topic_stopped_at IS NOT NULL, whereabouts_time, whereabouts_days,
+                    is_person_entry, adopted_on::text, last_evidenced_at::text,
+                    coalesce(turned_from <> valence, false)
+             FROM memory.tastes
+             WHERE id = $1 AND entry_mode = 'episode' AND status <> 'forgotten'",
+            &[&taste_id],
+        )
+        .await?
+    else {
+        return Ok(None);
+    };
+    let record = decode_record(&row);
+    let ev_rows = tx
+        .query(
+            "SELECT taste_id, episode_key, episode_kind, observed_on::text, source_kind,
+                    source_ref, source_revision, sign, origin_kind, person_asserted,
+                    root_source_keys, made_from_keys, eligible, world_event_id,
+                    observation_id, message_id, goal_id, is_visit, visit_reason::text
+             FROM memory.taste_evidence
+             WHERE taste_id = $1 AND NOT is_legacy
+             ORDER BY observed_on, created_at, journal_uid",
+            &[&taste_id],
+        )
+        .await?;
+    let evidence = ev_rows.iter().map(TasteEvidenceRow::decode).collect();
+    let hist_rows = tx
+        .query(
+            "SELECT taste_id, event_id, reason, changed_by, from_status::text, to_status::text,
+                    source_ref, source_revision, note
+             FROM memory.taste_events
+             WHERE taste_id = $1
+             ORDER BY event_id",
+            &[&taste_id],
+        )
+        .await?;
+    let events = hist_rows.iter().map(TasteEventRow::decode).collect();
     Ok(Some(TasteDetail {
         record,
         evidence,
@@ -843,28 +806,8 @@ pub async fn inspect_internal(
     }))
 }
 
-/// Renders the frozen taste and whereabouts block for conversation creation and compaction. `lately` is what the agent
-/// has said to the person in the last days.
-pub async fn frozen_block(
-    tx: &Transaction<'_>,
-    lately: &[String],
-) -> Result<Option<String>, StoreError> {
-    let records = list_for_agent(tx).await?;
-    Ok(render_block(&records, FROZEN_INTRO, |t| {
-        names(lately, &t.label).then_some("spoken of lately")
-    }))
-}
-
-/// The fixed text that keeps an agent from claiming a liking it has not come to, or `None` while its self refiner is off.
-pub(crate) async fn nothing_unlisted(
-    tx: &Transaction<'_>,
-) -> Result<Option<&'static str>, StoreError> {
-    let on = super::agent::self_refining(tx).await?;
-    Ok(on.then_some(NOTHING_UNLISTED))
-}
-
 /// Whether one of `texts` holds `label` as words of its own, not inside a longer word.
-fn names(texts: &[String], label: &str) -> bool {
+pub(crate) fn names(texts: &[String], label: &str) -> bool {
     let words: Vec<String> = label.split_whitespace().map(regex::escape).collect();
     let pattern = format!(
         r"(?i)(?:^|\W){}(?:{PARTICLES})?(?:\W|$)",
@@ -881,15 +824,6 @@ pub fn extract_frozen_block(stored: &str) -> Option<&str> {
     let block = &stored[idx + 2..];
     let (intro, lines) = block.split_once('\n')?;
     (intro.ends_with("):") && lines.starts_with("- ")).then_some(block)
-}
-
-/// The one rule for tastes of World origin while World is off: a request names none of them. Their rows and the stored
-/// prompt keep them, so a request names them again once World is on.
-pub async fn prompt_for_request(tx: &Transaction<'_>, stored: &str) -> Result<String, StoreError> {
-    match without_world_tastes(stored) {
-        Some(without) if !friendships::is_enabled(tx).await? => Ok(without),
-        _ => Ok(stored.to_owned()),
-    }
 }
 
 /// Whether `line` of a block ends with tags that hold [`WORLD_TAG`].
@@ -914,16 +848,9 @@ pub fn without_world_tastes(stored: &str) -> Option<String> {
     })
 }
 
-/// Formats the short owner-facing character-profile summary without IDs, counts, scores, or
-/// private evidence. Returns `None` when no eligible adopted taste exists.
-pub async fn summary(tx: &Transaction<'_>) -> Result<Option<String>, StoreError> {
-    let records = list_for_agent(tx).await?;
-    Ok(format_summary(&records))
-}
-
 /// Pure renderer for the frozen taste and whereabouts block (capped at [`FROZEN_BLOCK_CAP`]). `mark` says of a taste that
 /// it has had its turn.
-fn render_block(
+pub(crate) fn render_block(
     records: &[TasteRecord],
     intro: &str,
     mark: impl Fn(&TasteRecord) -> Option<&'static str>,
@@ -1055,7 +982,7 @@ fn join_prose(items: &[String]) -> String {
     }
 }
 
-fn decode_record(row: tokio_postgres::Row) -> TasteRecord {
+fn decode_record(row: &tokio_postgres::Row) -> TasteRecord {
     TasteRecord {
         id: row.get(0),
         agent_id: row.get(1),

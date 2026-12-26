@@ -6,11 +6,11 @@ use std::pin::Pin;
 
 use chrono::TimeDelta;
 
+use crate::application::context::{Clock, InnerUse, Live, Provider, SnapshotFuture};
+use crate::memory::bonds::OWNER_PERSON_ID;
 use crate::memory::inner::{self, InnerState};
 use crate::store::{AgentId, Store, StoreError};
 use crate::talk::bond_guard::InnerStateReader;
-use crate::world::bonds::OWNER_PERSON_ID;
-use crate::world::context::{Clock, InnerUse, Live, Provider, SnapshotFuture};
 
 /// How long heavy news stays a fact of the next requests, and the longest that reluctance does: that one goes with the
 /// next note.

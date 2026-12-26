@@ -10,7 +10,9 @@ use std::sync::Arc;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use chrono_tz::Tz;
+use lina_core::application::affection;
 use lina_core::application::inner_deriver::{self, AppraisalConfig, StepOutcome};
+use lina_core::memory::bonds::{BondEventInput, EventKind, MoodName, MoodPace, MoodStrength};
 use lina_core::memory::inner::{self, InnerSource, InnerState, NewInnerNote, OWNER_PERSON_ID};
 use lina_core::memory::inner_deriver::{
     self as deriver_store, DeriverEventKind, JobState, NewDeriverJob, NewTimer, TimerKind,
@@ -18,7 +20,6 @@ use lina_core::memory::inner_deriver::{
 use lina_core::model::Magpie as Gateway;
 use lina_core::model::world::WorldClient;
 use lina_core::store::{AgentId, Store};
-use lina_core::world::bonds::{self, BondEventInput, EventKind, MoodName, MoodPace, MoodStrength};
 use lina_core::world::models::WorldModels;
 use lina_mock_magpie::{Magpie, Reply};
 use serde_json::{Value, json};
@@ -172,7 +173,7 @@ async fn inner_deriver_schema_rls_holder_isolation_and_no_numeric_columns() {
         "SELECT p.proname
          FROM pg_proc p
          JOIN pg_namespace n ON n.oid = p.pronamespace
-         WHERE n.nspname = 'world'
+         WHERE (n.nspname = 'world' OR (n.nspname = 'memory' AND p.proname ~ '(^bond_|taste|friendship|peer_updates|withheld_mood)'))
            AND (p.prosrc ILIKE '%inner_notes%' OR p.prosrc ILIKE '%inner_deriver%')",
         &[],
     )
@@ -287,7 +288,7 @@ async fn inner_deriver_schema_rls_holder_isolation_and_no_numeric_columns() {
     // No holder takes a note, a job or a bond event back, the message's own included.
     for call in [
         "SELECT memory.withdraw_inner_for_correction('owner', $1, now())",
-        "SELECT world.bond_withdraw_for_correction('owner', $1, now())",
+        "SELECT memory.bond_withdraw_for_correction('owner', $1, now())",
     ] {
         let refused = roster_client.execute(call, &[&msg_a]).await.unwrap_err();
         assert_eq!(
@@ -341,7 +342,7 @@ async fn inner_deriver_queue_cursor_dedup_eligibility_and_ledger_recording() {
                 at,
             );
             ev.about_phrase = Some("BETA_SECRET_MARKER".to_owned());
-            bonds::apply(tx, &ev).await.unwrap();
+            affection::apply(tx, &ev).await.unwrap();
             Ok(())
         })
         .await
@@ -654,7 +655,7 @@ async fn inner_deriver_queue_cursor_dedup_eligibility_and_ledger_recording() {
     // Bond state updated and inner notes render cleanly on the next turn without plain_unsaid.
     let (bond, notes) = store
         .scoped(&alpha, async |tx| {
-            let b = bonds::read(tx, &alpha, OWNER_PERSON_ID, at).await?;
+            let b = affection::read(tx, &alpha, OWNER_PERSON_ID, at).await?;
             let n = inner::list_for_person(tx, OWNER_PERSON_ID).await?;
             Ok((b, n))
         })
@@ -752,14 +753,14 @@ async fn inner_deriver_refuses_bad_outputs_cuts_calls_resumes_after_lease_and_su
     .unwrap();
     let after_fact = store
         .scoped(&alpha, async |tx| {
-            bonds::read(tx, &alpha, OWNER_PERSON_ID, at).await
+            affection::read(tx, &alpha, OWNER_PERSON_ID, at).await
         })
         .await
         .unwrap();
     assert_eq!(after_fact.mood.unwrap().name, MoodName::Glad);
     let decayed = store
         .scoped(&alpha, async |tx| {
-            bonds::read(tx, &alpha, OWNER_PERSON_ID, at + TimeDelta::hours(13)).await
+            affection::read(tx, &alpha, OWNER_PERSON_ID, at + TimeDelta::hours(13)).await
         })
         .await
         .unwrap();
@@ -1110,7 +1111,8 @@ async fn inner_deriver_timers_respect_active_hours_and_cancel_without_polling() 
 
     let (bond, jobs) = store
         .scoped(&alpha, async |tx| {
-            let b = bonds::read(tx, &alpha, OWNER_PERSON_ID, ts("2026-12-23T11:00:00Z")).await?;
+            let b =
+                affection::read(tx, &alpha, OWNER_PERSON_ID, ts("2026-12-23T11:00:00Z")).await?;
             let j = deriver_store::list_jobs_for_person(tx, OWNER_PERSON_ID).await?;
             Ok((b, j))
         })
@@ -1304,7 +1306,7 @@ async fn an_edit_keeps_note_and_bond_and_a_forget_or_delete_removes_only_jobs_an
 
     let before_edit = store
         .scoped(&alpha, async |tx| {
-            bonds::read(tx, &alpha, OWNER_PERSON_ID, t0 + TimeDelta::hours(2)).await
+            affection::read(tx, &alpha, OWNER_PERSON_ID, t0 + TimeDelta::hours(2)).await
         })
         .await
         .unwrap();
@@ -1331,7 +1333,7 @@ async fn an_edit_keeps_note_and_bond_and_a_forget_or_delete_removes_only_jobs_an
                 t0 + TimeDelta::hours(1),
             );
             ev.about_phrase = Some("fixed the table".to_owned());
-            bonds::apply(tx, &ev).await.unwrap();
+            affection::apply(tx, &ev).await.unwrap();
             Ok(())
         })
         .await
@@ -1340,13 +1342,13 @@ async fn an_edit_keeps_note_and_bond_and_a_forget_or_delete_removes_only_jobs_an
     let (alpha_after, base_after, alpha_notes) = (
         store
             .scoped(&alpha, async |tx| {
-                bonds::read(tx, &alpha, OWNER_PERSON_ID, t0 + TimeDelta::hours(2)).await
+                affection::read(tx, &alpha, OWNER_PERSON_ID, t0 + TimeDelta::hours(2)).await
             })
             .await
             .unwrap(),
         store
             .scoped(&baseline, async |tx| {
-                bonds::read(tx, &baseline, OWNER_PERSON_ID, t0 + TimeDelta::hours(2)).await
+                affection::read(tx, &baseline, OWNER_PERSON_ID, t0 + TimeDelta::hours(2)).await
             })
             .await
             .unwrap(),
@@ -1575,7 +1577,7 @@ async fn an_edit_keeps_note_and_bond_and_a_forget_or_delete_removes_only_jobs_an
     assert_eq!(
         count_of(
             &owner,
-            "SELECT count(*) FROM world.bond_events WHERE message_id = $1 AND state = 'active'",
+            "SELECT count(*) FROM memory.bond_events WHERE message_id = $1 AND state = 'active'",
             &[&m2]
         )
         .await,
@@ -1735,11 +1737,11 @@ async fn inner_deriver_preserves_behind_cursor_turns_after_gap_provenance_and_bo
         0
     );
 
-    // 3. world.bond_lock_pair holds advisory lock 179, matching world.bond_apply_event.
+    // 3. memory.bond_lock_pair holds advisory lock 179, matching memory.bond_apply_event.
     let c1 = agent(&db, "alpha").await;
     let c2 = agent(&db, "alpha").await;
     c1.batch_execute("BEGIN").await.unwrap();
-    c1.execute("SELECT world.bond_lock_pair('owner')", &[])
+    c1.execute("SELECT memory.bond_lock_pair('owner')", &[])
         .await
         .unwrap();
     c2.batch_execute("BEGIN").await.unwrap();
@@ -1974,7 +1976,7 @@ async fn inner_deriver_preserves_behind_cursor_turns_after_gap_provenance_and_bo
                 steer_t - TimeDelta::minutes(1),
             );
             ev.about_phrase = Some("sharp remark".to_owned());
-            bonds::apply(tx, &ev).await.unwrap();
+            affection::apply(tx, &ev).await.unwrap();
             Ok(())
         })
         .await
@@ -2034,7 +2036,7 @@ async fn inner_deriver_preserves_behind_cursor_turns_after_gap_provenance_and_bo
     ));
     let after_steer_bond = store
         .scoped(&steer_alpha, async |tx| {
-            bonds::read(
+            affection::read(
                 tx,
                 &steer_alpha,
                 OWNER_PERSON_ID,
@@ -2121,7 +2123,7 @@ async fn inner_deriver_preserves_behind_cursor_turns_after_gap_provenance_and_bo
     ));
     let bond_before_held_race = store
         .scoped(&held_alpha, async |tx| {
-            bonds::read(tx, &held_alpha, OWNER_PERSON_ID, held_t).await
+            affection::read(tx, &held_alpha, OWNER_PERSON_ID, held_t).await
         })
         .await
         .unwrap();
@@ -2189,7 +2191,7 @@ async fn inner_deriver_preserves_behind_cursor_turns_after_gap_provenance_and_bo
     assert!(let_go);
     let bond_after_let_go = store
         .scoped(&held_alpha, async |tx| {
-            bonds::read(tx, &held_alpha, OWNER_PERSON_ID, held_run_t).await
+            affection::read(tx, &held_alpha, OWNER_PERSON_ID, held_run_t).await
         })
         .await
         .unwrap();
@@ -2762,7 +2764,7 @@ async fn an_answer_about_a_message_that_went_or_changed_meanwhile_is_dropped() {
             AppraisalConfig::default(),
         );
         let (outcome, ()) = tokio::join!(run, changed);
-        for table in ["memory.inner_notes", "world.bond_events"] {
+        for table in ["memory.inner_notes", "memory.bond_events"] {
             let rows: i64 = one(
                 &owner,
                 &format!("SELECT count(*) FROM {table} WHERE agent_id = $1"),
@@ -3020,13 +3022,13 @@ async fn an_answer_that_names_a_detail_excluded_since_the_message_is_dropped() {
     assert_eq!(notes, [("nothing".to_owned(), kept.to_owned())]);
     let moods = q2::<String, Option<String>>(
         &owner,
-        "SELECT agent_id, mood_about || '|' || mood_expected FROM world.bonds",
+        "SELECT agent_id, mood_about || '|' || mood_expected FROM memory.bonds",
         &[],
     )
     .await;
     let kept = Some("the reminder|a short nod".to_owned());
     assert_eq!(moods, [("nothing".to_owned(), kept)]);
-    let events = "SELECT count(*) FROM world.bond_events";
+    let events = "SELECT count(*) FROM memory.bond_events";
     assert_eq!(count_of(&owner, events, &[]).await, 1);
 }
 
@@ -3174,8 +3176,8 @@ async fn an_edited_message_is_read_anew_keeps_what_was_read_and_moves_the_bond_o
             .unwrap();
     };
     let notes = "SELECT coalesce(jsonb_agg(to_jsonb(n) ORDER BY written_at), '[]') FROM memory.inner_notes AS n";
-    let bond = "SELECT jsonb_build_array((SELECT jsonb_agg(to_jsonb(b)) FROM world.bonds AS b),
-        (SELECT jsonb_agg(to_jsonb(e)) FROM world.bond_events AS e))";
+    let bond = "SELECT jsonb_build_array((SELECT jsonb_agg(to_jsonb(b)) FROM memory.bonds AS b),
+        (SELECT jsonb_agg(to_jsonb(e)) FROM memory.bond_events AS e))";
 
     // The text changes while its job waits: nothing reads the old text.
     assert_eq!(scan(t0).await, 1);

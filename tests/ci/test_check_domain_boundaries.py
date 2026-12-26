@@ -290,6 +290,26 @@ def test_rust_paths_stop_at_the_other_domains_public_name(tmp_path: Path) -> Non
     assert crossings(run(repo)[1]) == [f"{GOALS} use crate::talk", f"{GOALS} use crate::talk::notice"]
 
 
+def test_cognition_and_world_reach_neither_the_code_nor_the_tables_of_each_other(tmp_path: Path) -> None:
+    feels, met = "core/src/memory/friendships.rs", "core/src/world/encounters.rs"
+    tables = {"0001_a.sql": "CREATE SCHEMA memory; CREATE SCHEMA world; CREATE TABLE memory.friendships (id bigint); "
+                            "CREATE TABLE world.observations (id bigint);"}
+    core = {"core/src/application/friendships.rs": "use crate::{memory::friendships, world::encounters};"}
+    assert run(tree(tmp_path / "joined", core, migrations=tables))[0] == 0
+    code, out = run(tree(tmp_path / "planted", {
+        **core,
+        feels: 'use crate::world::encounters;\nconst Q: &str = "SELECT id FROM world.observations";\n',
+        met: 'use crate::memory::friendships;\nconst Q: &str = "SELECT id FROM memory.friendships";\n',
+    }, migrations=tables))
+    assert code == 1
+    assert crossings(out) == [
+        f"{feels} read world.observations",
+        f"{feels} use crate::world::encounters",
+        f"{met} read memory.friendships",
+        f"{met} use crate::memory::friendships",
+    ]
+
+
 def test_node_can_use_worker_contract_platform_and_retention_types(tmp_path: Path) -> None:
     repo = tree(tmp_path, {"services/node/src/main.rs": """
         use lina_core::{goals::contract::Job, nodes, wire, large_files, permissions::keep::remote::{Inventory, Retention}};

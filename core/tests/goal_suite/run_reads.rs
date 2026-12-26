@@ -1,8 +1,9 @@
+use lina_core::application::affection;
+use lina_core::application::context::{Provider as _, RequestKind, render_slot, system_clock};
 use lina_core::application::inner_layer::LiveInner;
+use lina_core::memory::bonds::{BondEventInput, EventKind};
 use lina_core::memory::inner::{self, InnerSource, NewInnerNote};
 use lina_core::memory::reads;
-use lina_core::world::bonds::{self, BondEventInput, EventKind};
-use lina_core::world::context::{Provider as _, RequestKind, render_slot, system_clock};
 
 use crate::common::*;
 
@@ -37,7 +38,7 @@ async fn feel(own: &tokio_postgres::Client, s: &Store) {
         written_at: None,
     };
     scoped(s, "alpha", async |tx| {
-        bonds::apply(tx, &event).await.unwrap();
+        affection::apply(tx, &event).await.unwrap();
         inner::record(tx, &note).await.unwrap();
         Ok(())
     })
