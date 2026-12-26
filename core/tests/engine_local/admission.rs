@@ -748,11 +748,11 @@ async fn a_failed_turn_and_two_forgets_all_finish_when_the_first_withdraws_a_res
         // The turn has a finished `remember` call. Once its result is forgotten, the call counts as open again.
         owner
             .execute(
-                "INSERT INTO talk.messages (uid, source, agent_id, turn_id, role, speaker, scope, content, content_sha256, ts,
+                "INSERT INTO talk.messages (uid, source, agent_id, turn_id, role, scope, content, content_sha256, ts,
                         tool_calls, tool_call_id, tool_name)
-                 VALUES ('alpha:call', 'agent', 'alpha', $1, 'assistant', 'alpha', 'agent', '', md5(''), now(),
+                 VALUES ('alpha:call', 'agent', 'alpha', $1, 'assistant', 'agent', '', md5(''), now(),
                         '[{\"id\":\"keep\",\"type\":\"function\",\"function\":{\"name\":\"remember\",\"arguments\":\"{\\\"text\\\":\\\"tea\\\"}\"}}]', NULL, NULL),
-                    ('alpha:result', 'agent', 'alpha', $1, 'tool', 'tool', 'agent', 'kept', md5('kept'), now(), NULL, 'keep', 'remember')",
+                    ('alpha:result', 'agent', 'alpha', $1, 'tool', 'agent', 'kept', md5('kept'), now(), NULL, 'keep', 'remember')",
                 &[&id],
             )
             .await
