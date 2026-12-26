@@ -5,6 +5,8 @@ pub mod decision;
 pub mod desk;
 pub mod floor;
 pub mod keep;
+#[cfg(test)]
+mod mask_inputs;
 pub mod mcp_oauth;
 pub mod outward;
 mod pairing;
