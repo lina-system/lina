@@ -8,7 +8,7 @@ Read `agent-runtime/AGENTS.md` before editing under `agent-runtime/`. Open the m
 - [Review documentation changes offline](docs/development/docs-viewer.md)
 - PostgreSQL migrations and upgrades: `.agents/skills/store-migration/SKILL.md`
 - OpenAPI schemas and generated app client types: `.agents/skills/api-contract/SKILL.md`
-- Web app browser verification: `apps/.agents/skills/verify-lina-app/SKILL.md`
+- Screens: [DESIGN.md](DESIGN.md), then `design-lina-ui` and `verify-lina-app` under `apps/.agents/skills/`
 
 **Never give up on the right solution.**
 

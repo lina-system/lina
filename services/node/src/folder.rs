@@ -1286,27 +1286,22 @@ impl Folder {
                     task_id: given.task,
                     seen: Mutex::new(Seen::default()),
                 };
-                if continued && given.branch_at.is_some() {
-                    note(
-                        &self.log,
-                        "the run of a hand-back starts from a new clone of the person's branch",
-                    );
-                    self.in_use.remove("work")?;
+                if let Some(old) = &old
+                    && given.branch_at.is_some()
+                {
+                    self.set_aside(old, "the person handed the branch back")?;
                     continued = false;
                 } else if let Some(old) = &old
                     && !(checkout.on_branch()? && checkout.has_branch()?)
                 {
-                    if checkout.on_earlier_branch(given.task)? {
-                        note(
-                            &self.log,
-                            "the folder holds another branch of the task, the one before the person took it over; the run starts from a new clone",
-                        );
-                        self.in_use.remove("work")?;
+                    let why = if checkout.on_earlier_branch(given.task)? {
+                        "the folder holds another branch of the task, the one before the person took it over"
                     } else {
                         // A run was stopped during a rebase, its worker went to another branch, or the branch lost its
                         // ref. Git would then update the folder as if it were empty and write over ignored files.
-                        self.set_aside(old, "the folder is not on the task's branch")?;
-                    }
+                        "the folder is not on the task's branch"
+                    };
+                    self.set_aside(old, why)?;
                     continued = false;
                 } else if let Some(old) = &old
                     && given.pinned.is_none()
@@ -2745,9 +2740,14 @@ exec "$REAL_GIT" "$@"
     /// Takes a folder that is on no branch of the task's through the next set-up. An uncommitted file and a commit that
     /// was never pushed are kept.
     async fn survives(folder: &Folder, given: &Given, commit: &str) {
+        let before: BTreeSet<_> = copies(folder).into_iter().collect();
         write(&folder.work.join("notes.md"), "unsaved\n");
         assert!(!folder.checkout(given, None).await.unwrap().0, "set-up: the run goes on in the old folder");
-        let kept = copies(folder);
+        assert!(before.iter().all(|old| old.is_dir()), "a previously kept folder was lost");
+        let kept: Vec<_> = copies(folder)
+            .into_iter()
+            .filter(|copy| !before.contains(copy))
+            .collect();
         assert_eq!(kept.len(), 1, "the unsaved work is gone");
         assert_eq!(fs::read_to_string(kept[0].join("notes.md")).unwrap(), "unsaved\n");
         assert_eq!(git_at(&kept[0], &["show", &format!("{commit}:README.md")]), "mine");
@@ -2800,6 +2800,7 @@ exec "$REAL_GIT" "$@"
         let (folder, mut given, _) = behind(temp.path()).await;
         given.branch = Some(format!("lina/{}-2", given.task));
         assert!(!folder.checkout(&given, None).await.unwrap().0, "set-up: no new clone after the take-over");
+        assert_eq!(copies(&folder).len(), 1, "set-up: the take-over did not keep the old folder");
         git_at(&folder.work, &["checkout", "-q", &format!("lina/{}", given.task)]);
         let commit = commits(&folder.work, "mine\n");
         survives(&folder, &given, &commit).await;
@@ -2832,18 +2833,83 @@ exec "$REAL_GIT" "$@"
     }
 
     #[tokio::test]
-    async fn a_hand_back_and_a_take_over_start_anew_and_keep_nothing() {
+    async fn a_hand_back_and_a_take_over_keep_the_old_work_folder() {
+        let tool = lina_core::goals::contract::node_tools::TOOLS
+            .iter()
+            .find(|t| t.name == "codex")
+            .unwrap();
         for taken_over in [false, true] {
             let temp = TempDir::new("person");
             let (folder, mut given, origin) = behind(temp.path()).await;
+            let answers = Answers::write(&temp.path().join("run"), Vec::new()).unwrap();
             if taken_over {
                 given.branch = Some(format!("lina/{}-2", given.task));
             } else {
                 given.branch_at = Some(git_at(&origin, &["rev-parse", &format!("lina/{}", given.task)]));
             }
+            write(&folder.work.join("local.md"), "unpushed\n");
+            git_at(&folder.work, &["add", "local.md"]);
+            git_at(&folder.work, &["commit", "-qm", "unpushed"]);
+            let unpushed = git_at(&folder.work, &["rev-parse", "HEAD"]);
             write(&folder.work.join("notes.md"), "unsaved\n");
-            assert!(!folder.checkout(&given, None).await.unwrap().0);
-            assert!(!folder.work.join("notes.md").exists() && copies(&folder).is_empty(), "taken over: {taken_over}");
+            write(&folder.work.join("RESULT.md"), "of the old run\n");
+            write(&folder.work.join("out/old.txt"), "old artifact\n");
+
+            let workspace = folder.checkout(&given, None).await.unwrap();
+            assert!(!workspace.0, "taken over: {taken_over}");
+            assert_eq!(copies(&folder).len(), 1, "taken over: {taken_over}");
+            let kept = copies(&folder).remove(0);
+            assert_eq!(
+                fs::read_to_string(kept.join("notes.md")).unwrap(),
+                "unsaved\n",
+                "taken over: {taken_over}"
+            );
+            assert_eq!(
+                fs::read_to_string(kept.join("local.md")).unwrap(),
+                "unpushed\n",
+                "taken over: {taken_over}"
+            );
+            assert_eq!(
+                git_at(&kept, &["rev-parse", "HEAD"]),
+                unpushed,
+                "taken over: {taken_over}"
+            );
+            assert_eq!(
+                fs::read_to_string(kept.join("RESULT.md")).unwrap(),
+                "of the old run\n",
+                "taken over: {taken_over}"
+            );
+            assert_eq!(
+                fs::read_to_string(kept.join("out/old.txt")).unwrap(),
+                "old artifact\n",
+                "taken over: {taken_over}"
+            );
+
+            assert!(!folder.work.join("notes.md").exists(), "taken over: {taken_over}");
+            assert!(!folder.work.join("local.md").exists(), "taken over: {taken_over}");
+            assert!(!folder.work.join("RESULT.md").exists(), "taken over: {taken_over}");
+            assert!(!folder.work.join("out/old.txt").exists(), "taken over: {taken_over}");
+            assert_ne!(folder.revision().unwrap(), unpushed, "taken over: {taken_over}");
+            let work = folder.opened_work().unwrap();
+            assert!(work.written("RESULT.md").unwrap().is_none(), "taken over: {taken_over}");
+            assert!(work.written("out/old.txt").unwrap().is_none(), "taken over: {taken_over}");
+
+            let prepared = folder
+                .prepare(&given, workspace, tool, 1 << 30, Location::Host, &answers)
+                .await
+                .unwrap();
+            assert!(prepared.brief.contains("kept-work/"), "taken over: {taken_over}: {}", prepared.brief);
+            assert!(
+                folder.opened_work().unwrap().written("RESULT.md").unwrap().is_none(),
+                "taken over: {taken_over}"
+            );
+
+            let copy = kept.strip_prefix(&folder.root).unwrap().display().to_string();
+            let log = fs::read_to_string(folder.root.join(LOG)).unwrap();
+            assert!(
+                log.contains(&format!("the old work folder is {copy}")),
+                "taken over: {taken_over}: log does not name {copy}: {log}"
+            );
         }
     }
 

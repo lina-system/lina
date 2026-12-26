@@ -55,6 +55,8 @@ export const ROLES = [
   ["placeholder", "light.placeholder"],
   ["field-line", "light.field-line"],
   ["ring", "light.ring"],
+  ["done", "light.done"],
+  ["done-fill", "light.done-fill"],
   ["error-text", "light.error-text"],
   ...["online", "away", "busy", "offline", "warn-soft", "warn-text", "info-soft", "info-text", "danger-soft"].map((role) => [role, `light.${role}`]),
   ["rail-width", "panes.rail"],

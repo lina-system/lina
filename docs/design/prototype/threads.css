@@ -596,7 +596,7 @@ body:has(#goal-board) .agent-panel {
   min-height: 30px;
 }
 .g-step.passed svg {
-  color: var(--accent);
+  color: var(--done);
 }
 .g-step i {
   width: 14px;
@@ -813,8 +813,8 @@ body:has(#goal-board) .agent-panel {
 }
 .g-beside li i[data-state='done'] {
   border: 0;
-  background: var(--accent-fill);
-  color: var(--on-accent);
+  background: var(--done-fill);
+  color: var(--on-fill);
 }
 #goal-layer .g-beside li .icon {
   width: 12px;

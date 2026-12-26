@@ -22,7 +22,7 @@ test("raised lists share a tinted pane and a centered column with room inside ea
     else expect.soft(layout.left, route).toBe(layout.gutter);
     expect.soft(layout.width, route).toBe(Math.min(route === "scenarios" ? 552 : layout.widest, layout.available) - 2 * layout.gutter);
     expect.soft(layout.inset, route).toBe(route === "scenarios" ? "32px" : layout.gutter === 24 ? "20px" : "16px");
-    expect.soft(layout.ground, route).toMatch(layout.gutter === 24 ? /^rgb\((238, 241, 250|30, 32, 41)\)$/ : /^rgb\((244, 246, 252|26, 28, 36)\)$/);
+    expect.soft(layout.ground, route).toMatch(layout.gutter === 24 ? /^rgb\((244, 244, 245|34, 34, 36)\)$/ : /^rgb\((248, 248, 248|28, 28, 30)\)$/);
   }
 });
 
@@ -54,7 +54,7 @@ test("Me centres its columns on the tinted pane and every card fills its column"
     return { ground: getComputedStyle(el.parentElement!).backgroundColor, left: all[0].getBoundingClientRect().left - pane.left, right: pane.right - all.at(-1)!.getBoundingClientRect().right,
       columns: all.map(column => [column.getBoundingClientRect().width, ...[...column.querySelectorAll(".group-card")].map(card => card.getBoundingClientRect().width)]) };
   });
-  expect(ground).toMatch(page.viewportSize()!.width > 900 ? /^rgb\((238, 241, 250|30, 32, 41)\)$/ : /^rgb\((244, 246, 252|26, 28, 36)\)$/);
+  expect(ground).toMatch(page.viewportSize()!.width > 900 ? /^rgb\((244, 244, 245|34, 34, 36)\)$/ : /^rgb\((248, 248, 248|28, 28, 30)\)$/);
   expect(Math.abs(left - right)).toBeLessThanOrEqual(1);
   for (const [column, ...cards] of columns) expect(cards).toEqual([column, column]);
 });
