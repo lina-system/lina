@@ -312,35 +312,27 @@ export async function consumeOpenAISseStream<TEvent>(
 		| { kind: "timeout" }
 		| { kind: "grace" };
 
+	// One read is pending at a time, so its handlers are shared instead of made anew for every network piece.
+	let resolveRead: ((outcome: ReadOutcome) => void) | undefined;
+	const settleRead = (outcome: ReadOutcome): void => {
+		const resolve = resolveRead;
+		resolveRead = undefined;
+		waitWake = undefined;
+		resolve?.(outcome);
+	};
+	const wakeRead = (kind: "abort" | "timeout" | "grace"): void => settleRead({ kind });
+	const onRead = (res: { done: boolean; value?: Uint8Array }): void =>
+		settleRead({ kind: "chunk", value: res.value, done: res.done });
+	const onReadError = (error: unknown): void => settleRead({ kind: "error", error });
 	const awaitReaderWithWake = (): Promise<ReadOutcome> => {
-		const readPromise = reader.read();
 		const { promise, resolve } = Promise.withResolvers<ReadOutcome>();
-		let settled = false;
-		waitWake = outcome => {
-			if (settled) return;
-			settled = true;
-			waitWake = undefined;
-			readPromise.catch(() => {});
-			resolve({ kind: outcome });
-		};
-		readPromise.then(
-			res => {
-				if (settled) return;
-				settled = true;
-				waitWake = undefined;
-				resolve({ kind: "chunk", value: res.value, done: res.done });
-			},
-			error => {
-				if (settled) return;
-				settled = true;
-				waitWake = undefined;
-				resolve({ kind: "error", error });
-			},
-		);
+		resolveRead = resolve;
+		waitWake = wakeRead;
+		reader.read().then(onRead, onReadError);
 		return promise;
 	};
 
-	const readNext = async (): Promise<ReadOutcome> => {
+	const readNext = (): ReadOutcome | Promise<ReadOutcome> => {
 		if (aborted) return { kind: "abort" };
 		const deadline = currentDeadline();
 		if (deadline !== undefined) {
@@ -349,15 +341,7 @@ export async function consumeOpenAISseStream<TEvent>(
 		} else {
 			clearWatchdog();
 		}
-		if (deadline === undefined && !abortSignal) {
-			try {
-				const res = await reader.read();
-				return { kind: "chunk", value: res.value, done: res.done };
-			} catch (error) {
-				return { kind: "error", error };
-			}
-		}
-		return await awaitReaderWithWake();
+		return awaitReaderWithWake();
 	};
 
 	// SSE event parser state stored as locals when no observer is attached.
