@@ -30,13 +30,13 @@ Personal agents that carry conversation, experience, and work through to verifie
 - **Approval only where it counts.** Routine steps run without nagging. Spending, external delivery, and irreversible acts ask first. Silence is never taken for consent.
 - **Outlives any device or model.** Decisions, deliverables, and knowledge stay in your own core. Swap devices or upgrade models and keep your memory.
 
-## LINA Core
+## Core
 
 <img src="docs/assets/psyche/core.svg" alt="Core mark" width="96" align="left" hspace="16">
 
 **Psyche proposes. Core commits.**
 
-Psyche says what a core must do, and each product brings its own. [LINA Core](core/README.md) is the one LINA brings. It keeps identity, permissions, records and the proof that work is done. It hands the engines only what is allowed, and records only what it has checked. When an engine stops, all of this is still there.
+The [core](core/README.md) is the center of the Psyche System, and there is only one. It keeps identity, permissions, records and the proof that work is done. It hands the engines only what is allowed, and records only what it has checked. When an engine stops, all of this is still there.
 
 <br clear="left">
 
@@ -44,7 +44,7 @@ Psyche says what a core must do, and each product brings its own. [LINA Core](co
 
 <p align="center"><a href="docs/psyche-system.md"><img src="docs/assets/psyche/psyche-system.svg" alt="Psyche System and its six engines: Icarus, Pieria, Moirai, Cradle, Mnemosyne and Larnax" width="100%"></a></p>
 
-An agent system designed to be complete on its own. It gives agents the ability to act, remember, live and work. LINA is a product built on it, and decides who the agents are and how you meet them.
+Everything an agent service needs in order to run: the core, six engines, storage and the programs on each device. LINA is a product made with it. LINA brings its nine agents and what each of them does, their world, the apps, and the way it is installed and run.
 
 Icarus runs the agent engines Pieria, Moirai and Cradle. Mnemosyne and Larnax are the foundation engines beneath them.
 

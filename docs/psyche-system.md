@@ -2,12 +2,12 @@
 
 <p align="center"><img src="assets/psyche/banner.svg" alt="Psyche System" width="100%"></p>
 
-**An agent system designed to be complete on its own. LINA is a product built on it.**
+**Everything an agent service needs in order to run. LINA is a product made with it.**
 
 *Psyche* is the Greek word for soul. It is also the word for butterfly, and a butterfly is LINA's mark.
 
 > [!NOTE]
-> The structure on this page is decided and only partly built. Psyche does not run without LINA yet, and the engines still share code with LINA Core. Each engine below says what exists today. The folders move together under `psyche/` before `0.1.0` ([#3052](https://github.com/lina-system/lina/issues/3052)).
+> The structure on this page is decided and only partly built. Psyche does not run without LINA yet, and much of the code of the engines is still inside the core. Each engine below says what exists today. The folders move together under `psyche/` before `0.1.0` ([#3052](https://github.com/lina-system/lina/issues/3052)).
 
 ## Why more than one engine
 
@@ -23,17 +23,17 @@ Psyche gives each of those its own engine, so that one can change or stop withou
 
 ## How it fits together
 
-<p align="center"><img src="assets/psyche/structure.svg" alt="A dashed box marks the place for a core that each product brings. Beside it stands the Psyche System. Inside the system, the agent engines Pieria, Moirai and Cradle run on Icarus. Below them are the foundation engines Mnemosyne and Larnax." width="100%"></p>
+<p align="center"><img src="assets/psyche/structure.svg" alt="LINA adds its agents, their domains, a world setting and its apps to the Psyche System. Inside the system, the core is at the top. Below it, the agent engines Pieria, Moirai and Cradle run on Icarus. At the bottom are the foundation engines Mnemosyne and Larnax." width="100%"></p>
 
-- **Psyche proposes. Core commits.** The engines think and act. The core decides what they may use and which results become records. Its box is dashed because each product brings its own.
+- **Psyche proposes. Core commits.** The core sits above the engines. It decides what they may use and which results become records. It also keeps identity, permissions, records and the proof that work is done, so all of this is still there when an engine stops.
 - **Three agent engines share one runtime.** Pieria, Moirai and Cradle run on Icarus and never depend on one another.
 - **Two foundation engines carry what all agents stand on.** The agent engines hold what differs from one agent to the next. Mnemosyne holds the records and Larnax the methods, and both decide by fixed rules, without a model.
 
 [Decision 0033](decisions/0033-psyche-system.md) explains why it is built this way.
 
-## What a core must do
+## What the core always does
 
-Psyche sets five duties. A product may carry them out in its own way, but it cannot skip one.
+There is one core, and every product made with Psyche uses it. A product can choose features and add its own content, but it cannot switch off one of these duties.
 
 | Duty | What the core does |
 | --- | --- |
@@ -43,21 +43,20 @@ Psyche sets five duties. A product may carry them out in its own way, but it can
 | **Commit** | Checks a result, then makes it a record |
 | **Stop** | Ends any run at once |
 
-[LINA Core](../core/README.md) is LINA's own. A small core for running Psyche alone in a terminal is planned and not built yet. An agent there will start with a life and feelings of its own, and you will be able to turn them off.
+Psyche will also run by itself in a terminal, on the same core. This is not built yet. An agent there will start with a life and feelings of its own, and you will be able to turn them off.
 
-## What Psyche gives, and what LINA fills in
+## What is Psyche, and what is LINA
 
-Psyche gives the ability. The product fills in the content. Different content on the same engines makes a different product.
+Give LINA a goal, and Psyche keeps it, does the work, asks for permission and remembers the result. LINA is the voice that answers and the screen it appears on.
 
-| Engine | Psyche gives | LINA fills in |
-| --- | --- | --- |
-| **Pieria** | How an agent gets a voice and a role | Its own agents and their voices |
-| **Moirai** | How memory and relationships form | What the agents remember of you |
-| **Cradle** | How a world moves | The setting of LINA's World |
-| **Mnemosyne** | How records are kept and restored | LINA's records and their schema |
-| **Larnax** | How a method is found and assembled | The methods LINA uses |
+| Psyche | LINA |
+| --- | --- |
+| The core: conversations, goals, permissions, records | Its nine agents, how they behave and what each one does |
+| The six engines | The setting of its World |
+| All storage, and the programs that work on each device | The apps and the experience of using them |
+| The library of methods and the shared contracts | How it is installed and run, its name and its brand |
 
-Icarus runs them all and has no content of its own to fill in.
+A product says in a contract how it uses Psyche: which agents and which World it adds, which features are on, and which version it was made for. LINA will have one like any other product.
 
 ## The engines
 
