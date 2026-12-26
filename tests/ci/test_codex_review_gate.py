@@ -575,6 +575,21 @@ def test_first_failure_without_retry(monkeypatch, age, investigated, attempt, st
     assert (run["conclusion"] == "failure") == blocked
 
 
+@pytest.mark.parametrize("age,investigated,blocked", [(599, "", False), (600, "", True), (10, "42", True), (10, "43", False)])
+def test_a_retry_cancelled_before_any_job_does_not_hide_the_first_failure(monkeypatch, age, investigated, blocked):
+    monkeypatch.setattr(gate.time, "time", lambda: 1_735_689_600 + age)
+    monkeypatch.setenv("INVESTIGATED_RUN_ID", investigated)
+    first = dict(_run("failure", sha=HEAD), id=42, run_attempt=1, updated_at="2024-12-31T23:00:00Z")
+    retry = dict(first, run_attempt=2, conclusion="cancelled", updated_at="2025-01-01T00:00:00Z")
+    answers = {
+        f"repos/{REPO}/actions/runs/42/attempts/2/jobs?per_page=1": {"total_count": 0},
+        f"repos/{REPO}/actions/runs/42/attempts/1": first,
+    }
+    monkeypatch.setattr(gate, "gh_json", answers.__getitem__)
+    run = gate._main_verdict(REPO, "ci.yml", {"workflow_runs": [retry, _run("success", sha=OLD)]})
+    assert (run == first) == blocked
+
+
 def test_failed_investigation_refreshes_a_green_pr_immediately(monkeypatch):
     _red_main(monkeypatch, "ci")
     monkeypatch.setenv("INVESTIGATED_RUN_ID", "42")
