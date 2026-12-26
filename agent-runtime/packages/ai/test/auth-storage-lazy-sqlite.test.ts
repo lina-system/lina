@@ -47,7 +47,7 @@ test("AuthStorage.create defers SQLite creation until first write", async () => 
 	// Refused provider OAuth writes must fail without materializing the DB file.
 	await expect(
 		storage.credentials.set("anthropic", { type: "oauth", access: "a", refresh: "r", expires: Date.now() + 60_000 }),
-	).rejects.toThrow("LINA stores no provider sign-in token (anthropic)");
+	).rejects.toThrow("Provider sign-in tokens cannot be stored (anthropic)");
 	expect(fsSync.existsSync(dbPath)).toBe(false);
 
 	// First real write creates the DB and persists across reopen.

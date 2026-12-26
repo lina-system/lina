@@ -221,7 +221,7 @@ function toStoredAuthCredential(row: AuthRow, credential: AuthCredential): Store
 export function serializeCredential(provider: string, credential: AuthCredential): SerializedCredentialRecord | null {
 	// LINA stores no provider sign-in token (#98); only MCP server OAuth rows keep OAuth.
 	if (credential.type === "oauth" && !provider.startsWith("mcp_oauth")) {
-		throw new Error(`LINA stores no provider sign-in token (${provider})`);
+		throw new Error(`Provider sign-in tokens cannot be stored (${provider})`);
 	}
 	if (credential.type === "api_key") {
 		const data = credential.source === "login" ? { key: credential.key, source: "login" } : { key: credential.key };
