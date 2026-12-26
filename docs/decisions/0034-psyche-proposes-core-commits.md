@@ -24,9 +24,9 @@ The Psyche System has six engines. Icarus is the runtime. The other five form tw
 
 **Larnax is the method engine** (`psyche/method-engine`). It finds the method that fits a request, puts the parts together, fixes their versions for the run, and tests a method before it is used again. The workflows, kits and skills are its material. Larnax never grants a permission, runs a tool or decides that work is done.
 
-**What happened belongs to Cradle, and what it means to an agent belongs to Moirai.** Two agents meet in a cafe: that is Cradle's. They grew closer: that is Moirai's. Affection for the person, friendship between agents, moods and tastes are therefore all Moirai's.
+**What happened belongs to Cradle, and what it means to an agent belongs to Moirai.** Each engine decides its part, and the core checks and commits both. Two agents meet in a cafe: that is Cradle's. They grew closer: that is Moirai's. Affection for the person, friendship between agents, moods and tastes are therefore all Moirai's.
 
-A World event is an original record. It is a fact inside World, nobody rewrites it to suit a later story, and it is backed up like any other original. It proves nothing about the real world and creates no promise or permission there.
+A World event is an original record. It is a fact inside World, nobody rewrites it to suit a later story, and it is backed up like any other original. It proves nothing about the real world and creates no promise or permission there. The person can still withdraw an event or start World again, and that act is recorded as their own.
 
 ## Alternatives
 
