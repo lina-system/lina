@@ -39,6 +39,8 @@ Each record explains a choice that a future contributor might otherwise reverse 
 | [0031](0031-first-version-builds-itself.md) | 0.1.0 is complete when LINA can be used to develop LINA | Accepted |
 | [0032](0032-core-serves-apps-and-os.md) | The core is the server, and apps and LINA OS are its clients | Accepted |
 | [0033](0033-psyche-system.md) | Three agent engines run on one runtime, inside the Psyche System | Accepted, not built |
+| [0034](0034-psyche-proposes-core-commits.md) | Psyche proposes, the core commits, and two foundation engines keep what lasts | Accepted, partly built |
+| [0035](0035-lina-is-built-on-psyche.md) | Psyche sets the rules of a core and brings one, and LINA is a product built on them | Accepted, not built |
 
 ## Adding a record
 
