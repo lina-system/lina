@@ -418,7 +418,7 @@ export interface SqliteAuthCredentialStoreOptions {
 export class SqliteAuthCredentialStore implements AuthCredentialStore {
 	#db: Database | undefined;
 	#dbPath: string | undefined;
-	#openOptions: { encrypt?: CredentialEncryption } = {};
+	#openOptions: { encrypt?: CredentialEncryption; signal?: AbortSignal } = {};
 	#openingPromise: Promise<void> | undefined;
 	#unlocked = false;
 	#borrowConnection: boolean;
@@ -445,7 +445,7 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 	constructor(
 		db: Database | undefined,
 		options: SqliteAuthCredentialStoreOptions = {},
-		deferred?: { dbPath: string; options: { encrypt?: CredentialEncryption } },
+		deferred?: { dbPath: string; options: { encrypt?: CredentialEncryption; signal?: AbortSignal } },
 	) {
 		this.#borrowConnection = options.borrowConnection === true;
 		this.#cipher = options.cipher;
@@ -461,7 +461,7 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 		this.#attachDatabase(db);
 	}
 
-	static #createDeferred(dbPath: string, options: { encrypt?: CredentialEncryption }): SqliteAuthCredentialStore {
+	static #createDeferred(dbPath: string, options: { encrypt?: CredentialEncryption; signal?: AbortSignal }): SqliteAuthCredentialStore {
 		return new SqliteAuthCredentialStore(undefined, {}, { dbPath, options });
 	}
 
@@ -576,6 +576,7 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 					return this;
 				},
 				{
+					signal: options.signal,
 					recoverCorruption: true,
 					onCorruptionPreserved: backupPath => {
 						preservedPath = backupPath;
@@ -606,7 +607,7 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 
 	static async open(
 		dbPath: string = getAgentDbPath(),
-		options: { encrypt?: CredentialEncryption } = {},
+		options: { encrypt?: CredentialEncryption; signal?: AbortSignal } = {},
 	): Promise<SqliteAuthCredentialStore> {
 		if (dbPath !== ":memory:" && !fsSync.existsSync(dbPath)) {
 			return SqliteAuthCredentialStore.#createDeferred(dbPath, options);
@@ -622,6 +623,7 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 			},
 			{
 				recoverCorruption: true,
+				signal: options.signal,
 				onCorruptionPreserved: backupPath => {
 					preservedPath = backupPath;
 				},

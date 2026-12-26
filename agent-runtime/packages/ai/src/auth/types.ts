@@ -135,6 +135,8 @@ export type AuthStorageOptions = {
 	usageRequestTimeoutMs?: number;
 	usageLogger?: UsageLogger;
 	configValueResolver?: (config: string) => Promise<string | undefined>;
+	/** Optional abort signal to cancel waiting while opening the backing credential store. */
+	signal?: AbortSignal;
 	/** Fired on automatic disables only, never user-initiated `remove()` or duplicate pruning. */
 	onCredentialDisabled?: (event: CredentialDisabledEvent) => void | Promise<void>;
 	refreshOAuthCredential?: (

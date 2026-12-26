@@ -102,6 +102,19 @@ test("a synchronous read retries when the database appears while another process
 	}
 });
 
+test("a store opened by its first write stops opening when its signal is aborted", async () => {
+	const dbPath = path.join(await makeTempDir(), "agent.db");
+	const stop = new AbortController();
+	const store = await SqliteAuthCredentialStore.open(dbPath, { signal: stop.signal });
+	try {
+		stop.abort();
+		await expect(store.saveApiKey("jina", "secret")).rejects.toMatchObject({ name: "AbortError" });
+		expect(fsSync.existsSync(dbPath)).toBe(false);
+	} finally {
+		store.close();
+	}
+});
+
 test("write after close on unopened deferred store throws RangeError", async () => {
 	const dir = await makeTempDir();
 	const dbPath = path.join(dir, "closed.db");
