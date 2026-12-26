@@ -291,6 +291,40 @@ pub(super) async fn snapshot(
     save(folder, &work, given, account_tmp, before, Dir::stat).await
 }
 
+/// `path` for the task log, without the handed secrets and the claim, which is the run's key to the model in any letter
+/// case. All are found in the original path and overlapping ones are joined, so no part of one is left over.
+fn hidden(given: &Given, path: &str) -> String {
+    let bytes = path.as_bytes();
+    let mut found = Vec::new();
+    let mut find = |value: &[u8], same: fn(&[u8], &[u8]) -> bool| {
+        if !value.is_empty() {
+            let at = bytes.windows(value.len()).enumerate();
+            let at = at.filter(|(_, part)| same(part, value));
+            found.extend(at.map(|(start, _)| (start, start + value.len())));
+        }
+    };
+    find(
+        given.claim.to_string().as_bytes(),
+        <[u8]>::eq_ignore_ascii_case,
+    );
+    for secret in &given.secrets {
+        for value in crate::secrets::spellings(&secret.value) {
+            find(&value, |a, b| a == b);
+        }
+    }
+    found.sort_unstable();
+    let (mut shown, mut end) = (Vec::new(), 0);
+    for (start, stop) in found {
+        if start >= end {
+            shown.extend_from_slice(&bytes[end..start]);
+            shown.extend_from_slice(redact::SECRET.as_bytes());
+        }
+        end = end.max(stop);
+    }
+    shown.extend_from_slice(&bytes[end..]);
+    String::from_utf8_lossy(&shown).into_owned()
+}
+
 /// Nothing also for a name longer than this disk allows: it was never written here, so it shares no entry.
 fn written<T>(found: std::io::Result<T>) -> std::io::Result<Option<T>> {
     match found {
@@ -392,12 +426,7 @@ async fn save(
         if let Some((first, second)) =
             collision(work, &paths, stat).map_err(|_| Failure::Snapshot)?
         {
-            // The claim is the run's key to the model, and is not among the handed secrets yet.
-            let claim = given.claim.to_string();
-            let quoted = |path| {
-                let path = crate::secrets::masked(&given.secrets, path);
-                serde_json::Value::String(path.replace(&claim, "[claim]"))
-            };
+            let quoted = |path| serde_json::Value::String(hidden(given, path));
             let (first, second) = (quoted(first), quoted(second));
             note(
                 &folder.log,
@@ -823,12 +852,16 @@ mod tests {
             ("src/Docs/a", "src/docs/b"),
             ("café", "cafe\u{301}"),
             ("CLAIM-A", "CLAIM-a"),
+            ("CLAIM", "UPPER"),
         ] {
             let claims = Claims::new("save_alias");
             let node = claims.node("node");
             let mut given = claims.given(1, None);
             let claim = given.claim.to_string();
-            let names = [first, second].map(|name| name.replace("CLAIM", &claim));
+            let names = [first, second].map(|name| {
+                let name = name.replace("CLAIM", &claim);
+                name.replace("UPPER", &claim.to_uppercase())
+            });
             let [first, second] = [&*names[0], &*names[1]];
             claims.take(&node, &mut given).await.unwrap();
             claims.session(&node);
@@ -872,12 +905,57 @@ mod tests {
             assert!(matches!(saved, Err(Failure::Snapshot)), "{first}, {second}");
             let log = fs::read_to_string(node.root.join(crate::folder::LOG)).unwrap();
             for name in [first, second] {
-                assert!(log.contains(&name.replace(&claim, "[claim]")), "{log}");
+                assert!(log.contains(&hidden(&given, name)), "{log}");
             }
-            assert!(!log.contains(&claim), "{log}");
+            assert!(!log.to_lowercase().contains(&claim), "{log}");
             assert_eq!(fs::read(node.work.join(first)).unwrap(), b"edited");
             assert_eq!(fs::read(node.work.join("untracked")).unwrap(), b"new");
         }
+    }
+
+    #[test]
+    fn a_logged_path_shows_no_part_of_the_claim_or_of_a_secret() {
+        use crate::protocol::Handed;
+
+        let mut given = Claims::new("hidden").given(1, None);
+        given.claim = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d".parse().unwrap();
+        let claim = given.claim.to_string();
+        let mixed: String = (claim.chars().enumerate())
+            .map(|(i, c)| {
+                if i % 2 == 0 {
+                    c.to_ascii_uppercase()
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let (start, end) = (
+            format!("key-{}", &claim[..9]),
+            format!("{}-key", &claim[28..]),
+        );
+        let mut wrong = Vec::new();
+        for (secret, path, shown) in [
+            ("", format!("a/{claim}/b"), "a/[secret]/b"),
+            ("", format!("a/{}/b", claim.to_uppercase()), "a/[secret]/b"),
+            ("", format!("é/{mixed}/{claim}"), "é/[secret]/[secret]"),
+            (&start, format!("a/key-{claim}/b"), "a/[secret]/b"),
+            (&end, format!("a/{claim}-key/b"), "a/[secret]/b"),
+            (&claim[10..20], format!("a/{claim}/b"), "a/[secret]/b"),
+            (&start, format!("{start}/README"), "[secret]/README"),
+            (&start, "docs/README".to_owned(), "docs/README"),
+        ] {
+            given.secrets = vec![Handed {
+                item: "key".to_owned(),
+                env: "KEY".to_owned(),
+                file: false,
+                value: secret.into(),
+            }];
+            let was = hidden(&given, &path);
+            if was != shown.replace("[secret]", redact::SECRET) {
+                wrong.push((path, was));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[tokio::test]
