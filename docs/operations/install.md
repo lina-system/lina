@@ -78,7 +78,7 @@ The store's data is in the Docker volume `lina-server-pgdata`.
 `systemctl --user restart lina-server`. Open `<address>/app/`; the app asks for `LINA_APP_TOKEN` once.
 
 Settings, approvals and other owner-only changes are taken only from your own devices on a Tailscale network
-([docs/core/README.md](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/README.md#owner-client-gate)), so a new install refuses them until you name your devices.
+([owner client gate](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/README.md#owner-client-gate)), so a new install refuses them until you name your devices.
 To name your devices, or to give `lina-core serve` any other flag, put the flags on the `LINA_SERVE_FLAGS` line of
 `~/lina-server/env` and restart the service:
 
@@ -91,7 +91,7 @@ and the core does not. Otherwise add `--local-proxy <the user id tailscaled runs
 service, `ps -o uid= -p "$(systemctl show -p MainPID --value tailscaled)"` prints that id. Do not look it up by program
 name: a Tailscale SSH session can run a `tailscaled` process as the user who signed in. If the core runs as the same
 user as the service, any command an agent runs can then act as your device
-([docs/core/README.md](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/README.md#owner-client-gate)). Without the flag, owner-only changes from the app answer `403`.
+([owner client gate](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/README.md#owner-client-gate)). Without the flag, owner-only changes from the app answer `403`.
 Use Tailscale 1.98 or later, and do not make the user that runs the core the Tailscale operator: a command an agent runs
 could then reach the core through `tailscaled`.
 
@@ -100,7 +100,7 @@ The install command never rewrites `env`, so the line stays through later runs.
 Files above 8 MiB go to the large-file store instead of Git. To move that limit, add `--large-files-threshold <bytes>` to
 the same line, from `1048576` (1 MiB) to `14680064` (14 MiB). The core does not start with another value and says so in its
 log (`journalctl --user -u lina-server`). The app, `lina-telegram` and `lina-node` read the value from the core, and files saved
-earlier stay readable ([docs/core/storage.md](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/storage.md#large-file-threshold)). Clients from before this setting always
+earlier stay readable ([large-file threshold](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/storage.md#large-file-threshold)). Clients from before this setting always
 split at 8 MiB, so upgrade every `lina-node` and `lina-telegram` before you change the value.
 
 ## Back up and recover
@@ -244,7 +244,7 @@ newer one, and names the newer one after it.
 
 An install cut short before it had a store has nothing to back up; the command says so and goes on. One cut short later,
 before its server ever started, is first finished with its own release, then upgraded. A backup leaves out large files
-([docs/core/storage.md](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/storage.md#recovery-and-forgetting-design)); an upgrade does not touch them. Upgrade
+([recovery and forgetting](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/storage.md#recovery-and-forgetting-design)); an upgrade does not touch them. Upgrade
 `lina-node` on each node afterwards.
 
 **These backups can hold what you made LINA forget for longer than 30 days.** Only a run of the command that gets to its
@@ -261,7 +261,7 @@ bash ~/lina-server/backups/<UTC time>-from-<old version>/restore.sh
 ```
 
 It stops the server, restores the database, puts back the old programs and service unit, gives the engine's state folder
-the name the old release uses ([docs/core/engine.md](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md#engine-state)), and starts the old release.
+the name the old release uses ([engine state](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md#engine-state)), and starts the old release.
 If it is cut short, run it again; the install command refuses until it has finished.
 
 **What you made LINA forget, told it not to keep, left out or revoked after the backup stays that way.** The script sets the store in place
@@ -299,8 +299,8 @@ since; run `storage check` as in step 4 below to compare them with the database.
 ### Upgrade by hand
 
 These steps are for an install that the command did not make, and for checking the data around an upgrade
-([docs/core/storage.md](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/storage.md), [docs/core/engine.md](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md#cut-over-a-database),
-[docs/core/README.md](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/README.md)). Nothing takes the backup here but you.
+([storage](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/storage.md), [database cutover](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md#cut-over-a-database),
+[core server](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/README.md)). Nothing takes the backup here but you.
 
 1. Confirm no worker run or conversation turn is in flight: check registered nodes with
    `GET /api/lina/nodes` (read-only; it lists nodes and active runs, not chat turns), check open goals with
@@ -366,7 +366,7 @@ These steps are for an install that the command did not make, and for checking t
    ```
 
    `data report --before` exits `0` only on `only additions` (a reviewed drop migration such as `0204` lists its dropped
-   tables under `missing`; verify any mismatch against `storage/postgres/migrations/`). An upgrade that drops the
+   tables under `missing`). Verify any mismatch against the [Psyche migrations](https://github.com/thisisjun786/psyche/tree/995242520892a07d3242651888b3018eab69d300/storage/postgres/migrations) for your release. An upgrade that drops the
    constant `memory.bond_kinds.recovery_pace_days`, which nothing read, lists that one column. A store that `migrate`
    took past `0212` lists `public.events` as `rewritten by a migration`: `0212` renames the source of the goals domain's events
    from `work` to `goals`, and the report accepts exactly the rows that migration wrote, with nothing else changed.
@@ -461,13 +461,13 @@ nodes, back up the store, compare every table's row count before and after, chec
 ### Moving an older install (`~/lina` and `lina-db`)
 
 Earlier installs (such as `v0.0.1-alpha.1`) used `~/lina` (with `LINA_HOME=~/lina/home` and `~/lina/forge`) and a
-database container and volume named `lina-db` (or `lina-store-pgdata` in `storage/postgres/compose.yaml`), whereas new
+database container and volume named `lina-db` (or the volume `lina-store-pgdata` with the old Compose setup), whereas new
 installs use `~/lina-server` and `lina-server-pgdata`. Switching container or volume names without moving data creates
 an empty database. Choose one path:
 
 - **Keep existing paths and volume.** Keep using `~/lina` and attach your existing volume with the same method that
   created it: with `docker run`, keep `-v lina-db:/var/lib/postgresql/data`; if you started the store with
-  `storage/postgres/compose.yaml`, set `LINA_STORE_VOLUME=lina-store-pgdata`. Do not point `storage/postgres/compose.yaml`
+  the [PostgreSQL Compose file](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/storage/postgres/compose.yaml) (`store/compose.yaml` in the server archive), set `LINA_STORE_VOLUME=lina-store-pgdata`. Do not point that file
   at a `lina-db` volume created by `docker run`, because `compose.yaml` sets `PGDATA=/var/lib/postgresql/data/pgdata`
   and will initialize an empty cluster in that subfolder.
 - **Move to `~/lina-server` and `lina-server-pgdata`.** Stop the old server, run
@@ -490,4 +490,4 @@ an empty database. Choose one path:
   `data report --before`, `data read-back`, and `storage check`).
 
 The core's other flags and variables (large files, secrets, push, outside channels) are in
-[docs/core/README.md](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/README.md).
+[Psyche’s core server guide](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/README.md).

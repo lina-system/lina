@@ -5,9 +5,9 @@ This directory is the maintained source for verifying what people see and do in 
 ## Baseline preconditions
 
 - Dependencies are installed with `npm ci` and Chromium is available to Playwright (`npx playwright install chromium`).
-- Each run has its own id: `export VERIFY_RUN_ID=<short-id>`. The run directory is `verify-runs/$VERIFY_RUN_ID/` in the repository root.
+- Run the commands from `apps/`. Set `export VERIFY_RUN_ID=<short-id>` for each run. Its directory is `apps/verify-runs/$VERIFY_RUN_ID/`.
 - Launch a disposable instance with `node .agents/skills/verify-lina-app/scripts/verify.mjs launch`. It builds the client into the run directory and serves it on a free port on `127.0.0.1`.
-- The instance serves the app under `/app/`, like the core does. Drives load `/app/?source=synthetic`, which draws the synthetic scene (`src/fixtures/synthetic.ts`) instead of reading a core: 3 agents with invented names and `할 일 6`. `&cards=demo` adds the first agent's card rows and their card messages in its window (see item-card.md). `&chats=demo` gives the first and the third agent a last message, so the chat list has an order and a dot for a chat this device has not shown (see sidebar.md). `&reports=demo` adds the first agent's report cards (see reports.md). `&attached=demo` adds one earlier message of the owner with a picture and a reference to the first agent's window (see talk-tab.md). `&talk=lost` drops the first send of the page on the way, and `&talk=arrived` takes it in full and gives the page no answer, so the retry can be driven (see talk-tab.md). `&core=<version>` names the version the scene's core reports (see settings.md).
+- The instance serves the app under `/app/`, like the core does. Drives load `/app/?source=synthetic`, which draws the synthetic scene (`web/src/fixtures/synthetic.ts`) instead of reading a core: 3 agents with invented names and `할 일 6`. `&cards=demo` adds the first agent's card rows and their card messages in its window (see item-card.md). `&chats=demo` gives the first and the third agent a last message, so the chat list has an order and a dot for a chat this device has not shown (see sidebar.md). `&reports=demo` adds the first agent's report cards (see reports.md). `&attached=demo` adds one earlier message of the owner with a picture and a reference to the first agent's window (see talk-tab.md). `&talk=lost` drops the first send of the page on the way, and `&talk=arrived` takes it in full and gives the page no answer, so the retry can be driven (see talk-tab.md). `&core=<version>` names the version the scene's core reports (see settings.md).
 - Run `verify.mjs doctor` and require `"healthy": true` before the first drive.
 - Never drive an instance this run did not start, and never point the app at the owner's live core.
 
@@ -48,12 +48,12 @@ Keep implementation details out of the map. Name only user paths, stable handles
 
 ## Keeping the map current
 
-- A pull request that adds or changes a screen adds or updates that screen's feature file, and its driver in `scripts/verify.mjs`, in the same pull request.
-- `/maintain-verification-skill` (`toolbox/skills/maintain-verification-skill/`) is the periodic audit of this map against the app.
+- A pull request that adds or changes a screen adds or updates that screen's feature file and its [driver](../scripts/verify.mjs) together.
+- Use [Psyche's `/maintain-verification-skill`](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/skills/maintain-verification-skill/SKILL.md) to audit this map against the app periodically.
 
 ## Screen state words
 
-One word per state on every screen (lina-app#179); `src/words.ts` holds them (`STATE_WORD`, `waitWord`, `ROUND11_WORD`). The 할 일 view's rows, the record's head and its line in its goal's `작업` read the same word and the same time.
+One word per state on every screen (lina-app#179). `client/src/words.ts` defines the shared labels in `STATE_WORD`. The 할 일 view's rows, the record's head and its line in its goal's `작업` read the same word and the same time.
 
 | State | Word | Time beside it |
 | --- | --- | --- |

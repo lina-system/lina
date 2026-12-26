@@ -15,11 +15,11 @@ These files are unchanged copies of LINA's own work at
 [`5075d9bb5`](https://github.com/lina-system/lina/tree/5075d9bb562b6fdd7488013d9ede10d3bce24775).
 They remain under the [Sustainable Use License 1.0](../LICENSE).
 
-| Copy used by the test | Original path |
+| Copy used by the test | Identical copy in Psyche |
 | --- | --- |
-| [Helper masking cases](../services/helper/macos/app/Tests/HelperCoreTests/Fixtures/inputs.json) | `contracts/masking/inputs.json` |
-| [Design evaluation audio codec](../tests/design-eval/brief/synth.mjs) | `toolbox/skills/transcribe/scripts/synth.mjs` |
-| [Browser record checker](../services/browser/test/check.mjs) | `toolbox/skills/browser-record/scripts/check.mjs` |
+| [Helper masking cases](../services/helper/macos/app/Tests/HelperCoreTests/Fixtures/inputs.json) | [Masking inputs](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/contracts/masking/inputs.json) |
+| [Design evaluation audio codec](../tests/design-eval/brief/synth.mjs) | [Transcription audio codec](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/skills/transcribe/scripts/synth.mjs) |
+| [Browser record checker](../services/browser/test/check.mjs) | [Browser recording check](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/skills/browser-record/scripts/check.mjs) |
 
 ## Licence policy
 
@@ -38,7 +38,7 @@ All four folders are planned. No covered files remain in this tree. The check st
 as a mixed folder. Each new file there must be listed as covered or belong to a part named in `MIXED_FOLDERS`.
 
 The SQL of the two engines previously published in
-`storage/postgres/migrations/` stays under `LICENSE`, also where it repeats text of a covered file: among it the
+[the PostgreSQL migrations now in Psyche](https://github.com/thisisjun786/psyche/tree/995242520892a07d3242651888b3018eab69d300/storage/postgres/migrations) stays under `LICENSE`, also where it repeats text of a covered file: among it the
 SQL for world events, bonds, friendships, tastes, inner notes, findings and learning reviews. That does not change the
 terms of the covered file, and covered code moved into SQL later stays covered.
 

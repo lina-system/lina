@@ -134,7 +134,7 @@ def split_sections(text: str, headings: list[Heading]) -> list[tuple[Heading | N
     return sections
 
 
-def markdown_links(lines: list[str]) -> list[str]:
+def prose_lines(lines: list[str]) -> list[str]:
     prose: list[str] = []
     in_fence = False
     for line in lines:
@@ -143,8 +143,12 @@ def markdown_links(lines: list[str]) -> list[str]:
             in_fence = not in_fence
             continue
         if not in_fence:
-            prose.append(_INLINE_CODE_RE.sub("code", line))
+            prose.append(line)
+    return prose
 
+
+def markdown_links(lines: list[str]) -> list[str]:
+    prose = [_INLINE_CODE_RE.sub("code", line) for line in prose_lines(lines)]
     definitions: dict[str, str] = {}
     for line in prose:
         if match := re.match(r"^\s{0,3}\[([^]]+)\]:\s+(\S+)\s*$", line):
@@ -426,6 +430,10 @@ def check_repo(root: Path) -> list[str]:
             continue
         lines = doc_path.read_text(encoding="utf-8").splitlines()
         check_links(doc_path, "body", relative_links(lines))
+        for line in prose_lines(lines):
+            for path in re.findall(r"`((?:scripts|core/src)/[\w./-]+\.\w+)`", _LINK_RE.sub("", line)):
+                if not (root / path).is_file():
+                    errors.append(f"{rel}: missing file `{path}`. Update the path or link its external source.")
         slugs, doc_errors = parse_arch_header(root, doc_path, lines, mapped_slugs)
         errors.extend(doc_errors)
         if rel in NON_ARCH_DOCS:

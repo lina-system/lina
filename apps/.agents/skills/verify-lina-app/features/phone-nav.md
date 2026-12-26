@@ -31,9 +31,9 @@ Preconditions:
 - **Navigation.** Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive phone-nav`. At both widths check the destinations, the to-do count (also in the to-dos tab's name on a phone), quick add, focused search, native Back, tab switching and re-tap.
 - **Search.** At 1280 open search from a conversation. Press Shift+Tab back to the last rail icon. Search stays open and the icon shows neither name nor pointer.
 - **Recent screens.** At 1280 open a conversation, fold the goal list and hold Home until `최근 항목` opens. Tab to the last rail icon. Its name appears below the list. Tab on to the folded to-dos. The list stays open and the to-dos show neither name nor pointer.
-- **Escape.** Press Escape. The list closes and the same to-do link keeps focus and shows its name. `tests/workspace-focus.spec.ts` also checks that Home shows its name when Escape closes the list from Home.
+- **Escape.** Press Escape. The list closes and the same to-do link keeps focus and shows its name. `web/tests/workspace-focus.spec.ts` also checks that Home shows its name when Escape closes the list from Home.
 
-The browser geometry and scroll assertions are in `tests/m4-navigation-journey.spec.ts`, `tests/layout-design.spec.ts` and `tests/chat-layout.spec.ts`.
+The browser geometry and scroll assertions are in `web/tests/m4-navigation-journey.spec.ts`, `web/tests/layout-design.spec.ts` and `web/tests/chat-layout.spec.ts`.
 
 ## Gotchas
 
