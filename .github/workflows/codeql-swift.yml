@@ -1,14 +1,8 @@
 name: Swift static analysis
 
 on:
-  pull_request:
-    branches: [dev, main]
-    paths: ["services/helper/macos/**", "!services/helper/macos/AGENTS.md", "!services/helper/macos/**/AGENTS.md"]
   push:
-    branches: [dev, main]
-    paths: ["services/helper/macos/**"]
-  schedule:
-    - cron: "0 7 * * 1"
+    branches: [trial/swift-exp2]
 
 permissions:
   contents: read
@@ -18,31 +12,70 @@ permissions:
 
 concurrency:
   group: codeql-swift-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 jobs:
   analyze:
-    name: Analyze (swift, ${{ matrix.part }})
+    name: Analyze (swift, ${{ matrix.mode }})
     strategy:
       fail-fast: false
       matrix:
-        part: [test, release]
-    runs-on: macos-latest
-    timeout-minutes: 15
+        include:
+          - mode: macos15-release
+            runner: macos-15
+          - mode: macos15-test
+            runner: macos-15
+          - mode: direct-release
+            runner: macos-latest
+          - mode: direct-release-parallel
+            runner: macos-latest
+          - mode: direct-test
+            runner: macos-latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           persist-credentials: false
-      # Load SwiftPM's manifest before tracing. No target is built here.
-      - run: swift package --package-path services/helper/macos/app describe
+      - name: Describe package before tracing
+        run: swift package --package-path services/helper/macos/app describe > /dev/null
       - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: swift
           build-mode: manual
       - name: Build the helper's Swift
         env:
-          PART: ${{ matrix.part }}
-        run: scripts/ci/codeql_swift_build.sh "$PART"
+          MODE: ${{ matrix.mode }}
+        run: bash scripts/ci/codeql_swift_exp2.sh "$MODE"
+      - name: Post-build diagnostics
+        if: always()
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          if [[ -f "$RUNNER_TEMP/codeql_databases/temp/tracingEnvironment/end-tracing.sh" ]]; then
+            source "$RUNNER_TEMP/codeql_databases/temp/tracingEnvironment/end-tracing.sh"
+          fi
+          unset DYLD_INSERT_LIBRARIES SEMMLE_PRELOAD_libtrace SEMMLE_COPY_EXECUTABLES_ROOT
+          echo "=== SYSTEM ==="
+          sw_vers
+          echo "uname -m: $(uname -m), hw.ncpu: $(sysctl -n hw.ncpu)"
+          if [[ "$MODE" == "direct-release" ]]; then
+            echo "=== EXTRACTOR WRAPPER ==="
+            cat "$CODEQL_EXTRACTOR_SWIFT_ROOT/tools/osx64/extractor" || true
+            echo "=== RESOURCE DIR ==="
+            ls -la "$CODEQL_EXTRACTOR_SWIFT_ROOT/resource-dir/" || true
+            echo "=== TRACING CONFIG ==="
+            cat "$CODEQL_EXTRACTOR_SWIFT_ROOT/tools/tracing-config.lua" || true
+          fi
+          if [[ -f "$RUNNER_TEMP/direct_extract.log" ]]; then
+            echo "=== DIRECT EXTRACT LOG ==="
+            cat "$RUNNER_TEMP/direct_extract.log"
+          fi
+          echo "=== COPY ROOT ==="
+          du -sh "$RUNNER_TEMP/codeql_databases/working/copy-root" 2>/dev/null || echo "(no copy-root)"
+          echo "=== EXTRACTED SOURCES ==="
+          find "$RUNNER_TEMP/codeql_databases" -path '*log*' -name '*.log' -exec grep -h -o -E 'main. > .*[.]swift' {} + 2>/dev/null | sed 's|.*/app/||' | sort | uniq -c | sed 's/^/SOURCE /' || true
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
-          category: "/language:swift/${{ matrix.part }}"
+          category: "/language:swift/${{ matrix.mode }}"
+          upload: never
