@@ -19,11 +19,12 @@ ROW = "| Vendor | `vendor/` | example.org | MIT | `vendor/LICENSE` | None | `lin
 OWN = "| Path | What |\n| --- | --- |\n| `LICENSE` | Own. |\n"
 MODULE_CARRIED = f"{cpn.MODULE_TEXT} lina-server\n{cpn.MODULE_LIST} lina-server\n"
 RELEASE = "LICENSE lina-server lina-agent-runtime\nvendor/LICENSE lina-server\n" + MODULE_CARRIED
+TERMS = (REPO / cpn.MODULE_TEXT).read_bytes()
 MODULE_LINE = f"// SPDX-License-Identifier: {cpn.MODULE}\n"
 MODULE_LIST = "".join(f"planned {f}\n" for f in cpn.MODULE_FOLDERS) + "# list\nfolder engine/\ncovered engine/recall.rs\nexcluded engine/README.md: documentation\n"
 
 
-def _tree(root: Path, files: dict[str, str]) -> Path:
+def _tree(root: Path, files: dict[str, str | bytes]) -> Path:
     base = {
         "LICENSE": "own\n",
         "vendor/LICENSE": "MIT\n",
@@ -31,7 +32,7 @@ def _tree(root: Path, files: dict[str, str]) -> Path:
         "src/own.rs": "// SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0\n",
         "engine/recall.rs": MODULE_LINE + "fn recall() {}\n",
         "engine/README.md": "How it works.\n",
-        cpn.MODULE_TEXT: "terms\n",
+        cpn.MODULE_TEXT: TERMS,
         cpn.MODULE_LIST: MODULE_LIST,
         cpn.TABLE: HEAD + ROW + "\n" + OWN,
         cpn.RELEASE_LIST: RELEASE,
@@ -39,7 +40,7 @@ def _tree(root: Path, files: dict[str, str]) -> Path:
     for name, text in {**base, **files}.items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        path.write_bytes(text if isinstance(text, bytes) else text.encode())
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
     for args in (["init", "-q"], ["add", "-A"]):
@@ -108,6 +109,8 @@ def test_a_license_file_carried_by_release_list_for_package_deps_passes(tmp_path
     [
         ({"engine/new.rs": "fn new() {}\n"}, "engine/new.rs: new in a folder"),
         ({"engine/prompts/new.md": "Judge this.\n"}, "engine/prompts/new.md: new in a folder"),
+        ({"core/src/application/inner_new.rs": "fn new() {}\n"}, "core/src/application/inner_new.rs: new in core/src/application/"),
+        ({"core/src/application/refiner/new.rs": "fn new() {}\n"}, "core/src/application/refiner/new.rs: new in core/src/application/"),
         ({"engine/recall.rs": "fn recall() {}\n"}, "engine/recall.rs: "),
         ({"engine/view.sql": "SELECT 1;\n", cpn.MODULE_LIST: MODULE_LIST + "covered engine/view.sql\n"}, "engine/view.sql: "),
         ({cpn.MODULE_LIST: MODULE_LIST + "folder engin/\n"}, f"{cpn.MODULE_LIST}: the folder engin/ holds no file"),
@@ -143,6 +146,14 @@ def test_the_module_license_and_its_list_agree_with_the_tree(tmp_path, files, na
     assert len(errors) == 1 and errors[0].startswith(named), errors
 
 
+@pytest.mark.parametrize("text", [TERMS.replace(b"written", b"spoken", 1), TERMS + b"\n", TERMS.replace(b"\n", b"\r\n"), b""],
+                         ids=["a changed word", "an added line", "other line ends", "no text"])
+def test_terms_that_are_not_the_approved_text_fail(tmp_path, text):
+    assert text != TERMS
+    errors = cpn.check(_tree(tmp_path, {cpn.MODULE_TEXT: text}))
+    assert len(errors) == 1 and errors[0].startswith(f"{cpn.MODULE_TEXT}: differs from the text the owner approved"), errors
+
+
 def test_a_planned_folder_and_a_covered_prompt_pass(tmp_path):
     files = {"engine/judge.md": "Judge this.\n", cpn.MODULE_LIST: MODULE_LIST + "planned next/\ncovered engine/judge.md\n"}
     assert cpn.check(_tree(tmp_path, files)) == []
@@ -171,9 +182,34 @@ def test_reappearing_module_needs_a_coverage_entry(tmp_path):
     assert any(error.startswith("core/src/world/new.rs: new in a folder") for error in errors)
 
 
+@pytest.mark.parametrize("part", ["inner_new.rs", "services.rs", "services/mcp.rs"])
+def test_planned_folders_still_require_review_of_new_application_parts(tmp_path, part):
+    planned = "".join(f"planned {folder}\n" for folder in cpn.MODULE_FOLDERS)
+    new = f"core/src/application/{part}"
+    root = _tree(tmp_path, {
+        cpn.MODULE_LIST: planned,
+        "engine/recall.rs": "fn recall() {}\n",
+        "core/src/application/intake/new.rs": "fn take() {}\n",
+        new: "fn new() {}\n",
+    })
+    errors = cpn.check(root)
+    assert len(errors) == 1 and errors[0].startswith(f"{new}: new in core/src/application/"), errors
+
+    (root / cpn.MODULE_LIST).write_text(planned + f"covered {new}\n")
+    (root / new).write_text(MODULE_LINE + "fn new() {}\n")
+    assert cpn.check(root) == []
+
+
+def test_a_mixed_folder_takes_covered_files_and_its_other_parts(tmp_path):
+    files = {"core/src/application/inner_new.rs": MODULE_LINE, "core/src/application/intake.rs": "fn take() {}\n",
+             "core/src/application/intake/new.rs": "fn new() {}\n",
+             cpn.MODULE_LIST: MODULE_LIST + "covered core/src/application/inner_new.rs\n"}
+    assert cpn.check(_tree(tmp_path, files)) == []
+
+
 def test_linas_own_wording_in_a_covered_file_passes(tmp_path):
     own = ["The key is derived from sleep/activity signals.", "Copied from bonds/context so both agree.",
-           "Licensed under the LINA Module License 1.0.", "Copyright (c) 2026 LINA"]
+           "Licensed under the LINA Module License 1.1.", "Copyright (c) 2026 LINA"]
     files = {"engine/recall.rs": MODULE_LINE + "".join(f"// {line}\n" for line in own)}
     assert cpn.check(_tree(tmp_path, files)) == []
 

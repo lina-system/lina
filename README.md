@@ -65,6 +65,10 @@ The [Psyche core guides](https://github.com/thisisjun786/psyche/tree/99524252089
 
 ## License and contributions
 
-LINA is licensed under the [Sustainable Use License 1.0](LICENSE). You may use and modify it for your own internal business, non-commercial or personal use. You may not sell it or offer it as a service to others. The [licence guide](docs/licenses.md) records inherited sources, notices and the separate [LINA Module License 1.0](LICENSES/LINA-Module-1.0.txt) for the cognition and world engines in earlier releases. Psyche keeps the [tool library notices](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/NOTICES.md).
+LINA is licensed under the [Sustainable Use License 1.0](LICENSE). You may use and modify it for your own internal business, non-commercial or personal use. You may not sell it or offer it as a service to others.
+
+Moirai (cognition) and Cradle (world) moved to Psyche. The [LINA Module License 1.1](LICENSES/LINA-Module-1.1.txt) covers their use as part of Psyche, including a product built on Psyche as a whole, or as part of LINA. Extracting them for separate use or using them apart from both requires a separate written grant. This checkout’s [module list](LICENSES/module-files.txt) has no covered files. Each version keeps its own terms and coverage list.
+
+The [licence guide](docs/licenses.md) records inherited sources and notices. Psyche keeps the [tool library notices](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/NOTICES.md).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Report a problem or an idea in this repository's Issues.

@@ -103,6 +103,9 @@ The [module map](docs/development/modules.md) links each moved component to its 
 - **Ignored Rust tests, `.only` or snapshot assertions.** `scripts/ci/check_anti_slop.py` fails on them.
 - **Bringing back an old name.** `scripts/ci/check_old_names.py` lists them and the current ones.
 - **Losing licence notices.** Check `docs/licenses.md` and preserve the terms for copied files.
+  Keep `LICENSES/module-files.txt` in sync with the LINA Module License 1.1. The four planned folders
+  still require a coverage decision when files return. For a new part of `core/src/application/`,
+  list covered files individually or name the uncovered part in `MIXED_FOLDERS` in `scripts/ci/check_ported_notices.py`.
 
 ## COMMANDS
 

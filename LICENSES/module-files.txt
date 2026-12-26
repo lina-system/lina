@@ -1,11 +1,12 @@
-# What the LINA Module License (LICENSES/LINA-Module-1.0.txt) covers.
+# What the LINA Module License (LICENSES/LINA-Module-1.1.txt) covers.
 #
 # folder PATH            every file in this folder is covered, a new one too, unless it is excluded below
 # planned PATH           the same, for a folder that does not exist yet
-# covered PATH           a covered file, inside or outside those folders; all but prompts and data start with "SPDX-License-Identifier: LicenseRef-LINA-Module-1.0"
+# covered PATH           a covered file, inside or outside those folders; all but prompts and data start with "SPDX-License-Identifier: LicenseRef-LINA-Module-1.1"
 # excluded PATH: REASON  a file in one of the folders that stays under LICENSE
 #
 # scripts/ci/check_ported_notices.py fails when a file in a folder is neither covered nor excluded.
+# It also checks new parts of core/src/application/ separately in MIXED_FOLDERS.
 
 # Moirai (cognition engine)
 planned cognition-engine/
