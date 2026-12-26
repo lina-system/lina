@@ -2,13 +2,13 @@
 
 The release after `v0.0.1-alpha.1` gives the store, the node program, the token header and some routes the
 names of [ARCHITECTURE.md](../ARCHITECTURE.md) (store migrations `0204` to `0208`, `0212` and `0220`;
-[storage/postgres/renames.tsv](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/storage/postgres/renames.tsv) maps every store name). The server and its nodes change
-together: nothing answers an old name. Follow the upgrade steps in [docs/operations/install.md](install.md#upgrade), and do these
+[Psyche’s rename map](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/storage/postgres/renames.tsv) lists every store name). The server and its nodes change
+together: nothing answers an old name. Follow the steps in [Upgrade by hand](install.md#upgrade-by-hand), and do these
 once with them:
 
 1. **Stop the nodes, then the server.** Wait until no run is running, stop the service of each node (the program
    there is still `lina-runner`), then stop `lina-server`.
-2. **Back up the store** (step 2 of [docs/operations/install.md](install.md#upgrade)) and copy each node's `~/.lina-runner/state.json` aside.
+2. **Back up the store** (step 2 of [Upgrade by hand](install.md#upgrade-by-hand)) and copy each node's `~/.lina-runner/state.json` aside.
 3. **Compare every table's row count before and after.** `data report before-<version>.json` (step 2) holds each
    table's row count and a digest of its rows. After `migrate`, `data report after-<version>.json --before
    before-<version>.json` (step 4) compares each table with the one it became. Expect `verdict: changed` with no

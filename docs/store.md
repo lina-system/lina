@@ -2,7 +2,7 @@
 
 > Architecture: [Storage (Mnemosyne)](ARCHITECTURE.md#storage-mnemosyne)
 
-All structured persistent state lives in PostgreSQL with `pgvector` (Docker Compose project `lina-server`, service `db`, volume `lina-server-pgdata`). Psyche now maintains [`storage/postgres/`](https://github.com/thisisjun786/psyche/tree/995242520892a07d3242651888b3018eab69d300/storage/postgres), including the init script `storage/postgres/initdb/10-lina-store.sh`. Applied migrations in `storage/postgres/migrations/` are immutable.
+All structured persistent state lives in PostgreSQL with `pgvector` (Docker Compose project `lina-server`, service `db`, volume `lina-server-pgdata`). Psyche maintains the [PostgreSQL setup](https://github.com/thisisjun786/psyche/tree/995242520892a07d3242651888b3018eab69d300/storage/postgres), including the [init script](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/storage/postgres/initdb/10-lina-store.sh). Applied [migrations](#migrations) are immutable.
 
 ## Schemas
 
@@ -24,7 +24,7 @@ The `report` tool saves inline Markdown images such as `![Sales](charts/sales.pn
 
 The tool refuses a report that shows more than 8,000 characters. The count is the Markdown outside `lina:fold` blocks and the titles of folds and callouts, so detail moved into a fold does not count. Before an agent writes a report in Korean it calls `report_guide`, which answers LINA's rules for a report document and the pinned Korean Protocol they build on ([Psyche’s report-document skill](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/skills/report-document/SKILL.md)). No other text follows those rules. [Maintaining the report rules](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/skills/report-document/references/maintaining.md) covers the source, the trial and the rollback.
 
-- [`storage/postgres/renames.tsv`](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/storage/postgres/renames.tsv) maps every renamed object, from before migration `0206` and later, to its current name (tables, views, sequences, functions, domain types, indexes). `data report --before` reads it to match old reports against renamed tables.
+- [Psyche’s rename map](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/storage/postgres/renames.tsv) maps every renamed object, from before migration `0206` and later, to its current name (tables, views, sequences, functions, domain types, indexes). `data report --before` reads it to match old reports against renamed tables.
 
 ## Goal digest sizes
 
@@ -58,13 +58,13 @@ A `turn`, `goal_turn` or `subagent` row also keeps `conversation_id`, since a le
 
 ## Migrations
 
-`lina-core migrate` connects with `LINA_STORE_OWNER_DSN` and applies pending `NNNN_<name>.sql` files from `storage/postgres/migrations/` inside individual transactions recorded in `public.schema_migrations`.
+`lina-core migrate` connects with `LINA_STORE_OWNER_DSN` and applies pending `NNNN_<name>.sql` files from [Psyche’s migrations](https://github.com/thisisjun786/psyche/tree/995242520892a07d3242651888b3018eab69d300/storage/postgres/migrations) inside individual transactions recorded in `public.schema_migrations`.
 
 - Never edit or delete an already applied migration.
-- Never add destructive `DROP`, `DELETE`, or `TRUNCATE` statements (`scripts/ci/check_migration_data.py`). Reviewed drops must be listed in `REVIEWED_DROPS` in that script; `CASCADE`, `DELETE`, and `TRUNCATE` remain rejected.
+- Never add destructive `DROP`, `DELETE`, or `TRUNCATE` statements. List reviewed drops in `REVIEWED_DROPS` in [Psyche’s migration data check](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/scripts/ci/check_migration_data.py). It still rejects `CASCADE`, `DELETE`, and `TRUNCATE`.
 - Migration `0206` moves tables to domain schemas and drops the old schemas (`brain`, `channel`, `reports`, `roster`, `vec`, `work`) once empty. `lina-core migrate` moves `schema_migrations` from `memory` to `public` once before reading it.
 - Migrations `0002`, `0003`, and `0015` grant to `honcho` (dropped by `0204`), and `0016` creates `lina_refiner` (dropped by `0205`). Because PostgreSQL roles are cluster-wide, `lina-core migrate` creates `honcho` without login on fresh stores before `0002`, and `0204`/`0205` drop each role once no other database in the cluster holds grants to it.
-- New migrations must take the next number above `main` before merging (`scripts/ci/check_migration_numbers.py`). Out-of-order files below the highest applied version are refused.
+- New migrations must take the next number above Psyche’s `main` before merging ([migration number check](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/scripts/ci/check_migration_numbers.py)). Out-of-order files below the highest applied version are refused.
 
 ## Backups and integrity checks
 
@@ -75,7 +75,9 @@ lina-core storage restore <folder> <date> --forge <git url with {repo}> [--store
 lina-core data report <file> [--before <report>]
 ```
 
-- `data report` inspects all user tables inside one read-only snapshot transaction (`LINA_STORE_OWNER_DSN`), recording column lists, row counts, and order-independent MD5 row digests. With `--before`, it exits `0` only on `"only additions"` and `1` if any row changed or vanished. Two kinds of rows a migration writes again in place count as `rewritten by a migration`: a table `storage/postgres/renames.tsv` marks `rows`, when the report was taken before it moved; and a column a migration of `IN_PLACE` in [Psyche’s `core/src/cli/data_report.rs`](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/core/src/cli/data_report.rs) sets from one value to another (`0212`, `public.events.source`), only when that migration ran after the report and only for the rows its transaction wrote (their `xmin` is its ledger row's), which must hold the new value and, with the old one put back, give the report's count and digest.
+- `data report` inspects all user tables inside one read-only snapshot transaction (`LINA_STORE_OWNER_DSN`), recording column lists, row counts, and order-independent MD5 row digests. With `--before`, it exits `0` only on `"only additions"` and `1` if any row changed or vanished. Two cases count as `rewritten by a migration`.
+  - The [rename map](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/storage/postgres/renames.tsv) marks the table `rows` and the report predates the move.
+  - A migration listed in `IN_PLACE` in [Psyche’s data report code](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/core/src/cli/data_report.rs) changed a column after the report (`0212`, `public.events.source`). Only rows written by that transaction qualify (their `xmin` matches its ledger row’s). They must hold the new value and, with the old one put back, give the report's count and digest.
 - `storage backup` and `storage check` take the sign-in to a Git host from `LINA_FORGE_SIGN_IN` ([storage.md](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/storage.md#sign-in-to-a-git-host)).
 - `storage backup` writes `db.dump` (`pg_dump`, or the store container's with `--store-container`) and Forge bundles under `<folder>/<UTC date>/`. `storage check` verifies DB, Forge refs/blobs, and large-file objects, after a restore or at any time. [Their results](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/storage.md#stored-results) are stored: always for a backup you run yourself, only with `--record` for a check.
 - `storage restore` puts a set with a `manifest.json` into a clean cluster, roles and grants included, and applies newer withdrawals before the store opens ([storage.md](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/storage.md#lina-core-storage-restore)). `public.backup_runs` keeps one row for each backup the core started by itself, and `public.installation` holds the id that ties `withdrawals.json` to this store. `world.agent_server_changes` keeps when each tool server last came onto an agent's list or left it, written by a trigger on `world.agents`. A `memory.forgotten` row a restore replayed has no `order_message_id`.

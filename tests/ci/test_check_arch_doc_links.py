@@ -264,6 +264,23 @@ def test_mapped_doc_body_links_resolve(tmp_path: Path) -> None:
         assert any("docs/core/talk.md" in e and target in e for e in errors)
 
 
+def test_mapped_doc_file_paths_resolve_from_repo_root(tmp_path: Path) -> None:
+    _make_valid_repo(tmp_path)
+    doc = tmp_path / "docs/store.md"
+    doc.write_text(
+        doc.read_text() + "\nRun `scripts/ci/check_schema.py` for `core/src/schema.rs`.\n"
+        "[`core/src/remote.rs`](https://example.org/remote.rs)\n"
+        "[`scripts/ci/remote.py`](https://example.org/remote.py)\n"
+        "```md\n`scripts/example.sh`\n```\n"
+    )
+    errors = mod.check_repo(tmp_path)
+    for path in ("scripts/ci/check_schema.py", "core/src/schema.rs"):
+        assert any("docs/store.md" in err and path in err for err in errors)
+    _write(tmp_path, "scripts/ci/check_schema.py", "")
+    _write(tmp_path, "core/src/schema.rs", "")
+    assert mod.check_repo(tmp_path) == []
+
+
 def test_doc_examples_and_external_urls_are_not_files(tmp_path: Path) -> None:
     _make_valid_repo(tmp_path)
     doc = tmp_path / "docs/core/talk.md"

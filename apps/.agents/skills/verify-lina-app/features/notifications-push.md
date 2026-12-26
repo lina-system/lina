@@ -63,10 +63,10 @@ Preconditions:
 
 ## Gotchas
 
-- An item the app has not loaded cannot be staged on the synthetic scene from the address bar; `src/notice-open.test.tsx` holds that case with a source that leaves the item out of its lists.
+- An item the app has not loaded cannot be staged on the synthetic scene from the address bar; `web/src/notice-open.test.tsx` holds that case with a source that leaves the item out of its lists.
 - The focus of the write field is checked only on a wide window: a phone does not move the focus, so its keyboard does not cover the card.
 - Whether `notificationclick` fires on the owner's iPhone is a device run (lina#6), not a drive.
-- The number on an installed app's icon, with the app open and closed, is a device run too (lina#6). `src/push-sw.test.tsx` holds the calls the page and the worker make.
+- The number on an installed app's icon, with the app open and closed, is a device run too (lina#6). `web/src/push-sw.test.tsx` holds the calls the page and the worker make.
 
 ## Not goals
 

@@ -2,7 +2,7 @@
 
 > Architecture: [Apps](../ARCHITECTURE.md#apps)
 
-Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECTURE.md](../ARCHITECTURE.md#apps)). What agents write into each card slot lives in [agents/prompts/base/cards-and-questions.md](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/agents/prompts/base/cards-and-questions.md); this document covers layout and controls handled by the client.
+Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECTURE.md](../ARCHITECTURE.md#apps)). [Psyche's card instructions](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/agents/prompts/base/cards-and-questions.md) define what agents write into each card slot.
 
 ## Card layout
 
@@ -55,7 +55,7 @@ Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECT
   - Approval-floor cards complete **only** via an explicit approve or reject tap on the card itself; ordinary chat messages never count as approval. While [the passkey check](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/permissions.md#the-passkey-check-on-approvals) is on, an approve also needs a passkey.
 - **One approval, one call.** When the person taps **Approve**, the core saves the answer, the conversation, a digest of the tool name and arguments, and the card summary together. The approval survives a restart and expires 24 hours after the answer. The core checks the current rules on every retry. The approval covers only the same call and summary in that conversation.
   The core records the retry and spends the approval in one transaction before execution. A later turn can reuse the ID of the matching approval card. The core keeps the card and records the retry separately. If the ID belongs to an executed call or the transaction fails, the retry stays blocked and the approval remains available. Once the transaction commits, another attempt needs a new approval even if the core stops before the call finishes.
-- **A yes to a question about an act.** A clarification question may name the act it asks about (`act`: a terminal command, or a tool and its target) and the choice that says yes (`yes`). That choice, tapped or typed as a chat reply, grants the act once in that conversation, as an approval card's approve does, so the act runs without a second card. Only a yes from an owner device grants it. From any other client, a message in Telegram included, the answer counts, and the act asks on its own card. Reopening the question takes back a yes whose act has not run yet, and needs an owner device too. Another answer from an owner device to a later question about the same act takes it back as well. A different command or target follows the rules as before. An act on the approval floor (`core/src/permissions/floor.rs`) never takes this grant, apart from the three codes named below the table: it asks on its own card right before it runs. While the passkey check is on, no act takes it.
+- **A yes to a question about an act.** A clarification question may name the act it asks about (`act`: a terminal command, or a tool and its target) and the choice that says yes (`yes`). That choice, tapped or typed as a chat reply, grants the act once in that conversation, as an approval card's approve does, so the act runs without a second card. Only a yes from an owner device grants it. From any other client, a message in Telegram included, the answer counts, and the act asks on its own card. Reopening the question takes back a yes whose act has not run yet, and needs an owner device too. Another answer from an owner device to a later question about the same act takes it back as well. A different command or target follows the rules as before. An act on the [approval floor](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/core/src/permissions/floor.rs) never takes this grant, apart from the three codes named below the table: it asks on its own card right before it runs. While the passkey check is on, no act takes it.
 
   | Ground | Card codes |
   | --- | --- |
@@ -83,7 +83,7 @@ The core attaches the composed kind label only where the agent commits ([ARCHITE
   - "Send the draft to the landlord": the agent shows an approval-floor card, and `Proceed with a draft` sits above the card.
   - "Tidy up the downloads": the agent reads it one way and states that reading in one line, and `Organize` sits above its reply.
 - **Turns without a label:** a plain answer ("What time is the build?"), an explanation, a catch-up, or a discussion.
-- **Phrases.** The methods, targets, and label pieces are in [`toolbox/workflows/index.yaml`](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/workflows/index.yaml); the rules the core applies are in [kinds.md](../core/kinds.md).
+- **Phrases.** The methods, targets, and label pieces are in [Psyche's workflow index](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/workflows/index.yaml). The rules the core applies are in [kinds.md](../core/kinds.md).
 
 ## Examples
 

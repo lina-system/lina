@@ -5,9 +5,9 @@ description: "Launch a disposable LINA web app on the synthetic fixture, drive i
 
 # Verify the LINA app
 
-The LINA app is a Preact web client (Vite) that people use in a desktop browser and from a phone Home Screen. This skill drives a disposable copy of it in Chromium through Playwright, using one helper, `scripts/verify.mjs`, and the feature map in [`features/`](features/README.md). Every command below runs from the repository root.
+The LINA app is a Preact web client (Vite) that people use in a desktop browser and from a phone Home Screen. This skill drives a disposable copy of it in Chromium through Playwright, using one helper, `scripts/verify.mjs`, and the feature map in [`features/`](features/README.md). Every command below runs from `apps/`.
 
-The instance is always disposable and seeded with fixture data. The client reads the core's client API by default; every drive loads `/app/?source=synthetic`, which swaps the core for the synthetic scene built into the client (`src/fixtures/synthetic.ts`), so the instance talks to no core. Never point a verification run at the owner's live core, and never drive an instance this run did not start.
+The instance is always disposable and seeded with fixture data. The client reads the core's client API by default; every drive loads `/app/?source=synthetic`, which swaps the core for the synthetic scene built into the client (`web/src/fixtures/synthetic.ts`), so the instance talks to no core. Never point a verification run at the owner's live core, and never drive an instance this run did not start.
 
 ## Launch
 

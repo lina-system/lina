@@ -62,7 +62,7 @@ Preconditions: disposable synthetic instance, full app.
 
 ## Gotchas
 
-The synthetic scene always reads the settings, so the drive never shows the switch unread or refused. `tests/phone-frame.spec.ts` shows both, on `나` and in the profile menu, against a mocked API. Only the disposable core test `tests/core-settings.spec.ts` exercises persistence across reload, a change from another client and a refused write on a real core. The synthetic page resets when reloaded. Never run writes on personal settings.
+The synthetic scene always reads the settings, so the drive never shows the switch unread or refused. `web/tests/phone-frame.spec.ts` shows both, on `나` and in the profile menu, against a mocked API. Only the disposable core test `web/tests/core-settings.spec.ts` exercises persistence across reload, a change from another client and a refused write on a real core. The synthetic page resets when reloaded. Never run writes on personal settings.
 
 ## Not goals
 
