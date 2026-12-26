@@ -1,13 +1,15 @@
 //! Spotify tracks, albums, playlists, shows and episodes. Fetch oEmbed for
 //! basic metadata, then enrich it with Open Graph metadata from the page.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, fetch, segment, str_of};
-use crate::dom::{self, Node};
+use super::{
+	Action, Context, Done, Fetch, Site, fetch,
+	helpers::{Md, fetch_json, fmt_duration},
+	segment, str_of,
+};
+use crate::dom::{self, Doc, Node};
 
 pub const SITE: Site = Site { name: "spotify", open };
 
@@ -15,7 +17,6 @@ fn open(url: &Url, _: &Context) -> Option<Action> {
 	if url.host_str()? != "open.spotify.com" {
 		return None;
 	}
-	let path = url.path();
 	let kind = [
 		("/episode/", "podcast-episode"),
 		("/show/", "podcast-show"),
@@ -24,24 +25,23 @@ fn open(url: &Url, _: &Context) -> Option<Action> {
 		("/playlist/", "playlist"),
 	]
 	.into_iter()
-	.find_map(|(part, kind)| path.contains(part).then_some(kind))?;
+	.find_map(|(part, kind)| url.path().contains(part).then_some(kind))?;
 	let url = url.to_string();
-	let api = format!("https://open.spotify.com/oembed?url={}", segment(&url));
-	fetch(Fetch::get(api).accept_json(), move |reply, _| {
-		let embed = reply.json_value().filter(Value::is_object)?;
+	fetch_json(format!("https://open.spotify.com/oembed?url={}", segment(&url)), move |embed, _| {
+		if !embed.is_object() {
+			return None;
+		}
 		fetch(Fetch::get(url.clone()), move |reply, _| {
-			let (nodes, note) = if let Some(html) = reply.body_text() {
-				match dom::parse(&html) {
+			let html = reply.body_text();
+			let (nodes, note) = match html.as_deref() {
+				Some(html) => match dom::parse(html) {
 					Ok(nodes) => (nodes, "Parsed Open Graph metadata from page HTML".to_owned()),
-					Err(err) => (Vec::new(), format!("Failed to parse page HTML: {err}")),
-				}
-			} else {
-				let note = if reply.status == 0 {
-					"Page fetch returned status error".to_owned()
-				} else {
-					format!("Page fetch returned status {}", reply.status)
-				};
-				(Vec::new(), note)
+					Err(err) => (Doc::default(), format!("Failed to parse page HTML: {err}")),
+				},
+				None if reply.status == 0 => {
+					(Doc::default(), "Page fetch returned status error".to_owned())
+				},
+				None => (Doc::default(), format!("Page fetch returned status {}", reply.status)),
 			};
 			let og = OpenGraph::from_nodes(&nodes);
 			let title = og
@@ -69,79 +69,74 @@ struct OpenGraph<'a> {
 }
 
 impl<'a> OpenGraph<'a> {
-	fn from_nodes(nodes: &'a [Node]) -> Self {
-		let mut graph = Self::default();
+	fn from_nodes(nodes: &'a Doc<'a>) -> Self {
+		let mut g = Self::default();
 		for node in nodes {
 			let Node::Tag(tag) = node else { continue };
 			if tag.name() != "meta" {
 				continue;
 			}
 			let field = match tag.attr("property").or_else(|| tag.attr("name")) {
-				Some("og:title") => &mut graph.title,
-				Some("og:description") => &mut graph.description,
-				Some("og:image") => &mut graph.image,
-				Some("music:duration") => &mut graph.duration,
-				Some("music:album") => &mut graph.album,
-				Some("music:musician") => &mut graph.musician,
-				Some("music:release_date") => &mut graph.release_date,
-				Some("twitter:audio:artist_name") => &mut graph.artist,
+				Some("og:title") => &mut g.title,
+				Some("og:description") => &mut g.description,
+				Some("og:image") => &mut g.image,
+				Some("music:duration") => &mut g.duration,
+				Some("music:album") => &mut g.album,
+				Some("music:musician") => &mut g.musician,
+				Some("music:release_date") => &mut g.release_date,
+				Some("twitter:audio:artist_name") => &mut g.artist,
 				_ => continue,
 			};
 			if let Some(content) = tag.attr("content") {
 				*field = Some(content).filter(|s| !s.is_empty());
 			}
 		}
-		graph
+		g
 	}
 }
 
 fn render(kind: &str, title: &str, url: &str, embed: &Value, og: &OpenGraph<'_>) -> Done {
-	let mut out = format!("# {title}\n\n**Type**: {kind}\n");
-	if let Some(description) = og.description {
-		let _ = writeln!(out, "\n**Description**: {description}");
+	let mut md = Md::new(title);
+	md.fmt(format_args!("**Type**: {kind}\n"));
+	if let Some(v) = og.description {
+		md.fmt(format_args!("\n**Description**: {v}\n"));
 	}
 	if matches!(kind, "track" | "podcast-episode") {
-		if let Some(artist) = og.artist.or(og.musician) {
-			let _ = writeln!(out, "\n**Artist**: {artist}");
+		if let Some(v) = og.artist.or(og.musician) {
+			md.fmt(format_args!("\n**Artist**: {v}\n"));
 		}
-		if let Some(album) = og.album {
-			let _ = writeln!(out, "\n**Album**: {album}");
+		if let Some(v) = og.album {
+			md.fmt(format_args!("\n**Album**: {v}\n"));
 		}
 		if let Some(total) = og.duration.and_then(|s| s.trim().parse::<u64>().ok()) {
-			let (hours, minutes, seconds) = (total / 3600, total / 60 % 60, total % 60);
-			if hours > 0 {
-				let _ = writeln!(out, "\n**Duration**: {hours}:{minutes:02}:{seconds:02}");
-			} else {
-				let _ = writeln!(out, "\n**Duration**: {minutes}:{seconds:02}");
-			}
+			md.fmt(format_args!("\n**Duration**: {}\n", fmt_duration(total)));
 		}
 	}
 	if kind == "album"
 		&& let Some(date) = og.release_date
 	{
-		let _ = writeln!(out, "\n**Release Date**: {date}");
+		md.fmt(format_args!("\n**Release Date**: {date}\n"));
 	}
-	out.push_str("\n---\n");
-	let limitation = match kind {
+	md.raw("\n---\n");
+	let limit = match kind {
 		"playlist" => Some("Playlist details (tracks, creator, follower count)"),
 		"album" => Some("Track listing and detailed album information"),
 		"podcast-show" => Some("Episode listing and detailed show information"),
 		_ => None,
 	};
-	if let Some(limitation) = limitation {
-		let _ = writeln!(
-			out,
-			"\n**Note**: {limitation} require authentication. Only basic metadata is available \
-			 without Spotify API credentials."
-		);
+	if let Some(limit) = limit {
+		md.fmt(format_args!(
+			"\n**Note**: {limit} require authentication. Only basic metadata is available without \
+			 Spotify API credentials.\n"
+		));
 	}
-	let _ = writeln!(out, "\n**URL**: {url}");
-	if let Some(thumbnail) = str_of(embed, "thumbnail_url") {
-		let _ = writeln!(out, "\n**Thumbnail**: {thumbnail}");
-	} else if let Some(image) = og.image {
-		let _ = writeln!(out, "\n**Image**: {image}");
+	md.fmt(format_args!("\n**URL**: {url}\n"));
+	if let Some(thumb) = str_of(embed, "thumbnail_url") {
+		md.fmt(format_args!("\n**Thumbnail**: {thumb}\n"));
+	} else if let Some(img) = og.image {
+		md.fmt(format_args!("\n**Image**: {img}\n"));
 	}
-	Done::new(out, "spotify").title(title)
+	Done::new(md.finish(), "spotify").title(title)
 }
 
 #[cfg(test)]

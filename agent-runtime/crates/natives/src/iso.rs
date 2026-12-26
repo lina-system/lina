@@ -1,27 +1,9 @@
 //! napi shim for the `lina-agent-runtime-iso` PAL.
 //!
-//! Mirrors [`lina_agent_runtime_iso::IsolationBackend`] across the FFI
-//! boundary:
-//!
-//! - `iso_backend()` — kind enum of the platform-native backend.
-//! - `iso_resolve(preferred?)` — let the PAL pick the best backend (or honour a
-//!   hint) and report any fallback to the caller; probes run off the JS thread.
-//! - `iso_probe(kind?)` — backend availability, with an optional explicit kind
-//!   override; falls back to the native backend when omitted.
-//! - `iso_start(kind?, lower, merged)` / `iso_stop(kind?, merged)` — sync
-//!   syscalls wrapped in `spawn_blocking` so the JS side gets a normal Promise.
-//! - `iso_diff(lower, merged)` — backend-agnostic diff capture; emits one
-//!   [`IsoFileChange`] per file. `diff` is `Some(unified)` for text files and
-//!   `None` for binary files — callers copy the bytes from `merged` directly if
-//!   they need them.
-//!
-//! `IsoError::Unavailable` is serialised with the `ISO_UNAVAILABLE:`
-//! prefix so TS callers can distinguish "this backend isn't installed"
-//! from a hard failure.
+//! `IsoError::Unavailable` is serialised with the `ISO_UNAVAILABLE:` prefix so
+//! TS callers can distinguish a missing backend from a hard failure.
 
-use lina_agent_runtime_iso::{
-	BackendKind, ChangeKind, Diff, FileChange, IsoError, IsolationBackend,
-};
+use lina_agent_runtime_iso::{BackendKind, IsoError, IsolationBackend};
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 
@@ -30,8 +12,8 @@ use crate::{js, task};
 const ISO_UNAVAILABLE_PREFIX: &str = "ISO_UNAVAILABLE:";
 const ISO_UNAVAILABLE_WITH_LEADING_SPACE: &str = " ISO_UNAVAILABLE:";
 
-/// Isolation backend identifier. Numeric so the JS side can `switch` on
-/// the enum without string comparisons.
+/// Isolation backend identifier. Numeric so JS switches without string
+/// compares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[napi]
 pub enum IsoBackendKind {
@@ -45,81 +27,16 @@ pub enum IsoBackendKind {
 	Rcopy             = 7,
 }
 
-/// How a single file changed between `lower` and `merged`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[napi]
-pub enum IsoChangeKind {
-	Added    = 0,
-	Modified = 1,
-	Removed  = 2,
-}
-
-/// Probe result for a specific isolation backend.
-#[napi(object)]
-pub struct IsoProbeResult {
-	/// True when the backend's prerequisites are satisfied.
-	pub available: bool,
-	/// Human-readable explanation when `available` is false.
-	pub reason:    Option<String>,
-	/// Resolved backend kind.
-	pub kind:      IsoBackendKind,
-}
-
 /// Outcome of [`iso_resolve`].
 #[napi(object)]
 pub struct IsoResolveResult {
-	/// Backend that will actually be tried first.
 	pub kind:       IsoBackendKind,
-	/// Host-available backends in retry order, starting with `kind`.
 	pub candidates: Vec<IsoBackendKind>,
-	/// True when the resolver fell back from `preferred` (or from the
-	/// first automatic candidate) to a different backend.
 	pub fell_back:  bool,
-	/// Human-readable reason for the fallback, if any.
 	pub reason:     Option<String>,
 }
 
-/// One entry in an [`IsoDiff`].
-#[napi(object)]
-pub struct IsoFileChange {
-	/// Path relative to `merged`.
-	pub path: String,
-	pub op:   IsoChangeKind,
-	/// Unified-diff text. `None` (`null` in JS) means the file is binary;
-	/// read it directly from `merged` if you need the bytes.
-	pub diff: Option<String>,
-}
-
-#[napi(object)]
-pub struct IsoDiff {
-	pub files: Vec<IsoFileChange>,
-}
-
-/// Kind enum of the backend selected by default for this build target.
-#[napi]
-pub const fn iso_backend() -> IsoBackendKind {
-	to_napi_kind(BackendKind::native())
-}
-
-/// Probe whether the requested backend can start on this host. Pass
-/// `null`/omit `kind` to probe the platform-native backend.
-#[napi]
-pub fn iso_probe(kind: Option<IsoBackendKind>) -> IsoProbeResult {
-	let resolved = kind.map_or_else(BackendKind::native, from_napi_kind);
-	let backend = lina_agent_runtime_iso::backend(resolved);
-	let probe = backend.probe();
-	IsoProbeResult {
-		available: probe.available,
-		reason:    probe.reason,
-		kind:      to_napi_kind(resolved),
-	}
-}
-
-/// Pick the best backend available right now.
-///
-/// `preferred` is treated as a hint — see [`lina_agent_runtime_iso::resolve`]
-/// for the exact priority rules. Backend probes may spawn CLIs, so they run on
-/// the native blocking pool.
+/// Pick the best backend available right now; probes run off the JS thread.
 #[napi]
 pub fn iso_resolve(preferred: Option<IsoBackendKind>) -> task::Promise<IsoResolveResult> {
 	task::blocking("iso.resolve", (), move |_| {
@@ -138,7 +55,7 @@ pub fn iso_resolve(preferred: Option<IsoBackendKind>) -> task::Promise<IsoResolv
 }
 
 /// Materialise `merged` as a writable view of `lower` using the requested
-/// backend. `kind` defaults to the native backend.
+/// backend (`kind` defaults to the platform-native backend).
 #[napi]
 pub async fn iso_start(kind: Option<IsoBackendKind>, lower: String, merged: String) -> Result<()> {
 	let resolved = kind.map_or_else(BackendKind::native, from_napi_kind);
@@ -163,29 +80,7 @@ pub async fn iso_stop(kind: Option<IsoBackendKind>, merged: String) -> Result<()
 		.map_err(to_napi_error)
 }
 
-/// Capture the changes between `lower` and `merged`.
-///
-/// Uses [`lina_agent_runtime_iso::IsolationBackend::diff`]'s default
-/// implementation — `git diff` when `merged/.git` exists, otherwise a
-/// mtime-skipped tree walk. The backend selection only affects the lifecycle
-/// methods; diff behaviour is uniform.
-#[napi]
-pub async fn iso_diff(lower: String, merged: String) -> Result<IsoDiff> {
-	let lower_path = std::path::PathBuf::from(lower);
-	let merged_path = std::path::PathBuf::from(merged);
-	// Every backend inherits the same default `diff()` body, so we pick
-	// Rcopy as the always-available host.
-	let backend = lina_agent_runtime_iso::backend(BackendKind::Rcopy);
-	let diff = backend
-		.diff(&lower_path, &merged_path)
-		.await
-		.map_err(to_napi_error)?;
-	Ok(into_iso_diff(diff))
-}
-
 /// True if `message` is an error message produced by [`IsoError::Unavailable`].
-/// Use this to distinguish "this backend isn't installed" from a hard
-/// failure when handling caught errors on the JS side.
 #[napi]
 pub fn iso_is_unavailable_error(message: napi::JsString) -> Result<bool> {
 	let message = js::utf8(message)?;
@@ -219,14 +114,6 @@ pub(crate) const fn from_napi_kind(kind: IsoBackendKind) -> BackendKind {
 	}
 }
 
-const fn to_napi_change_kind(kind: ChangeKind) -> IsoChangeKind {
-	match kind {
-		ChangeKind::Added => IsoChangeKind::Added,
-		ChangeKind::Modified => IsoChangeKind::Modified,
-		ChangeKind::Removed => IsoChangeKind::Removed,
-	}
-}
-
 fn to_napi_error(err: IsoError) -> Error {
 	match err {
 		IsoError::Unavailable(msg) => Error::from_reason(format!("{ISO_UNAVAILABLE_PREFIX} {msg}")),
@@ -234,24 +121,7 @@ fn to_napi_error(err: IsoError) -> Error {
 	}
 }
 
-fn into_iso_diff(diff: Diff) -> IsoDiff {
-	IsoDiff {
-		files: diff
-			.files
-			.into_iter()
-			.map(|f| IsoFileChange {
-				path: f.path.to_string_lossy().into_owned(),
-				op:   to_napi_change_kind(f.op),
-				diff: f.diff,
-			})
-			.collect(),
-	}
-}
-
 #[allow(dead_code, reason = "compile-time check that the trait stays dyn-compatible")]
 fn _assert_backend_object_safe() {
-	fn assert_object_safe(_: &dyn IsolationBackend) {}
-	let backend = lina_agent_runtime_iso::default_backend();
-	assert_object_safe(backend);
-	let _: FileChange;
+	let _: &dyn IsolationBackend = lina_agent_runtime_iso::default_backend();
 }

@@ -8,12 +8,10 @@
 //! line at a time, run over this process's own terminal, signals and
 //! descriptors by [`NativeHost`].
 //!
-//! Two callers: the `obash` binary (a standalone process; it adds its test
-//! modes on top of the pieces here) and `omp zsh|bash|sh`, which runs the
-//! shell inside Bun through lina-agent-runtime-natives' `runShellMain`
-//! ([`ProcessOptions::embedded`]). Embedded, the shell shares its process
-//! with a runtime that owns signal handlers and descriptors: see
-//! [`ProcessOptions::embedded`] for what changes.
+//! Primary caller: the `obash` binary (a standalone process; it adds its test
+//! modes on top of the pieces here). [`ProcessOptions::embedded`] also supports
+//! running the shell embedded inside a host runtime that owns signal handlers
+//! and descriptors.
 
 mod callouts;
 mod host;

@@ -1,91 +1,75 @@
 //! bioRxiv and medRxiv (`biorxiv.org/content/<doi>`): preprint metadata and
 //! abstract from the bioRxiv/medRxiv details API in one request.
 
-use std::{fmt::Write as _, sync::LazyLock};
-
-use regex::Regex;
-use serde_json::Value;
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, arr_of, fetch, str_of};
+use super::{
+	Action, Context, Site, arr_of,
+	helpers::{Md, fetch_json, is_digits},
+	str_of,
+};
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "biorxiv", open };
 
-static DOI: LazyLock<Regex> =
-	LazyLock::new(|| Regex::new(r"^/content/(10\.\d{4,}/[^\s?#]+)").unwrap());
-static VERSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"v\d+$").unwrap());
-static FULL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.full(\.pdf)?$").unwrap());
-
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	let server = match url.host_str()? {
-		"biorxiv.org" | "www.biorxiv.org" => "biorxiv",
-		"medrxiv.org" | "www.medrxiv.org" => "medrxiv",
+	let (server, server_name) = match url.host_str()? {
+		"biorxiv.org" | "www.biorxiv.org" => ("biorxiv", "bioRxiv"),
+		"medrxiv.org" | "www.medrxiv.org" => ("medrxiv", "medRxiv"),
 		_ => return None,
 	};
-	let path = url.path();
-	let doi = DOI.captures(path)?.get(1)?.as_str().to_owned();
-	let doi = VERSION.replace(&doi, "").into_owned();
-	let doi = FULL.replace(&doi, "").into_owned();
-	fetch(
-		Fetch::get(format!("https://api.{server}.org/details/{server}/{doi}/na/json")).accept_json(),
-		move |reply, _| {
-			let data = reply.json_value()?;
-			let paper = arr_of(&data, "collection").last()?;
-			let server_name = if server == "biorxiv" {
-				"bioRxiv"
-			} else {
-				"medRxiv"
-			};
-			Done::new(markdown(server, server_name, &doi, paper), server)
-				.title(str_of(paper, "title").unwrap_or("Untitled Preprint"))
-				.note(format!("Fetched via {server_name} API"))
-				.finish()
-		},
-	)
-}
-
-fn markdown(server: &str, server_name: &str, doi: &str, paper: &Value) -> String {
-	let mut md = format!("# {}\n\n", str_of(paper, "title").unwrap_or("Untitled Preprint"));
-	if let Some(authors) = str_of(paper, "authors") {
-		let _ = writeln!(md, "**Authors:** {authors}");
+	let rest = url.path().strip_prefix("/content/")?;
+	let (pfx, suffix) = rest.split_once('/')?;
+	if !pfx.starts_with("10.") || pfx.len() < 7 || !is_digits(&pfx[3..]) || suffix.is_empty() {
+		return None;
 	}
-	if let Some(corresponding) = str_of(paper, "author_corresponding") {
-		let institution = str_of(paper, "author_corresponding_institution")
-			.map_or_else(String::new, |name| format!(" ({name})"));
-		let _ = writeln!(md, "**Corresponding Author:** {corresponding}{institution}");
-	}
-	if let Some(date) = str_of(paper, "date") {
-		let _ = writeln!(md, "**Posted:** {date}");
-	}
-	if let Some(category) = str_of(paper, "category") {
-		let _ = writeln!(md, "**Category:** {category}");
-	}
-	if let Some(version) = str_of(paper, "version") {
-		let _ = writeln!(md, "**Version:** {version}");
-	}
-	if let Some(license) = str_of(paper, "license") {
-		let _ = writeln!(md, "**License:** {license}");
-	}
-	let paper_doi = str_of(paper, "biorxiv_doi")
-		.or_else(|| str_of(paper, "medrxiv_doi"))
-		.unwrap_or(doi);
-	let _ = writeln!(md, "**DOI:** [{paper_doi}](https://doi.org/{paper_doi})");
-	let _ = writeln!(md, "**Server:** {server_name}");
-	if let Some(published) = str_of(paper, "published") {
-		let _ =
-			write!(md, "\n> **Published in journal:** [{published}](https://doi.org/{published})\n");
-	}
-	md.push_str("\n---\n\n## Abstract\n\n");
-	md.push_str(str_of(paper, "abstract").unwrap_or("No abstract available."));
-	md.push('\n');
-	md.push_str("\n---\n\n## Links\n\n");
-	let _ = writeln!(md, "- [View on {server_name}](https://www.{server}.org/content/{paper_doi})");
-	let _ = writeln!(md, "- [PDF](https://www.{server}.org/content/{paper_doi}.full.pdf)");
-	if let Some(jatsxml) = str_of(paper, "jatsxml") {
-		let _ = writeln!(md, "- [JATS XML]({jatsxml})");
-	}
-	md
+	let raw = rest.split([' ', '\t', '?', '#']).next()?;
+	let end = raw
+		.rfind('v')
+		.filter(|&i| i + 1 < raw.len() && is_digits(&raw[i + 1..]))
+		.unwrap_or(raw.len());
+	let s = &raw[..end];
+	let doi = s
+		.strip_suffix(".full.pdf")
+		.or_else(|| s.strip_suffix(".full"))
+		.unwrap_or(s)
+		.to_owned();
+	fetch_json(format!("https://api.{server}.org/details/{server}/{doi}/na/json"), move |data, _| {
+		let paper = arr_of(&data, "collection").last()?;
+		let title = str_of(paper, "title").unwrap_or("Untitled Preprint");
+		let pdoi = str_of(paper, "biorxiv_doi")
+			.or_else(|| str_of(paper, "medrxiv_doi"))
+			.unwrap_or(&doi);
+		let mut md = Md::new(title);
+		md.kv("Authors", str_of(paper, "authors"));
+		if let Some(c) = str_of(paper, "author_corresponding") {
+			let inst = str_of(paper, "author_corresponding_institution")
+				.map_or_else(String::new, |n| format!(" ({n})"));
+			md.kv_req("Corresponding Author", format_args!("{c}{inst}"));
+		}
+		md.kvs(paper, &[
+			("Posted", "date"),
+			("Category", "category"),
+			("Version", "version"),
+			("License", "license"),
+		])
+		.kv_req("DOI", format_args!("[{pdoi}](https://doi.org/{pdoi})"))
+		.kv_req("Server", server_name);
+		if let Some(pub_) = str_of(paper, "published") {
+			md.fmt(format_args!("\n> **Published in journal:** [{pub_}](https://doi.org/{pub_})\n"));
+		}
+		md.hr_section(
+			"Abstract",
+			Some(str_of(paper, "abstract").unwrap_or("No abstract available.")),
+		)
+		.fmt(format_args!(
+				"\n---\n\n## Links\n\n- [View on {server_name}](https://www.{server}.org/content/{pdoi})\n\
+				 - [PDF](https://www.{server}.org/content/{pdoi}.full.pdf)\n"
+			));
+		if let Some(xml) = str_of(paper, "jatsxml") {
+			md.fmt(format_args!("- [JATS XML]({xml})\n"));
+		}
+		md.done(server, title, format!("Fetched via {server_name} API"))
+	})
 }
 
 #[cfg(test)]

@@ -86,9 +86,8 @@ fn line_start(buf: &[u8], pos: usize) -> usize {
 }
 
 /// Number of `\n` in `b`.
-#[allow(clippy::naive_bytecount, reason = "auto-vectorised; no bytecount dependency")]
 fn newlines(b: &[u8]) -> u64 {
-	b.iter().filter(|&&c| c == b'\n').count() as u64
+	memchr::memchr_iter(b'\n', b).count() as u64
 }
 
 /// How [`Blocks`] finds matches.
@@ -238,7 +237,6 @@ impl Scanner {
 		out: &mut Vec<Match>,
 	) -> Result<ScanOutcome, M::Error> {
 		let mut res = ScanOutcome::default();
-		let binary = !p.text && memchr::memchr(0, &buf[..buf.len().min(BINARY_WINDOW)]).is_some();
 		let multi = multiline && spans_lines;
 		let strategy = if multi {
 			Strategy::Multi
@@ -251,9 +249,13 @@ impl Scanner {
 			Strategy::Confirm
 		};
 		let mut blocks = Blocks { matcher, buf, strategy, from: 0, pending: None, done: false };
-		if binary {
-			// A binary input is not searched, only probed for a first match.
-			res.binary_match = blocks.next()?.is_some();
+		// Match-first binary check: skip the 64 KiB NUL scan on every
+		// non-matching file; non-matching binary files never affect results.
+		let Some(first_block) = blocks.next()? else {
+			return Ok(res);
+		};
+		if !p.text && memchr::memchr(0, &buf[..buf.len().min(BINARY_WINDOW)]).is_some() {
+			res.binary_match = true;
 			return Ok(res);
 		}
 		let nul = |s: usize, e: usize| {
@@ -295,7 +297,11 @@ impl Scanner {
 				true
 			};
 
-		while let Some((bs, be)) = blocks.next()? {
+		let mut next_block = Some(first_block);
+		while let Some((bs, be)) = match next_block.take() {
+			Some(block) => Some(block),
+			None => blocks.next()?,
+		} {
 			// Up to `before` unreported line starts preceding `bs`, nearest
 			// first.
 			self.starts.clear();

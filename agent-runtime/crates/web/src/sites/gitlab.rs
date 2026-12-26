@@ -1,14 +1,13 @@
 //! GitLab project pages, repository files and directories, issues, and merge
 //! requests.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
 use super::{
-	Action, Context, Done, Fetch, Site, arr_of, f64_of, fetch, format_number, html_to_markdown,
-	iso_date, segment, str_of, strs_of, u64_of,
+	Action, Context, Done, Fetch, Site, f64_of, fetch, format_number,
+	helpers::{Md, date_of, field_strs, flag, host_segs, leading_int},
+	html_to_markdown, segment, str_of, strs_of, u64_of,
 };
 
 pub const SITE: Site = Site { name: "gitlab", open };
@@ -22,57 +21,34 @@ enum Route {
 }
 
 fn open(url: &Url, context: &Context) -> Option<Action> {
-	if url.host_str()? != "gitlab.com" {
+	let parts = host_segs(url, &["gitlab.com"])?;
+	let [ns, project, rest @ ..] = parts.as_slice() else {
 		return None;
-	}
-	let mut parts = url.path_segments()?.filter(|part| !part.is_empty());
-	let (namespace, project) = (parts.next()?, parts.next()?);
-	let route = match parts.next() {
-		None => None,
-		Some("-") => {
-			let kind = parts.next()?;
-			let arg = parts.next()?;
-			Some(match kind {
-				"blob" | "tree" => {
-					let mut path = String::new();
-					for part in parts {
-						if !path.is_empty() {
-							path.push('/');
-						}
-						path.push_str(part);
-					}
-					match kind {
-						"tree" => Route::Tree { reference: arg.to_owned(), path },
-						_ if !path.is_empty() => Route::Blob { reference: arg.to_owned(), path },
-						_ => return None,
-					}
-				},
-				"issues" | "merge_requests" if parts.next().is_none() => Route::Discussion {
-					id:            parse_id(arg)?,
-					merge_request: kind == "merge_requests",
-				},
+	};
+	let route = match rest {
+		[] => None,
+		["-", kind @ ("blob" | "tree"), reference, sub @ ..] => {
+			let path = sub.join("/");
+			match *kind {
+				"tree" => Some(Route::Tree { reference: (*reference).to_owned(), path }),
+				_ if !path.is_empty() => Some(Route::Blob { reference: (*reference).to_owned(), path }),
 				_ => return None,
-			})
+			}
 		},
+		["-", kind @ ("issues" | "merge_requests"), arg] => Some(Route::Discussion {
+			id:            leading_int(arg)?,
+			merge_request: *kind == "merge_requests",
+		}),
 		_ => return None,
 	};
-	let endpoint = format!("{PROJECTS}/{}%2F{}", segment(namespace), segment(project));
-	fetch(api(endpoint, context).accept_json(), move |reply, context| {
-		let project = reply.json_value()?;
-		if let Some(route) = route {
-			let id = u64_of(&project, "id").filter(|id| *id > 0)?;
-			repository_page(route, id, context)
-		} else {
-			repository(&project)
+	let endpoint = format!("{PROJECTS}/{}%2F{}", segment(ns), segment(project));
+	fetch(api(endpoint, context).accept_json(), move |reply, ctx| {
+		let proj = reply.json_value()?;
+		match route {
+			Some(r) => repository_page(r, u64_of(&proj, "id").filter(|&id| id > 0)?, ctx),
+			None => repository(&proj),
 		}
 	})
-}
-
-/// Match the leading decimal integer accepted by the original URL handler.
-fn parse_id(text: &str) -> Option<i64> {
-	let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
-	let len = digits.bytes().take_while(u8::is_ascii_digit).count();
-	text[..text.len() - digits.len() + len].parse().ok()
 }
 
 fn api(url: String, context: &Context) -> Fetch {
@@ -81,46 +57,36 @@ fn api(url: String, context: &Context) -> Fetch {
 
 fn repository(repo: &Value) -> Option<Action> {
 	let name = str_of(repo, "name")?;
-	let mut md = format!("# {name}\n\n");
-	if let Some(description) = str_of(repo, "description") {
-		let _ = write!(md, "{description}\n\n");
-	}
-	let count = |key| format_number(f64_of(repo, key).unwrap_or_default());
-	let _ = writeln!(
-		md,
-		"**Stars:** {} · **Forks:** {} · **Issues:** {}",
-		count("star_count"),
-		count("forks_count"),
-		count("open_issues_count"),
-	);
-	let _ = writeln!(
-		md,
-		"**Visibility:** {} · **Default Branch:** {}",
-		str_of(repo, "visibility").unwrap_or_default(),
-		str_of(repo, "default_branch").unwrap_or_default(),
-	);
-	let topics = strs_of(repo, "topics");
-	if !topics.is_empty() {
-		let _ = writeln!(md, "**Topics:** {}", topics.join(", "));
-	}
-	let _ = write!(
-		md,
-		"**Created:** {} · **Last Activity:** {}\n\n",
-		date(repo, "created_at"),
-		date(repo, "last_activity_at"),
-	);
-	let mut done = Done::new(md, "gitlab-repo")
+	let cnt = |k| format_number(f64_of(repo, k).unwrap_or_default());
+	let mut md = Md::new(name);
+	md.desc(str_of(repo, "description"))
+		.fmt(format_args!(
+			"**Stars:** {} · **Forks:** {} · **Issues:** {}\n**Visibility:** {} · **Default \
+			 Branch:** {}\n",
+			cnt("star_count"),
+			cnt("forks_count"),
+			cnt("open_issues_count"),
+			str_of(repo, "visibility").unwrap_or_default(),
+			str_of(repo, "default_branch").unwrap_or_default()
+		))
+		.list_kv("Topics", &strs_of(repo, "topics"))
+		.fmt(format_args!(
+			"**Created:** {} · **Last Activity:** {}\n\n",
+			date_of(repo, "created_at").unwrap_or_default(),
+			date_of(repo, "last_activity_at").unwrap_or_default()
+		));
+	let mut done = Done::new(md.finish(), "gitlab-repo")
 		.title(name)
 		.note("Fetched repository via GitLab API");
 	let Some(readme) = str_of(repo, "readme_url") else {
 		return done.finish();
 	};
-	// This URL comes from the project metadata, not from the fixed API origin.
+	// This URL comes from project metadata, not the fixed API origin.
 	fetch(Fetch::get(readme), move |reply, _| {
-		if let Some(text) = reply.body_text()
-			&& !text.trim().is_empty()
-		{
-			let _ = write!(done.markdown, "---\n\n## README\n\n{text}\n");
+		if let Some(text) = reply.body_text().filter(|t| !t.trim().is_empty()) {
+			done.markdown.push_str("---\n\n## README\n\n");
+			done.markdown.push_str(&text);
+			done.markdown.push('\n');
 		}
 		done.finish()
 	})
@@ -129,9 +95,9 @@ fn repository(repo: &Value) -> Option<Action> {
 fn repository_page(route: Route, project: u64, context: &Context) -> Option<Action> {
 	match route {
 		Route::Blob { reference, path } => {
-			let endpoint =
+			let url =
 				format!("{PROJECTS}/{project}/repository/files/{}/raw?ref={reference}", segment(&path));
-			fetch(api(endpoint, context), |reply, _| {
+			fetch(api(url, context), |reply, _| {
 				let mut done =
 					Done::new(reply.body_text()?, "gitlab-raw").note("Fetched raw file via GitLab API");
 				done.truncated = reply.truncated;
@@ -139,126 +105,98 @@ fn repository_page(route: Route, project: u64, context: &Context) -> Option<Acti
 			})
 		},
 		Route::Tree { reference, path } => {
-			let endpoint = format!(
+			let url = format!(
 				"{PROJECTS}/{project}/repository/tree?ref={reference}&path={path}&per_page=100"
 			);
-			fetch(api(endpoint, context).accept_json(), move |reply, _| {
+			fetch(api(url, context).accept_json(), move |reply, _| {
 				let data = reply.json_value()?;
-				let directory = if path.is_empty() { "/" } else { path.as_str() };
-				tree(data.as_array()?, &reference, directory)
+				let dir = if path.is_empty() { "/" } else { path.as_str() };
+				let title = format!("Directory: {dir}");
+				let mut md = Md::new(&title);
+				md.fmt(format_args!("**Ref:** {reference}\n\n"));
+				for (kind, sec, icon, suf) in
+					[("tree", "Directories", "📁", "/"), ("blob", "Files", "📄", "")]
+				{
+					let names: Vec<_> = data
+						.as_array()?
+						.iter()
+						.filter(|e| str_of(e, "type") == Some(kind))
+						.filter_map(|e| str_of(e, "name"))
+						.collect();
+					if !names.is_empty() {
+						md.fmt(format_args!("## {sec} ({})\n\n", names.len()));
+						for n in names {
+							md.fmt(format_args!("- {icon} {n}{suf}\n"));
+						}
+						if kind == "tree" {
+							md.nl();
+						}
+					}
+				}
+				md.done("gitlab-tree", title, "Fetched directory tree via GitLab API")
 			})
 		},
 		Route::Discussion { id, merge_request } => {
-			let collection = if merge_request {
+			let col = if merge_request {
 				"merge_requests"
 			} else {
 				"issues"
 			};
-			let endpoint = format!("{PROJECTS}/{project}/{collection}/{id}");
-			fetch(api(endpoint, context).accept_json(), move |reply, _| {
-				discussion(&reply.json_value()?, id, merge_request)
-			})
+			fetch(
+				api(format!("{PROJECTS}/{project}/{col}/{id}"), context).accept_json(),
+				move |reply, _| discussion(&reply.json_value()?, id, merge_request),
+			)
 		},
 	}
 }
 
-fn tree(entries: &[Value], reference: &str, directory: &str) -> Option<Action> {
-	let title = format!("Directory: {directory}");
-	let mut md = format!("# {title}\n\n**Ref:** {reference}\n\n");
-	for (kind, section, icon, suffix) in
-		[("tree", "Directories", "📁", "/"), ("blob", "Files", "📄", "")]
-	{
-		let names = entries
-			.iter()
-			.filter(|entry| str_of(entry, "type") == Some(kind))
-			.filter_map(|entry| str_of(entry, "name"));
-		let count = names.clone().count();
-		if count == 0 {
-			continue;
-		}
-		let _ = write!(md, "## {section} ({count})\n\n");
-		for name in names {
-			let _ = writeln!(md, "- {icon} {name}{suffix}");
-		}
-		if kind == "tree" {
-			md.push('\n');
-		}
-	}
-	Done::new(md, "gitlab-tree")
-		.title(title)
-		.note("Fetched directory tree via GitLab API")
-		.finish()
-}
-
-fn discussion(item: &Value, id: i64, merge_request: bool) -> Option<Action> {
+fn discussion(item: &Value, id: i64, mr: bool) -> Option<Action> {
 	let topic = str_of(item, "title")?;
-	let (title, method, note) = if merge_request {
+	let (title, method, note) = if mr {
 		(format!("MR !{id}: {topic}"), "gitlab-mr", "Fetched merge request via GitLab API")
 	} else {
 		(format!("Issue #{id}: {topic}"), "gitlab-issue", "Fetched issue via GitLab API")
 	};
-	let mut md = format!("# {title}\n\n");
-	if merge_request && item.get("draft").and_then(Value::as_bool) == Some(true) {
-		md.push_str("**[DRAFT]** ");
+	let mut md = Md::new(&title);
+	if mr && flag(item, "draft") {
+		md.raw("**[DRAFT]** ");
 	}
 	let author = item.get("author")?;
-	let _ = writeln!(
-		md,
-		"**State:** {} · **Author:** {} (@{})",
+	md.fmt(format_args!(
+		"**State:** {} · **Author:** {} (@{})\n",
 		str_of(item, "state")?.to_uppercase(),
 		str_of(author, "name")?,
-		str_of(author, "username")?,
-	);
-	if merge_request {
-		let _ = writeln!(
-			md,
-			"**Branch:** {} → {}",
+		str_of(author, "username")?
+	));
+	if mr {
+		md.fmt(format_args!(
+			"**Branch:** {} → {}\n",
 			str_of(item, "source_branch")?,
 			str_of(item, "target_branch")?
-		);
+		));
 	}
-	let _ = writeln!(
-		md,
-		"**Created:** {} · **Updated:** {}",
-		date(item, "created_at"),
-		date(item, "updated_at")
+	md.fmt(format_args!(
+		"**Created:** {} · **Updated:** {}\n",
+		date_of(item, "created_at").unwrap_or_default(),
+		date_of(item, "updated_at").unwrap_or_default()
+	));
+	if mr {
+		md.fmt(format_args!("**Merge Status:** {} · ", str_of(item, "merge_status")?));
+	}
+	md.fmt(format_args!(
+		"**Upvotes:** {} · **Downvotes:** {} · **Comments:** {}\n",
+		u64_of(item, "upvotes").unwrap_or_default(),
+		u64_of(item, "downvotes").unwrap_or_default(),
+		u64_of(item, "user_notes_count").unwrap_or_default()
+	))
+	.list_kv("Labels", &strs_of(item, "labels"))
+	.list_kv("Assignees", &field_strs(item, "assignees", "name"))
+	.raw("\n---\n\n## Description\n\n")
+	.raw(
+		&str_of(item, "description")
+			.map_or_else(|| "*No description*".to_owned(), |d| html_to_markdown(d, None)),
 	);
-	if merge_request {
-		let _ = write!(md, "**Merge Status:** {} · ", str_of(item, "merge_status")?);
-	}
-	let count = |key| u64_of(item, key).unwrap_or_default();
-	let _ = writeln!(
-		md,
-		"**Upvotes:** {} · **Downvotes:** {} · **Comments:** {}",
-		count("upvotes"),
-		count("downvotes"),
-		count("user_notes_count"),
-	);
-	let labels = strs_of(item, "labels");
-	if !labels.is_empty() {
-		let _ = writeln!(md, "**Labels:** {}", labels.join(", "));
-	}
-	let mut assignees = arr_of(item, "assignees")
-		.iter()
-		.filter_map(|assignee| str_of(assignee, "name"));
-	if let Some(name) = assignees.next() {
-		let _ = write!(md, "**Assignees:** {name}");
-		for name in assignees {
-			let _ = write!(md, ", {name}");
-		}
-		md.push('\n');
-	}
-	md.push_str("\n---\n\n## Description\n\n");
-	if let Some(description) = str_of(item, "description") {
-		md.push_str(&html_to_markdown(description, None));
-	} else {
-		md.push_str("*No description*");
-	}
-	Done::new(md, method).title(title).note(note).finish()
-}
-
-fn date<'a>(value: &'a Value, key: &str) -> &'a str {
-	str_of(value, key).and_then(iso_date).unwrap_or_default()
+	md.done(method, title, note)
 }
 
 #[cfg(test)]

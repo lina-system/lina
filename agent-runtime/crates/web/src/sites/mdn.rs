@@ -5,122 +5,102 @@
 use serde_json::Value;
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, arr_of, fetch, html_to_markdown, str_of};
+use super::{
+	Action, Context, Done, Site, arr_of,
+	helpers::{fetch_json, flag},
+	html_to_markdown, str_of,
+};
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "mdn", open };
-
-const METHOD: &str = "mdn";
 
 fn open(url: &Url, _: &Context) -> Option<Action> {
 	if !url.host_str()?.contains("developer.mozilla.org") || !url.path().contains("/docs/") {
 		return None;
 	}
-	let target = url.as_str();
-	let index_url = if target.ends_with('/') {
-		format!("{target}index.json")
-	} else {
-		format!("{target}/index.json")
-	};
-	fetch(Fetch::get(index_url).accept_json(), move |reply, _| {
-		let data = reply.json_value()?;
+	let target = url.as_str().trim_end_matches('/');
+	fetch_json(format!("{target}/index.json"), |data, _| {
 		let doc = data.get("doc")?;
 		let title = str_of(doc, "title")?;
-
 		let mut parts = vec![format!("# {title}")];
-		if let Some(summary) = str_of(doc, "summary") {
-			parts.push(html_to_markdown(summary, None).trim().to_owned());
+		if let Some(s) = str_of(doc, "summary") {
+			parts.push(html_to_markdown(s, None).trim().to_owned());
 		}
 		let body = arr_of(doc, "body");
 		if !body.is_empty() {
 			parts.push(body_markdown(body));
 		}
-
-		Done::new(parts.join("\n\n"), METHOD).title(title).finish()
+		Done::new(parts.join("\n\n"), "mdn").title(title).finish()
 	})
 }
 
+fn md_html(s: &str) -> String {
+	html_to_markdown(s, None).trim().to_owned()
+}
+
 fn body_markdown(sections: &[Value]) -> String {
-	let mut parts: Vec<String> = Vec::new();
-	for section in sections {
-		let Some(kind) = str_of(section, "type") else {
+	let mut parts = Vec::new();
+	for sec in sections {
+		let Some(kind) = str_of(sec, "type") else {
 			continue;
 		};
-		let value = section.get("value").unwrap_or(&Value::Null);
+		let val = &sec["value"];
 		match kind {
-			"prose" => prose(value, &mut parts),
+			"prose" => {
+				if let Some(content) = str_of(val, "content") {
+					let md = md_html(content);
+					match str_of(val, "title") {
+						Some(t) => parts
+							.push(format!("{} {t}\n\n{md}", if flag(val, "isH3") { "###" } else { "##" })),
+						None => parts.push(md),
+					}
+				}
+			},
 			"browser_compatibility" => {
-				if let Some(title) = str_of(value, "title") {
-					parts.push(format!("## {title}\n\n(See browser compatibility data at MDN)"));
+				if let Some(t) = str_of(val, "title") {
+					parts.push(format!("## {t}\n\n(See browser compatibility data at MDN)"));
 				}
 			},
 			"specifications" => {
-				if let Some(title) = str_of(value, "title") {
-					parts.push(format!("## {title}\n\n(See specifications at MDN)"));
+				if let Some(t) = str_of(val, "title") {
+					parts.push(format!("## {t}\n\n(See specifications at MDN)"));
 				}
 			},
 			"code_example" => {
-				if let Some(title) = str_of(value, "title") {
-					parts.push(format!("### {title}"));
+				if let Some(t) = str_of(val, "title") {
+					parts.push(format!("### {t}"));
 				}
-				if let Some(code) = str_of(value, "code") {
-					let language = str_of(value, "language").unwrap_or_default();
-					parts.push(format!("```{language}\n{code}\n```"));
+				if let Some(code) = str_of(val, "code") {
+					parts
+						.push(format!("```{}\n{code}\n```", str_of(val, "language").unwrap_or_default()));
 				}
 			},
 			"definition_list" => {
-				for item in arr_of(value, "items") {
+				for item in arr_of(val, "items") {
 					parts.push(format!("**{}**", str_of(item, "term").unwrap_or_default()));
-					let description = str_of(item, "description").unwrap_or_default();
-					parts.push(html_to_markdown(description, None).trim().to_owned());
+					parts.push(md_html(str_of(item, "description").unwrap_or_default()));
 				}
 			},
-			"table" => table(value, &mut parts),
+			"table" => {
+				if let Some((hdr, rest)) = arr_of(val, "rows").split_first() {
+					let row = |r: &Value| {
+						let cells: Vec<_> = r
+							.as_array()
+							.into_iter()
+							.flatten()
+							.map(|c| md_html(c.as_str().unwrap_or_default()))
+							.collect();
+						(cells.len(), format!("| {} |", cells.join(" | ")))
+					};
+					let (n, h) = row(hdr);
+					parts.push(h);
+					parts.push(format!("| {} |", vec!["---"; n].join(" | ")));
+					parts.extend(rest.iter().map(|r| row(r).1));
+				}
+			},
 			_ => {},
 		}
 	}
 	parts.join("\n\n")
-}
-
-fn prose(value: &Value, parts: &mut Vec<String>) {
-	let Some(content) = str_of(value, "content") else {
-		return;
-	};
-	let markdown = html_to_markdown(content, None).trim().to_owned();
-	match str_of(value, "title") {
-		Some(title) => {
-			let level = if value.get("isH3").and_then(Value::as_bool).unwrap_or(false) {
-				"###"
-			} else {
-				"##"
-			};
-			parts.push(format!("{level} {title}\n\n{markdown}"));
-		},
-		None => parts.push(markdown),
-	}
-}
-
-fn table(value: &Value, parts: &mut Vec<String>) {
-	let rows = arr_of(value, "rows");
-	let Some(header) = rows.first() else { return };
-	let cells = |row: &Value| -> Vec<String> {
-		row.as_array().map_or_else(Vec::new, |cells| {
-			cells
-				.iter()
-				.map(|cell| {
-					html_to_markdown(cell.as_str().unwrap_or_default(), None)
-						.trim()
-						.to_owned()
-				})
-				.collect()
-		})
-	};
-	let header = cells(header);
-	parts.push(format!("| {} |", header.join(" | ")));
-	parts.push(format!("| {} |", vec!["---"; header.len()].join(" | ")));
-	for row in &rows[1..] {
-		parts.push(format!("| {} |", cells(row).join(" | ")));
-	}
 }
 
 #[cfg(test)]

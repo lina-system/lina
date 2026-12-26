@@ -81,12 +81,6 @@ fn credential(name: &[u8]) -> bool {
 			.any(|s| name.len() >= s.len() && name[name.len() - s.len()..].eq_ignore_ascii_case(s))
 }
 
-/// Shared credential basename policy for host change tracking and jfind.
-#[napi]
-pub fn is_credential_file_name(name: String) -> bool {
-	credential(name.as_bytes())
-}
-
 fn builtin_private(path: &Path) -> bool {
 	const PARTS: &[&[u8]] = &[
 		b".git",

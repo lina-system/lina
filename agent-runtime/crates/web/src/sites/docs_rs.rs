@@ -120,20 +120,7 @@ fn lookup<'a>(index: &'a Index, id: &Value) -> Option<&'a Value> {
 	if let Some(id) = id.as_str() {
 		return index.get(id);
 	}
-	let mut n = id.as_u64()?;
-	// Index keys are strings even when the corresponding rustdoc IDs are
-	// numbers.
-	let mut digits = [0; 20];
-	let mut start = digits.len();
-	loop {
-		start -= 1;
-		digits[start] = b'0' + (n % 10) as u8;
-		n /= 10;
-		if n == 0 {
-			break;
-		}
-	}
-	index.get(str::from_utf8(&digits[start..]).ok()?)
+	index.get(&id.as_u64()?.to_string())
 }
 
 fn finish(target: &Target, data: &Value, note: &'static str) -> Option<Action> {

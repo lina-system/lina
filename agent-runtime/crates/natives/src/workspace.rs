@@ -1,22 +1,22 @@
 //! Workspace discovery for startup context.
 //!
-//! Walks a project tree once and returns the bounded entries needed to render
-//! the workspace tree plus directory-scoped AGENTS.md files. AGENTS.md files
-//! are read from each traversed directory's listing with ignore rules waived
-//! for that name, so a file-level gitignore rule cannot hide them, while
-//! ignored directories are still pruned by the walk.
+//! Walks a project tree once in parallel and returns the bounded entries needed
+//! to render the workspace tree plus directory-scoped AGENTS.md files.
+//! AGENTS.md files are read from each traversed directory's listing with ignore
+//! rules waived for that name, so a file-level gitignore rule cannot hide them,
+//! while ignored directories are still pruned by the walk.
 
 use std::{
-	collections::{BTreeMap, BTreeSet, HashSet},
 	path::{Path, PathBuf},
-	sync::LazyLock,
+	sync::Arc,
 };
 
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
+use parking_lot::Mutex;
 
 use crate::{
-	glob::{FileType, GlobMatch},
+	glob::{FileType, GlobMatch, js_bool, js_str, set_prop, write_glob_matches},
 	task,
 };
 
@@ -26,26 +26,23 @@ const AGENTS_MD_MAX_DEPTH: usize = 4;
 const AGENTS_MD_LIMIT: usize = 200;
 const MAX_ENTRIES: usize = 100_000;
 
-/// Directory names pruned during traversal unless `pruneExcludedDirs` is
-/// false. The TypeScript caller no longer has to plumb this list through; it
-/// lives here so a single source of truth governs what counts as a non-source
-/// directory in startup scans.
-const EXCLUDED_DIRS: &[&str] = &[
-	"node_modules",
-	".git",
-	".next",
-	"dist",
-	"build",
-	"target",
-	".venv",
-	".cache",
-	".turbo",
-	".parcel-cache",
-	"coverage",
-];
-
-static EXCLUDED_DIR_SET: LazyLock<HashSet<&'static str>> =
-	LazyLock::new(|| EXCLUDED_DIRS.iter().copied().collect());
+/// Directory names pruned during traversal unless `pruneExcludedDirs` is false.
+const fn is_excluded_dir_name(name: &[u8]) -> bool {
+	matches!(
+		name,
+		b"node_modules"
+			| b".git"
+			| b".next"
+			| b"dist"
+			| b"build"
+			| b"target"
+			| b".venv"
+			| b".cache"
+			| b".turbo"
+			| b".parcel-cache"
+			| b"coverage"
+	)
+}
 
 /// Input options for `listWorkspace`, the single-pass workspace startup scan.
 #[napi(object)]
@@ -79,7 +76,7 @@ pub struct ListWorkspaceOptions<'env> {
 }
 
 /// Result payload returned by a workspace scan.
-#[napi(object)]
+#[napi(object, object_from_js = false, object_to_js = false)]
 pub struct ListWorkspaceResult {
 	/// Entries within `maxDepth`, with mtime and regular-file size metadata.
 	pub entries:                Vec<GlobMatch>,
@@ -91,6 +88,37 @@ pub struct ListWorkspaceResult {
 	/// Subdirectories whose contents could not be listed. Always empty unless
 	/// `reportDirectoryErrors` is set.
 	pub unreadable_directories: Vec<WorkspaceDirectoryError>,
+}
+
+impl ToNapiValue for ListWorkspaceResult {
+	unsafe fn to_napi_value(env: sys::napi_env, val: Self) -> Result<sys::napi_value> {
+		// SAFETY: `ToNapiValue::to_napi_value` is called with a valid active
+		// `env`; every created handle lives in `env`'s current handle scope.
+		unsafe {
+			let mut obj = std::ptr::null_mut();
+			napi::check_status!(
+				sys::napi_create_object(env, &mut obj),
+				"Failed to create ListWorkspaceResult"
+			)?;
+			set_prop(env, obj, js_str(env, "entries")?, write_glob_matches(env, &val.entries)?)?;
+			let mut agents = std::ptr::null_mut();
+			napi::check_status!(
+				sys::napi_create_array_with_length(env, val.agents_md_files.len(), &mut agents),
+				"Failed to create agentsMdFiles array"
+			)?;
+			for (i, path) in val.agents_md_files.iter().enumerate() {
+				napi::check_status!(
+					sys::napi_set_element(env, agents, i as u32, js_str(env, path)?),
+					"Failed to set agentsMdFiles element"
+				)?;
+			}
+			set_prop(env, obj, js_str(env, "agentsMdFiles")?, agents)?;
+			set_prop(env, obj, js_str(env, "truncated")?, js_bool(env, val.truncated)?)?;
+			let errs = ToNapiValue::to_napi_value(env, val.unreadable_directories)?;
+			set_prop(env, obj, js_str(env, "unreadableDirectories")?, errs)?;
+			Ok(obj)
+		}
+	}
 }
 
 /// A subdirectory the scan could not list.
@@ -115,45 +143,41 @@ struct WorkspaceConfig {
 
 #[derive(Default)]
 struct WorkspaceResults {
-	entries:         BTreeMap<String, GlobMatch>,
-	agents_md_files: BTreeSet<String>,
+	entries:         Vec<GlobMatch>,
+	agents_md_files: Vec<String>,
 	truncated:       bool,
 }
 
 impl WorkspaceResults {
-	fn insert_entry(&mut self, entry: GlobMatch) {
-		self.entries.entry(entry.path.clone()).or_insert(entry);
+	fn finalize(&mut self) {
+		self.entries.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+		self.entries.dedup_by(|a, b| a.path == b.path);
 		if self.entries.len() > MAX_ENTRIES {
-			self.entries.pop_last();
+			self.entries.truncate(MAX_ENTRIES);
 			self.truncated = true;
 		}
-	}
-
-	fn insert_agents_md(&mut self, path: String) {
-		self.agents_md_files.insert(path);
+		self.agents_md_files.sort_unstable();
+		self.agents_md_files.dedup();
 		if self.agents_md_files.len() > AGENTS_MD_LIMIT {
-			self.agents_md_files.pop_last();
+			self.agents_md_files.truncate(AGENTS_MD_LIMIT);
 			self.truncated = true;
 		}
 	}
 }
 
-fn workspace_tree_options(config: &WorkspaceConfig) -> lina_agent_runtime_xfs::walk::TreeOptions {
-	lina_agent_runtime_xfs::walk::TreeOptions {
+fn workspace_walk_options(config: &WorkspaceConfig) -> lina_agent_runtime_xfs::walk::Options {
+	lina_agent_runtime_xfs::walk::Options {
 		hidden: config.include_hidden,
 		gitignore: config.use_gitignore,
 		skip_git: config.prune_excluded_dirs,
 		skip_node_modules: config.prune_excluded_dirs,
-		follow: lina_agent_runtime_xfs::walk::Follow::Never,
+		follow_links: false,
 		detail: lina_agent_runtime_xfs::Detail::Full,
 		// Entries past `max_depth` are walked only to find AGENTS.md, so they
 		// need names, not per-entry metadata syscalls.
 		detail_max_depth: Some(config.max_depth),
 		// File-level ignore rules must not hide AGENTS.md.
 		unignored_name: config.collect_agents_md.then_some(AGENTS_MD_FILENAME),
-		order: lina_agent_runtime_xfs::walk::Order::Names,
-		emit_root: false,
-		min_depth: 1,
 		max_depth: Some(config.walk_max_depth),
 		..Default::default()
 	}
@@ -167,44 +191,21 @@ fn is_file_or_file_symlink(path: &Path, file_type: FileType) -> bool {
 	}
 }
 
-/// Whether a walked entry is left out: `.DS_Store` always, and the
-/// [`EXCLUDED_DIRS`] directories (plus everything beneath them) when
-/// `prune_dirs` is set.
-fn is_excluded_workspace_entry(relative: &str, file_type: FileType, prune_dirs: bool) -> bool {
-	let mut components = relative
-		.split('/')
-		.filter(|component| !component.is_empty())
-		.peekable();
-	while let Some(component) = components.next() {
-		if component == ".DS_Store" {
-			return true;
-		}
-		let is_final_component = components.peek().is_none();
-		if prune_dirs
-			&& EXCLUDED_DIR_SET.contains(component)
-			&& (!is_final_component || file_type == FileType::Dir)
-		{
-			return true;
-		}
-	}
-	false
-}
-
 /// Probe `<directory>/AGENTS.md` for a directory at the walk depth limit, whose
-/// listing the walker never reads. Such directories sit at or below
-/// `max_depth`, so the file is only an AGENTS.md candidate, never a tree entry.
+/// listing the walker never reads.
 fn probe_agents_md_at_walk_limit(
 	directory: &Path,
-	relative_directory: &str,
+	relative: &[u8],
 	directory_depth: usize,
-	results: &mut WorkspaceResults,
+	agents: &Mutex<Vec<String>>,
 ) {
 	if !(AGENTS_MD_MIN_DEPTH..=AGENTS_MD_MAX_DEPTH).contains(&directory_depth) {
 		return;
 	}
 	let candidate = directory.join(AGENTS_MD_FILENAME);
 	if std::fs::metadata(&candidate).is_ok_and(|metadata| metadata.is_file()) {
-		results.insert_agents_md(format!("{relative_directory}/{AGENTS_MD_FILENAME}"));
+		let rel = String::from_utf8_lossy(relative);
+		agents.lock().push(format!("{rel}/{AGENTS_MD_FILENAME}"));
 	}
 }
 
@@ -212,82 +213,111 @@ async fn run_list_workspace(
 	fs: &lina_agent_runtime_vfs::Fs,
 	config: WorkspaceConfig,
 ) -> Result<ListWorkspaceResult> {
-	let mut results = WorkspaceResults::default();
-	let mut unreadable_directories = Vec::new();
-	let mut fatal = None;
-	let mut tree = lina_agent_runtime_xfs::walk::Tree::new(
-		&lina_agent_runtime_xfs::Fs::new(fs, &config.root),
+	if config.walk_max_depth == 0 {
+		return Ok(ListWorkspaceResult {
+			entries:                Vec::new(),
+			agents_md_files:        Vec::new(),
+			truncated:              false,
+			unreadable_directories: Vec::new(),
+		});
+	}
+	let layer = lina_agent_runtime_xfs::Fs::new(fs, &config.root);
+	let wopts = workspace_walk_options(&config);
+	let agents = Arc::new(Mutex::new(Vec::<String>::new()));
+	let agents_collector = Arc::clone(&agents);
+	let prune_excluded_dirs = config.prune_excluded_dirs;
+	let collect_agents_md = config.collect_agents_md;
+	let max_depth = config.max_depth;
+	let walk_max_depth = config.walk_max_depth;
+
+	let collection = lina_agent_runtime_xfs::walk::collect(
+		&layer,
 		&config.root,
-		&workspace_tree_options(&config),
+		&wopts,
+		false,
+		move |worker, entry| {
+			let name = entry.name();
+			if name == b".DS_Store" {
+				return lina_agent_runtime_xfs::walk::Action::SkipDir;
+			}
+			let file_type = entry.file_type;
+			if prune_excluded_dirs
+				&& file_type == lina_agent_runtime_xfs::FileType::Dir
+				&& is_excluded_dir_name(name)
+			{
+				return lina_agent_runtime_xfs::walk::Action::SkipDir;
+			}
+			if file_type == lina_agent_runtime_xfs::FileType::Dir {
+				if collect_agents_md && entry.depth == walk_max_depth {
+					probe_agents_md_at_walk_limit(
+						worker.abs(entry),
+						entry.path,
+						entry.depth,
+						&agents_collector,
+					);
+				}
+			} else if collect_agents_md
+				&& name == AGENTS_MD_FILENAME.as_bytes()
+				// AGENTS.md directory depth: root AGENTS.md is depth 0, child dir
+				// AGENTS.md is depth 1, and so on. Only depths 1..=4 are surfaced.
+				&& (AGENTS_MD_MIN_DEPTH..=AGENTS_MD_MAX_DEPTH).contains(&(entry.depth - 1))
+				&& is_file_or_file_symlink(worker.abs(entry), FileType::from(file_type))
+			{
+				agents_collector
+					.lock()
+					.push(entry.path_lossy().into_owned());
+			}
+			if entry.depth <= max_depth {
+				lina_agent_runtime_xfs::walk::Action::Continue
+			} else {
+				lina_agent_runtime_xfs::walk::Action::Skip
+			}
+		},
 	)
 	.await
 	.map_err(task::walk_failure)?;
-	while let Some(event) = tree.next().await {
-		let prune = match event {
-			lina_agent_runtime_xfs::walk::Event::Entry(entry) => {
-				let relative = String::from_utf8_lossy(entry.path);
-				let file_type = FileType::from(entry.file_type);
-				if is_excluded_workspace_entry(&relative, file_type, config.prune_excluded_dirs) {
-					true
-				} else {
-					if file_type == FileType::Dir {
-						if config.collect_agents_md && entry.depth == config.walk_max_depth {
-							probe_agents_md_at_walk_limit(entry.abs, &relative, entry.depth, &mut results);
-						}
-					} else if config.collect_agents_md
-						&& entry.name() == AGENTS_MD_FILENAME.as_bytes()
-						// AGENTS.md directory depth: root AGENTS.md is depth 0, child dir
-						// AGENTS.md is depth 1, and so on. Only depths 1..=4 are surfaced.
-						&& (AGENTS_MD_MIN_DEPTH..=AGENTS_MD_MAX_DEPTH).contains(&(entry.depth - 1))
-						&& is_file_or_file_symlink(entry.abs, file_type)
-					{
-						results.insert_agents_md(relative.clone().into_owned());
-					}
-					if entry.depth <= config.max_depth {
-						results.insert_entry(GlobMatch {
-							path: relative.into_owned(),
-							file_type,
-							mtime: entry.mtime.map(GlobMatch::millis),
-							size: entry.size.map(|size| size as f64),
-						});
-					}
-					false
-				}
-			},
-			lina_agent_runtime_xfs::walk::Event::Error(error) => {
-				if config.report_directory_errors {
-					let relative = error
-						.path
-						.strip_prefix(&config.root)
-						.map_or_else(|_| error.path.to_string_lossy(), Path::to_string_lossy)
-						.replace('\\', "/");
-					if relative.is_empty() {
-						fatal = Some(Error::from_reason(format!(
-							"Native directory scan failed for {}: {}",
-							error.path.display(),
-							error.error
-						)));
-						break;
-					}
-					unreadable_directories.push(WorkspaceDirectoryError {
-						path:    relative,
-						message: error.error.to_string(),
-					});
-				}
-				false
-			},
-		};
-		if prune {
-			tree.skip_dir();
+
+	let unreadable_directories = if config.report_directory_errors {
+		let mut errors = Vec::with_capacity(collection.errors().len());
+		for error in collection.errors() {
+			let relative = error
+				.path
+				.strip_prefix(&config.root)
+				.map_or_else(|_| error.path.to_string_lossy(), Path::to_string_lossy)
+				.replace('\\', "/");
+			if relative.is_empty() {
+				return Err(Error::from_reason(format!(
+					"Native directory scan failed for {}: {}",
+					error.path.display(),
+					error.error
+				)));
+			}
+			errors
+				.push(WorkspaceDirectoryError { path: relative, message: error.error.to_string() });
 		}
-	}
-	if let Some(err) = fatal {
-		return Err(err);
-	}
+		errors
+	} else {
+		Vec::new()
+	};
+
+	let mut results = WorkspaceResults {
+		entries:         collection
+			.iter()
+			.map(|entry| GlobMatch {
+				path:      entry.path_lossy().into_owned(),
+				file_type: FileType::from(entry.file_type),
+				mtime:     entry.mtime.map(GlobMatch::millis),
+				size:      entry.size.map(|size| size as f64),
+			})
+			.collect(),
+		agents_md_files: std::mem::take(&mut *agents.lock()),
+		truncated:       false,
+	};
+	results.finalize();
 
 	Ok(ListWorkspaceResult {
-		entries: results.entries.into_values().collect(),
-		agents_md_files: results.agents_md_files.into_iter().collect(),
+		entries: results.entries,
+		agents_md_files: results.agents_md_files,
 		truncated: results.truncated,
 		unreadable_directories,
 	})
@@ -366,18 +396,21 @@ mod tests {
 		let mut results = WorkspaceResults::default();
 		for index in (1..=MAX_ENTRIES).rev() {
 			let path = format!("{index:06}");
-			results.insert_entry(file(path.clone()));
-			results.insert_entry(file(path));
+			results.entries.push(file(path.clone()));
+			results.entries.push(file(path));
 		}
+		results.finalize();
 		assert!(!results.truncated);
-		results.insert_entry(file("000000".to_owned()));
+		results.entries.push(file("000000".to_owned()));
+		results.finalize();
 		assert!(results.truncated);
 		assert_eq!(results.entries.len(), MAX_ENTRIES);
-		assert_eq!(results.entries.first_key_value().unwrap().0, "000000");
-		assert_eq!(results.entries.last_key_value().unwrap().0, "099999");
-		results.insert_entry(file("zzzzzz".to_owned()));
+		assert_eq!(results.entries.first().unwrap().path, "000000");
+		assert_eq!(results.entries.last().unwrap().path, "099999");
+		results.entries.push(file("zzzzzz".to_owned()));
+		results.finalize();
 		assert_eq!(results.entries.len(), MAX_ENTRIES);
-		assert_eq!(results.entries.last_key_value().unwrap().0, "099999");
+		assert_eq!(results.entries.last().unwrap().path, "099999");
 	}
 
 	#[test]
@@ -385,11 +418,13 @@ mod tests {
 		let mut results = WorkspaceResults::default();
 		for index in (1..=AGENTS_MD_LIMIT).rev() {
 			let path = format!("{index:03}/AGENTS.md");
-			results.insert_agents_md(path.clone());
-			results.insert_agents_md(path);
+			results.agents_md_files.push(path.clone());
+			results.agents_md_files.push(path);
 		}
+		results.finalize();
 		assert!(!results.truncated);
-		results.insert_agents_md("000/AGENTS.md".to_owned());
+		results.agents_md_files.push("000/AGENTS.md".to_owned());
+		results.finalize();
 		assert!(results.truncated);
 		assert_eq!(results.agents_md_files.len(), AGENTS_MD_LIMIT);
 		assert_eq!(results.agents_md_files.first().unwrap(), "000/AGENTS.md");

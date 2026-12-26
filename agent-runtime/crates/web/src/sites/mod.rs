@@ -117,6 +117,7 @@ mod gitlab;
 mod go_pkg;
 mod hackage;
 mod hackernews;
+mod helpers;
 mod hex;
 mod huggingface;
 mod iacr;

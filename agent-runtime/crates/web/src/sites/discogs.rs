@@ -1,257 +1,174 @@
 //! Discogs (`discogs.com/release|master/<id>`): release and master metadata
 //! from the Discogs API, rendered as a tracklist with credits.
 
-use std::{fmt::Write as _, sync::LazyLock};
+use std::fmt::Write as _;
 
-use regex::Regex;
 use serde_json::Value;
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, arr_of, f64_of, fetch, str_of, strs_of, u64_of};
+use super::{
+	Action, Context, Site, arr_of, f64_of,
+	helpers::{Md, fetch_json},
+	str_of, strs_of, u64_of,
+};
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "discogs", open };
-
-const METHOD: &str = "discogs";
-
-static RELEASE_PATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/release/(\d+)").unwrap());
-static MASTER_PATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/master/(\d+)").unwrap());
 
 fn open(url: &Url, _: &Context) -> Option<Action> {
 	if !url.host_str()?.contains("discogs.com") {
 		return None;
 	}
 	let path = url.path();
-	let release = RELEASE_PATH
-		.captures(path)
-		.and_then(|captures| captures.get(1))
-		.map(|id| id.as_str().to_owned());
-	let master = MASTER_PATH
-		.captures(path)
-		.and_then(|captures| captures.get(1))
-		.map(|id| id.as_str().to_owned());
-	let is_release = release.is_some();
-	let id = release.or(master)?;
-	let kind = if is_release { "release" } else { "master" };
-	fetch(
-		Fetch::get(format!("https://api.discogs.com/{kind}s/{id}")).accept_json(),
-		move |reply, _| {
-			let record = reply.json_value()?;
-			let md = if is_release {
-				build_release(&record)
-			} else {
-				build_master(&record)
-			};
-			Done::new(md, METHOD)
-				.title(str_of(&record, "title").unwrap_or_default())
-				.note(format!("Fetched via Discogs API ({kind})"))
-				.finish()
-		},
-	)
+	let find_id = |needle: &str| {
+		let rest = path.split_once(needle)?.1;
+		let n = rest.bytes().take_while(u8::is_ascii_digit).count();
+		(n > 0).then(|| rest[..n].to_owned())
+	};
+	let (kind, id) = find_id("/release/")
+		.map(|id| ("release", id))
+		.or_else(|| find_id("/master/").map(|id| ("master", id)))?;
+	fetch_json(format!("https://api.discogs.com/{kind}s/{id}"), move |rec, _| {
+		render(&rec, kind == "release").done(
+			"discogs",
+			str_of(&rec, "title").unwrap_or_default(),
+			format!("Fetched via Discogs API ({kind})"),
+		)
+	})
 }
 
-/// Join artist names, honouring name variations and joining words.
 fn format_artists(artists: &[Value]) -> String {
 	if artists.is_empty() {
 		return "Unknown Artist".to_owned();
 	}
 	let mut out = String::new();
-	for artist in artists {
+	for a in artists {
 		out.push_str(
-			str_of(artist, "anv")
-				.or_else(|| str_of(artist, "name"))
+			str_of(a, "anv")
+				.or_else(|| str_of(a, "name"))
 				.unwrap_or_default(),
 		);
-		if let Some(join) = str_of(artist, "join") {
-			let _ = write!(out, " {join} ");
+		if let Some(j) = str_of(a, "join") {
+			let _ = write!(out, " {j} ");
 		}
 	}
-	let mut text = out.trim_end().to_owned();
-	if text.ends_with(',') || text.ends_with('&') {
-		text.pop();
-	}
-	text.trim().to_owned()
+	out.trim_end()
+		.trim_end_matches([',', '&'])
+		.trim()
+		.to_owned()
 }
 
-fn format_track(track: &Value) -> String {
-	let mut line = match str_of(track, "position") {
-		Some(position) => format!("{position}. "),
-		None => "- ".to_owned(),
-	};
-	line.push_str(str_of(track, "title").unwrap_or_default());
-	if let Some(duration) = str_of(track, "duration") {
-		let _ = write!(line, " ({duration})");
+fn render(rec: &Value, is_release: bool) -> Md {
+	let artist = format_artists(arr_of(rec, "artists"));
+	let mut md = Md::new(format!("{artist} - {}", str_of(rec, "title").unwrap_or_default()));
+	if !is_release {
+		md.raw("*Master Release*\n\n");
 	}
-	let artists = arr_of(track, "artists");
-	if !artists.is_empty() {
-		let _ = write!(line, " - {}", format_artists(artists));
+	let mut meta = Vec::new();
+	if let Some(y) = u64_of(rec, "year").filter(|y| *y > 0) {
+		meta.push(format!("**Year**: {y}"));
 	}
-	line
-}
-
-/// Credits grouped by role, in first-seen role order.
-fn format_credits(extraartists: &[Value]) -> String {
-	let mut roles: Vec<(&str, Vec<&str>)> = Vec::new();
-	for artist in extraartists {
-		let role = str_of(artist, "role").unwrap_or("Other");
-		let name = str_of(artist, "anv")
-			.or_else(|| str_of(artist, "name"))
-			.unwrap_or_default();
-		match roles.iter_mut().find(|(existing, _)| *existing == role) {
-			Some((_, names)) => names.push(name),
-			None => roles.push((role, vec![name])),
+	if is_release {
+		if let Some(c) = str_of(rec, "country") {
+			meta.push(format!("**Country**: {c}"));
+		}
+		let fmts: Vec<_> = arr_of(rec, "formats")
+			.iter()
+			.map(|f| {
+				let mut p = Vec::new();
+				if let Some(q) = u64_of(f, "qty").filter(|q| *q > 1) {
+					p.push(format!("{q}×"));
+				}
+				if let Some(n) = str_of(f, "name") {
+					p.push(n.to_owned());
+				}
+				let d = strs_of(f, "descriptions");
+				if !d.is_empty() {
+					p.push(d.join(", "));
+				}
+				p.join(" ")
+			})
+			.collect();
+		if !fmts.is_empty() {
+			meta.push(format!("**Format**: {}", fmts.join(" + ")));
+		}
+		let labels: Vec<_> = arr_of(rec, "labels")
+			.iter()
+			.map(|l| {
+				let n = str_of(l, "name").unwrap_or_default();
+				str_of(l, "catno")
+					.filter(|c| *c != "none")
+					.map_or_else(|| n.to_owned(), |c| format!("{n} ({c})"))
+			})
+			.collect();
+		if !labels.is_empty() {
+			meta.push(format!("**Label**: {}", labels.join(", ")));
 		}
 	}
-	roles
-		.iter()
-		.map(|(role, names)| format!("- **{role}**: {}", names.join(", ")))
-		.collect::<Vec<_>>()
-		.join("\n")
-}
-
-fn format_formats(formats: &[Value]) -> String {
-	formats
-		.iter()
-		.map(|format| {
-			let mut parts: Vec<String> = Vec::new();
-			if let Some(qty) = u64_of(format, "qty").filter(|qty| *qty > 1) {
-				parts.push(format!("{qty}×"));
+	for (k, lbl) in [("genres", "Genre"), ("styles", "Style")] {
+		let vals = strs_of(rec, k);
+		if !vals.is_empty() {
+			meta.push(format!("**{lbl}**: {}", vals.join(", ")));
+		}
+	}
+	if is_release {
+		if let Some(m) = u64_of(rec, "master_id").filter(|m| *m > 0) {
+			meta.push(format!("**Master Release**: [{m}](https://www.discogs.com/master/{m})"));
+		}
+	} else {
+		if let Some(r) = u64_of(rec, "main_release").filter(|r| *r > 0) {
+			meta.push(format!("**Main Release**: [{r}](https://www.discogs.com/release/{r})"));
+		}
+		if let Some(s) = u64_of(rec, "num_for_sale").filter(|s| *s > 0) {
+			meta.push(format!("**For Sale**: {s} copies"));
+			if let Some(p) = f64_of(rec, "lowest_price") {
+				meta.push(format!("**Lowest Price**: ${p:.2}"));
 			}
-			if let Some(name) = str_of(format, "name") {
-				parts.push(name.to_owned());
-			}
-			let descriptions = strs_of(format, "descriptions");
-			if !descriptions.is_empty() {
-				parts.push(descriptions.join(", "));
-			}
-			parts.join(" ")
-		})
-		.collect::<Vec<_>>()
-		.join(" + ")
-}
-
-fn format_labels(labels: &[Value]) -> String {
-	labels
-		.iter()
-		.map(|label| {
-			let name = str_of(label, "name").unwrap_or_default();
-			match str_of(label, "catno") {
-				Some(catno) if catno != "none" => format!("{name} ({catno})"),
-				_ => name.to_owned(),
-			}
-		})
-		.collect::<Vec<_>>()
-		.join(", ")
-}
-
-fn build_release(release: &Value) -> String {
-	let mut sections: Vec<String> = Vec::new();
-	let artist = format_artists(arr_of(release, "artists"));
-	sections.push(format!("# {artist} - {}\n", str_of(release, "title").unwrap_or_default()));
-
-	let mut meta: Vec<String> = Vec::new();
-	if let Some(year) = u64_of(release, "year").filter(|year| *year > 0) {
-		meta.push(format!("**Year**: {year}"));
-	}
-	if let Some(country) = str_of(release, "country") {
-		meta.push(format!("**Country**: {country}"));
-	}
-	let format = format_formats(arr_of(release, "formats"));
-	if !format.is_empty() {
-		meta.push(format!("**Format**: {format}"));
-	}
-	let labels = format_labels(arr_of(release, "labels"));
-	if !labels.is_empty() {
-		meta.push(format!("**Label**: {labels}"));
-	}
-	let genres = strs_of(release, "genres");
-	if !genres.is_empty() {
-		meta.push(format!("**Genre**: {}", genres.join(", ")));
-	}
-	let styles = strs_of(release, "styles");
-	if !styles.is_empty() {
-		meta.push(format!("**Style**: {}", styles.join(", ")));
-	}
-	if let Some(master) = u64_of(release, "master_id").filter(|master| *master > 0) {
-		meta.push(format!("**Master Release**: [{master}](https://www.discogs.com/master/{master})"));
-	}
-	if !meta.is_empty() {
-		sections.push(format!("{}\n", meta.join("\n")));
-	}
-
-	let tracklist = arr_of(release, "tracklist");
-	if !tracklist.is_empty() {
-		sections.push("## Tracklist\n".to_owned());
-		sections.push(format!(
-			"{}\n",
-			tracklist
-				.iter()
-				.map(format_track)
-				.collect::<Vec<_>>()
-				.join("\n")
-		));
-	}
-	let credits = format_credits(arr_of(release, "extraartists"));
-	if !credits.is_empty() {
-		sections.push("## Credits\n".to_owned());
-		sections.push(format!("{credits}\n"));
-	}
-	if let Some(notes) = str_of(release, "notes") {
-		sections.push("## Notes\n".to_owned());
-		sections.push(format!("{notes}\n"));
-	}
-	sections.join("\n")
-}
-
-fn build_master(master: &Value) -> String {
-	let mut sections: Vec<String> = Vec::new();
-	let artist = format_artists(arr_of(master, "artists"));
-	sections.push(format!("# {artist} - {}\n", str_of(master, "title").unwrap_or_default()));
-	sections.push("*Master Release*\n".to_owned());
-
-	let mut meta: Vec<String> = Vec::new();
-	if let Some(year) = u64_of(master, "year").filter(|year| *year > 0) {
-		meta.push(format!("**Year**: {year}"));
-	}
-	let genres = strs_of(master, "genres");
-	if !genres.is_empty() {
-		meta.push(format!("**Genre**: {}", genres.join(", ")));
-	}
-	let styles = strs_of(master, "styles");
-	if !styles.is_empty() {
-		meta.push(format!("**Style**: {}", styles.join(", ")));
-	}
-	if let Some(release) = u64_of(master, "main_release").filter(|release| *release > 0) {
-		meta
-			.push(format!("**Main Release**: [{release}](https://www.discogs.com/release/{release})"));
-	}
-	if let Some(sale) = u64_of(master, "num_for_sale").filter(|sale| *sale > 0) {
-		meta.push(format!("**For Sale**: {sale} copies"));
-		if let Some(price) = f64_of(master, "lowest_price") {
-			meta.push(format!("**Lowest Price**: ${price:.2}"));
 		}
 	}
 	if !meta.is_empty() {
-		sections.push(format!("{}\n", meta.join("\n")));
+		md.fmt(format_args!("{}\n\n", meta.join("\n")));
 	}
-
-	let tracklist = arr_of(master, "tracklist");
-	if !tracklist.is_empty() {
-		sections.push("## Tracklist\n".to_owned());
-		sections.push(format!(
-			"{}\n",
-			tracklist
-				.iter()
-				.map(format_track)
-				.collect::<Vec<_>>()
-				.join("\n")
-		));
+	let tracks = arr_of(rec, "tracklist");
+	if !tracks.is_empty() {
+		md.raw("## Tracklist\n\n");
+		for t in tracks {
+			let pfx = str_of(t, "position").map_or_else(|| "- ".to_owned(), |p| format!("{p}. "));
+			md.fmt(format_args!("{pfx}{}", str_of(t, "title").unwrap_or_default()));
+			if let Some(d) = str_of(t, "duration") {
+				md.fmt(format_args!(" ({d})"));
+			}
+			let a = arr_of(t, "artists");
+			if !a.is_empty() {
+				md.fmt(format_args!(" - {}", format_artists(a)));
+			}
+			md.nl();
+		}
+		md.nl();
 	}
-	if let Some(notes) = str_of(master, "notes") {
-		sections.push("## Notes\n".to_owned());
-		sections.push(format!("{notes}\n"));
+	if is_release {
+		let mut roles: Vec<(&str, Vec<&str>)> = Vec::new();
+		for a in arr_of(rec, "extraartists") {
+			let role = str_of(a, "role").unwrap_or("Other");
+			let name = str_of(a, "anv")
+				.or_else(|| str_of(a, "name"))
+				.unwrap_or_default();
+			match roles.iter_mut().find(|(r, _)| *r == role) {
+				Some((_, names)) => names.push(name),
+				None => roles.push((role, vec![name])),
+			}
+		}
+		if !roles.is_empty() {
+			md.raw("## Credits\n\n");
+			for (role, names) in roles {
+				md.fmt(format_args!("- **{role}**: {}\n", names.join(", ")));
+			}
+			md.nl();
+		}
 	}
-	sections.join("\n")
+	if let Some(notes) = str_of(rec, "notes") {
+		md.fmt(format_args!("## Notes\n\n{notes}\n"));
+	}
+	md
 }
 
 #[cfg(test)]

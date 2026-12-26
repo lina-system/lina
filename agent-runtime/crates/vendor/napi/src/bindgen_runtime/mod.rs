@@ -18,10 +18,6 @@ pub use type_tag::*;
 use super::sys;
 use crate::{Error, JsError, Result, Status};
 
-#[cfg(any(feature = "tokio_rt", feature = "async-runtime"))]
-pub mod async_iterator;
-#[cfg(any(feature = "tokio_rt", feature = "async-runtime"))]
-pub use async_iterator::AsyncGenerator;
 mod callback_info;
 mod class_accessor;
 mod class_identity;

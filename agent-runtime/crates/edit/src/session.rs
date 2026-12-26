@@ -22,7 +22,7 @@ use crate::{
 	notebook,
 	path_policy::{PathPolicy, UrlAnswer},
 	store::{EditStore, file_hash, seen_lines_from_body},
-	stream_json::ArgStream,
+	stream_json::{ArgSnapshot, ArgStream},
 	text::{normalize_to_lf, strip_bom, utf16_len},
 };
 
@@ -134,6 +134,16 @@ pub const EDIT_RESULT_SEPARATOR: &str = "\n\n";
 /// count as seen, so a run of up to `2 * N + 1` rows renders whole.
 const RESPONSE_ADDED_RUN_CONTEXT_LINES: usize = 20;
 
+/// Outcome of a single-pass transactional [`Session::try_apply`].
+#[derive(Debug, Clone)]
+pub enum ApplyAttempt {
+	/// Staging succeeded (with no recovery misses) and writes finished.
+	Done(ApplyOutcome),
+	/// Missing must-exist paths were discovered before writing; no store
+	/// mutation was committed.
+	MissingPaths(Vec<String>),
+}
+
 /// Per-call edit session.
 pub struct Session {
 	config:          SessionConfig,
@@ -147,6 +157,9 @@ pub struct Session {
 	final_pass_done: bool,
 	/// Apply began: URL answers provided from here on belong to apply.
 	applying:        bool,
+	/// Cached parsed snapshot during the apply phase (avoids re-parsing JSON
+	/// across `begin_apply_url_targets`, recovery probes, and retries).
+	apply_snapshot:  Option<ArgSnapshot>,
 }
 
 impl Session {
@@ -169,6 +182,7 @@ impl Session {
 			previewed: 0,
 			final_pass_done: false,
 			applying: false,
+			apply_snapshot: None,
 		}
 	}
 
@@ -187,12 +201,14 @@ impl Session {
 	/// Append a raw argument fragment.
 	pub fn push(&mut self, delta: &str) {
 		self.args.push(delta);
+		self.apply_snapshot = None;
 		self.generation += 1;
 	}
 
 	/// Replace the buffer with the complete argument JSON (no-delta path).
 	pub fn set_args_json(&mut self, json: &str) {
 		self.args.replace(json);
+		self.apply_snapshot = None;
 		self.generation += 1;
 	}
 
@@ -242,12 +258,28 @@ impl Session {
 		self.files.set_judged(judged);
 	}
 
+	/// Toggle missing-path suffix recovery miss recording on the file cache.
+	pub const fn set_recover_missing(&mut self, recover: bool) {
+		self.files.set_recover_missing(recover);
+	}
+
 	/// Record the host's recovery answer for the missing `authored` path
 	/// (`None`: no unique match) and make [`Self::preview_pending`] true.
 	/// Answers provided before the apply phase serve previews only.
 	pub fn provide_recovery(&mut self, authored: String, answer: Option<Resolved>) {
 		self.files.provide_recovery(authored, answer);
 		self.generation += 1;
+	}
+
+	fn cached_apply_snapshot(&mut self) -> ArgSnapshot {
+		if let Some(snapshot) = &self.apply_snapshot {
+			return snapshot.clone();
+		}
+		let snapshot = self.args.snapshot();
+		if snapshot.complete {
+			self.apply_snapshot = Some(snapshot.clone());
+		}
+		snapshot
 	}
 
 	/// Enter the apply phase (idempotent), stage the finished arguments in
@@ -258,16 +290,14 @@ impl Session {
 	pub fn apply_recovery_misses(&mut self) -> Vec<String> {
 		self.begin_apply();
 		self.files.clear();
-		let snapshot = self.args.snapshot();
+		let snapshot = self.cached_apply_snapshot();
 		if !snapshot.complete {
 			return Vec::new();
 		}
-		// A probe: staging into the live store would record what a rejection
-		// reveals (unseen lines become seen, so the real apply passes the
-		// guard) and move clipboard registers.
-		let _ = self
-			.engine
-			.stage(&snapshot, &mut self.files, &self.store.fork());
+		// A lightweight COW overlay: staging into the live store would record
+		// what a rejection reveals and move clipboard registers.
+		let overlay = self.store.overlay();
+		let _ = self.engine.stage(&snapshot, &mut self.files, &overlay);
 		self.files.take_recovery_misses()
 	}
 
@@ -280,7 +310,10 @@ impl Session {
 	/// while the arguments are incomplete.
 	pub fn begin_apply_url_targets(&mut self) -> Vec<String> {
 		self.begin_apply();
-		let snapshot = self.args.snapshot();
+		if self.config.policy.url_schemes.is_empty() {
+			return Vec::new();
+		}
+		let snapshot = self.cached_apply_snapshot();
 		if !snapshot.complete {
 			return Vec::new();
 		}
@@ -331,6 +364,60 @@ impl Session {
 		PreviewBatch { generation, streaming, files }
 	}
 
+	/// Single-pass transactional apply: stages once against a COW store
+	/// overlay. When missing paths are discovered, the overlay is dropped and
+	/// [`ApplyAttempt::MissingPaths`] is returned so the host can recover and
+	/// retry. Otherwise the staged files are verified and written directly
+	/// without re-staging.
+	pub async fn try_apply(
+		&mut self,
+		request: ApplyRequest,
+		writer: &dyn EditWriter,
+		recover_missing: bool,
+	) -> EditResult<ApplyAttempt> {
+		self.begin_apply();
+		self.files.clear();
+		let snapshot = self.cached_apply_snapshot();
+		if !snapshot.complete {
+			return Err(EditError::parse("Edit arguments were incomplete"));
+		}
+		let overlay = self.store.overlay();
+		let staged_result = self.engine.stage(&snapshot, &mut self.files, &overlay);
+		if recover_missing {
+			let missing = self.files.take_recovery_misses();
+			if !missing.is_empty() {
+				drop(overlay);
+				return Ok(ApplyAttempt::MissingPaths(missing));
+			}
+		}
+		let staged = match staged_result {
+			Ok(staged) => staged,
+			Err(err) => {
+				// Only unresolved-URL retries (and missing-path probes above)
+				// are probes that re-run. Final rejections commit reply
+				// provenance and no-op counters so subsequent retries see the
+				// revealed/stale lines and escalation state. Clipboard state
+				// is never mutated during `stage`.
+				if !matches!(err, EditError::UnresolvedUrl(_)) {
+					overlay.commit_overlay();
+				}
+				return Err(err);
+			},
+		};
+		// Commit staged store mutations before plan-mode enforcement so no-op
+		// counters, seen-line provenance, and snapshots persist on refusal,
+		// matching live staging order.
+		overlay.commit_overlay();
+		for file in &staged {
+			self.files.enforce_write(
+				&file.display,
+				file.op,
+				file.move_to.as_ref().map(|m| m.display.as_str()),
+			)?;
+		}
+		Ok(ApplyAttempt::Done(self.write_staged(staged, request, writer).await?))
+	}
+
 	/// Stage and apply the finished arguments through `writer`.
 	///
 	/// Order: reread every target fresh, stage all files in memory (any
@@ -349,21 +436,18 @@ impl Session {
 		request: ApplyRequest,
 		writer: &dyn EditWriter,
 	) -> EditResult<ApplyOutcome> {
-		self.begin_apply();
-		self.files.clear();
-		let snapshot = self.args.snapshot();
-		if !snapshot.complete {
-			return Err(EditError::parse("Edit arguments were incomplete"));
+		match self.try_apply(request, writer, false).await? {
+			ApplyAttempt::Done(outcome) => Ok(outcome),
+			ApplyAttempt::MissingPaths(_) => unreachable!("recovery disabled"),
 		}
-		let staged = self.engine.stage(&snapshot, &mut self.files, &self.store)?;
-		for file in &staged {
-			self.files.enforce_write(
-				&file.display,
-				file.op,
-				file.move_to.as_ref().map(|m| m.display.as_str()),
-			)?;
-		}
+	}
 
+	async fn write_staged(
+		&self,
+		staged: Vec<StagedFile>,
+		request: ApplyRequest,
+		writer: &dyn EditWriter,
+	) -> EditResult<ApplyOutcome> {
 		let last_write = staged.iter().rposition(|file| file.op != FileOp::Noop);
 		let mut files = Vec::with_capacity(staged.len());
 		for (index, mut file) in staged.into_iter().enumerate() {
@@ -371,14 +455,19 @@ impl Session {
 			let response = if file.op == FileOp::Noop {
 				WriteResponse::default()
 			} else {
+				let content = if file.record_snapshot {
+					file.persisted.clone()
+				} else {
+					file.persisted.take()
+				};
 				writer
 					.write(WriteRequest {
-						absolute:     file.location.writer_path(),
-						display:      file.display.clone(),
-						op:           file.op,
-						move_to:      file.move_to.as_ref().map(|m| m.location.writer_path()),
-						content:      file.persisted.clone(),
-						flush_lsp:    request.lsp_flush && last_write == Some(index),
+						absolute: file.location.writer_path(),
+						display: file.display.clone(),
+						op: file.op,
+						move_to: file.move_to.as_ref().map(|m| m.location.writer_path()),
+						content,
+						flush_lsp: request.lsp_flush && last_write == Some(index),
 						lsp_batch_id: request.lsp_batch_id.clone(),
 					})
 					.await?
@@ -464,30 +553,26 @@ impl Session {
 				&& source_parses(&file.before, &file.display)
 				&& !source_parses(&file.after, &file.display);
 
-			let old_text = if file.op == FileOp::Create {
-				None
-			} else {
-				file.before_raw.clone()
-			};
-			let new_text = match file.op {
-				FileOp::Delete => None,
-				FileOp::Noop => file.before_raw.clone(),
-				_ => Some(response.written.clone()),
+			let (old_text, new_text) = match file.op {
+				FileOp::Create => (None, Some(response.written)),
+				FileOp::Delete => (file.before_raw, None),
+				FileOp::Noop => (file.before_raw.clone(), file.before_raw),
+				FileOp::Update => (file.before_raw, Some(response.written)),
 			};
 			let (old_text, new_text, snapshots_pruned) = prune_snapshots(old_text, new_text);
 
 			files.push(FileOutcome {
 				absolute: file.location.writer_path(),
-				display: file.display.clone(),
+				display: file.display,
 				op: file.op,
-				move_to: file.move_to.as_ref().map(|m| m.location.writer_path()),
-				diff: file.diff.clone(),
+				move_to: file.move_to.map(|m| m.location.writer_path()),
+				diff: file.diff,
 				first_changed_line: file.first_changed_line,
 				old_text,
 				new_text,
 				snapshots_pruned,
 				diagnostics_json: response.diagnostics_json,
-				warnings: file.warnings.clone(),
+				warnings: file.warnings,
 				text,
 				parse_regressed,
 			});
@@ -716,5 +801,116 @@ mod tests {
 		let big = "x".repeat(MAX_EDIT_SNAPSHOT_TEXT_CHARS);
 		assert_eq!(prune_snapshots(Some(big.clone()), None), (Some(big.clone()), None, false));
 		assert_eq!(prune_snapshots(Some(big), Some("y".into())), (None, None, true));
+	}
+
+	struct NoopWriter;
+
+	#[async_trait]
+	impl EditWriter for NoopWriter {
+		async fn write(&self, request: WriteRequest) -> EditResult<WriteResponse> {
+			Ok(WriteResponse {
+				written:          request.content.unwrap_or_default(),
+				diagnostics_json: None,
+			})
+		}
+	}
+
+	fn session_for(
+		root: &std::path::Path,
+		store: &EditStore,
+		mode: EditMode,
+		plan_active: bool,
+		input: &str,
+	) -> Session {
+		let config = SessionConfig {
+			mode,
+			policy: PathPolicy {
+				cwd: root.to_owned(),
+				home_dir: root.to_owned(),
+				url_schemes: Vec::new(),
+				url_alias_schemes: Vec::new(),
+				plan_writable_roots: Vec::new(),
+				plan_active,
+				block_auto_generated: false,
+			},
+			allow_fuzzy: true,
+			fuzzy_threshold: 0.9,
+			enforce_seen_lines: false,
+			max_columns: 512,
+			raw_input: false,
+		};
+		let mut session = Session::new(config, store.clone());
+		session.set_args_json(&serde_json::json!({ "input": input }).to_string());
+		session.finish();
+		session
+	}
+
+	#[tokio::test]
+	async fn plan_mode_refusal_persists_hashline_noop_and_sloppy_reset_noop() {
+		let tmp = tempfile::tempdir().unwrap();
+		let file_a = tmp.path().join("a.ts");
+		let content = "const x = 1;\nconst y = 2;\n";
+		std::fs::write(&file_a, content).unwrap();
+		let tag = file_hash(content);
+
+		// Hashline record_noop persists across plan-mode refusals so attempt 3
+		// escalates.
+		let hashline_store = EditStore::new();
+		hashline_store.record(
+			&Location::Disk(crate::path_policy::canonical_key(&file_a)),
+			content,
+			Some(&[1, 2]),
+		);
+		let hashline_noop = format!("[a.ts#{tag}]\nPUT 1.=1:\nconst x = 1;\n");
+		for _ in 0..2 {
+			let mut session =
+				session_for(tmp.path(), &hashline_store, EditMode::Hashline, true, &hashline_noop);
+			let err = session
+				.apply(ApplyRequest::default(), &NoopWriter)
+				.await
+				.unwrap_err();
+			assert_eq!(err.kind(), "plan_mode");
+		}
+		let mut third =
+			session_for(tmp.path(), &hashline_store, EditMode::Hashline, false, &hashline_noop);
+		let err = third
+			.apply(ApplyRequest::default(), &NoopWriter)
+			.await
+			.unwrap_err();
+		assert_eq!(err.kind(), "no_change");
+		assert!(err.to_string().contains("STOP. Edits to"), "{err}");
+
+		// Sloppy reset_noop persists across plan-mode refusal so the next no-op
+		// does not escalate.
+		let sloppy_store = EditStore::new();
+		let sloppy_noop = "*** Edit File: a.ts\n@@\n-const x = 1;\n+const x = 1;\n";
+		let sloppy_real = "*** Edit File: a.ts\n@@\n-const x = 1;\n+const x = 2;\n";
+		for _ in 0..2 {
+			let mut session =
+				session_for(tmp.path(), &sloppy_store, EditMode::Sloppy, false, sloppy_noop);
+			let err = session
+				.apply(ApplyRequest::default(), &NoopWriter)
+				.await
+				.unwrap_err();
+			assert_eq!(err.kind(), "no_change");
+		}
+		let mut refused_real =
+			session_for(tmp.path(), &sloppy_store, EditMode::Sloppy, true, sloppy_real);
+		let err = refused_real
+			.apply(ApplyRequest::default(), &NoopWriter)
+			.await
+			.unwrap_err();
+		assert_eq!(err.kind(), "plan_mode");
+
+		let mut after_reset =
+			session_for(tmp.path(), &sloppy_store, EditMode::Sloppy, false, sloppy_noop);
+		let err = after_reset
+			.apply(ApplyRequest::default(), &NoopWriter)
+			.await
+			.unwrap_err();
+		assert_eq!(err.kind(), "no_change");
+		let message = err.to_string();
+		assert!(message.contains("Operation 1 makes no change"), "{message}");
+		assert!(!message.contains("STOP:"), "{message}");
 	}
 }

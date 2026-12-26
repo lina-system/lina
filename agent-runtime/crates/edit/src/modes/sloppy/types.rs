@@ -1,30 +1,23 @@
-//! Internal IR shared by the sloppy parser (`parse.rs`) and matcher/applier
-//! (`apply.rs`). Port of the type declarations in
-//! `packages/coding-agent/src/edit/sloppy.ts` (lines 27–520).
-//!
-//! Every offset in these types is a **byte** index into the UTF-8 text it
-//! was computed against (the TypeScript source used UTF-16 indices; both are
-//! internal and never surface to the model).
+//! Internal IR shared by `parse.rs` and `apply.rs`. Every offset is a byte
+//! index into the UTF-8 text it was computed against.
 
-/// One `*** Edit File: path` target of a sloppy payload: a file plus its
-/// compiled op stream (`«`/`»` lines).
+use crate::error::EditError;
+
+/// One `*** Edit File: path` target plus its compiled op stream (`«`/`»`
+/// lines).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SloppySection {
 	pub path:     String,
 	pub body:     String,
-	/// Parse-time recoveries the result reports under `Warnings:`.
 	pub warnings: Vec<String>,
 }
 
-/// One stray sloppy payload region located inside plain prose.
+/// One stray sloppy payload region located inside plain prose (UTF-16 offsets
+/// because JS slices with them).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InlineSloppyRegion {
-	/// UTF-16 offset of the opener line's first unit within the scanned text
-	/// (JS slices with it).
 	pub start:   usize,
-	/// UTF-16 offset one past the last payload line (its newline included).
 	pub end:     usize,
-	/// Verbatim payload text, opener line through last structural line.
 	pub payload: String,
 }
 
@@ -40,28 +33,20 @@ pub mod markers {
 	pub const REMOVE: &str = "－";
 }
 
-/// Upper bound on candidates considered per operation.
 pub const MAX_CANDIDATES: usize = 200;
-/// Upper bound on candidate combinations explored for `all` ops.
 pub const MAX_COMBINATIONS: usize = 20_000;
-/// Leads parse failures so copy-ready payloads can extend to EOF.
 pub const PARSE_FAILURE_NOTICE: &str =
 	"No operations were applied — the payload did not parse; re-send the full corrected payload.";
-/// Leads a file's rejected operations when other operations of the payload
-/// applied, so the model re-sends only the rejected ones.
 pub const PARTIAL_NOTICE: &str = "Rejected the operations below; the payload's other operations \
                                   were applied. Re-send only the rejected operations — the \
                                   applied ones are already in place.";
 
-/// Replacement or insertion applied by the sloppy engine to a matched source
-/// span.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OperationRewrite {
 	Explicit {
 		text: String,
 	},
-	/// Literal, LF-terminated lines inserted before the first or after the last
-	/// matched source line; the match itself is kept.
+	/// Literal LF-terminated lines inserted beside the matched source line.
 	Insert {
 		text: String,
 		at:   Placement,
@@ -69,31 +54,22 @@ pub enum OperationRewrite {
 	Inline {
 		replacements: Vec<String>,
 	},
-	/// `*** Cut`: the matched lines are the block a later
-	/// [`OperationRewrite::Paste`] moves. Plans no edit itself, so a move
-	/// whose paste fails leaves the block in place.
+	/// Plans no edit itself; a following [`Self::Paste`] moves the block.
 	Cut,
-	/// `*** Paste Before`/`*** Paste After`: remove the lines the source cut
-	/// matches and insert them beside this operation's match, as one edit.
+	/// Removes the source cut's lines and inserts them beside this match.
 	Paste {
-		/// Operation number of the source cut, including its selector.
 		cut: usize,
 		at:  Placement,
 	},
 }
 
-/// Side of the matched lines an [`OperationRewrite::Insert`] or
-/// [`OperationRewrite::Paste`] lands on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Placement {
-	/// `*** Insert Before`: ahead of the first matched line.
 	Before,
-	/// `*** Insert After`: behind the last matched line.
 	After,
 }
 
 impl Placement {
-	/// Taught header naming this placement.
 	pub const fn header(self) -> &'static str {
 		match self {
 			Self::Before => "*** Insert Before",
@@ -101,7 +77,6 @@ impl Placement {
 		}
 	}
 
-	/// Taught header pasting a cut block at this placement.
 	pub const fn paste_header(self) -> &'static str {
 		match self {
 			Self::Before => "*** Paste Before",
@@ -110,57 +85,62 @@ impl Placement {
 	}
 }
 
-/// One compiled `«` … `»` … operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Operation {
-	/// Structural operator: select the complete syntax block at this literal
-	/// opener.
 	pub block:               bool,
 	pub pattern_text:        String,
 	pub source_pattern_text: String,
 	pub rewrite:             OperationRewrite,
 	pub all:                 bool,
-	/// Pattern-only op applied as a deletion; justified only when another op
-	/// re-emits the block.
+	/// Pattern-only deletion justified only when another op re-emits the block.
 	pub assumed_deletion:    bool,
-	/// Marker-less op read as desired text; a no-op means the assertion
-	/// already holds.
+	/// Marker-less op read as desired text; a no-op means it already holds.
 	pub desired_state:       bool,
-	/// Post-apply advisory for a formally invalid payload recovered at parse
-	/// time.
 	pub recovery_note:       Option<String>,
-	/// Marker-line op whose MATCH found the file only after whitespace
-	/// normalization.
 	pub whitespace_matched:  bool,
+}
+
+impl Operation {
+	pub(super) fn new(
+		pattern_text: impl Into<String>,
+		source_pattern_text: impl Into<String>,
+		rewrite: OperationRewrite,
+		all: bool,
+		block: bool,
+	) -> Self {
+		Self {
+			block,
+			pattern_text: pattern_text.into(),
+			source_pattern_text: source_pattern_text.into(),
+			rewrite,
+			all,
+			assumed_deletion: false,
+			desired_state: false,
+			recovery_note: None,
+			whitespace_matched: false,
+		}
+	}
+
+	pub(super) fn with_note(mut self, note: Option<String>) -> Self {
+		self.recovery_note = note;
+		self
+	}
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PatternToken {
-	Literal {
-		text:       String,
-		normalized: String,
-	},
-	Gap {
-		capture_index: usize,
-		line_bounded:  bool,
-		/// Set for a `…` alone on its line between two lines: the gap elides
-		/// the middle of a block quoted by its first and last line.
-		block:         Option<BlockGap>,
-	},
+	Literal { text: String, normalized: String },
+	Gap { capture_index: usize, line_bounded: bool, block: Option<BlockGap> },
 }
 
-/// Authored indentation around a block-range `…` (first line, `…`, last
-/// line), which tells the block's own closing line from a nested or
-/// continued one such as `} else {`.
+/// Authored indentation around a block-range `…` line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockGap {
-	/// Leading whitespace width of the line before the `…` line.
 	pub opener_indent: usize,
-	/// Leading whitespace width of the line after the `…` line.
 	pub closer_indent: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub struct LiteralFallback {
 	pub normalized:      String,
 	pub selection_start: usize,
@@ -174,15 +154,11 @@ pub struct SelectionPair {
 	pub end:             usize,
 	pub capture_indices: Vec<usize>,
 	pub line_insertion:  bool,
-	/// Old side is purely gap-captured (bare desired-text selection).
 	pub gap_only:        bool,
 }
 
-/// Open-ended `…` edges of a `*** Find` body.
-///
-/// An edge gap spans no text inside the match: it is dropped from the token
-/// stream (taking the newline that joined it to its neighbour with it), and a
-/// `…` on the same edge of `*** Replace` re-emits it as nothing.
+/// Open-ended `…` edges dropped from the pattern; matching `…` on the same
+/// edge of `*** Replace` re-emits nothing.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct EdgeGaps {
 	pub leading:  bool,
@@ -203,14 +179,30 @@ pub struct ParsedPattern {
 	pub literal_fallback:         Option<LiteralFallback>,
 }
 
-/// Whitespace/punctuation-normalized text with per-normalized-byte maps back
-/// to source byte offsets (`starts[i]` = source start of normalized byte `i`,
-/// `ends[i]` = source end).
+/// Normalized text with per-normalized-byte source byte bounds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NormalizedText {
 	pub text:   String,
 	pub starts: Vec<usize>,
 	pub ends:   Vec<usize>,
+}
+
+impl NormalizedText {
+	pub(super) fn start_at(&self, offset: usize, fallback: usize) -> usize {
+		self.starts.get(offset).copied().unwrap_or(fallback)
+	}
+
+	pub(super) fn end_at(&self, offset: usize, fallback: usize) -> usize {
+		if offset == 0 {
+			0
+		} else {
+			self.ends.get(offset - 1).copied().unwrap_or(fallback)
+		}
+	}
+
+	pub(super) fn index_at(&self, raw_offset: usize) -> usize {
+		self.starts.partition_point(|&offset| offset < raw_offset)
+	}
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -230,8 +222,8 @@ pub struct Candidate {
 	pub captures:        Vec<String>,
 	pub selection_spans: Vec<(usize, usize)>,
 	pub tuple:           Vec<usize>,
-	/// Located through the literal fallback: the pattern's `…` matched file
-	/// text verbatim, so `*** Replace` ellipses are literal too.
+	/// Matched via literal fallback: `…` matched verbatim, so replace `…` is
+	/// too.
 	pub literal_gaps:    bool,
 }
 
@@ -241,10 +233,49 @@ pub struct CandidateResult {
 	pub overflow:   bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub struct PlannedEdit {
 	pub start:            usize,
 	pub end:              usize,
 	pub replacement:      String,
 	pub operation_number: usize,
+}
+
+pub(super) fn line_start(text: &str, offset: usize) -> usize {
+	text[..offset].rfind('\n').map_or(0, |at| at + 1)
+}
+
+pub(super) fn line_end(text: &str, offset: usize) -> usize {
+	text[offset..]
+		.find('\n')
+		.map_or(text.len(), |at| offset + at)
+}
+
+pub(super) fn is_hws(text: &str) -> bool {
+	text.bytes().all(|byte| matches!(byte, b' ' | b'\t'))
+}
+
+pub(super) fn indent_width(line: &str) -> usize {
+	line.len() - line.trim_start_matches([' ', '\t']).len()
+}
+
+pub(super) fn json_str(value: &str) -> String {
+	serde_json::to_string(value).expect("string serializes")
+}
+
+pub(super) fn unquote_json(value: &str, label: &str) -> Result<String, EditError> {
+	serde_json::from_str(value).map_err(|err| EditError::parse(format!("Invalid {label}: {err}")))
+}
+
+pub(super) fn strip_select_markers(text: &str) -> String {
+	text
+		.replace(markers::SELECT_OPEN, "")
+		.replace(markers::SELECT_CLOSE, "")
+}
+
+pub(super) fn push_note(target: &mut Option<String>, note: String) {
+	*target = Some(match target.take() {
+		Some(prior) => format!("{note}\n{prior}"),
+		None => note,
+	});
 }

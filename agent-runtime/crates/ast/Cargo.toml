@@ -21,7 +21,6 @@ wasm = ["tree-sitter/wasm"]
 anyhow.workspace = true
 ast-grep-core.workspace = true
 futures.workspace = true
-phf.workspace = true
 lina-agent-runtime-xfs.workspace = true
 lina-agent-runtime-vfs.workspace = true
 serde.workspace = true

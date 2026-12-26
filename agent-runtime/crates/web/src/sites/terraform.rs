@@ -1,19 +1,17 @@
 //! Terraform Registry modules, provider overviews and individual provider docs.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
 use super::{
-	Action, Context, Done, Fetch, Site, arr_of, f64_of, fetch, format_number, iso_date, segment,
-	str_of,
+	Action, Context, Done, Site, arr_of, f64_of, format_number,
+	helpers::{Md, fetch_json, flag},
+	iso_date, segment, str_of,
 };
 
 pub const SITE: Site = Site { name: "terraform", open };
 
 const REGISTRY: &str = "https://registry.terraform.io";
-const METHOD: &str = "terraform";
 const NOTE: &str = "Fetched via Terraform Registry API";
 
 fn open(url: &Url, _: &Context) -> Option<Action> {
@@ -21,48 +19,34 @@ fn open(url: &Url, _: &Context) -> Option<Action> {
 		return None;
 	}
 	let mut parts = url.path().strip_prefix('/')?.split_terminator('/');
-	let kind = parts.next()?;
-	let namespace = nonempty(parts.next()?)?;
-	let name = nonempty(parts.next()?)?;
+	let (kind, ns, name) = (parts.next()?, nonempty(parts.next()?)?, nonempty(parts.next()?)?);
 	match kind {
 		"modules" => {
-			let provider = nonempty(parts.next()?)?;
-			let api = format!("{REGISTRY}/v1/modules/{namespace}/{name}/{provider}");
-			fetch(Fetch::get(api).accept_json(), |reply, _| render_module(&reply.json_value()?))
+			let prov = nonempty(parts.next()?)?;
+			fetch_json(format!("{REGISTRY}/v1/modules/{ns}/{name}/{prov}"), |m, _| render_module(&m))
 		},
 		"providers" => {
-			let version = match parts.next() {
-				Some("latest") | None => None,
-				Some(version) => Some(nonempty(version)?),
+			let ver = match parts.next() {
+				None | Some("latest") => None,
+				Some(v) => Some(nonempty(v)?),
 			};
-			let doc = match parts.next() {
-				None => None,
-				Some("docs") => match parts.next() {
-					None => None,
-					Some(category) => {
-						let slug = nonempty(parts.next()?)?;
-						if parts.next().is_some() {
-							return None;
-						}
-						Some((nonempty(category)?.to_owned(), slug.to_owned()))
-					},
+			let doc = match (parts.next(), parts.next(), parts.next(), parts.next()) {
+				(None, ..) | (Some("docs"), None, ..) => None,
+				(Some("docs"), Some(cat), Some(slug), None) => {
+					Some((nonempty(cat)?.to_owned(), nonempty(slug)?.to_owned()))
 				},
-				Some(_) => return None,
+				_ => return None,
 			};
-			let mut api = format!("{REGISTRY}/v1/providers/{namespace}/{name}");
-			if let Some(version) = version {
-				let _ = write!(api, "/{version}");
-			}
-			let request = Fetch::get(api).accept_json();
-			if let Some((category, slug)) = doc {
-				fetch(request, move |reply, _| provider_doc(&reply.json_value()?, &category, &slug))
-			} else {
-				let docs_base = format!(
-					"{REGISTRY}/providers/{namespace}/{name}/{}/docs",
-					version.unwrap_or("latest")
-				);
-				fetch(request, move |reply, _| render_provider(&reply.json_value()?, &docs_base))
-			}
+			let api = match ver {
+				Some(v) => format!("{REGISTRY}/v1/providers/{ns}/{name}/{v}"),
+				None => format!("{REGISTRY}/v1/providers/{ns}/{name}"),
+			};
+			let docs_base =
+				format!("{REGISTRY}/providers/{ns}/{name}/{}/docs", ver.unwrap_or("latest"));
+			fetch_json(api, move |p, _| match doc {
+				Some((cat, slug)) => provider_doc(&p, &cat, &slug),
+				None => render_provider(&p, &docs_base),
+			})
 		},
 		_ => None,
 	}
@@ -72,205 +56,173 @@ fn nonempty(text: &str) -> Option<&str> {
 	(!text.is_empty()).then_some(text)
 }
 
-fn preamble(title: &str, record: &Value) -> String {
-	let mut md = format!("# {title}\n\n");
-	if let Some(description) = str_of(record, "description") {
-		let _ = write!(md, "{description}\n\n");
-	}
-	md
+fn meta(md: &mut Md, rec: &Value) {
+	md.kv_req("Downloads", format_number(f64_of(rec, "downloads").unwrap_or_default()))
+		.kv("Published", str_of(rec, "published_at").and_then(iso_date))
+		.kv("Source", str_of(rec, "source"))
+		.nl();
 }
 
-fn write_metadata(md: &mut String, record: &Value) {
-	let _ = writeln!(
-		md,
-		"**Downloads:** {}",
-		format_number(f64_of(record, "downloads").unwrap_or_default())
-	);
-	if let Some(published) = str_of(record, "published_at").and_then(iso_date) {
-		let _ = writeln!(md, "**Published:** {published}");
-	}
-	if let Some(source) = str_of(record, "source") {
-		let _ = writeln!(md, "**Source:** {source}");
-	}
-	md.push('\n');
-}
-
-fn elision(md: &mut String, count: usize, limit: usize, kind: &str) {
+fn elide(md: &mut Md, count: usize, limit: usize, kind: &str) {
 	if count > limit {
-		let _ = writeln!(md, "\n[…{} {kind} elided…]", count - limit);
+		md.fmt(format_args!("\n[…{} {kind} elided…]\n", count - limit));
 	}
 }
 
-fn write_excerpt(md: &mut String, text: &str, max_chars: usize, table: bool) {
-	let mut remaining = max_chars;
+fn excerpt(text: &str, max: usize, table: bool) -> String {
+	let (mut out, mut rem) = (String::new(), max);
 	for ch in text.chars() {
-		if remaining == 0 {
+		if rem == 0 {
 			break;
 		}
 		if table && ch == '|' {
-			md.push('\\');
-			remaining -= 1;
+			out.push('\\');
+			rem -= 1;
 		}
-		if remaining < ch.len_utf16() {
+		if rem < ch.len_utf16() {
 			break;
 		}
-		md.push(if ch == '\n' { ' ' } else { ch });
-		remaining -= ch.len_utf16();
+		out.push(if ch == '\n' { ' ' } else { ch });
+		rem -= ch.len_utf16();
 	}
+	out
 }
 
-fn render_module(module: &Value) -> Option<Action> {
-	let namespace = str_of(module, "namespace")?;
-	let name = str_of(module, "name")?;
-	let provider = str_of(module, "provider")?;
-	let version = str_of(module, "version")?;
-	let title = format!("{namespace}/{name}/{provider}");
-	let mut md = preamble(&title, module);
-	let verified = if module["verified"].as_bool() == Some(true) {
-		" ✓ Verified"
-	} else {
-		""
-	};
-	let _ = writeln!(md, "**Version:** {version}{verified}");
-	write_metadata(&mut md, module);
-	let _ = write!(
-		md,
-		"## Usage\n\n```hcl\nmodule \"{name}\" {{\n  source  = \"{title}\"\n  version = \
-		 \"{version}\"\n}}\n```\n\n"
+fn render_module(m: &Value) -> Option<Action> {
+	let (ns, name, prov, ver) =
+		(str_of(m, "namespace")?, str_of(m, "name")?, str_of(m, "provider")?, str_of(m, "version")?);
+	let title = format!("{ns}/{name}/{prov}");
+	let mut md = Md::new(&title);
+	md.desc(str_of(m, "description")).kv_req(
+		"Version",
+		format_args!(
+			"{ver}{}",
+			if flag(m, "verified") {
+				" ✓ Verified"
+			} else {
+				""
+			}
+		),
 	);
-
-	let root = &module["root"];
+	meta(&mut md, m);
+	md.fmt(format_args!(
+		"## Usage\n\n```hcl\nmodule \"{name}\" {{\n  source  = \"{title}\"\n  version = \
+		 \"{ver}\"\n}}\n```\n"
+	));
+	let root = &m["root"];
 	let inputs = arr_of(root, "inputs");
 	if !inputs.is_empty() {
-		let _ = write!(
-			md,
-			"## Inputs ({})\n\n| Name | Type | Required | Description \
+		md.fmt(format_args!(
+			"\n## Inputs ({})\n\n| Name | Type | Required | Description \
 			 |\n|------|------|----------|-------------|\n",
 			inputs.len()
-		);
-		for input in inputs.iter().take(30) {
-			let name = str_of(input, "name")?;
-			let kind = input["type"].as_str().unwrap_or("any");
-			let required = input["required"]
+		));
+		for inp in inputs.iter().take(30) {
+			let req = inp["required"]
 				.as_bool()
-				.unwrap_or_else(|| input.get("default").is_none());
-			let _ = write!(md, "| {name} | `{kind}` | {} | ", if required { "Yes" } else { "No" });
-			write_excerpt(&mut md, input["description"].as_str().unwrap_or_default(), 80, true);
-			md.push_str(" |\n");
+				.unwrap_or_else(|| inp.get("default").is_none());
+			md.fmt(format_args!(
+				"| {} | `{}` | {} | {} |\n",
+				str_of(inp, "name")?,
+				inp["type"].as_str().unwrap_or("any"),
+				if req { "Yes" } else { "No" },
+				excerpt(inp["description"].as_str().unwrap_or_default(), 80, true)
+			));
 		}
-		elision(&mut md, inputs.len(), 30, "inputs");
-		md.push('\n');
+		elide(&mut md, inputs.len(), 30, "inputs");
 	}
 	let outputs = arr_of(root, "outputs");
 	if !outputs.is_empty() {
-		let _ = write!(md, "## Outputs ({})\n\n", outputs.len());
-		for output in outputs.iter().take(20) {
-			let _ = write!(md, "- **{}**", str_of(output, "name")?);
-			if let Some(description) = str_of(output, "description") {
-				md.push_str(": ");
-				write_excerpt(&mut md, description, 100, false);
-			}
-			md.push('\n');
+		md.fmt(format_args!("\n## Outputs ({})\n\n", outputs.len()));
+		for o in outputs.iter().take(20) {
+			let tail = str_of(o, "description")
+				.map_or_else(String::new, |d| format!(": {}", excerpt(d, 100, false)));
+			md.fmt(format_args!("- **{}**{tail}\n", str_of(o, "name")?));
 		}
-		elision(&mut md, outputs.len(), 20, "outputs");
-		md.push('\n');
+		elide(&mut md, outputs.len(), 20, "outputs");
 	}
 	let deps = arr_of(root, "dependencies");
 	if !deps.is_empty() {
-		let _ = write!(md, "## Dependencies ({})\n\n", deps.len());
-		for dep in deps.iter().take(15) {
-			let _ = write!(md, "- **{}**: {}", str_of(dep, "name")?, str_of(dep, "source")?);
-			if let Some(version) = str_of(dep, "version") {
-				let _ = write!(md, " ({version})");
-			}
-			md.push('\n');
+		md.fmt(format_args!("\n## Dependencies ({})\n\n", deps.len()));
+		for d in deps.iter().take(15) {
+			let ver = str_of(d, "version").map_or_else(String::new, |v| format!(" ({v})"));
+			md.fmt(format_args!("- **{}**: {}{ver}\n", str_of(d, "name")?, str_of(d, "source")?));
 		}
-		elision(&mut md, deps.len(), 15, "dependencies");
-		md.push('\n');
+		elide(&mut md, deps.len(), 15, "dependencies");
 	}
-	let resources = arr_of(root, "resources");
-	if !resources.is_empty() {
-		let _ = write!(md, "## Resources ({})\n\n", resources.len());
-		for res in resources.iter().take(20) {
-			let _ = writeln!(md, "- `{}` ({})", str_of(res, "type")?, str_of(res, "name")?);
+	let res = arr_of(root, "resources");
+	if !res.is_empty() {
+		md.fmt(format_args!("\n## Resources ({})\n\n", res.len()));
+		for r in res.iter().take(20) {
+			md.fmt(format_args!("- `{}` ({})\n", str_of(r, "type")?, str_of(r, "name")?));
 		}
-		elision(&mut md, resources.len(), 20, "resources");
-		md.push('\n');
+		elide(&mut md, res.len(), 20, "resources");
 	}
-	let submodules = arr_of(module, "submodules");
-	if !submodules.is_empty() {
-		let _ = write!(md, "## Submodules ({})\n\n", submodules.len());
-		for sub in submodules.iter().take(10) {
-			let _ = writeln!(md, "- **{}**: `{}`", str_of(sub, "name")?, str_of(sub, "path")?);
+	let subs = arr_of(m, "submodules");
+	if !subs.is_empty() {
+		md.fmt(format_args!("\n## Submodules ({})\n\n", subs.len()));
+		for s in subs.iter().take(10) {
+			md.fmt(format_args!("- **{}**: `{}`\n", str_of(s, "name")?, str_of(s, "path")?));
 		}
-		elision(&mut md, submodules.len(), 10, "submodules");
+		elide(&mut md, subs.len(), 10, "submodules");
 	}
-	Done::new(md, METHOD).title(title).note(NOTE).finish()
+	md.done("terraform", title, NOTE)
 }
 
-fn render_provider(provider: &Value, docs_base: &str) -> Option<Action> {
-	let namespace = str_of(provider, "namespace")?;
-	let name = str_of(provider, "name")?;
-	let version = str_of(provider, "version")?;
-	let title = format!("{namespace}/{name}");
-	let mut md = preamble(&title, provider);
-	let _ = writeln!(md, "**Version:** {version}");
-	if let Some(tier) = str_of(provider, "tier") {
-		let _ = writeln!(md, "**Tier:** {tier}");
-	}
-	write_metadata(&mut md, provider);
-	let _ = write!(
-		md,
+fn render_provider(p: &Value, docs_base: &str) -> Option<Action> {
+	let (ns, name, ver) = (str_of(p, "namespace")?, str_of(p, "name")?, str_of(p, "version")?);
+	let title = format!("{ns}/{name}");
+	let mut md = Md::new(&title);
+	md.desc(str_of(p, "description"))
+		.kv_req("Version", ver)
+		.kv("Tier", str_of(p, "tier"));
+	meta(&mut md, p);
+	md.fmt(format_args!(
 		"## Usage\n\n```hcl\nterraform {{\n  required_providers {{\n    {name} = {{\n      source  \
-		 = \"{title}\"\n      version = \"~> {version}\"\n    }}\n  }}\n}}\n\nprovider \"{name}\" \
-		 {{\n  # Configuration options\n}}\n```\n\n"
-	);
-
-	let docs = arr_of(provider, "docs");
+		 = \"{title}\"\n      version = \"~> {ver}\"\n    }}\n  }}\n}}\n\nprovider \"{name}\" {{\n  \
+		 # Configuration options\n}}\n```\n"
+	));
+	let docs = arr_of(p, "docs");
 	if !docs.is_empty() {
-		struct Category<'a> {
-			name:    &'a str,
-			count:   usize,
-			preview: Vec<&'a Value>,
-		}
-		let mut categories: Vec<Category<'_>> = Vec::new();
+		let mut cats: Vec<(&str, usize, Vec<&Value>)> = Vec::new();
 		for doc in docs {
-			let name = str_of(doc, "category").unwrap_or("other");
-			if let Some(category) = categories.iter_mut().find(|entry| entry.name == name) {
-				category.count += 1;
-				if category.preview.len() < 15 {
-					category.preview.push(doc);
+			let cat = str_of(doc, "category").unwrap_or("other");
+			if let Some(entry) = cats.iter_mut().find(|(n, ..)| *n == cat) {
+				entry.1 += 1;
+				if entry.2.len() < 15 {
+					entry.2.push(doc);
 				}
 			} else {
-				categories.push(Category { name, count: 1, preview: vec![doc] });
+				cats.push((cat, 1, vec![doc]));
 			}
 		}
-
-		md.push_str("## Documentation\n\n");
-		for category in categories {
-			let mut chars = category.name.chars();
-			let capital = chars.next()?.to_uppercase();
-			let _ = write!(md, "### {capital}{} ({})\n\n", chars.as_str(), category.count);
-			for doc in category.preview {
-				let _ = writeln!(
-					md,
-					"- [{}]({docs_base}/{}/{})",
+		md.h2("Documentation");
+		for (cat, count, prev) in cats {
+			let mut chars = cat.chars();
+			md.fmt(format_args!(
+				"### {}{} ({count})\n\n",
+				chars.next()?.to_uppercase(),
+				chars.as_str()
+			));
+			for doc in prev {
+				md.fmt(format_args!(
+					"- [{}]({docs_base}/{}/{})\n",
 					str_of(doc, "title")?,
 					doc["category"].as_str().unwrap_or_default(),
 					str_of(doc, "slug")?,
-				);
+				));
 			}
-			elision(&mut md, category.count, 15, "documents");
-			md.push('\n');
+			elide(&mut md, count, 15, "documents");
+			md.nl();
 		}
 	}
-	Done::new(md, METHOD).title(title).note(NOTE).finish()
+	md.done("terraform", title, NOTE)
 }
 
-fn provider_doc(provider: &Value, category: &str, slug: &str) -> Option<Action> {
-	let doc = arr_of(provider, "docs").iter().find(|doc| {
-		doc["category"].as_str() == Some(category) && doc["slug"].as_str() == Some(slug)
-	})?;
+fn provider_doc(p: &Value, cat: &str, slug: &str) -> Option<Action> {
+	let doc = arr_of(p, "docs")
+		.iter()
+		.find(|d| d["category"].as_str() == Some(cat) && d["slug"].as_str() == Some(slug))?;
 	let id = match &doc["id"] {
 		Value::String(id) => segment(nonempty(id)?),
 		Value::Number(id) => id.to_string(),
@@ -278,14 +230,15 @@ fn provider_doc(provider: &Value, category: &str, slug: &str) -> Option<Action> 
 	};
 	let note = format!(
 		"Fetched {}/{} {} docs via Terraform Registry API",
-		str_of(provider, "namespace")?,
-		str_of(provider, "name")?,
-		str_of(provider, "version")?,
+		str_of(p, "namespace")?,
+		str_of(p, "name")?,
+		str_of(p, "version")?,
 	);
-	fetch(Fetch::get(format!("{REGISTRY}/v2/provider-docs/{id}")).accept_json(), move |reply, _| {
-		let data = reply.json_value()?;
-		let content = nonempty(data["data"]["attributes"]["content"].as_str()?)?;
-		Done::new(content.to_owned(), METHOD).note(note).finish()
+	fetch_json(format!("{REGISTRY}/v2/provider-docs/{id}"), move |data, _| {
+		let content = nonempty(data.pointer("/data/attributes/content")?.as_str()?)?;
+		Done::new(content.to_owned(), "terraform")
+			.note(note)
+			.finish()
 	})
 }
 

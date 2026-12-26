@@ -137,18 +137,6 @@ pub mod threadsafe_function;
 pub use sendable_resolver::SendableResolver;
 
 mod version;
-// The heap-sync allocator lock for `wasm32-wasip1-threads`. Gated on the same inputs that
-// `napi_build::setup()` reads to pass the matching `--wrap` link arguments: the exact target
-// (`napi_wasi_threads`) and the `napi_wasi_no_heap_sync` opt-out. Not on `noop` or any other napi
-// feature, which napi-build cannot see: the wrap and the wrappers must never come apart.
-#[cfg(all(target_family = "wasm", napi_wasi_threads, not(napi_wasi_no_heap_sync)))]
-mod wasi_heap_sync;
-// The page arithmetic of its `sbrk`, pure so the unit tests run natively.
-#[cfg(any(
-  test,
-  all(target_family = "wasm", napi_wasi_threads, not(napi_wasi_no_heap_sync))
-))]
-mod wasi_heap_break;
 
 /// Threaded WASI: refresh this thread's view of the shared memory size where napi hands it work
 /// another thread built. A no-op on every other target and with `napi_wasi_no_heap_sync`.
@@ -276,9 +264,6 @@ pub mod __private {
     get_class_constructor, get_class_constructor_in_env, iterator::create_iterator, register_class,
     ___CALL_FROM_FACTORY,
   };
-
-  #[cfg(any(feature = "tokio_rt", feature = "async-runtime"))]
-  pub use crate::bindgen_runtime::async_iterator::create_async_iterator;
 
   use crate::sys;
 

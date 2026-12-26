@@ -1,212 +1,151 @@
 //! dev.to (`dev.to`): tag listings, user profiles and articles from the dev.to
 //! API, so an article shows its Markdown body rather than the page chrome.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
 use super::{
-	Action, Context, Done, Fetch, Site, arr_of, fetch, format_number, html_to_markdown, iso_date,
-	segment, str_of, u64_of,
+	Action, Context, Fetch, Site, arr_of, fetch, format_number,
+	helpers::{Md, host_segs},
+	html_to_markdown, iso_date, segment, str_of, u64_of,
 };
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "dev.to", open };
 
-const METHOD: &str = "devto";
-
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	if url.host_str()? != "dev.to" {
-		return None;
-	}
-	let parts: Vec<&str> = url
-		.path_segments()?
-		.filter(|part| !part.is_empty())
-		.collect();
-	match parts.as_slice() {
-		["t", tag, ..] => listing_request(
+	let segs = host_segs(url, &["dev.to"])?;
+	match segs.as_slice() {
+		["t", tag, ..] => listing_req(
 			format!("https://dev.to/api/articles?tag={}&per_page=20", segment(tag)),
 			format!("dev.to/t/{tag}"),
 			false,
 		),
-		[username] => listing_request(
-			format!("https://dev.to/api/articles?username={}&per_page=20", segment(username)),
-			format!("dev.to/{username}"),
+		[user] => listing_req(
+			format!("https://dev.to/api/articles?username={}&per_page=20", segment(user)),
+			format!("dev.to/{user}"),
 			true,
 		),
-		[username, slug, ..] => {
-			let username = (*username).to_owned();
-			let slug = (*slug).to_owned();
-			fetch(
-				Fetch::get(format!(
-					"https://dev.to/api/articles/{}/{}",
-					segment(&username),
-					segment(&slug)
-				)),
-				move |reply, _| {
-					let article = reply.json_value()?;
-					let md = article_markdown(&article, &username)?;
-					let title = str_of(&article, "title").unwrap_or_default().to_owned();
-					Done::new(md, METHOD)
-						.title(title)
-						.note("Fetched via dev.to API")
-						.finish()
-				},
-			)
+		[user, slug, ..] => {
+			let user = (*user).to_owned();
+			let api = format!("https://dev.to/api/articles/{}/{}", segment(&user), segment(slug));
+			fetch(Fetch::get(api), move |reply, _| {
+				let a = reply.json_value()?;
+				let title = str_of(&a, "title")?;
+				article_md(&a, title, &user).done("devto", title, "Fetched via dev.to API")
+			})
 		},
 		_ => None,
 	}
 }
 
-fn listing_request(api: String, title: String, profile: bool) -> Option<Action> {
+fn listing_req(api: String, title: String, profile: bool) -> Option<Action> {
 	fetch(Fetch::get(api), move |reply, _| {
-		let articles = reply.json_value()?;
-		let articles = articles.as_array()?;
-		if articles.is_empty() {
-			return None;
+		let data = reply.json_value()?;
+		let articles = data.as_array().filter(|a| !a.is_empty())?;
+		let mut md = Md::new(&title);
+		md.fmt(format_args!("## Recent Articles ({})\n\n", articles.len()));
+		for a in articles {
+			md.fmt(format_args!("### {}\n\n", str_of(a, "title").unwrap_or("(untitled)")));
+			let mins = u64_of(a, "reading_time_minutes").filter(|m| *m > 0);
+			let rx = u64_of(a, "positive_reactions_count")
+				.or_else(|| u64_of(a, "public_reactions_count"))
+				.unwrap_or(0);
+			if profile {
+				if let Some(m) = mins {
+					md.fmt(format_args!("{m} min read"));
+				}
+			} else {
+				let u = a.get("user");
+				md.fmt(format_args!(
+					"by **{}** (@{})",
+					u.and_then(|u| str_of(u, "name")).unwrap_or("Unknown"),
+					u.and_then(|u| str_of(u, "username")).unwrap_or("unknown"),
+				));
+				if let Some(m) = mins {
+					md.fmt(format_args!(" · {m} min read"));
+				}
+			}
+			if rx > 0 {
+				md.fmt(format_args!(" · {} reactions", format_number(rx as f64)));
+			}
+			md.fmt(format_args!("\n*{}*\n", published(a)));
+			let tags = tags_of(a);
+			if !tags.is_empty() {
+				md.fmt(format_args!("Tags: {}\n", tags.join(", ")));
+			}
+			if let Some(d) = str_of(a, "description") {
+				md.fmt(format_args!("\n{d}\n"));
+			}
+			md.raw("\n---\n\n");
 		}
-		let md = listing(&title, articles, profile);
-		Done::new(md, METHOD)
-			.title(title)
-			.note("Fetched via dev.to API")
-			.finish()
+		md.done("devto", title, "Fetched via dev.to API")
 	})
 }
 
-/// Tags of an article, preferring `tag_list` when the API sent it.
-fn tags_of(article: &Value) -> Vec<&str> {
-	if article.get("tag_list").and_then(Value::as_array).is_some() {
-		return arr_of(article, "tag_list")
-			.iter()
-			.filter_map(Value::as_str)
-			.collect();
-	}
-	arr_of(article, "tags")
+fn tags_of(a: &Value) -> Vec<String> {
+	let key = if a.get("tag_list").is_some_and(Value::is_array) {
+		"tag_list"
+	} else {
+		"tags"
+	};
+	arr_of(a, key)
 		.iter()
 		.filter_map(Value::as_str)
+		.map(|t| format!("#{t}"))
 		.collect()
 }
 
-fn published(article: &Value) -> String {
-	str_of(article, "published_at")
-		.or_else(|| str_of(article, "published_timestamp"))
+fn published(a: &Value) -> &str {
+	str_of(a, "published_at")
+		.or_else(|| str_of(a, "published_timestamp"))
 		.and_then(iso_date)
 		.unwrap_or_default()
-		.to_owned()
 }
 
-fn reactions(article: &Value) -> u64 {
-	u64_of(article, "positive_reactions_count")
-		.or_else(|| u64_of(article, "public_reactions_count"))
-		.unwrap_or(0)
-}
-
-fn read_time(article: &Value) -> Option<u64> {
-	u64_of(article, "reading_time_minutes").filter(|minutes| *minutes > 0)
-}
-
-/// A listing of articles: `profile` writes the author line instead of the
-/// reaction line's leading separator the TS handler trimmed for profiles.
-fn listing(title: &str, articles: &[Value], profile: bool) -> String {
-	let mut md = format!("# {title}\n\n## Recent Articles ({})\n\n", articles.len());
-	for article in articles {
-		let _ = writeln!(md, "### {}", str_of(article, "title").unwrap_or("(untitled)"));
-		md.push('\n');
-		if profile {
-			if let Some(minutes) = read_time(article) {
-				let _ = write!(md, "{minutes} min read");
-			}
-		} else {
-			let user = article.get("user");
-			let name = user
-				.and_then(|user| str_of(user, "name"))
-				.unwrap_or("Unknown");
-			let username = user
-				.and_then(|user| str_of(user, "username"))
-				.unwrap_or("unknown");
-			let _ = write!(md, "by **{name}** (@{username})");
-			if let Some(minutes) = read_time(article) {
-				let _ = write!(md, " · {minutes} min read");
-			}
-		}
-		if reactions(article) > 0 {
-			let _ = write!(md, " · {} reactions", format_number(reactions(article) as f64));
-		}
-		md.push('\n');
-		let _ = writeln!(md, "*{}*", published(article));
-		let tags = tags_of(article);
-		if !tags.is_empty() {
-			let _ = writeln!(
-				md,
-				"Tags: {}",
-				tags
-					.iter()
-					.map(|tag| format!("#{tag}"))
-					.collect::<Vec<_>>()
-					.join(", ")
-			);
-		}
-		if let Some(description) = str_of(article, "description") {
-			let _ = write!(md, "\n{description}\n");
-		}
-		md.push_str("\n---\n\n");
-	}
-	md
-}
-
-fn article_markdown(article: &Value, username: &str) -> Option<String> {
-	let title = str_of(article, "title")?;
-	let user = article.get("user");
-	let author = user
-		.and_then(|user| str_of(user, "name"))
-		.unwrap_or("Unknown");
-	let handle = user
-		.and_then(|user| str_of(user, "username"))
-		.unwrap_or(username);
-	let tags = tags_of(article);
-
-	let mut md = format!("# {title}\n\n");
-	let _ = writeln!(md, "**Author:** {author} (@{handle})");
-	let _ = writeln!(md, "**Published:** {}", published(article));
-	if let Some(minutes) = read_time(article) {
-		let _ = writeln!(md, "**Reading time:** {minutes} min");
-	}
-	if reactions(article) > 0 {
-		let _ = writeln!(md, "**Reactions:** {}", format_number(reactions(article) as f64));
-	}
-	if let Some(comments) = u64_of(article, "comments_count").filter(|comments| *comments > 0) {
-		let _ = writeln!(md, "**Comments:** {}", format_number(comments as f64));
-	}
-	if !tags.is_empty() {
-		let _ = writeln!(
-			md,
-			"**Tags:** {}",
-			tags
-				.iter()
-				.map(|tag| format!("#{tag}"))
-				.collect::<Vec<_>>()
-				.join(", ")
-		);
-	}
-	md.push_str("\n---\n\n");
-
-	let body = article
-		.get("body_markdown")
-		.and_then(Value::as_str)
-		.filter(|body| !body.is_empty())
+fn article_md(a: &Value, title: &str, user: &str) -> Md {
+	let u = a.get("user");
+	let rx = u64_of(a, "positive_reactions_count")
+		.or_else(|| u64_of(a, "public_reactions_count"))
+		.unwrap_or(0);
+	let mut md = Md::new(title);
+	md.kv_req(
+		"Author",
+		format_args!(
+			"{} (@{})",
+			u.and_then(|u| str_of(u, "name")).unwrap_or("Unknown"),
+			u.and_then(|u| str_of(u, "username")).unwrap_or(user)
+		),
+	)
+	.kv_req("Published", published(a))
+	.kv(
+		"Reading time",
+		u64_of(a, "reading_time_minutes")
+			.filter(|m| *m > 0)
+			.map(|m| format!("{m} min")),
+	)
+	.kv("Reactions", (rx > 0).then(|| format_number(rx as f64)))
+	.kv(
+		"Comments",
+		u64_of(a, "comments_count")
+			.filter(|c| *c > 0)
+			.map(|c| format_number(c as f64)),
+	)
+	.list_kv("Tags", &tags_of(a))
+	.raw("\n---\n\n");
+	let body = a["body_markdown"]
+		.as_str()
+		.filter(|s| !s.is_empty())
 		.map(str::to_owned)
 		.or_else(|| {
-			article
-				.get("body_html")
-				.and_then(Value::as_str)
-				.filter(|body| !body.is_empty())
-				.map(|html| html_to_markdown(html, None))
+			a["body_html"]
+				.as_str()
+				.filter(|s| !s.is_empty())
+				.map(|h| html_to_markdown(h, None))
 		});
-	if let Some(body) = body {
-		md.push_str(&body);
+	if let Some(b) = body {
+		md.raw(&b);
 	}
-	Some(md)
+	md
 }
 
 #[cfg(test)]

@@ -29,8 +29,6 @@ mod boolean;
 mod buffer;
 #[cfg(feature = "napi5")]
 mod date;
-#[cfg(feature = "serde-json")]
-mod de;
 #[cfg(feature = "napi4")]
 mod deferred;
 mod either;
@@ -44,8 +42,6 @@ mod number;
 #[cfg(feature = "compat-mode")]
 mod object;
 mod object_property;
-#[cfg(feature = "serde-json")]
-mod ser;
 mod string;
 mod symbol;
 mod tagged_object;
@@ -68,8 +64,6 @@ pub use boolean::JsBoolean;
 pub use buffer::*;
 #[cfg(feature = "napi5")]
 pub use date::*;
-#[cfg(feature = "serde-json")]
-pub use de::De;
 #[cfg(all(
   any(feature = "tokio_rt", feature = "async-runtime"),
   feature = "napi4"
@@ -88,8 +82,6 @@ pub use number::JsNumber;
 #[cfg(feature = "compat-mode")]
 pub use object::*;
 pub use object_property::*;
-#[cfg(feature = "serde-json")]
-pub use ser::Ser;
 pub use string::*;
 pub use symbol::*;
 #[cfg(feature = "napi6")]

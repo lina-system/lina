@@ -13,11 +13,15 @@ the registry dependency here through `[patch.crates-io]`. MIT licensed; see
   verbatim. `new`/`make` accept an expression as the first argument (Go 1.26
   `new(expr)`, e.g. `new(f(x))`), still preferring the type reading for
   `new(T)`, and accept type arguments when shadowed by a generic function.
-- `src/grammar.json`, `src/parser.c`: regenerated from that `grammar.js`.
+- `src/parser.c`: regenerated from that `grammar.js`.
+- `bindings/rust/lib.rs`: removed unused `NODE_TYPES`, `HIGHLIGHTS_QUERY`, and
+  `TAGS_QUERY` constants along with their unreferenced data files
+  (`src/node-types.json`, `src/grammar.json`, `queries/highlights.scm`,
+  `queries/tags.scm`).
 - `Cargo.toml`: `publish = false`. The crates.io `Cargo.lock` and VCS metadata
   are dropped; `BUILD.bazel` and `rustfmt.toml` are workspace wiring.
 
-Everything else is byte-identical to the 0.25.0 release.
+All remaining source files are byte-identical to the 0.25.0 release.
 
 ## Regenerating
 

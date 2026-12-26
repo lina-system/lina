@@ -3,193 +3,114 @@
 //! from the package's version page. Subpages (changelog, versions, example) are
 //! left to the generic reader.
 
-use std::fmt::Write as _;
+use std::sync::LazyLock;
 
 use regex::Regex;
 use serde_json::Value;
 use url::Url;
 
 use super::{
-	Action, Context, Done, Fetch, Fetched, Site, f64_of, fetch, format_number, html_to_markdown,
-	segment, str_of, u64_of,
+	Action, Context, Fetch, Site, f64_of, fetch, format_number,
+	helpers::{Md, decode_lossy, fetch_json, host_segs},
+	html_to_markdown, segment, str_of, u64_of,
 };
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "pub.dev", open };
 
-const METHOD: &str = "pub.dev";
-/// Dependencies listed before eliding the rest.
-const MAX_DEPENDENCIES: usize = 20;
-/// A README this short is an error stub.
-const MIN_README_CHARS: usize = 100;
+const MAX_DEPS: usize = 20;
+static MD_BODY: LazyLock<Regex> = LazyLock::new(|| {
+	Regex::new(r#"(?is)<div[^>]*class="[^"]*markdown-body[^"]*"[^>]*>(.*?)</div>"#).unwrap()
+});
 
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	if !matches!(url.host_str()?, "pub.dev" | "www.pub.dev") {
+	let segs = host_segs(url, &["pub.dev", "www.pub.dev"])?;
+	let ["packages", raw] = segs.as_slice() else {
 		return None;
-	}
-	let rest = url.path().strip_prefix("/packages/")?;
-	let path = rest.strip_suffix('/').unwrap_or(rest);
-	if path.is_empty() || path.contains('/') {
-		return None;
-	}
-	let name = decode(path);
+	};
+	let name = decode_lossy(raw);
 	if name.is_empty() {
 		return None;
 	}
-	fetch(
-		Fetch::get(format!("https://pub.dev/api/packages/{}", segment(&name))).accept_json(),
-		move |reply, _| {
-			let data = reply.json_value()?;
-			let latest = data.get("latest")?;
-			let pubspec = latest.get("pubspec")?;
-			let version = str_of(latest, "version").unwrap_or_default().to_owned();
-			let title = str_of(&data, "name").unwrap_or(name.as_str()).to_owned();
-			let mut md = summary(&data, pubspec, &version);
-			let readme_url = format!(
-				"https://pub.dev/packages/{}/versions/{}/readme",
-				segment(&name),
-				segment(&version)
-			);
-			fetch(Fetch::get(readme_url), move |reply, _| {
-				if let Some(readme) = readme_markdown(&reply) {
-					let _ = write!(md, "## README\n\n{readme}\n");
+	fetch_json(format!("https://pub.dev/api/packages/{}", segment(&name)), move |data, _| {
+		let latest = data.get("latest")?;
+		let pubspec = latest.get("pubspec")?;
+		let ver = str_of(latest, "version").unwrap_or_default();
+		let title = str_of(&data, "name").unwrap_or(&name).to_owned();
+		let mut md = summary(&data, pubspec, ver);
+		let readme_url =
+			format!("https://pub.dev/packages/{}/versions/{}/readme", segment(&name), segment(ver));
+		fetch(Fetch::get(readme_url), move |reply, _| {
+			if let Some(html) = reply.body_text()
+				&& let Some(cap) = MD_BODY.captures(&html)
+			{
+				let readme = html_to_markdown(&cap[1], None);
+				let readme = readme.trim();
+				if readme.chars().nth(100).is_some() {
+					md.section("README", Some(readme));
 				}
-				Done::new(md, METHOD)
-					.title(title)
-					.note("Fetched via pub.dev API")
-					.finish()
-			})
-		},
-	)
+			}
+			md.done("pub.dev", title, "Fetched via pub.dev API")
+		})
+	})
 }
 
-fn summary(data: &Value, pubspec: &Value, version: &str) -> String {
-	let mut md = format!("# {}\n\n", str_of(data, "name").unwrap_or_default());
-	if let Some(description) = str_of(pubspec, "description") {
-		let _ = write!(md, "{description}\n\n");
-	}
-
-	let _ = write!(md, "**Latest:** {version}");
-	if let Some(publisher) = str_of(data, "publisherId") {
-		let _ = write!(md, " · **Publisher:** {publisher}");
-	}
-	md.push('\n');
-
-	if let Some(score) = data
-		.get("metrics")
-		.and_then(|metrics| metrics.get("score"))
-		.filter(|score| !score.is_null())
-	{
+fn summary(data: &Value, pubspec: &Value, ver: &str) -> Md {
+	let mut md = Md::new(str_of(data, "name").unwrap_or_default());
+	md.desc(str_of(pubspec, "description"))
+		.row(&[("Latest", Some(ver)), ("Publisher", str_of(data, "publisherId"))]);
+	if let Some(score) = data.pointer("/metrics/score").filter(|s| !s.is_null()) {
 		if let Some(likes) = u64_of(score, "likeCount") {
-			let _ = write!(md, "**Likes:** {}", format_number(likes as f64));
+			md.fmt(format_args!("**Likes:** {}", format_number(likes as f64)));
 		}
-		if let (Some(points), Some(maximum)) =
-			(u64_of(score, "grantedPoints"), u64_of(score, "maxPoints"))
-		{
-			let _ = write!(md, " · **Pub Points:** {points}/{maximum}");
+		if let (Some(p), Some(m)) = (u64_of(score, "grantedPoints"), u64_of(score, "maxPoints")) {
+			md.fmt(format_args!(" · **Pub Points:** {p}/{m}"));
 		}
-		if let Some(popularity) = f64_of(score, "popularityScore") {
-			let _ = write!(md, " · **Popularity:** {}%", (popularity * 100.0).round() as i64);
+		if let Some(pop) = f64_of(score, "popularityScore") {
+			md.fmt(format_args!(" · **Popularity:** {}%", (pop * 100.0).round() as i64));
 		}
-		md.push('\n');
+		md.nl();
 	}
-	md.push('\n');
-
-	if let Some(homepage) = str_of(pubspec, "homepage") {
-		let _ = writeln!(md, "**Homepage:** {homepage}");
-	}
-	if let Some(repository) = str_of(pubspec, "repository") {
-		let _ = writeln!(md, "**Repository:** {repository}");
-	}
-	if let Some(documentation) = str_of(pubspec, "documentation") {
-		let _ = writeln!(md, "**Documentation:** {documentation}");
-	}
-	if let Some(environment) = pubspec.get("environment").and_then(Value::as_object)
-		&& !environment.is_empty()
+	md.nl().kvs(pubspec, &[
+		("Homepage", "homepage"),
+		("Repository", "repository"),
+		("Documentation", "documentation"),
+	]);
+	if let Some(env) = pubspec
+		.get("environment")
+		.and_then(Value::as_object)
+		.filter(|m| !m.is_empty())
 	{
-		let constraints: Vec<String> = environment
+		let sdk: Vec<_> = env
 			.iter()
-			.map(|(key, value)| format!("{key}: {}", scalar(value)))
+			.map(|(k, v)| format!("{k}: {}", v.as_str().map_or_else(|| v.to_string(), str::to_owned)))
 			.collect();
-		let _ = writeln!(md, "**SDK:** {}", constraints.join(", "));
+		md.list_kv("SDK", &sdk);
 	}
-	md.push('\n');
-
-	if let Some(dependencies) = pubspec
+	md.nl();
+	if let Some(deps) = pubspec
 		.get("dependencies")
 		.and_then(Value::as_object)
-		.filter(|map| !map.is_empty())
+		.filter(|m| !m.is_empty())
 	{
-		let _ = writeln!(md, "## Dependencies ({})", dependencies.len());
-		md.push('\n');
-		for (dependency, constraint) in dependencies.iter().take(MAX_DEPENDENCIES) {
-			let text = match constraint {
-				Value::String(text) => text.as_str(),
+		md.fmt(format_args!("## Dependencies ({})\n\n", deps.len()));
+		for (dep, c) in deps.iter().take(MAX_DEPS) {
+			let txt = match c {
+				Value::String(s) => s.as_str(),
 				Value::Null | Value::Object(_) | Value::Array(_) => "complex",
 				_ => "",
 			};
-			let _ = write!(md, "- {dependency}");
-			if !text.is_empty() {
-				let _ = write!(md, ": {text}");
+			if txt.is_empty() {
+				md.fmt(format_args!("- {dep}\n"));
+			} else {
+				md.fmt(format_args!("- {dep}: {txt}\n"));
 			}
-			md.push('\n');
 		}
-		if dependencies.len() > MAX_DEPENDENCIES {
-			let _ =
-				write!(md, "\n[…{} dependencies elided…]\n", dependencies.len() - MAX_DEPENDENCIES);
+		if deps.len() > MAX_DEPS {
+			md.fmt(format_args!("\n[…{} dependencies elided…]\n", deps.len() - MAX_DEPS));
 		}
-		md.push('\n');
+		md.nl();
 	}
 	md
-}
-
-/// Markdown of the `markdown-body` div in a pub.dev README page, when it is
-/// long enough to be real content.
-fn readme_markdown(reply: &Fetched) -> Option<String> {
-	let html = reply.body_text()?;
-	let expression =
-		Regex::new(r#"(?is)<div[^>]*class="[^"]*markdown-body[^"]*"[^>]*>(.*?)</div>"#).ok()?;
-	let body = expression.captures(&html)?.get(1)?.as_str();
-	let readme = html_to_markdown(body, None);
-	let readme = readme.trim();
-	(readme.chars().nth(MIN_README_CHARS).is_some()).then(|| readme.to_owned())
-}
-
-/// The string value of an environment constraint, or its JSON text for
-/// non-strings.
-fn scalar(value: &Value) -> String {
-	value
-		.as_str()
-		.map_or_else(|| value.to_string(), str::to_owned)
-}
-
-/// Percent-decode a URL path segment.
-fn decode(text: &str) -> String {
-	let bytes = text.as_bytes();
-	let mut out = Vec::with_capacity(bytes.len());
-	let mut index = 0;
-	while index < bytes.len() {
-		if bytes[index] == b'%'
-			&& index + 2 < bytes.len()
-			&& let (Some(high), Some(low)) = (hex(bytes[index + 1]), hex(bytes[index + 2]))
-		{
-			out.push(high << 4 | low);
-			index += 3;
-			continue;
-		}
-		out.push(bytes[index]);
-		index += 1;
-	}
-	String::from_utf8_lossy(&out).into_owned()
-}
-
-const fn hex(byte: u8) -> Option<u8> {
-	match byte {
-		b'0'..=b'9' => Some(byte - b'0'),
-		b'a'..=b'f' => Some(byte - b'a' + 10),
-		b'A'..=b'F' => Some(byte - b'A' + 10),
-		_ => None,
-	}
 }
 
 #[cfg(test)]

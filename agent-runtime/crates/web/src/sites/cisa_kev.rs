@@ -2,99 +2,67 @@
 //! (`cisa.gov/known-exploited-vulnerabilities-*` with a CVE id in the path or
 //! query): the matching entry of the KEV feed.
 
-use std::fmt::Write as _;
-
-use serde_json::Value;
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, arr_of, fetch, str_of};
+use super::{
+	Action, Context, Site, arr_of,
+	helpers::{Md, fetch_json},
+	str_of,
+};
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "cisa-kev", open };
 
-const METHOD: &str = "cisa-kev";
 const KEV_FEED: &str =
 	"https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json";
 
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	if !url.host_str()?.to_lowercase().ends_with("cisa.gov") {
-		return None;
-	}
-	if !url
-		.path()
-		.to_lowercase()
-		.contains("known-exploited-vulnerabilities")
+	if !url.host_str()?.to_ascii_lowercase().ends_with("cisa.gov")
+		|| !url
+			.path()
+			.to_ascii_lowercase()
+			.contains("known-exploited-vulnerabilities")
 	{
 		return None;
 	}
-	let cve_id = find_cve(url.path()).or_else(|| find_cve(url.query().unwrap_or_default()))?;
-
-	fetch(Fetch::get(KEV_FEED).accept_json(), move |reply, _| {
-		let catalog = reply.json_value()?;
-		let entry = arr_of(&catalog, "vulnerabilities")
+	let cve = find_cve(url.path()).or_else(|| find_cve(url.query().unwrap_or_default()))?;
+	fetch_json(KEV_FEED, move |catalog, _| {
+		let e = arr_of(&catalog, "vulnerabilities")
 			.iter()
-			.find(|entry| str_of(entry, "cveID").is_some_and(|id| id.eq_ignore_ascii_case(&cve_id)))?;
-		Done::new(markdown(entry), METHOD)
-			.title(cve_id)
-			.note("Fetched via CISA KEV feed")
-			.finish()
+			.find(|e| str_of(e, "cveID").is_some_and(|id| id.eq_ignore_ascii_case(&cve)))?;
+		let mut md = Md::new(str_of(e, "cveID").unwrap_or_default());
+		md.desc(str_of(e, "vulnerabilityName"))
+			.raw("## Metadata\n\n")
+			.kvs(e, &[
+				("Vendor", "vendorProject"),
+				("Product", "product"),
+				("Date Added", "dateAdded"),
+				("Due Date", "dueDate"),
+			])
+			.section("Description", str_of(e, "shortDescription"))
+			.section("Required Action", str_of(e, "requiredAction"))
+			.nl()
+			.done("cisa-kev", cve, "Fetched via CISA KEV feed")
 	})
 }
 
-/// The `CVE-\d{4}-\d{4,7}` scan of the TS handler, uppercased.
 fn find_cve(text: &str) -> Option<String> {
-	let bytes = text.as_bytes();
-	let mut index = 0;
-	while index + 4 <= bytes.len() {
-		if bytes[index..index + 4].eq_ignore_ascii_case(b"CVE-") {
-			let mut cursor = index + 4;
-			let year_start = cursor;
-			while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
-				cursor += 1;
-			}
-			if cursor - year_start == 4 && bytes.get(cursor) == Some(&b'-') {
-				let sequence_start = cursor + 1;
-				cursor = sequence_start;
-				while cursor < bytes.len()
-					&& bytes[cursor].is_ascii_digit()
-					&& cursor - sequence_start < 7
-				{
-					cursor += 1;
-				}
-				if (4..=7).contains(&(cursor - sequence_start)) {
-					return Some(text[index..cursor].to_ascii_uppercase());
+	let b = text.as_bytes();
+	for i in 0..b.len().saturating_sub(3) {
+		if b[i..i + 4].eq_ignore_ascii_case(b"CVE-") {
+			let y = b[i + 4..].iter().take_while(|c| c.is_ascii_digit()).count();
+			if y == 4 && b.get(i + 8) == Some(&b'-') {
+				let n = b[i + 9..]
+					.iter()
+					.take_while(|c| c.is_ascii_digit())
+					.count()
+					.min(7);
+				if n >= 4 {
+					return Some(text[i..i + 9 + n].to_ascii_uppercase());
 				}
 			}
 		}
-		index += 1;
 	}
 	None
-}
-
-fn markdown(entry: &Value) -> String {
-	let mut md = format!("# {}\n\n", str_of(entry, "cveID").unwrap_or_default());
-	if let Some(name) = str_of(entry, "vulnerabilityName") {
-		let _ = write!(md, "{name}\n\n");
-	}
-	md.push_str("## Metadata\n\n");
-	for (label, key) in [
-		("Vendor", "vendorProject"),
-		("Product", "product"),
-		("Date Added", "dateAdded"),
-		("Due Date", "dueDate"),
-	] {
-		if let Some(value) = str_of(entry, key) {
-			let _ = writeln!(md, "**{label}:** {value}");
-		}
-	}
-	md.push('\n');
-	if let Some(description) = str_of(entry, "shortDescription") {
-		let _ = write!(md, "## Description\n\n{description}\n\n");
-	}
-	if let Some(action) = str_of(entry, "requiredAction") {
-		let _ = write!(md, "## Required Action\n\n{action}\n\n");
-	}
-	md
 }
 
 #[cfg(test)]

@@ -5,72 +5,23 @@
 //! replaced with the platform-neutral [`crate::IsoError`] /
 //! [`crate::ProbeResult`].
 
-use std::path::Path;
-
-use async_trait::async_trait;
-
-#[cfg(not(windows))]
-use crate::IsoError;
-use crate::{BackendKind, IsoResult, IsolationBackend, ProbeResult};
-
-pub struct ProjfsBackend;
-
-pub fn backend() -> &'static dyn IsolationBackend {
-	&ProjfsBackend
-}
-
-#[async_trait]
-impl IsolationBackend for ProjfsBackend {
-	fn kind(&self) -> BackendKind {
-		BackendKind::Projfs
-	}
-
-	fn probe(&self) -> ProbeResult {
-		#[cfg(windows)]
-		{
-			// ProjFS's native bindings misbehave when the process is x64
-			// running under Windows ARM64 emulation — `LoadLibrary` succeeds
-			// but the callbacks crash on first invocation. Refuse early so
-			// `resolve()` falls back to a different backend instead of
-			// surfacing a hard crash to the caller.
-			if x64_under_arm64_emulation() {
-				return ProbeResult::unavailable(
-					"ProjFS is disabled on Windows ARM64 under x64 emulation (use a native ARM64 build)",
-				);
-			}
-			imp::probe()
-		}
-		#[cfg(not(windows))]
-		{
-			ProbeResult::unavailable("ProjFS isolation is only available on Windows")
-		}
-	}
-
-	fn start(&self, lower: &Path, merged: &Path) -> IsoResult<()> {
-		#[cfg(windows)]
-		{
-			imp::start(&lower.to_string_lossy(), &merged.to_string_lossy())
-		}
-		#[cfg(not(windows))]
-		{
-			let _ = (lower, merged);
-			Err(IsoError::unavailable("ProjFS isolation is only available on Windows"))
-		}
-	}
-
-	fn stop(&self, merged: &Path) -> IsoResult<()> {
-		#[cfg(windows)]
-		{
-			imp::stop(&merged.to_string_lossy());
-			Ok(())
-		}
-		#[cfg(not(windows))]
-		{
-			let _ = merged;
-			Ok(())
-		}
-	}
-}
+iso_backend!(
+	ProjfsBackend, Projfs, #[cfg(windows)],
+	"ProjFS isolation is only available on Windows",
+	probe: if x64_under_arm64_emulation() {
+		// ProjFS crashes under WOW64-on-ARM64 emulation; refuse early so `resolve()` falls back.
+		crate::ProbeResult::unavailable(
+			"ProjFS is disabled on Windows ARM64 under x64 emulation (use a native ARM64 build)",
+		)
+	} else {
+		imp::probe()
+	},
+	start: |lower, merged| imp::start(&lower.to_string_lossy(), &merged.to_string_lossy()),
+	stop: |merged| {
+		imp::stop(&merged.to_string_lossy());
+		Ok(())
+	},
+);
 
 /// `true` when the current process is x64 running under Windows ARM64
 /// emulation (WOW64-on-ARM64). Detected by the `PROCESSOR_ARCHITEW6432`

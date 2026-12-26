@@ -204,6 +204,7 @@ async fn open_file_rejects_dirs_and_special_files() {
 		mkfifo(&tmp.0.join("fifo"));
 		assert!(is_not_regular(&s.open_file_at(&dir, b"fifo").await.unwrap_err()));
 		assert!(is_not_regular(&s.open_file(&tmp.0.join("fifo")).await.unwrap_err()));
+		assert!(is_not_regular(&s.open_file(Path::new("/dev/null")).await.unwrap_err()));
 	}
 }
 
@@ -292,6 +293,95 @@ async fn read_into_reads_proc_pseudo_files() {
 	let mut buf = Vec::new();
 	file.read_into(&mut buf, 1 << 20).await.unwrap();
 	assert!(buf.starts_with(b"Name:"), "{}", String::from_utf8_lossy(&buf));
+}
+
+/// `fill` loops across short reads for both known-size and size-0 files,
+/// retries `EINTR`, clears stale buffer data, and stops at `limit`.
+#[test]
+fn fill_short_reads_and_limit() {
+	let payload: Vec<u8> = (0u8..=250).cycle().take(1000).collect();
+	for size in [0u64, payload.len() as u64] {
+		let mut buf = b"stale-prefix".to_vec();
+		let mut calls = 0usize;
+		fill(&mut buf, size, 4096, |buf, end| {
+			calls += 1;
+			if calls == 2 {
+				return Err(io::ErrorKind::Interrupted.into());
+			}
+			let start = buf.len();
+			let n = (end - start).min(55).min(payload.len() - start);
+			buf.extend_from_slice(&payload[start..start + n]);
+			Ok(n)
+		})
+		.unwrap();
+		assert_eq!(buf, payload, "size {size}");
+		assert!(calls > 10, "expected repeated short reads, got {calls}");
+	}
+
+	let mut buf = Vec::new();
+	fill(&mut buf, 0, 100, |buf, end| {
+		let start = buf.len();
+		let n = (end - start).min(17).min(payload.len() - start);
+		buf.extend_from_slice(&payload[start..start + n]);
+		Ok(n)
+	})
+	.unwrap();
+	assert_eq!(buf, &payload[..100]);
+
+	let mut buf = Vec::new();
+	let mut called = false;
+	fill(&mut buf, 0, 0, |_, _| {
+		called = true;
+		Ok(0)
+	})
+	.unwrap();
+	assert!(!called);
+	assert!(buf.is_empty());
+}
+
+/// `File::read_into` keeps looping past short reads on Linux `/proc` files such
+/// as `/proc/self/net/unix` and `/proc/bus/input/devices`.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn read_into_reads_proc_short_reads() {
+	use std::os::fd::AsRawFd;
+
+	let mut s = Fs::native().session();
+	let mut buf = Vec::new();
+	let mut checked = 0usize;
+	for path in [Path::new("/proc/self/net/unix"), Path::new("/proc/bus/input/devices")] {
+		let Ok(file) = std::fs::File::open(path) else {
+			continue;
+		};
+		let mut probe = vec![0u8; 64 * 1024];
+		// SAFETY: `probe` is writable for its entire length.
+		let first =
+			unsafe { libc::pread(file.as_raw_fd(), probe.as_mut_ptr().cast(), probe.len(), 0) };
+		if first <= 0 {
+			continue;
+		}
+		let first = first as usize;
+		let Ok(truth) = std::fs::read(path) else {
+			continue;
+		};
+		let (mut opened, _) = s.open_file(path).await.unwrap();
+		opened.read_into(&mut buf, 1 << 20).await.unwrap();
+		assert!(buf.ends_with(b"\n"), "{}", path.display());
+		if truth.len() > first {
+			assert!(
+				buf.len() > first,
+				"{}: stopped at first short read ({first} bytes) instead of reading full file ({} \
+				 bytes)",
+				path.display(),
+				truth.len()
+			);
+		}
+		if path == Path::new("/proc/bus/input/devices") {
+			assert_eq!(buf, truth, "{}", path.display());
+		}
+		checked += 1;
+	}
+	assert!(checked > 0, "expected at least one readable /proc fixture");
 }
 
 /// Stats follow symlinks only when asked; identities agree between path and

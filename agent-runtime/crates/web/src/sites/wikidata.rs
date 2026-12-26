@@ -2,29 +2,21 @@
 //! claims and notable Wikipedia sitelinks from the `EntityData` API, with the
 //! referenced entities' labels resolved in one `wbgetentities` query.
 
-use std::{cmp::Ordering, collections::HashMap, fmt::Write as _};
+use std::{cmp::Ordering, collections::HashMap};
 
 use serde_json::Value;
 use url::Url;
 
 use super::{
-	Action, Context, Done, Fetch, Site, arr_of, f64_of, fetch, format_number, segment, u64_of,
+	Action, Context, Done, Fetch, Site, arr_of, f64_of, fetch, format_number,
+	helpers::{Md, is_digits, push_unique},
+	segment, u64_of,
 };
 
 /// Registry entry.
 pub const SITE: Site = Site { name: "wikidata", open };
 
-const METHOD: &str = "wikidata";
-/// Values listed per property.
-const VALUES_PER_PROPERTY: usize = 10;
-/// Properties listed.
-const PROPERTIES: usize = 50;
-/// Referenced entities whose labels are resolved.
-const RESOLVED_ENTITIES: usize = 50;
-/// Languages linked at the end, in order.
 const NOTABLE_SITES: &[&str] = &["enwiki", "dewiki", "frwiki", "eswiki", "jawiki", "zhwiki"];
-
-/// Human-readable names for the properties worth naming.
 const PROPERTY_LABELS: &[(&str, &str)] = &[
 	("P31", "Instance of"),
 	("P279", "Subclass of"),
@@ -83,65 +75,84 @@ fn open(url: &Url, _: &Context) -> Option<Action> {
 		return None;
 	}
 	let qid = qid(url.path())?;
-	let entity_url = format!("https://www.wikidata.org/wiki/Special:EntityData/{qid}.json");
-	fetch(Fetch::get(entity_url), move |reply, _| {
-		let data = reply.json_value()?;
-		let entity = data.get("entities")?.get(&qid)?;
-		let ids = referenced_entities(entity);
-		if ids.is_empty() {
-			return finish(&qid, entity, &HashMap::new());
-		}
-		let query = format!(
+	fetch(
+		Fetch::get(format!("https://www.wikidata.org/wiki/Special:EntityData/{qid}.json")),
+		move |reply, _| {
+			let data = reply.json_value()?;
+			let entity = data.get("entities")?.get(&qid)?;
+			let ids = referenced_entities(entity);
+			if ids.is_empty() {
+				return finish(&qid, entity, &HashMap::new());
+			}
+			let query = format!(
 			"https://www.wikidata.org/w/api.php?action=wbgetentities&ids={}&props=labels&languages=en&format=json",
 			ids.join("|")
 		);
-		fetch(Fetch::get(query), move |reply, _| {
-			// Labels are decoration; a failed query still leaves the entity read.
-			let labels = reply
-				.json_value()
-				.map_or_else(HashMap::new, |data| label_map(&data));
-			let entity = data.get("entities")?.get(&qid)?;
-			finish(&qid, entity, &labels)
-		})
-	})
+			fetch(Fetch::get(query), move |reply, _| {
+				let labels: HashMap<String, String> = reply
+					.json_value()
+					.and_then(|d| d.get("entities")?.as_object().cloned())
+					.into_iter()
+					.flatten()
+					.filter_map(|(id, e)| {
+						Some((
+							id,
+							e.pointer("/labels/en/value")?
+								.as_str()
+								.filter(|l| !l.is_empty())?
+								.to_owned(),
+						))
+					})
+					.collect();
+				finish(&qid, data.get("entities")?.get(&qid)?, &labels)
+			})
+		},
+	)
 }
 
 fn finish(qid: &str, entity: &Value, labels: &HashMap<String, String>) -> Option<Action> {
-	Done::new(render(qid, entity, labels), METHOD)
+	Done::new(render(qid, entity, labels), "wikidata")
 		.note("Fetched via Wikidata EntityData API")
 		.finish()
 }
 
-/// The `Q…` id of a `/wiki/…` or `/entity/…` path, uppercased.
 fn qid(path: &str) -> Option<String> {
 	let lower = path.to_ascii_lowercase();
 	let (at, len) = ["/wiki/", "/entity/"]
-		.iter()
-		.filter_map(|marker| lower.find(marker).map(|at| (at, marker.len())))
-		.min_by_key(|(at, _)| *at)?;
+		.into_iter()
+		.filter_map(|m| lower.find(m).map(|at| (at, m.len())))
+		.min_by_key(|&(at, _)| at)?;
 	let rest = &path[at + len..];
 	if !matches!(rest.as_bytes().first(), Some(b'Q' | b'q')) {
 		return None;
 	}
-	let digits = rest[1..].bytes().take_while(u8::is_ascii_digit).count();
-	(digits > 0).then(|| format!("Q{}", &rest[1..=digits]))
+	let n = rest[1..].bytes().take_while(u8::is_ascii_digit).count();
+	(n > 0).then(|| format!("Q{}", &rest[1..=n]))
 }
 
-/// The referenced entity ids of the claims, in first-seen order.
-fn referenced_entities(entity: &Value) -> Vec<String> {
+fn wikibase_id(claim: &Value) -> Option<&str> {
+	let dv = claim.get("mainsnak")?.get("datavalue")?;
+	(dv.get("type")?.as_str()? == "wikibase-entityid")
+		.then(|| dv.get("value")?.get("id")?.as_str())
+		.flatten()
+}
+
+fn referenced_entities(entity: &Value) -> Vec<&str> {
 	let mut ids = Vec::new();
-	let Some(claims) = entity.get("claims").and_then(Value::as_object) else {
-		return ids;
-	};
-	for claims in claims.values() {
-		for claim in claims.as_array().into_iter().flatten() {
-			let Some(id) = wikibase_id(claim) else {
-				continue;
-			};
-			if !ids.iter().any(|seen| seen.as_str() == id) {
-				ids.push(id.to_owned());
-			}
-			if ids.len() == RESOLVED_ENTITIES {
+	for list in entity
+		.get("claims")
+		.and_then(Value::as_object)
+		.into_iter()
+		.flat_map(|m| m.values())
+	{
+		for id in list
+			.as_array()
+			.into_iter()
+			.flatten()
+			.filter_map(wikibase_id)
+		{
+			push_unique(&mut ids, id);
+			if ids.len() == 50 {
 				return ids;
 			}
 		}
@@ -149,147 +160,93 @@ fn referenced_entities(entity: &Value) -> Vec<String> {
 	ids
 }
 
-/// The `id` of a `wikibase-entityid` main snak.
-fn wikibase_id(claim: &Value) -> Option<&str> {
-	let datavalue = claim.get("mainsnak")?.get("datavalue")?;
-	if datavalue.get("type")?.as_str()? != "wikibase-entityid" {
-		return None;
-	}
-	datavalue.get("value")?.get("id")?.as_str()
-}
-
-/// `id` to English label from a `wbgetentities` reply.
-fn label_map(data: &Value) -> HashMap<String, String> {
-	data
-		.get("entities")
-		.and_then(Value::as_object)
-		.into_iter()
-		.flatten()
-		.filter_map(|(id, entity)| {
-			let label = entity
-				.pointer("/labels/en/value")
-				.and_then(Value::as_str)
-				.filter(|label| !label.is_empty())?;
-			Some((id.clone(), label.to_owned()))
-		})
-		.collect()
-}
-
-/// A localized value of `key`, preferring `lang` then any language.
-fn localized(entity: &Value, key: &str, lang: &str) -> Option<String> {
+fn localized<'a>(entity: &'a Value, key: &str) -> Option<&'a str> {
 	let map = entity.get(key)?.as_object()?;
-	if let Some(entry) = map.get(lang) {
-		return entry
-			.get("value")
-			.and_then(Value::as_str)
-			.map(str::to_owned);
-	}
-	map.values()
-		.find_map(|entry| entry.get("value").and_then(Value::as_str))
-		.map(str::to_owned)
-}
-
-fn aliases(entity: &Value, lang: &str) -> Vec<String> {
-	let empty = Value::Null;
-	arr_of(entity.get("aliases").unwrap_or(&empty), lang)
-		.iter()
-		.filter_map(|alias| alias.get("value").and_then(Value::as_str))
-		.map(str::to_owned)
-		.collect()
+	map.get("en")
+		.and_then(|e| e.get("value")?.as_str())
+		.or_else(|| map.values().find_map(|e| e.get("value")?.as_str()))
 }
 
 fn prop_label(id: &str) -> &str {
 	PROPERTY_LABELS
 		.iter()
-		.find(|(key, _)| *key == id)
-		.map_or(id, |(_, label)| label)
+		.find(|(k, _)| *k == id)
+		.map_or(id, |(_, l)| l)
 }
 
-/// Whether a rendered property line names a known property.
-fn known(line: &str) -> bool {
+fn is_known(line: &str) -> bool {
 	line
 		.strip_prefix("- **")
-		.and_then(|rest| rest.split_once(":**"))
+		.and_then(|r| r.split_once(":**"))
 		.is_some_and(|(label, _)| PROPERTY_LABELS.iter().any(|(_, name)| *name == label))
 }
 
 fn render(qid: &str, entity: &Value, labels: &HashMap<String, String>) -> String {
-	let label = localized(entity, "labels", "en").unwrap_or_else(|| qid.to_owned());
-	let description =
-		localized(entity, "descriptions", "en").filter(|description| !description.is_empty());
-	let aliases = aliases(entity, "en");
-
-	let mut md = format!("# {label} ({qid})\n\n");
-	if let Some(description) = description {
-		let _ = write!(md, "*{description}*\n\n");
+	let mut md = Md::new(format_args!("{} ({qid})", localized(entity, "labels").unwrap_or(qid)));
+	if let Some(d) = localized(entity, "descriptions").filter(|s| !s.is_empty()) {
+		md.fmt(format_args!("*{d}*\n\n"));
 	}
+	let aliases: Vec<_> = arr_of(entity.get("aliases").unwrap_or(&Value::Null), "en")
+		.iter()
+		.filter_map(|a| a.get("value")?.as_str())
+		.collect();
 	if !aliases.is_empty() {
-		let _ = write!(md, "**Also known as:** {}\n\n", aliases.join(", "));
+		md.fmt(format_args!("**Also known as:** {}\n\n", aliases.join(", ")));
 	}
 	let sitelinks = entity.get("sitelinks").and_then(Value::as_object);
-	let sitelink_count = sitelinks.map_or(0, |sitelinks| sitelinks.len());
-	if sitelink_count > 0 {
-		let _ = write!(
-			md,
-			"**Wikipedia articles:** {} languages\n\n",
-			format_number(sitelink_count as f64)
-		);
+	if let Some(n) = sitelinks.map(serde_json::Map::len).filter(|&n| n > 0) {
+		md.fmt(format_args!("**Wikipedia articles:** {} languages\n\n", format_number(n as f64)));
 	}
-
-	if let Some(claims) = entity.get("claims").and_then(Value::as_object)
-		&& !claims.is_empty()
+	if let Some(claims) = entity
+		.get("claims")
+		.and_then(Value::as_object)
+		.filter(|c| !c.is_empty())
 	{
-		md.push_str("## Properties\n\n");
+		md.raw("## Properties\n\n");
 		let mut lines = Vec::new();
-		for (property, claims) in claims {
-			let mut values: Vec<String> = Vec::new();
-			for claim in claims.as_array().into_iter().flatten() {
-				if claim.get("rank").and_then(Value::as_str) == Some("deprecated") {
-					continue;
-				}
-				if let Some(value) = claim_value(claim, labels)
-					&& !value.is_empty()
-					&& !values.contains(&value)
+		for (prop, list) in claims {
+			let mut vals = Vec::new();
+			for claim in list.as_array().into_iter().flatten() {
+				if claim.get("rank").and_then(Value::as_str) != Some("deprecated")
+					&& let Some(v) = claim_value(claim, labels).filter(|v| !v.is_empty())
 				{
-					values.push(value);
+					push_unique(&mut vals, v);
 				}
 			}
-			if values.is_empty() {
+			if vals.is_empty() {
 				continue;
 			}
-			let shown = values
-				.iter()
-				.take(VALUES_PER_PROPERTY)
-				.cloned()
-				.collect::<Vec<_>>()
-				.join(", ");
-			let overflow = if values.len() > VALUES_PER_PROPERTY {
-				format!(" […{} values elided…]", values.len() - VALUES_PER_PROPERTY)
+			let over = if vals.len() > 10 {
+				format!(" […{} values elided…]", vals.len() - 10)
 			} else {
-				Default::default()
+				String::new()
 			};
-			lines.push(format!("- **{}:** {shown}{overflow}", prop_label(property)));
+			lines.push(format!(
+				"- **{}:** {}{over}",
+				prop_label(prop),
+				vals.iter().take(10).cloned().collect::<Vec<_>>().join(", ")
+			));
 		}
-		lines.sort_by(|a, b| match (known(a), known(b)) {
+		lines.sort_by(|a, b| match (is_known(a), is_known(b)) {
 			(true, false) => Ordering::Less,
 			(false, true) => Ordering::Greater,
 			_ => a.cmp(b),
 		});
-		let shown = lines
-			.iter()
-			.take(PROPERTIES)
-			.cloned()
-			.collect::<Vec<_>>()
-			.join("\n");
-		md.push_str(&shown);
-		if lines.len() > PROPERTIES {
-			let _ = write!(md, "\n\n[…{} properties elided…]", lines.len() - PROPERTIES);
+		md.raw(
+			&lines
+				.iter()
+				.take(50)
+				.cloned()
+				.collect::<Vec<_>>()
+				.join("\n"),
+		);
+		if lines.len() > 50 {
+			md.fmt(format_args!("\n\n[…{} properties elided…]", lines.len() - 50));
 		}
-		md.push('\n');
+		md.nl();
 	}
-
 	if let Some(sitelinks) = sitelinks {
-		let links = NOTABLE_SITES
+		let links: Vec<_> = NOTABLE_SITES
 			.iter()
 			.filter_map(|site| {
 				let title = sitelinks.get(*site)?.get("title")?.as_str()?;
@@ -300,88 +257,70 @@ fn render(qid: &str, entity: &Value, labels: &HashMap<String, String>) -> String
 					segment(title)
 				))
 			})
-			.collect::<Vec<_>>();
+			.collect();
 		if !links.is_empty() {
-			let _ = write!(md, "\n## Wikipedia Links\n\n{}\n", links.join(" · "));
+			md.fmt(format_args!("\n## Wikipedia Links\n\n{}\n", links.join(" · ")));
 		}
 	}
-	md
+	md.finish()
 }
 
-/// A claim's main snak as display text.
 fn claim_value(claim: &Value, labels: &HashMap<String, String>) -> Option<String> {
 	let snak = claim.get("mainsnak")?;
 	if snak.get("snaktype")?.as_str()? != "value" {
 		return None;
 	}
-	let datavalue = snak.get("datavalue")?;
-	let value = datavalue.get("value")?;
-	match datavalue.get("type")?.as_str()? {
+	let dv = snak.get("datavalue")?;
+	let v = dv.get("value")?;
+	match dv.get("type")?.as_str()? {
 		"wikibase-entityid" => {
-			let id = value.get("id")?.as_str()?;
+			let id = v.get("id")?.as_str()?;
 			Some(labels.get(id).cloned().unwrap_or_else(|| id.to_owned()))
 		},
-		"string" => Some(value.as_str()?.to_owned()),
-		"time" => {
-			let time = value.get("time")?.as_str()?;
-			Some(time_text(time, u64_of(value, "precision").unwrap_or(0)))
-		},
+		"string" => Some(v.as_str()?.to_owned()),
+		"time" => Some(time_text(v.get("time")?.as_str()?, u64_of(v, "precision").unwrap_or(0))),
 		"quantity" => {
-			let amount = value.get("amount")?.as_str()?;
+			let amount = v.get("amount")?.as_str()?;
 			let amount = amount.strip_prefix('+').unwrap_or(amount);
-			let unit = value
+			let unit = v
 				.get("unit")
 				.and_then(Value::as_str)
-				.and_then(unit_id)
+				.and_then(|u| {
+					let at = u.rfind('Q')?;
+					is_digits(&u[at + 1..]).then_some(&u[at..])
+				})
 				.and_then(|id| labels.get(id));
-			Some(match unit {
-				Some(unit) => format!("{amount} {unit}"),
-				None => amount.to_owned(),
-			})
+			Some(unit.map_or_else(|| amount.to_owned(), |u| format!("{amount} {u}")))
 		},
-		"monolingualtext" => Some(value.get("text")?.as_str()?.to_owned()),
+		"monolingualtext" => Some(v.get("text")?.as_str()?.to_owned()),
 		"globecoordinate" => {
-			Some(format!("{:.4}, {:.4}", f64_of(value, "latitude")?, f64_of(value, "longitude")?))
+			Some(format!("{:.4}, {:.4}", f64_of(v, "latitude")?, f64_of(v, "longitude")?))
 		},
 		_ => None,
 	}
 }
 
-/// The trailing `Q…` of a quantity's unit URL.
-fn unit_id(unit: &str) -> Option<&str> {
-	let at = unit.rfind('Q')?;
-	let digits = &unit[at + 1..];
-	(!digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())).then(|| &unit[at..])
-}
-
-/// `DD/MM/YYYY`, `MM/YYYY` or `YYYY`, with ` BCE` for negative years.
 fn time_text(time: &str, precision: u64) -> String {
 	let (sign, rest) = match time.strip_prefix('-') {
-		Some(rest) => (-1, rest),
+		Some(r) => (-1, r),
 		None => (1, time.strip_prefix('+').unwrap_or(time)),
 	};
 	let mut parts = rest.split('-');
-	let (Some(year), Some(month), Some(day)) = (parts.next(), parts.next(), parts.next()) else {
+	let (Some(y), Some(m), Some(d)) =
+		(parts.next(), parts.next().and_then(|s| s.get(..2)), parts.next().and_then(|s| s.get(..2)))
+	else {
 		return time.to_owned();
 	};
-	if year.is_empty() || !year.bytes().all(|byte| byte.is_ascii_digit()) {
+	if !is_digits(y) || !is_digits(m) || !is_digits(d) {
 		return time.to_owned();
 	}
-	let (Some(month), Some(day)) = (month.get(..2), day.get(..2)) else {
-		return time.to_owned();
-	};
-	if !month.bytes().all(|byte| byte.is_ascii_digit())
-		|| !day.bytes().all(|byte| byte.is_ascii_digit())
-	{
-		return time.to_owned();
-	}
-	let year = year.parse::<i64>().unwrap_or(0) * sign;
+	let year = y.parse::<i64>().unwrap_or(0) * sign;
 	let era = if year < 0 { " BCE" } else { "" };
 	let year = year.abs();
 	if precision >= 11 {
-		format!("{day}/{month}/{year}{era}")
+		format!("{d}/{m}/{year}{era}")
 	} else if precision >= 10 {
-		format!("{month}/{year}{era}")
+		format!("{m}/{year}{era}")
 	} else {
 		format!("{year}{era}")
 	}

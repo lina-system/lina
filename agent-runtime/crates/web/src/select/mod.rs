@@ -4,59 +4,423 @@
 mod pipeline;
 mod rules;
 
-use std::ops::Range;
+use std::{
+	cell::{Cell, Ref, RefCell},
+	ops::Range,
+	sync::atomic::{AtomicU64, Ordering},
+};
 
 pub use self::pipeline::{full, is_hidden, reader};
-use crate::dom::{Element, Node};
+use crate::dom::{Doc, Element, Node};
+
+static NEXT_MASK_ID: AtomicU64 = AtomicU64::new(1);
+
+#[inline]
+fn next_mask_id() -> u64 {
+	NEXT_MASK_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Compact bitset tracking dropped nodes (8x smaller than `Vec<bool>`).
+#[derive(Default)]
+pub struct Mask {
+	words: Vec<u64>,
+	len:   usize,
+	id:    u64,
+	ver:   u64,
+}
+
+impl Clone for Mask {
+	fn clone(&self) -> Self {
+		Self { words: self.words.clone(), len: self.len, id: next_mask_id(), ver: 0 }
+	}
+}
+
+impl Mask {
+	pub fn new(len: usize) -> Self {
+		Self { words: vec![0; len.div_ceil(64)], len, id: next_mask_id(), ver: 0 }
+	}
+
+	#[inline]
+	pub fn from_bools(bools: &[bool]) -> Self {
+		let mut m = Self::new(bools.len());
+		for (i, &b) in bools.iter().enumerate() {
+			if b {
+				m.words[i >> 6] |= 1u64 << (i & 63);
+			}
+		}
+		m
+	}
+
+	#[inline]
+	pub fn get(&self, index: usize) -> bool {
+		if index >= self.len {
+			return false;
+		}
+		(self.words[index >> 6] & (1u64 << (index & 63))) != 0
+	}
+
+	#[inline]
+	pub fn set(&mut self, index: usize, value: bool) {
+		if index >= self.len {
+			return;
+		}
+		let bit = 1u64 << (index & 63);
+		let word = &mut self.words[index >> 6];
+		let was = (*word & bit) != 0;
+		if was != value {
+			*word ^= bit;
+			self.ver = self.ver.wrapping_add(1);
+		}
+	}
+
+	#[inline]
+	pub fn set_logged(&mut self, index: usize, value: bool, log: &mut Vec<(usize, bool)>) {
+		if index >= self.len {
+			return;
+		}
+		let bit = 1u64 << (index & 63);
+		let word = &mut self.words[index >> 6];
+		let was = (*word & bit) != 0;
+		if was != value {
+			log.push((index, was));
+			*word ^= bit;
+			self.ver = self.ver.wrapping_add(1);
+		}
+	}
+
+	#[inline]
+	pub fn revert(&mut self, log: &mut Vec<(usize, bool)>) {
+		if !log.is_empty() {
+			for (index, was) in log.drain(..).rev() {
+				let bit = 1u64 << (index & 63);
+				if was {
+					self.words[index >> 6] |= bit;
+				} else {
+					self.words[index >> 6] &= !bit;
+				}
+			}
+			self.ver = self.ver.wrapping_add(1);
+		}
+	}
+
+	#[inline]
+	pub fn revert_to(&mut self, log: &mut Vec<(usize, bool)>, saved_ver: u64) {
+		for (index, was) in log.drain(..).rev() {
+			let bit = 1u64 << (index & 63);
+			if was {
+				self.words[index >> 6] |= bit;
+			} else {
+				self.words[index >> 6] &= !bit;
+			}
+		}
+		self.ver = saved_ver;
+	}
+
+	#[inline]
+	pub fn next_set(&self, from: usize, limit: usize) -> usize {
+		let limit = limit.min(self.len);
+		if from >= limit {
+			return limit;
+		}
+		let mut wi = from >> 6;
+		let mut w = self.words[wi] & (!0u64 << (from & 63));
+		loop {
+			if w != 0 {
+				return ((wi << 6) + w.trailing_zeros() as usize).min(limit);
+			}
+			wi += 1;
+			if wi >= self.words.len() || (wi << 6) >= limit {
+				return limit;
+			}
+			w = self.words[wi];
+		}
+	}
+
+	#[inline]
+	pub const fn ver(&self) -> u64 {
+		self.ver
+	}
+
+	#[inline]
+	pub const fn cache_key(&self) -> (u64, u64) {
+		(self.id, self.ver)
+	}
+
+	#[inline]
+	pub const fn empty_mask() -> Self {
+		Self { words: Vec::new(), len: 0, id: 0, ver: 0 }
+	}
+}
 
 /// Selection into the original HTML arena.
 pub struct Selection {
 	/// Root slice of nodes to visit (`0..0` when no content survived).
 	pub root:             Range<usize>,
-	/// Effective mask. Dropped tags also exclude their entire subtree.
-	pub dropped:          Vec<bool>,
-	/// Informational flag kept for the writers' tests; the selections here
-	/// always leave it `false`.
+	/// Effective bitset mask. Dropped tags also exclude their entire subtree.
+	pub dropped:          Mask,
+	/// Informational flag kept for the writers' tests; selections here leave it
+	/// `false`.
 	pub recoverable_only: bool,
 }
 
-const NO_PARENT: usize = usize::MAX;
+const NO_PARENT: u32 = u32::MAX;
 
-const fn end(nodes: &[Node], index: usize) -> usize {
-	match &nodes[index] {
-		Node::Text(_) => index + 1,
-		Node::Tag(tag) => tag.children.end,
-	}
+#[inline]
+pub(crate) fn end(doc: &Doc<'_>, index: usize) -> usize {
+	doc.end(index)
 }
 
+#[inline]
 fn walk<'a>(
-	nodes: &'a [Node],
-	dropped: &'a [bool],
+	doc: &'a Doc<'a>,
+	dropped: &'a Mask,
 	range: Range<usize>,
-) -> impl Iterator<Item = (usize, &'a Node)> {
+) -> impl Iterator<Item = (usize, Node<'a>)> {
 	let mut index = range.start;
+	let stop = range.end.min(doc.len());
 	std::iter::from_fn(move || {
-		while index < range.end {
+		while index < stop {
 			let current = index;
-			if dropped[current] {
-				index = end(nodes, current);
+			if dropped.get(current) {
+				index = doc.end(current);
 			} else {
 				index += 1;
-				return Some((current, &nodes[current]));
+				return Some((current, doc.node(current)));
 			}
 		}
 		None
 	})
 }
 
-fn text_len(nodes: &[Node], dropped: &[bool], range: Range<usize>) -> usize {
-	walk(nodes, dropped, range)
-		.filter_map(|(_, node)| match node {
-			Node::Text(text) => Some(TextSize::new(text)),
-			Node::Tag(_) => None,
-		})
-		.fold(TextSize::default(), TextSize::join)
-		.chars
+/// Fast prefix-sum cache over a preorder arena (O(1) `raw_len`, `nonws`, and
+/// `link_chars` for any range under `(mask.id, mask.ver)`).
+#[derive(Default)]
+struct Summary {
+	key:   (u64, u64),
+	valid: bool,
+	raw:   Vec<u32>,
+	nonws: Vec<u32>,
+	link:  Vec<u32>,
+}
+
+#[inline]
+pub(super) fn first_nonws_byte(text: &str) -> u8 {
+	for b in text.bytes() {
+		if b < 128 {
+			if !b.is_ascii_whitespace() {
+				return b.to_ascii_lowercase();
+			}
+		} else {
+			return text.chars().find(|ch| !ch.is_whitespace()).map_or(0, |ch| {
+				if ch.is_ascii() {
+					(ch as u8).to_ascii_lowercase()
+				} else {
+					0xff
+				}
+			});
+		}
+	}
+	0
+}
+
+pub(super) fn build_next_byte(doc: &Doc<'_>, dropped: Option<&Mask>) -> Vec<u8> {
+	let n = doc.len();
+	let mut next_byte = vec![0u8; n];
+	let mut i = 0;
+	while i < n {
+		if dropped.is_some_and(|m| m.get(i)) {
+			i = doc.end(i);
+			continue;
+		}
+		if let Some(text) = doc.text(i) {
+			next_byte[i] = first_nonws_byte(text);
+		}
+		i += 1;
+	}
+	let mut cur = 0u8;
+	for b in next_byte.iter_mut().rev() {
+		if *b != 0 {
+			cur = *b;
+		} else {
+			*b = cur;
+		}
+	}
+	next_byte
+}
+
+impl Summary {
+	/// Build prefix sums for `dropped` directly from `full` using pure integer
+	/// deltas and `next_set` bit-scans (never re-reads text or attributes).
+	fn build_from_full(&mut self, full: &Self, doc: &Doc<'_>, dropped: &Mask) {
+		let n = doc.len();
+		self.raw.clear();
+		self.nonws.clear();
+		self.link.clear();
+		self.raw.reserve(n + 1);
+		self.nonws.reserve(n + 1);
+		self.link.reserve(n + 1);
+		self.raw.push(0);
+		self.nonws.push(0);
+		self.link.push(0);
+		let mut r_drop = 0u32;
+		let mut nw_drop = 0u32;
+		let mut lk_drop = 0u32;
+		let mut i = 0;
+		while i < n {
+			if dropped.get(i) {
+				let e = doc.end(i);
+				let r = full.raw[i] - r_drop;
+				let nw = full.nonws[i] - nw_drop;
+				let lk = full.link[i] - lk_drop;
+				r_drop += full.raw[e] - full.raw[i];
+				nw_drop += full.nonws[e] - full.nonws[i];
+				lk_drop += full.link[e] - full.link[i];
+				let fill = e - i;
+				self.raw.resize(self.raw.len() + fill, r);
+				self.nonws.resize(self.nonws.len() + fill, nw);
+				self.link.resize(self.link.len() + fill, lk);
+				i = e;
+			} else {
+				let stop = dropped.next_set(i, n);
+				let raw_s = &full.raw[i + 1..=stop];
+				let nw_s = &full.nonws[i + 1..=stop];
+				let lk_s = &full.link[i + 1..=stop];
+				self.raw.extend(raw_s.iter().map(|&v| v - r_drop));
+				self.nonws.extend(nw_s.iter().map(|&v| v - nw_drop));
+				self.link.extend(lk_s.iter().map(|&v| v - lk_drop));
+				i = stop;
+			}
+		}
+		self.key = dropped.cache_key();
+		self.valid = true;
+	}
+
+	#[inline]
+	fn raw(&self, range: Range<usize>) -> usize {
+		let s = range.start.min(self.raw.len() - 1);
+		let e = range.end.min(self.raw.len() - 1);
+		(self.raw[e] - self.raw[s]) as usize
+	}
+
+	#[inline]
+	fn nonws(&self, range: Range<usize>) -> usize {
+		let s = range.start.min(self.nonws.len() - 1);
+		let e = range.end.min(self.nonws.len() - 1);
+		(self.nonws[e] - self.nonws[s]) as usize
+	}
+
+	#[inline]
+	fn link_count(&self, range: Range<usize>) -> (usize, usize) {
+		let s = range.start.min(self.nonws.len() - 1);
+		let e = range.end.min(self.nonws.len() - 1);
+		((self.nonws[e] - self.nonws[s]) as usize, (self.link[e] - self.link[s]) as usize)
+	}
+}
+
+fn raw_link_count_masked(
+	doc: &Doc<'_>,
+	dropped: Option<&Mask>,
+	range: Range<usize>,
+) -> (usize, usize) {
+	let mut text = 0usize;
+	let mut link = 0usize;
+	let mut link_stack: Vec<usize> = Vec::new();
+	let mut skip_stack: Vec<usize> = Vec::new();
+	let mut i = range.start;
+	let stop = range.end.min(doc.len());
+	while i < stop {
+		if dropped.is_some_and(|m| m.get(i)) {
+			i = doc.end(i);
+			continue;
+		}
+		while skip_stack.last().is_some_and(|&e| e <= i) {
+			skip_stack.pop();
+		}
+		while link_stack.last().is_some_and(|&e| e <= i) {
+			link_stack.pop();
+		}
+		match doc.node(i) {
+			Node::Text(s) if skip_stack.is_empty() => {
+				let c = if s.is_ascii() {
+					s.bytes().filter(|b| !b.is_ascii_whitespace()).count()
+				} else {
+					s.chars().filter(|ch| !ch.is_whitespace()).count()
+				};
+				text += c;
+				if !link_stack.is_empty() {
+					link += c;
+				}
+			},
+			Node::Tag(tag) => {
+				let name = tag.name();
+				if matches!(name, "script" | "style" | "template") {
+					skip_stack.push(tag.end());
+				} else if name == "a" && tag.has_attr("href") {
+					link_stack.push(tag.end());
+				}
+			},
+			_ => {},
+		}
+		i += 1;
+	}
+	(text, link)
+}
+
+#[inline]
+fn count_raw_and_nonws(text: &str) -> (u32, u32) {
+	let bytes = text.as_bytes();
+	if text.is_ascii() {
+		let nonws = bytes.iter().filter(|b| !b.is_ascii_whitespace()).count();
+		return (bytes.len() as u32, nonws as u32);
+	}
+	let mut raw = 0u32;
+	let mut nonws = 0u32;
+	for ch in text.chars() {
+		raw += 1;
+		if !ch.is_whitespace() {
+			nonws += 1;
+		}
+	}
+	(raw, nonws)
+}
+
+#[inline]
+fn text_len(doc: &Doc<'_>, dropped: &Mask, range: Range<usize>) -> usize {
+	let mut size = TextSize::default();
+	let mut index = range.start;
+	let stop = range.end.min(doc.len());
+	while index < stop {
+		if dropped.get(index) {
+			index = doc.end(index);
+			continue;
+		}
+		if let Some(text) = doc.text(index) {
+			size = size.join(TextSize::new(text));
+		}
+		index += 1;
+	}
+	size.chars
+}
+
+#[inline]
+fn text_at_most(doc: &Doc<'_>, dropped: &Mask, range: Range<usize>, limit: usize) -> Option<usize> {
+	let mut size = TextSize::default();
+	let mut index = range.start;
+	let stop = range.end.min(doc.len());
+	while index < stop {
+		if dropped.get(index) {
+			index = doc.end(index);
+			continue;
+		}
+		if let Some(text) = doc.text(index) {
+			size = size.join(TextSize::new(text));
+			if size.chars > limit {
+				return None;
+			}
+		}
+		index += 1;
+	}
+	Some(size.chars)
 }
 
 /// Character count of concatenated, whitespace-normalized text without
@@ -70,6 +434,30 @@ struct TextSize {
 
 impl TextSize {
 	fn new(text: &str) -> Self {
+		if text.is_ascii() {
+			let bytes = text.as_bytes();
+			if bytes.is_empty() {
+				return Self::default();
+			}
+			let leading_space = bytes[0].is_ascii_whitespace();
+			let trailing_space = bytes[bytes.len() - 1].is_ascii_whitespace();
+			let mut chars = 0usize;
+			let mut in_ws = false;
+			let mut seen = false;
+			for &b in bytes {
+				if b.is_ascii_whitespace() {
+					in_ws = seen;
+				} else {
+					if in_ws {
+						chars += 1;
+						in_ws = false;
+					}
+					chars += 1;
+					seen = true;
+				}
+			}
+			return Self { chars, leading_space, trailing_space };
+		}
 		let trimmed = text.trim();
 		let mut words = trimmed.split_whitespace();
 		let chars = words.next().map_or(0, |word| {
@@ -97,58 +485,316 @@ impl TextSize {
 	}
 }
 
+const FLAG_FRAME: u8 = 1 << 0;
+const FLAG_H123: u8 = 1 << 1;
+const FLAG_A_PRE_CODE: u8 = 1 << 2;
+const FLAG_TABLE_DL_P: u8 = 1 << 3;
+const FLAG_A_HREF: u8 = 1 << 4;
+
 struct Tree<'a> {
-	nodes:   &'a [Node],
-	parents: Vec<usize>,
+	doc:           &'a Doc<'a>,
+	parents:       Vec<u32>,
+	prev_sibling:  Vec<u32>,
+	/// Strict-descendant presence bits per element (`FLAG_*`).
+	desc_flags:    Vec<u8>,
+	/// Nodes strictly enclosed by an `<a href>` ancestor (outside
+	/// `script`/`style`/`template`), where `Summary::link` includes that
+	/// ancestor's span.
+	in_outer_link: Mask,
+	/// Nodes strictly enclosed by a `<script>`, `<style>`, or `<template>`
+	/// ancestor, where `Summary::nonws`/`link` skipped them globally.
+	in_outer_skip: Mask,
+	has_select:    bool,
+	has_template:  bool,
+	full_summary:  Summary,
+	full_next:     Vec<u8>,
+	/// 2-slot cache prevents thrashing between `controlled`/`narrowed` and
+	/// `dropped`.
+	caches:        [RefCell<Summary>; 2],
+	next_slot:     Cell<usize>,
 }
 
 impl<'a> Tree<'a> {
-	fn new(nodes: &'a [Node]) -> Self {
-		let mut stack: Vec<&Element> = Vec::new();
-		let mut parents = Vec::with_capacity(nodes.len());
-		for (index, node) in nodes.iter().enumerate() {
-			while stack.last().is_some_and(|tag| tag.children.end <= index) {
-				stack.pop();
+	fn new(doc: &'a Doc<'a>) -> Self {
+		let n = doc.len();
+		let mut stack: Vec<(u32, usize, u8)> = Vec::with_capacity(32);
+		let mut last_child: Vec<u32> = Vec::with_capacity(32);
+		let mut parents = Vec::with_capacity(n);
+		let mut prev_sibling = Vec::with_capacity(n);
+		let mut desc_flags = vec![0u8; n];
+		let mut in_outer_link = Mask::empty_mask();
+		let mut in_outer_skip = Mask::empty_mask();
+		let mut root_last = NO_PARENT;
+		let mut raw = Vec::with_capacity(n + 1);
+		let mut nonws = Vec::with_capacity(n + 1);
+		let mut link = Vec::with_capacity(n + 1);
+		let mut next_byte = vec![0u8; n];
+		raw.push(0);
+		nonws.push(0);
+		link.push(0);
+		let (mut r, mut nw, mut lk) = (0u32, 0u32, 0u32);
+		let (mut skip_end, mut link_end) = (0usize, 0usize);
+		let mut has_select = false;
+		let mut has_template = false;
+		for (index, next_b) in next_byte.iter_mut().enumerate() {
+			while stack.last().is_some_and(|&(_, end, _)| end <= index) {
+				let (p_idx, _, child_bits) = stack.pop().unwrap();
+				last_child.pop();
+				desc_flags[p_idx as usize] = child_bits;
+				if let Some((_, _, parent_bits)) = stack.last_mut() {
+					*parent_bits |= child_bits;
+				}
 			}
-			parents.push(stack.last().map_or(NO_PARENT, |tag| tag.index()));
-			if let Node::Tag(tag) = node
-				&& !tag.children.is_empty()
-			{
-				stack.push(tag);
+			parents.push(stack.last().map_or(NO_PARENT, |&(p, ..)| p));
+			let prev = match last_child.last_mut() {
+				Some(slot) => std::mem::replace(slot, index as u32),
+				None => std::mem::replace(&mut root_last, index as u32),
+			};
+			prev_sibling.push(prev);
+			if index < skip_end {
+				if in_outer_skip.len == 0 {
+					in_outer_skip = Mask::new(n);
+				}
+				in_outer_skip.set(index, true);
+			}
+			if index < link_end {
+				in_outer_link.set(index, true);
+			}
+			match doc.node(index) {
+				Node::Text(text) => {
+					let (raw_c, nonws_c) = count_raw_and_nonws(text);
+					r += raw_c;
+					if index >= skip_end {
+						nw += nonws_c;
+						if index < link_end {
+							lk += nonws_c;
+						}
+					}
+					if nonws_c > 0 {
+						*next_b = first_nonws_byte(text);
+					}
+				},
+				Node::Tag(tag) => {
+					let name = tag.name();
+					let mut self_bits = 0u8;
+					match name {
+						"script" | "style" => skip_end = skip_end.max(tag.end()),
+						"template" => {
+							has_template = true;
+							skip_end = skip_end.max(tag.end());
+						},
+						"a" => {
+							if tag.has_attr("href") {
+								self_bits |= FLAG_A_HREF;
+								if index >= skip_end && !tag.children().is_empty() {
+									if in_outer_link.len == 0 {
+										in_outer_link = Mask::new(n);
+									}
+									link_end = link_end.max(tag.end());
+								}
+							}
+							self_bits |= FLAG_A_PRE_CODE;
+						},
+						"pre" | "code" => self_bits |= FLAG_A_PRE_CODE,
+						"main" | "article" => self_bits |= FLAG_FRAME,
+						"h1" => self_bits |= FLAG_FRAME | FLAG_H123,
+						"h2" | "h3" => self_bits |= FLAG_H123,
+						"table" | "dl" | "p" => self_bits |= FLAG_TABLE_DL_P,
+						"select" => has_select = true,
+						_ => {},
+					}
+					if (self_bits & FLAG_FRAME) == 0
+						&& tag.has_attrs()
+						&& tag.attr("role").is_some_and(|roles| {
+							roles
+								.split_ascii_whitespace()
+								.any(|x| x.eq_ignore_ascii_case("main"))
+						}) {
+						self_bits |= FLAG_FRAME;
+					}
+					if let Some((_, _, parent_bits)) = stack.last_mut() {
+						*parent_bits |= self_bits;
+					}
+					if !tag.children().is_empty() {
+						stack.push((index as u32, tag.end(), 0));
+						last_child.push(NO_PARENT);
+					}
+				},
+			}
+			raw.push(r);
+			nonws.push(nw);
+			link.push(lk);
+		}
+		while let Some((p_idx, _, child_bits)) = stack.pop() {
+			desc_flags[p_idx as usize] = child_bits;
+			if let Some((_, _, parent_bits)) = stack.last_mut() {
+				*parent_bits |= child_bits;
 			}
 		}
-		Self { nodes, parents }
+		let mut cur = 0u8;
+		for b in next_byte.iter_mut().rev() {
+			if *b != 0 {
+				cur = *b;
+			} else {
+				*b = cur;
+			}
+		}
+		let full_summary = Summary { key: (u64::MAX, u64::MAX), valid: true, raw, nonws, link };
+		Self {
+			doc,
+			parents,
+			prev_sibling,
+			desc_flags,
+			in_outer_link,
+			in_outer_skip,
+			has_select,
+			has_template,
+			full_summary,
+			full_next: next_byte,
+			caches: [RefCell::new(Summary::default()), RefCell::new(Summary::default())],
+			next_slot: Cell::new(0),
+		}
 	}
 
+	#[inline]
+	fn full_first_byte(&self, start: usize) -> u8 {
+		self.full_next.get(start).copied().unwrap_or(0)
+	}
+
+	#[inline]
+	fn has_desc(&self, index: usize, flag: u8) -> bool {
+		(self.desc_flags[index] & flag) != 0
+	}
+
+	#[inline]
 	fn parent(&self, index: usize) -> Option<usize> {
 		let parent = self.parents[index];
-		(parent != NO_PARENT).then_some(parent)
+		(parent != NO_PARENT).then_some(parent as usize)
 	}
 
-	const fn range(&self, index: usize) -> Range<usize> {
-		index..end(self.nodes, index)
+	#[inline]
+	fn prev_sib(&self, index: usize) -> Option<usize> {
+		let prev = self.prev_sibling[index];
+		(prev != NO_PARENT).then_some(prev as usize)
 	}
 
-	const fn tag(&self, index: usize) -> Option<&'a Element> {
-		match &self.nodes[index] {
-			Node::Tag(tag) => Some(tag),
-			Node::Text(_) => None,
+	#[inline]
+	fn range(&self, index: usize) -> Range<usize> {
+		index..self.doc.end(index)
+	}
+
+	#[inline]
+	fn tag(&self, index: usize) -> Option<Element<'a>> {
+		self.doc.tag(index)
+	}
+
+	#[inline]
+	fn link_count_with(
+		&self,
+		sum: &Summary,
+		dropped: Option<&Mask>,
+		range: Range<usize>,
+	) -> (usize, usize) {
+		let s = range.start;
+		let e = range.end.min(self.doc.len());
+		if s >= e {
+			return (0, 0);
 		}
+		if self.in_outer_skip.get(s) {
+			return raw_link_count_masked(self.doc, dropped, s..e);
+		}
+		if !self.in_outer_link.get(s) {
+			return sum.link_count(s..e);
+		}
+		let no_inner_link = if let Some(tag) = self.doc.tag(s)
+			&& tag.end() == e
+		{
+			(tag.name() != "a" || !tag.has_attr("href")) && !self.has_desc(s, FLAG_A_HREF)
+		} else if s > 0
+			&& let Some(parent) = self.doc.tag(s - 1)
+			&& parent.children() == (s..e)
+		{
+			!self.has_desc(s - 1, FLAG_A_HREF)
+		} else {
+			false
+		};
+		if no_inner_link {
+			return (sum.nonws(s..e), 0);
+		}
+		raw_link_count_masked(self.doc, dropped, s..e)
 	}
 
-	/// Show the subtree at `index` as `source` shows it, without showing
-	/// anything else: every hidden ancestor reopens with only the path to
-	/// `index`.
-	fn restore(&self, dropped: &mut [bool], source: &[bool], index: usize) {
+	#[inline]
+	fn full_link_count(&self, range: Range<usize>) -> (usize, usize) {
+		self.link_count_with(&self.full_summary, None, range)
+	}
+
+	#[inline]
+	fn summary(&self, dropped: &Mask) -> Ref<'_, Summary> {
+		let key = dropped.cache_key();
+		for cache in &self.caches {
+			if let Ok(r) = cache.try_borrow()
+				&& r.valid
+				&& r.key == key
+			{
+				return r;
+			}
+		}
+		let preferred = self.next_slot.get();
+		let slot = if let Ok(mut w) = self.caches[preferred].try_borrow_mut() {
+			w.build_from_full(&self.full_summary, self.doc, dropped);
+			self.next_slot.set(preferred ^ 1);
+			preferred
+		} else {
+			let alt = preferred ^ 1;
+			self.caches[alt]
+				.borrow_mut()
+				.build_from_full(&self.full_summary, self.doc, dropped);
+			self.next_slot.set(preferred);
+			alt
+		};
+		self.caches[slot].borrow()
+	}
+
+	#[inline]
+	fn with_summary<R>(&self, dropped: &Mask, f: impl FnOnce(&Summary) -> R) -> R {
+		f(&self.summary(dropped))
+	}
+
+	#[inline]
+	fn raw_len_for(&self, dropped: &Mask, range: Range<usize>) -> usize {
+		self.with_summary(dropped, |s| s.raw(range))
+	}
+
+	#[inline]
+	fn link_count_for(&self, dropped: &Mask, range: Range<usize>) -> (usize, usize) {
+		if dropped.len == 0 {
+			return self.full_link_count(range);
+		}
+		self.with_summary(dropped, |s| self.link_count_with(s, Some(dropped), range))
+	}
+
+	#[inline]
+	fn nonws_for(&self, dropped: &Mask, range: Range<usize>) -> usize {
+		if dropped.len == 0 {
+			return self.full_summary.nonws(range);
+		}
+		self.with_summary(dropped, |s| s.nonws(range))
+	}
+
+	/// Show the subtree at `index` as `source` shows it, reopening only the path
+	/// to `index`.
+	fn restore(&self, dropped: &mut Mask, source: &Mask, index: usize) {
 		for i in self.range(index) {
-			dropped[i] = source[i];
+			dropped.set(i, source.get(i));
 		}
-		let mut path = vec![index];
+		let mut path = Vec::new();
+		path.push(index);
 		let mut topmost = None;
 		let mut child = index;
 		while let Some(parent) = self.parent(child) {
 			path.push(parent);
-			if dropped[parent] {
+			if dropped.get(parent) {
 				topmost = Some(path.len() - 1);
 			}
 			child = parent;
@@ -156,66 +802,91 @@ impl<'a> Tree<'a> {
 		let Some(topmost) = topmost else { return };
 		for step in (1..=topmost).rev() {
 			let parent = path[step];
-			dropped[parent] = false;
+			dropped.set(parent, false);
 			if let Some(tag) = self.tag(parent) {
-				drop_siblings(self.nodes, dropped, tag.children.clone(), path[step - 1]);
+				drop_siblings(self.doc, dropped, tag.children(), path[step - 1]);
+			}
+		}
+	}
+
+	fn restore_logged(
+		&self,
+		dropped: &mut Mask,
+		source: &Mask,
+		index: usize,
+		log: &mut Vec<(usize, bool)>,
+	) {
+		for i in self.range(index) {
+			dropped.set_logged(i, source.get(i), log);
+		}
+		let mut path = Vec::new();
+		path.push(index);
+		let mut topmost = None;
+		let mut child = index;
+		while let Some(parent) = self.parent(child) {
+			path.push(parent);
+			if dropped.get(parent) {
+				topmost = Some(path.len() - 1);
+			}
+			child = parent;
+		}
+		let Some(topmost) = topmost else { return };
+		for step in (1..=topmost).rev() {
+			let parent = path[step];
+			dropped.set_logged(parent, false, log);
+			if let Some(tag) = self.tag(parent) {
+				let mut sib = tag.children().start;
+				while sib < tag.end() {
+					if sib != path[step - 1] {
+						dropped.set_logged(sib, true, log);
+					}
+					sib = self.doc.end(sib);
+				}
 			}
 		}
 	}
 }
 
-/// Character count of the selected text in `range`. Matches lxml
-/// `text_content()`: whitespace counts and nothing is trimmed.
-fn raw_len(nodes: &[Node], dropped: &[bool], range: Range<usize>) -> usize {
-	walk(nodes, dropped, range)
-		.filter_map(|(_, node)| match node {
-			Node::Text(text) => Some(text.chars().count()),
-			Node::Tag(_) => None,
-		})
-		.sum()
-}
-
 /// Drop every direct child of `range` except `keep`.
-const fn drop_siblings(nodes: &[Node], dropped: &mut [bool], range: Range<usize>, keep: usize) {
+fn drop_siblings(doc: &Doc<'_>, dropped: &mut Mask, range: Range<usize>, keep: usize) {
 	let mut index = range.start;
 	while index < range.end {
 		if index != keep {
-			dropped[index] = true;
+			dropped.set(index, true);
 		}
-		index = end(nodes, index);
+		index = doc.end(index);
 	}
 }
 
 /// Apply a discard pass (outermost matches only); keep it only if strictly
-/// more than one seventh of the original text survives, trafilatura's backup
-/// rule (`htmlprocessing.py`).
+/// more than one seventh of the original text survives.
 fn prune_with_backup(
-	nodes: &[Node],
-	dropped: &mut [bool],
+	tree: &Tree<'_>,
+	dropped: &mut Mask,
 	range: Range<usize>,
-	discard: impl FnMut(&Element) -> bool,
+	discard: impl FnMut(Element<'_>) -> bool,
 ) {
-	let removed = outermost(nodes, dropped, range.clone(), discard);
-	apply_with_backup(nodes, dropped, range, &removed);
+	let removed = outermost(tree.doc, dropped, range.clone(), discard);
+	apply_with_backup(tree, dropped, range, &removed);
 }
 
 /// The outermost selected elements in `range` that `matches` accepts.
-fn outermost(
-	nodes: &[Node],
-	dropped: &[bool],
+fn outermost<'a>(
+	doc: &'a Doc<'a>,
+	dropped: &Mask,
 	range: Range<usize>,
-	mut matches: impl FnMut(&Element) -> bool,
+	mut matches: impl FnMut(Element<'a>) -> bool,
 ) -> Vec<usize> {
 	let mut index = range.start;
 	let mut found = Vec::new();
 	while index < range.end {
-		if dropped[index] {
-			index = end(nodes, index);
-		} else if let Node::Tag(tag) = &nodes[index]
+		if dropped.get(index) {
+			index = doc.end(index);
+		} else if let Some(tag) = doc.tag(index)
 			&& matches(tag)
 		{
 			found.push(index);
-			index = tag.children.end;
+			index = tag.end();
 		} else {
 			index += 1;
 		}
@@ -224,21 +895,20 @@ fn outermost(
 }
 
 /// Whether dropping `removed` (disjoint subtrees) keeps strictly more than
-/// one seventh of the text in `range`.
-fn backup_allows(nodes: &[Node], dropped: &[bool], range: Range<usize>, removed: &[usize]) -> bool {
-	let original = raw_len(nodes, dropped, range);
-	let lost = removed
+/// one seventh of the text in `range` — O(1) per subtree via prefix sums.
+fn backup_allows(tree: &Tree<'_>, dropped: &Mask, range: Range<usize>, removed: &[usize]) -> bool {
+	let original = tree.raw_len_for(dropped, range);
+	let lost: usize = removed
 		.iter()
-		.map(|&index| raw_len(nodes, dropped, index..end(nodes, index)))
-		.sum::<usize>();
+		.map(|&index| tree.raw_len_for(dropped, index..tree.doc.end(index)))
+		.sum();
 	original - lost > original / 7
 }
 
-/// Drop `removed` (disjoint subtrees) if [`backup_allows`] it.
-fn apply_with_backup(nodes: &[Node], dropped: &mut [bool], range: Range<usize>, removed: &[usize]) {
-	if !removed.is_empty() && backup_allows(nodes, dropped, range, removed) {
+fn apply_with_backup(tree: &Tree<'_>, dropped: &mut Mask, range: Range<usize>, removed: &[usize]) {
+	if !removed.is_empty() && backup_allows(tree, dropped, range, removed) {
 		for &index in removed {
-			dropped[index] = true;
+			dropped.set(index, true);
 		}
 	}
 }
@@ -250,16 +920,138 @@ mod tests {
 	use super::*;
 	use crate::{Hidden, dom::parse};
 
-	fn selected(html: &str, select: impl FnOnce(&[Node], Hidden) -> Selection) -> String {
-		let nodes = parse(html).unwrap();
-		let selection = select(&nodes, Hidden::Drop);
-		walk(&nodes, &selection.dropped, selection.root)
+	fn selected(html: &str, select: impl FnOnce(&Doc<'_>, Hidden) -> Selection) -> String {
+		let doc = parse(html).unwrap();
+		let selection = select(&doc, Hidden::Drop);
+		walk(&doc, &selection.dropped, selection.root)
 			.filter_map(|(_, node)| match node {
-				Node::Text(text) => Some(text.as_str()),
+				Node::Text(text) => Some(text),
 				Node::Tag(_) => None,
 			})
 			.collect::<Vec<_>>()
 			.join(" ")
+	}
+
+	#[test]
+	fn link_count_ignores_enclosing_anchor_ancestor() {
+		assert_eq!(selected("<a href><p>><center>o", reader), "> o");
+		assert_eq!(selected("<a href><pre>></pre><w>d", reader), "> d");
+		assert_eq!(selected("><a href><b id=sidebar>e", reader), "> e");
+	}
+
+	#[test]
+	fn inline_chrome_anchor_is_dropped_and_heading_survives_hidden_all() {
+		assert_eq!(selected("><td><a class=ad>`", reader), ">");
+		// 42 collapsed chars (> ORPHAN_LABEL_MAX_CHARS = 40) but only 34 non-ws
+		// chars: `drop_orphan_labels` must keep the heading.
+		let doc = parse("<t><h2>1. the quick brown fox jumps over lazy dog<h2><textarea>").unwrap();
+		let sel = reader(&doc, Hidden::All);
+		let out = walk(&doc, &sel.dropped, sel.root)
+			.filter_map(|(_, node)| match node {
+				Node::Text(text) => Some(text),
+				Node::Tag(_) => None,
+			})
+			.collect::<Vec<_>>()
+			.join(" ");
+		assert!(out.contains("1. the quick brown fox jumps over lazy dog"), "got {out:?}");
+	}
+
+	#[test]
+	fn template_and_dropped_markers_match_original_reader_rules() {
+		// Dropped `View all` link still marks its parent section as a teaser.
+		let teaser = format!(
+			"<main><p>{}</p><div><h2>Popular picks</h2><a href=/all hidden>View all</a><p>Card \
+			 text</p></div></main>",
+			PROSE.repeat(3)
+		);
+		let out = selected(&teaser, reader);
+		assert!(!out.contains("Card text"), "got {out:?}");
+
+		// Spaced orphan label over 40 collapsed chars must stay.
+		let spaced = format!(
+			"<main><p>{}</p><div><p>{}:</p><button></button></div></main>",
+			PROSE.repeat(3),
+			vec!["a"; 22].join(" ")
+		);
+		let out = selected(&spaced, reader);
+		assert!(out.contains(':'), "got {out:?}");
+
+		// Under `Hidden::All`, `<template>` text counts in feedback prompts.
+		let html = format!(
+			"<main><p>{}</p><div><template>Was this page helpful?</template></div></main>",
+			PROSE.repeat(3)
+		);
+		let doc = parse(&html).unwrap();
+		let sel = reader(&doc, Hidden::All);
+		let out = walk(&doc, &sel.dropped, sel.root)
+			.filter_map(|(_, node)| match node {
+				Node::Text(text) => Some(text),
+				Node::Tag(_) => None,
+			})
+			.collect::<Vec<_>>()
+			.join(" ");
+		assert!(!out.contains("helpful"), "got {out:?}");
+
+		// Empty trailing element beside `<template>` must not index past end.
+		let doc = parse("<template></template><p></p>").unwrap();
+		let _ = reader(&doc, Hidden::All);
+		let _ = reader(&doc, Hidden::Drop);
+	}
+
+	#[test]
+	fn link_count_ignores_enclosing_skip_ancestor() {
+		assert_eq!(
+			selected(r#"<l><table id=sr-only>></table>><style aria-hidden="true">가"#, reader),
+			"> >"
+		);
+		assert_eq!(
+			selected(r#"><l><table class=sr-only>;</table><template aria-hidden="true">."#, reader),
+			"> ;"
+		);
+		assert_eq!(
+			selected(r#"<f> <template aria-hidden="true">b</template><o id=sr-only>o"#, reader).trim(),
+			"o"
+		);
+		let doc = parse("><aside><th>><th>f<tr><template><th>[").unwrap();
+		let sel = reader(&doc, Hidden::All);
+		let out = walk(&doc, &sel.dropped, sel.root)
+			.filter_map(|(_, node)| match node {
+				Node::Text(text) => Some(text),
+				Node::Tag(_) => None,
+			})
+			.collect::<Vec<_>>()
+			.join(" ");
+		assert!(out.contains('f') && out.contains('['), "got {out:?}");
+	}
+
+	#[test]
+	fn previous_element_returns_none_at_document_root() {
+		let html = format!("<button></button><d hidden>{}", "a".repeat(80));
+		let doc = parse(&html).unwrap();
+		let sel = reader(&doc, Hidden::Reachable);
+		let out = walk(&doc, &sel.dropped, sel.root)
+			.filter_map(|(_, node)| match node {
+				Node::Text(text) => Some(text),
+				Node::Tag(_) => None,
+			})
+			.collect::<String>();
+		assert_eq!(out, "");
+
+		// `restore_noscript` measures collapsed chars (>= 200), not non-ws chars.
+		let body = format!(
+			"<body><p>{}</p><noscript><h1>Shell</h1><p>{}</p></noscript></body>",
+			"a ".repeat(105),
+			"word ".repeat(90)
+		);
+		let doc = parse(&body).unwrap();
+		let sel = reader(&doc, Hidden::Drop);
+		let out = walk(&doc, &sel.dropped, sel.root)
+			.filter_map(|(_, node)| match node {
+				Node::Text(text) => Some(text),
+				Node::Tag(_) => None,
+			})
+			.collect::<String>();
+		assert!(!out.contains("Shell"), "got {out:?}");
 	}
 
 	const PROSE: &str =
@@ -494,7 +1286,6 @@ mod tests {
 		assert!(output.contains("flowing seaward"));
 		assert!(!output.contains("Unrelated reader comments"));
 		assert!(!output.contains("Shop"));
-		// A heading makes the same list a section of its own.
 		let see_also = html.replace("<ul>", "<h2>See also</h2><ul>");
 		assert!(selected(&see_also, reader).contains("Shop"));
 	}
@@ -525,7 +1316,6 @@ mod tests {
 		assert_eq!(selected("<aside>123456</aside><p>x</p>", reader), "123456 x");
 	}
 
-	/// `body` inside `<main>` after enough prose to pass the guards.
 	fn page_with(body: &str) -> String {
 		format!("<html><body><main><p>{}</p>{body}</main></body></html>", PROSE.repeat(4))
 	}
@@ -752,11 +1542,11 @@ mod tests {
 			 Safety</a></div><details><summary>caches</summary><ul><li><a \
 			 href='/x'>Archive</a></li></ul></details><footer hidden>© 2026 Corp</footer>",
 		);
-		let nodes = parse(&html).unwrap();
-		let selection = reader(&nodes, Hidden::Reachable);
-		let output = walk(&nodes, &selection.dropped, selection.root)
+		let doc = parse(&html).unwrap();
+		let selection = reader(&doc, Hidden::Reachable);
+		let output = walk(&doc, &selection.dropped, selection.root)
 			.filter_map(|(_, node)| match node {
-				Node::Text(text) => Some(text.as_str()),
+				Node::Text(text) => Some(text),
 				Node::Tag(_) => None,
 			})
 			.collect::<String>();
@@ -775,12 +1565,12 @@ mod tests {
 			 href='/b'>Account</a></div><div hidden><p>Access requires \
 			 authorization.</p></div><template><p>Template-only claim</p></template>",
 		);
-		let nodes = parse(&html).unwrap();
+		let doc = parse(&html).unwrap();
 		let text = |hidden| {
-			let selection = reader(&nodes, hidden);
-			walk(&nodes, &selection.dropped, selection.root)
+			let selection = reader(&doc, hidden);
+			walk(&doc, &selection.dropped, selection.root)
 				.filter_map(|(_, node)| match node {
-					Node::Text(text) => Some(text.as_str()),
+					Node::Text(text) => Some(text),
 					Node::Tag(_) => None,
 				})
 				.collect::<Vec<_>>()
@@ -867,7 +1657,6 @@ mod tests {
 		let output = selected(&page_with(&format!("{rail}{dishes}{rail}")), reader);
 		assert_eq!(output.matches("Siu Mai").count(), 1, "{output}");
 		assert!(output.contains("Pork and prawn"));
-		// A single index is left alone.
 		let output = selected(&page_with(&format!("{rail}{dishes}")), reader);
 		assert!(output.contains("Crystal Dumplings"));
 	}
@@ -1044,13 +1833,13 @@ mod tests {
 
 	#[test]
 	fn reader_drops_image_maps_but_leaves_other_alt_less_images_to_the_writer() {
-		let nodes = parse(&page_with(
-			"<img src='diagram.png'><img src='s.gif' height='1' width='40'><img src='nav.gif' 			 \
+		let html = page_with(
+			"<img src='diagram.png'><img src='s.gif' height='1' width='40'><img src='nav.gif' \
 			 usemap='#nav' ismap>",
-		))
-		.unwrap();
-		let selection = reader(&nodes, Hidden::Drop);
-		let shown: Vec<&str> = walk(&nodes, &selection.dropped, selection.root)
+		);
+		let doc = parse(&html).unwrap();
+		let selection = reader(&doc, Hidden::Drop);
+		let shown: Vec<&str> = walk(&doc, &selection.dropped, selection.root)
 			.filter_map(|(_, node)| match node {
 				Node::Tag(tag) if tag.name() == "img" => tag.attr("src"),
 				_ => None,
@@ -1063,5 +1852,13 @@ mod tests {
 	fn full_keeps_every_visible_landmark() {
 		let output = selected("<nav>Menu</nav><main>Body</main><footer>Copyright</footer>", full);
 		assert_eq!(output, "Menu Body Copyright");
+	}
+
+	#[test]
+	fn reader_all_drops_sign_in_links_inside_template() {
+		let doc = parse("<ul>lead <template><a title=\"t&amp;1\">Sign in ").unwrap();
+		let selection = reader(&doc, Hidden::All);
+		let out = crate::write::markdown::write(&doc, &selection, None, true);
+		assert_eq!(out, "");
 	}
 }

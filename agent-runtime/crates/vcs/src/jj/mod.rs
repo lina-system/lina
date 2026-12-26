@@ -61,11 +61,6 @@ impl JjWorkspace {
 		&self.repo_dir
 	}
 
-	/// Path of the shared workspace store directory.
-	pub fn store_dir(&self) -> PathBuf {
-		self.repo_dir.join("store")
-	}
-
 	/// Directory whose entries change whenever the repository operation head
 	/// moves.
 	pub fn watch_target(&self) -> PathBuf {

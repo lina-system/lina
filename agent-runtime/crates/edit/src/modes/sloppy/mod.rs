@@ -1,8 +1,4 @@
 //! `sloppy` mode: tolerant-match edits inside `*** Edit File:` sections.
-//!
-//! Supports `*** Find` anchors with `*** Replace` replacements,
-//! `*** Insert Before`/`*** Insert After` insertions, and `*** Cut` with
-//! `*** Paste Before`/`*** Paste After` moves.
 
 pub mod apply;
 pub mod parse;
@@ -26,6 +22,9 @@ use crate::{
 	store::EditStore,
 	stream_json::ArgSnapshot,
 };
+
+const MISSING_TARGET: &str =
+	"Missing file target: start the payload with *** Edit File: relative/path.ts.";
 
 fn update_diff(read: &FileRead, after: &str, streaming: bool) -> DiffOutput {
 	generate_diff_string(&read.text, after, None, &BlockContextSource {
@@ -64,34 +63,15 @@ fn stage_update(read: &FileRead, text: String) -> Result<StagedFile, EditError> 
 	Ok(file)
 }
 
-pub struct SloppyEngine {
-	/// Retained for the mode-neutral constructor; sloppy owns its matching
-	/// ladder.
-	pub allow_fuzzy:     bool,
-	/// Retained for the mode-neutral constructor; sloppy owns its matching
-	/// thresholds.
-	pub fuzzy_threshold: f64,
+fn preview_err(display: String, error: &EditError, op: Option<FileOp>) -> PreviewFile {
+	PreviewFile { display, error: Some(error.to_string()), op, ..PreviewFile::default() }
 }
 
-impl SloppyEngine {
-	fn sections(args: &ArgSnapshot, streaming: bool) -> Result<Vec<SloppySection>, EditError> {
-		let Some(input) = args.input.as_deref() else {
-			return Ok(Vec::new());
-		};
-		let input = if streaming {
-			input.rfind('\n').map_or("", |end| &input[..=end])
-		} else {
-			input
-		};
-		parse::split_sloppy_sections_for_preview(input, streaming)
-	}
-
-	fn missing_target(args: &ArgSnapshot) -> bool {
-		args.input.as_deref().is_some_and(|input| {
-			!input.trim().is_empty()
-				&& split_sloppy_sections(input).is_ok_and(|sections| sections.is_empty())
-		})
-	}
+pub struct SloppyEngine {
+	/// Retained for the mode-neutral constructor; sloppy owns its ladder.
+	pub allow_fuzzy:     bool,
+	/// Retained for the mode-neutral constructor; sloppy owns its thresholds.
+	pub fuzzy_threshold: f64,
 }
 
 impl ModeEngine for SloppyEngine {
@@ -107,7 +87,8 @@ impl ModeEngine for SloppyEngine {
 		store: &EditStore,
 	) -> Vec<PreviewFile> {
 		let _ = (self.allow_fuzzy, self.fuzzy_threshold);
-		if let Some(result) = args.input.as_deref().and_then(update_patch::parse) {
+		let raw = args.input.as_deref();
+		if let Some(result) = raw.and_then(update_patch::parse) {
 			return match result.and_then(|updates| {
 				update_patch::map_files(&updates, files, |read, after| {
 					Ok(preview_update(read, &after, streaming))
@@ -115,70 +96,65 @@ impl ModeEngine for SloppyEngine {
 			}) {
 				Ok(previews) => previews,
 				Err(_) if streaming => Vec::new(),
-				Err(error) => {
-					vec![PreviewFile { error: Some(error.to_string()), ..PreviewFile::default() }]
-				},
+				Err(error) => vec![preview_err(String::new(), &error, None)],
 			};
 		}
-		let sections = match Self::sections(args, streaming) {
+		let input = raw.map_or("", |input| {
+			if streaming {
+				input.rfind('\n').map_or("", |end| &input[..=end])
+			} else {
+				input
+			}
+		});
+		let sections = match parse::split_sloppy_sections_for_preview(input, streaming) {
 			Ok(sections) => sections,
-			Err(error) => {
-				return vec![PreviewFile { error: Some(error.to_string()), ..PreviewFile::default() }];
-			},
+			Err(error) => return vec![preview_err(String::new(), &error, None)],
 		};
 		if sections.is_empty() {
-			if !streaming && Self::missing_target(args) {
-				return vec![PreviewFile {
-					error: Some(
-						"Missing file target: start the payload with *** Edit File: relative/path.ts."
-							.to_owned(),
-					),
-					..PreviewFile::default()
-				}];
-			}
-			return Vec::new();
+			let missing = !streaming
+				&& raw.is_some_and(|text| {
+					!text.trim().is_empty() && split_sloppy_sections(text).is_ok_and(|s| s.is_empty())
+				});
+			return if missing {
+				vec![PreviewFile { error: Some(MISSING_TARGET.to_owned()), ..PreviewFile::default() }]
+			} else {
+				Vec::new()
+			};
 		}
-		let last = sections.len().saturating_sub(1);
+		let last = sections.len() - 1;
 		sections
 			.into_iter()
 			.enumerate()
 			.filter_map(|(index, section)| {
-				// Only the last section can still be streaming; the next
-				// `*** Edit File:` header closes every earlier one.
+				// Only the last section can still stream; the next header closes
+				// earlier ones.
 				let streaming = streaming && index == last;
 				let read = match files.read(&section.path) {
 					Ok(read) => read,
-					Err(_error) if streaming => return None,
-					Err(error) => {
-						return Some(PreviewFile {
-							display: section.path,
-							error: Some(error.to_string()),
-							..PreviewFile::default()
-						});
-					},
+					Err(_) if streaming => return None,
+					Err(error) => return Some(preview_err(section.path, &error, None)),
 				};
 				let mut notes = Vec::new();
-				match apply_sloppy(&read.text, &section.body, ApplyContext {
+				let pass = if streaming {
+					ApplyPass::Streaming
+				} else {
+					ApplyPass::Preview
+				};
+				let ctx = ApplyContext {
 					path: &read.resolved.display,
 					notes: &mut notes,
 					store,
 					canonical: &read.canonical,
-					pass: if streaming {
-						ApplyPass::Streaming
-					} else {
-						ApplyPass::Preview
-					},
-				}) {
+					pass,
+				};
+				match apply_sloppy(&read.text, &section.body, ctx) {
 					Ok(Applied::Changed { text: after, .. }) => {
 						Some(preview_update(&read, &after, streaming))
 					},
 					Ok(Applied::Unchanged(_)) | Err(_) if streaming => None,
-					Ok(Applied::Unchanged(error)) | Err(error) => Some(PreviewFile {
-						display: read.resolved.display.clone(),
-						error: Some(error.to_string()),
-						op: Some(FileOp::Update),
-						..PreviewFile::default()
-					}),
+					Ok(Applied::Unchanged(error)) | Err(error) => {
+						Some(preview_err(read.resolved.display.clone(), &error, Some(FileOp::Update)))
+					},
 				}
 			})
 			.collect()
@@ -197,17 +173,15 @@ impl ModeEngine for SloppyEngine {
 		}
 		let sections = split_sloppy_sections(input)?;
 		if sections.is_empty() {
-			return Err(EditError::parse(
-				"Missing file target: start the payload with *** Edit File: relative/path.ts.",
-			));
+			return Err(EditError::parse(MISSING_TARGET));
 		}
 		let multi_file = sections.len() > 1;
 		let mut staged = Vec::with_capacity(sections.len());
 		let mut unchanged = Vec::new();
 		for section in sections {
 			let read = files.read(&section.path).map_err(|error| {
-				// An unresolved internal URL stays typed so the host can
-				// resolve it and retry.
+				// Keep unresolved internal URLs typed so the host can resolve and
+				// retry.
 				if multi_file && !matches!(error, EditError::UnresolvedUrl(_)) {
 					EditError::InFile { path: section.path.clone(), source: Box::new(error) }
 				} else {
@@ -215,19 +189,18 @@ impl ModeEngine for SloppyEngine {
 				}
 			})?;
 			let mut notes = Vec::new();
-			let context = ApplyContext {
+			let ctx = ApplyContext {
 				path: &read.resolved.display,
 				notes: &mut notes,
 				store,
 				canonical: &read.canonical,
 				pass: ApplyPass::Stage,
 			};
-			// A section that does not parse fails a single-file payload; in a
-			// multi-file one it is that file's rejection.
+			// In a multi-file payload a parse failure rejects only that file.
 			let applied = if multi_file {
-				apply_section(&read.text, &section.body, context)
+				apply_section(&read.text, &section.body, ctx)
 			} else {
-				apply_sloppy(&read.text, &section.body, context)?
+				apply_sloppy(&read.text, &section.body, ctx)?
 			};
 			let mut file = match applied {
 				Applied::Changed { text, rejected } => {
@@ -235,7 +208,7 @@ impl ModeEngine for SloppyEngine {
 					file.after_preview = notes;
 					file
 						.after_preview
-						.extend(rejected.map(|error| format!("{PARTIAL_NOTICE}\n{error}")));
+						.extend(rejected.map(|e| format!("{PARTIAL_NOTICE}\n{e}")));
 					file
 				},
 				Applied::Unchanged(error) => {
@@ -245,7 +218,7 @@ impl ModeEngine for SloppyEngine {
 						.after_preview
 						.push(format!("{PARTIAL_NOTICE}\n{error}"));
 					unchanged.push(if multi_file {
-						remessage(error, |message| format!("[{}]: {message}", read.resolved.display))
+						remessage(error, |msg| format!("[{}]: {msg}", read.resolved.display))
 					} else {
 						error
 					});
@@ -257,7 +230,6 @@ impl ModeEngine for SloppyEngine {
 		}
 		let changed = staged.iter().any(|file| file.op != FileOp::Noop);
 		match join_failures(unchanged) {
-			// No file changed: the call fails with every file's rejections.
 			Some(error) if !changed => Err(error),
 			_ => Ok(staged),
 		}
@@ -271,20 +243,15 @@ impl ModeEngine for SloppyEngine {
 		let Ok(sections) = parse::all_sections(input, false) else {
 			return Inspection { paths: parse::declared_paths(input), ..Inspection::default() };
 		};
-		Inspection {
-			paths:    sections
-				.iter()
-				.map(|section| section.path.clone())
-				.collect(),
-			entries:  sections
-				.into_iter()
-				.filter(|section| !section.body.is_empty())
-				.map(|section| {
-					let digest = parse::digest_body(&section.body).to_owned();
-					(section.path, digest)
-				})
-				.collect(),
-			file_ops: Vec::new(),
+		let mut inspection = Inspection::default();
+		for section in sections {
+			inspection.paths.push(section.path.clone());
+			if !section.body.is_empty() {
+				inspection
+					.entries
+					.push((section.path, parse::digest_body(&section.body).to_owned()));
+			}
 		}
+		inspection
 	}
 }

@@ -3,254 +3,174 @@
 //! the `data.sec.gov` API. Deeper Archives paths name a filing or one of its
 //! documents and are left to the generic reader.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, arr_of, fetch, segment, str_of, strs_of};
+use super::{
+	Action, Context, Site, arr_of,
+	helpers::{Md, fetch_json, is_digits},
+	segment, str_of, strs_of,
+};
 
 /// Registry entry.
 pub const SITE: Site = Site { name: "sec-edgar", open };
 
-const METHOD: &str = "sec-edgar";
-/// Forms shown in the key-filings table.
 const KEY_FORMS: &[&str] = &["10-K", "10-K/A", "10-Q", "10-Q/A", "8-K", "8-K/A"];
-const KEY_FILINGS: usize = 15;
-const ALL_FILINGS: usize = 20;
 
 fn open(url: &Url, _: &Context) -> Option<Action> {
 	let cik = extract_cik(url)?;
-	let api = format!("https://data.sec.gov/submissions/CIK{cik}.json");
-	fetch(Fetch::get(api).accept_json(), move |reply, _| {
-		let company = reply.json_value()?;
-		let name = str_of(&company, "name")
-			.unwrap_or("Unknown company")
-			.to_owned();
-		let markdown = profile(&cik, &company, &name);
-		Done::new(markdown, METHOD)
-			.title(name)
-			.note("Fetched via SEC EDGAR API")
-			.finish()
+	fetch_json(format!("https://data.sec.gov/submissions/CIK{cik}.json"), move |co, _| {
+		let name = str_of(&co, "name").unwrap_or("Unknown company").to_owned();
+		profile(&cik, &co, &name).done("sec-edgar", name, "Fetched via SEC EDGAR API")
 	})
 }
 
-/// The CIK a URL names, as ten digits, or `None` when it names a filing.
 fn extract_cik(url: &Url) -> Option<String> {
 	if !url.host_str()?.contains("sec.gov") {
 		return None;
 	}
 	if let Some((_, cik)) = url
 		.query_pairs()
-		.find(|(key, _)| key.eq_ignore_ascii_case("cik"))
+		.find(|(k, _)| k.eq_ignore_ascii_case("cik"))
 	{
-		return Some(normalize_cik(&cik));
+		return Some(pad_cik(&cik));
 	}
 	let path = url.path();
-	let lower = path.to_lowercase();
+	let lower = path.to_ascii_lowercase();
 	for rest in lower.split("/cik/").skip(1) {
-		let digits = leading_digits(rest);
-		if !digits.is_empty() {
-			return Some(normalize_cik(digits));
+		let d = leading_digits(rest);
+		if !d.is_empty() {
+			return Some(pad_cik(d));
 		}
 	}
 	if let Some(rest) = lower.split("/submissions/cik").nth(1) {
-		let digits = leading_digits(rest);
-		if !digits.is_empty() && rest[digits.len()..].starts_with(".json") {
-			return Some(normalize_cik(digits));
+		let d = leading_digits(rest);
+		if !d.is_empty() && rest[d.len()..].starts_with(".json") {
+			return Some(pad_cik(d));
 		}
 	}
 	if path.contains("/cgi-bin/browse-edgar")
 		&& url
 			.query_pairs()
-			.any(|(key, value)| key == "company" && !value.is_empty())
+			.any(|(k, v)| k == "company" && !v.is_empty())
 	{
 		return None;
 	}
-	let rest = path.strip_prefix("/Archives/edgar/data/")?;
-	let digits = rest.strip_suffix('/').unwrap_or(rest);
-	if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-		return None;
-	}
-	Some(normalize_cik(digits))
+	let d = path
+		.strip_prefix("/Archives/edgar/data/")?
+		.trim_end_matches('/');
+	is_digits(d).then(|| pad_cik(d))
 }
 
-/// Ten digits, zero-padded (`0000320193`).
-fn normalize_cik(cik: &str) -> String {
-	let digits: String = cik.chars().filter(|c| c.is_ascii_digit()).collect();
-	format!("{digits:0>10}")
+fn pad_cik(cik: &str) -> String {
+	format!("{:0>10}", cik.chars().filter(char::is_ascii_digit).collect::<String>())
 }
 
 fn leading_digits(text: &str) -> &str {
-	let end = text
-		.find(|c: char| !c.is_ascii_digit())
-		.unwrap_or(text.len());
-	&text[..end]
+	&text[..text.bytes().take_while(u8::is_ascii_digit).count()]
 }
 
-/// One recent filing of the submissions feed.
-struct Filing<'a> {
-	date:        &'a str,
-	form:        &'a str,
-	accession:   &'a str,
-	document:    &'a str,
-	description: &'a str,
-}
-
-fn profile(cik: &str, company: &Value, name: &str) -> String {
-	let mut md = format!("# {name}\n\n");
-	let _ = write!(md, "**CIK:** {}", str_of(company, "cik").unwrap_or(cik));
-	let tickers = strs_of(company, "tickers");
+fn profile(cik: &str, co: &Value, name: &str) -> Md {
+	let mut md = Md::new(name);
+	md.fmt(format_args!("**CIK:** {}", str_of(co, "cik").unwrap_or(cik)));
+	let tickers = strs_of(co, "tickers");
 	if !tickers.is_empty() {
 		let label = if tickers.len() > 1 {
 			"Tickers"
 		} else {
 			"Ticker"
 		};
-		let _ = write!(md, " · **{label}:** {}", tickers.join(", "));
+		md.fmt(format_args!(" · **{label}:** {}", tickers.join(", ")));
 	}
-	let exchanges = strs_of(company, "exchanges");
-	if !exchanges.is_empty() {
-		let _ = write!(md, " ({})", exchanges.join(", "));
+	let ex = strs_of(co, "exchanges");
+	if !ex.is_empty() {
+		md.fmt(format_args!(" ({})", ex.join(", ")));
 	}
-	md.push('\n');
-	if let Some(entity_type) = str_of(company, "entityType") {
-		let _ = writeln!(md, "**Entity Type:** {entity_type}");
+	md.nl().kv("Entity Type", str_of(co, "entityType"));
+	if let Some(sic) = str_of(co, "sic") {
+		md.fmt(format_args!(
+			"**SIC:** {sic} - {}\n",
+			str_of(co, "sicDescription").unwrap_or_default()
+		));
 	}
-	if let Some(sic) = str_of(company, "sic") {
-		let _ =
-			writeln!(md, "**SIC:** {sic} - {}", str_of(company, "sicDescription").unwrap_or_default());
+	md.kvs(co, &[("State of Incorporation", "stateOfIncorporation"), ("EIN", "ein")]);
+	if let Some(fy) = str_of(co, "fiscalYearEnd") {
+		md.fmt(format_args!(
+			"**Fiscal Year End:** {}/{}\n",
+			fy.get(..2).unwrap_or(fy),
+			fy.get(2..).unwrap_or_default()
+		));
 	}
-	if let Some(state) = str_of(company, "stateOfIncorporation") {
-		let _ = writeln!(md, "**State of Incorporation:** {state}");
-	}
-	if let Some(ein) = str_of(company, "ein") {
-		let _ = writeln!(md, "**EIN:** {ein}");
-	}
-	if let Some(fiscal_year_end) = str_of(company, "fiscalYearEnd") {
-		let month = fiscal_year_end.get(..2).unwrap_or(fiscal_year_end);
-		let day = fiscal_year_end.get(2..).unwrap_or_default();
-		let _ = writeln!(md, "**Fiscal Year End:** {month}/{day}");
-	}
-	md.push('\n');
-
-	if let Some(address) = company
-		.get("addresses")
-		.and_then(|addresses| addresses.get("business"))
-	{
-		let address = format_address(address);
-		if !address.is_empty() {
-			let _ = write!(md, "## Business Address\n\n{address}\n\n");
+	md.nl();
+	if let Some(addr) = co.get("addresses").and_then(|a| a.get("business")) {
+		let mut lines: Vec<String> = ["street1", "street2"]
+			.into_iter()
+			.filter_map(|k| str_of(addr, k).map(str::to_owned))
+			.collect();
+		let city: Vec<_> = ["city", "stateOrCountry", "zipCode"]
+			.into_iter()
+			.filter_map(|k| str_of(addr, k))
+			.collect();
+		if !city.is_empty() {
+			lines.push(city.join(", "));
+		}
+		if !lines.is_empty() {
+			md.fmt(format_args!("## Business Address\n\n{}\n\n", lines.join("\n")));
 		}
 	}
-	if let Some(filings) =
-		filing_table(cik, company, KEY_FORMS, KEY_FILINGS, "Recent Filings (10-K, 10-Q, 8-K)")
-	{
-		md.push_str(&filings);
-	}
-	if let Some(filings) = filing_table(cik, company, &[], ALL_FILINGS, "All Recent Filings") {
-		md.push_str(&filings);
-	}
-
-	let search = segment(name);
-	let _ = write!(
-		md,
+	write_filings(&mut md, cik, co, KEY_FORMS, 15, "Recent Filings (10-K, 10-Q, 8-K)");
+	write_filings(&mut md, cik, co, &[], 20, "All Recent Filings");
+	md.fmt(format_args!(
 		"## Links\n\n- [SEC EDGAR Filings](https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK={cik}&type=&dateb=&owner=include&count=40)\n\
-		 - [Company Search](https://www.sec.gov/cgi-bin/browse-edgar?company={search}&CIK=&type=&owner=include&count=40&action=getcompany)\n"
-	);
+		 - [Company Search](https://www.sec.gov/cgi-bin/browse-edgar?company={}&CIK=&type=&owner=include&count=40&action=getcompany)\n",
+		segment(name)
+	));
 	md
 }
 
-/// The street lines of an address, city line last.
-fn format_address(address: &Value) -> String {
-	let mut parts: Vec<String> = ["street1", "street2"]
-		.iter()
-		.filter_map(|key| str_of(address, key))
-		.map(str::to_owned)
-		.collect();
-	let city_line: Vec<&str> = ["city", "stateOrCountry", "zipCode"]
-		.iter()
-		.filter_map(|key| str_of(address, key))
-		.collect();
-	if !city_line.is_empty() {
-		parts.push(city_line.join(", "));
-	}
-	parts.join("\n")
-}
-
-/// The filings matching `forms` (all when empty), newest first, as a table.
-fn filing_table(
-	cik: &str,
-	company: &Value,
-	forms: &[&str],
-	limit: usize,
-	title: &str,
-) -> Option<String> {
-	let filings = recent_filings(company, forms, limit);
-	if filings.is_empty() {
-		return None;
-	}
-	let mut md =
-		format!("## {title}\n\n| Date | Form | Description |\n|------|------|-------------|\n");
-	for filing in &filings {
-		let description = if filing.description.is_empty() {
-			filing.form
-		} else {
-			filing.description
-		};
-		let url = filing_url(cik, filing.accession, filing.document);
-		let _ = writeln!(md, "| {} | [{}]({url}) | {description} |", filing.date, filing.form);
-	}
-	md.push('\n');
-	Some(md)
-}
-
-/// The parallel arrays of `filings.recent`, read index by index.
-fn recent_filings<'a>(company: &'a Value, forms: &[&str], limit: usize) -> Vec<Filing<'a>> {
-	let Some(recent) = company
-		.get("filings")
-		.and_then(|filings| filings.get("recent"))
-	else {
-		return Vec::new();
+fn write_filings(md: &mut Md, cik: &str, co: &Value, forms: &[&str], limit: usize, title: &str) {
+	let Some(recent) = co.get("filings").and_then(|f| f.get("recent")) else {
+		return;
 	};
-	let entries = arr_of(recent, "form");
-	let dates = arr_of(recent, "filingDate");
-	let accessions = arr_of(recent, "accessionNumber");
-	let documents = arr_of(recent, "primaryDocument");
-	let descriptions = arr_of(recent, "primaryDocDescription");
-	let mut filings = Vec::new();
-	for (index, form) in entries.iter().enumerate() {
-		let Some(form) = form.as_str() else { continue };
-		if !forms.is_empty() && !forms.contains(&form) {
-			continue;
-		}
-		if filings.len() >= limit {
-			break;
-		}
-		filings.push(Filing {
-			date: text_at(dates, index),
-			form,
-			accession: text_at(accessions, index),
-			document: text_at(documents, index),
-			description: text_at(descriptions, index),
-		});
+	let (entries, dates, accs, docs, descs) = (
+		arr_of(recent, "form"),
+		arr_of(recent, "filingDate"),
+		arr_of(recent, "accessionNumber"),
+		arr_of(recent, "primaryDocument"),
+		arr_of(recent, "primaryDocDescription"),
+	);
+	fn at(vs: &[Value], i: usize) -> &str {
+		vs.get(i).and_then(Value::as_str).unwrap_or_default()
 	}
-	filings
-}
-
-fn text_at(values: &[Value], index: usize) -> &str {
-	values
-		.get(index)
-		.and_then(Value::as_str)
-		.unwrap_or_default()
-}
-
-/// The Archives URL of a filing document (`cik` without leading zeros).
-fn filing_url(cik: &str, accession: &str, document: &str) -> String {
-	let accession: String = accession.chars().filter(|c| *c != '-').collect();
-	let cik = cik.trim_start_matches('0');
-	let cik = if cik.is_empty() { "0" } else { cik };
-	format!("https://www.sec.gov/Archives/edgar/data/{cik}/{accession}/{document}")
+	let rows: Vec<_> = entries
+		.iter()
+		.enumerate()
+		.filter_map(|(i, f)| {
+			let form = f.as_str()?;
+			(forms.is_empty() || forms.contains(&form)).then_some((i, form))
+		})
+		.take(limit)
+		.collect();
+	if rows.is_empty() {
+		return;
+	}
+	let cik_num = match cik.trim_start_matches('0') {
+		"" => "0",
+		s => s,
+	};
+	md.fmt(format_args!(
+		"## {title}\n\n| Date | Form | Description |\n|------|------|-------------|\n"
+	));
+	for (i, form) in rows {
+		let desc = match at(descs, i) {
+			"" => form,
+			s => s,
+		};
+		let acc: String = at(accs, i).chars().filter(|&c| c != '-').collect();
+		let url = format!("https://www.sec.gov/Archives/edgar/data/{cik_num}/{acc}/{}", at(docs, i));
+		md.fmt(format_args!("| {} | [{form}]({url}) | {desc} |\n", at(dates, i)));
+	}
+	md.nl();
 }
 
 #[cfg(test)]

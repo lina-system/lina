@@ -1,126 +1,64 @@
 //! SPDX (`spdx.org/licenses/<id>`). The license list's JSON carries the
 //! metadata, cross references and full license text in one request.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
 use super::{
-	Action, Context, Done, Fetch, Site, arr_of, fetch, html_to_markdown, i64_of, segment, str_of,
-	strs_of,
+	Action, Context, Site, arr_of, decode_segment,
+	helpers::{Md, fetch_json, host_segs, push_unique, strip_suffix_icase},
+	html_to_markdown, i64_of, segment, str_of, strs_of,
 };
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "spdx", open };
 
-const METHOD: &str = "spdx-api";
-
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	if !matches!(url.host_str()?, "spdx.org" | "www.spdx.org") {
+	let segs = host_segs(url, &["spdx.org", "www.spdx.org"])?;
+	let ["licenses", raw] = segs.as_slice() else {
 		return None;
-	}
-	let rest = url.path().strip_prefix("/licenses/")?;
-	let rest = rest.strip_suffix('/').unwrap_or(rest);
-	let encoded = strip_html_suffix(rest);
-	if encoded.is_empty() || encoded.contains('/') {
-		return None;
-	}
-	let license_id = percent_decode(encoded).filter(|id| !id.is_empty())?;
-	let api = format!("https://spdx.org/licenses/{}.json", segment(&license_id));
-	fetch(Fetch::get(api).accept_json(), move |reply, _| {
-		let license = reply.json_value()?;
-		let id = str_of(&license, "licenseId").unwrap_or(&license_id);
-		let title = str_of(&license, "name")
-			.or_else(|| str_of(&license, "licenseId"))
-			.unwrap_or(&license_id)
-			.to_owned();
-		let mut md = format!(
-			"# {title}\n\n**License ID:** `{id}`\n**OSI Approved:** {}\n**FSF Libre:** {}\n",
-			yes_no(license.get("isOsiApproved")),
-			yes_no(license.get("isFsfLibre"))
-		);
-		if let Some(description) =
-			str_of(&license, "licenseComments").or_else(|| str_of(&license, "comment"))
-		{
-			let _ = write!(md, "\n## Description\n\n{description}\n");
-		}
-		let references = cross_references(&license);
-		if !references.is_empty() {
-			md.push_str("\n## Cross References\n\n");
-			for reference in &references {
-				let _ = writeln!(md, "- {reference}");
-			}
-		}
-		let text = str_of(&license, "licenseText")
-			.map(str::to_owned)
-			.or_else(|| str_of(&license, "licenseTextHtml").map(|html| html_to_markdown(html, None)));
-		if let Some(text) = text {
-			let _ = write!(md, "\n## License Text\n\n```\n{text}\n```\n");
-		}
-		Done::new(md, METHOD)
-			.title(title)
-			.note("Fetched via SPDX license API")
-			.finish()
-	})
-}
-
-/// Drop a trailing `.html` (case-insensitive), as the TS path pattern does.
-fn strip_html_suffix(path: &str) -> &str {
-	let Some(suffix) = path.get(path.len().saturating_sub(5)..) else {
-		return path;
 	};
-	if path.len() > 5 && suffix.eq_ignore_ascii_case(".html") {
-		&path[..path.len() - 5]
-	} else {
-		path
+	let encoded = strip_suffix_icase(raw, ".html")
+		.filter(|s| !s.is_empty())
+		.unwrap_or(raw);
+	let id = decode_segment(encoded)?.into_owned();
+	if id.is_empty() {
+		return None;
 	}
-}
-
-fn yes_no(value: Option<&Value>) -> &'static str {
-	match value.and_then(Value::as_bool) {
-		Some(true) => "Yes",
-		Some(false) => "No",
-		None => "Unknown",
-	}
-}
-
-/// The cross-reference URLs by `order`, then the `seeAlso` URLs, without
-/// repeats.
-fn cross_references(license: &Value) -> Vec<String> {
-	let mut ordered: Vec<(i64, &str)> = arr_of(license, "crossRef")
-		.iter()
-		.filter_map(|reference| {
-			Some((i64_of(reference, "order").unwrap_or(0), str_of(reference, "url")?))
-		})
-		.collect();
-	ordered.sort_by_key(|(order, _)| *order);
-	let mut references: Vec<String> = ordered.into_iter().map(|(_, url)| url.to_owned()).collect();
-	for url in strs_of(license, "seeAlso") {
-		if !references.iter().any(|seen| seen == url) {
-			references.push(url.to_owned());
+	fetch_json(format!("https://spdx.org/licenses/{}.json", segment(&id)), move |lic, _| {
+		let title = str_of(&lic, "name")
+			.or_else(|| str_of(&lic, "licenseId"))
+			.unwrap_or(&id);
+		let yn = |k| match lic.get(k).and_then(Value::as_bool) {
+			Some(true) => "Yes",
+			Some(false) => "No",
+			None => "Unknown",
+		};
+		let mut refs: Vec<_> = arr_of(&lic, "crossRef")
+			.iter()
+			.filter_map(|r| Some((i64_of(r, "order").unwrap_or(0), str_of(r, "url")?)))
+			.collect();
+		refs.sort_by_key(|&(o, _)| o);
+		let mut urls: Vec<_> = refs.into_iter().map(|(_, u)| u).collect();
+		for u in strs_of(&lic, "seeAlso") {
+			push_unique(&mut urls, u);
 		}
-	}
-	references
-}
-
-/// Percent-decode a path segment (`decodeURIComponent`); `None` on a malformed
-/// escape.
-fn percent_decode(text: &str) -> Option<String> {
-	let bytes = text.as_bytes();
-	let mut out = Vec::with_capacity(bytes.len());
-	let mut index = 0;
-	while index < bytes.len() {
-		if bytes[index] == b'%' {
-			let hex = bytes.get(index + 1..index + 3)?;
-			out.push(u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?);
-			index += 3;
-		} else {
-			out.push(bytes[index]);
-			index += 1;
+		let text = str_of(&lic, "licenseText")
+			.map(str::to_owned)
+			.or_else(|| str_of(&lic, "licenseTextHtml").map(|h| html_to_markdown(h, None)));
+		let mut md = Md::new(title);
+		md.kv_req("License ID", format_args!("`{}`", str_of(&lic, "licenseId").unwrap_or(&id)))
+			.kv_req("OSI Approved", yn("isOsiApproved"))
+			.kv_req("FSF Libre", yn("isFsfLibre"))
+			.section(
+				"Description",
+				str_of(&lic, "licenseComments").or_else(|| str_of(&lic, "comment")),
+			)
+			.bullets("Cross References", &urls);
+		if let Some(t) = text {
+			md.fmt(format_args!("\n## License Text\n\n```\n{t}\n```\n"));
 		}
-	}
-	Some(String::from_utf8_lossy(&out).into_owned())
+		md.done("spdx-api", title, "Fetched via SPDX license API")
+	})
 }
 
 #[cfg(test)]

@@ -50,217 +50,133 @@ impl Feature {
 	}
 }
 
+macro_rules! dispatch {
+	($self:expr, $git:ident => $g:expr, $jj:ident => $j:expr) => {
+		match $self {
+			Self::Git($git) => $g,
+			Self::Jj($jj) => $j,
+		}
+	};
+}
+
 /// A discovered repository, dispatching portable operations to its backend.
 #[derive(Debug, Clone)]
 pub enum Repo {
-	/// Git owns the directory (including jj-git colocated workspaces).
 	Git(Arc<git::GitRepo>),
-	/// Jujutsu owns the directory (its root is strictly deeper than any git
-	/// checkout).
 	Jj(Arc<jj::JjWorkspace>),
 }
 
 impl Repo {
-	/// Which VCS backs this repository.
 	pub const fn kind(&self) -> VcsKind {
-		match self {
-			Self::Git(_) => VcsKind::Git,
-			Self::Jj(_) => VcsKind::Jj,
-		}
+		dispatch!(self, _g => VcsKind::Git, _j => VcsKind::Jj)
 	}
 
-	/// Checkout or workspace root.
 	pub fn root(&self) -> &Path {
-		match self {
-			Self::Git(repo) => repo.root(),
-			Self::Jj(workspace) => workspace.root(),
-		}
+		dispatch!(self, r => r.root(), w => w.root())
 	}
 
-	/// Primary checkout or default workspace root.
 	pub fn primary_root(&self) -> PathBuf {
-		match self {
-			Self::Git(repo) => repo.primary_root(),
-			Self::Jj(workspace) => workspace.primary_root(),
-		}
+		dispatch!(self, r => r.primary_root(), w => w.primary_root())
 	}
 
-	/// Path of `dir` relative to the checkout or workspace root.
 	pub fn prefix_of(&self, dir: &Path) -> Option<String> {
-		match self {
-			Self::Git(repo) => repo.prefix_of(dir),
-			Self::Jj(workspace) => git::relative_prefix(workspace.root(), dir),
-		}
+		dispatch!(self, r => r.prefix_of(dir), w => git::relative_prefix(w.root(), dir))
 	}
 
-	/// Whether this backend implements `feature`.
 	pub const fn supports(&self, feature: Feature) -> bool {
-		match self {
-			Self::Git(_) => true,
-			Self::Jj(_) => match feature {
-				Feature::StagedDiff | Feature::RevDiff => false,
-			},
-		}
+		let _ = feature;
+		matches!(self, Self::Git(_))
 	}
 
-	/// Human label for the working copy: branch for git, bookmark or change id
-	/// for Jujutsu.
 	pub fn label(&self) -> Result<Option<String>> {
-		match self {
-			Self::Git(repo) => repo.current_branch(),
-			Self::Jj(workspace) => workspace.working_copy_label(),
-		}
+		dispatch!(self, r => r.current_branch(), w => w.working_copy_label())
 	}
 
-	/// Commit id currently checked out by the working copy.
-	pub fn head_id(&self) -> Result<Option<String>> {
-		match self {
-			Self::Git(repo) => repo.head_sha(),
-			Self::Jj(workspace) => workspace.head_id(),
-		}
-	}
-
-	/// Count the current staged, unstaged, and untracked changes.
 	pub fn status_summary(&self) -> Result<StatusSummary> {
-		match self {
-			Self::Git(repo) => repo.status_summary(),
-			Self::Jj(workspace) => workspace.status_summary(),
-		}
+		dispatch!(self, r => r.status_summary(), w => w.status_summary())
 	}
 
-	/// Render current changes in git porcelain-v1 form.
 	pub fn status_porcelain(&self, options: &StatusOptions) -> Result<String> {
-		match self {
-			Self::Git(repo) => repo.status_porcelain(options),
-			Self::Jj(workspace) => workspace.status_porcelain(options),
-		}
+		dispatch!(self, r => r.status_porcelain(options), w => w.status_porcelain(options))
 	}
 
-	/// Render the selected changes as a git-format patch.
 	pub fn diff_text(&self, options: &DiffOptions) -> Result<String> {
 		match self {
 			Self::Git(repo) => repo.diff_text(options),
-			Self::Jj(workspace) => {
+			Self::Jj(ws) => {
 				require_jj_diff_options(options)?;
-				// Jujutsu rendering has no cap to enforce (`JjWorkspace::diff_text`
-				// takes no byte budget), so a caller-supplied `max_bytes` would
-				// silently go unhonored here; refuse it instead of pretending to
-				// bound memory we cannot bound. `changed_files`/`numstat` below
-				// share `require_jj_diff_options` for the cached/base/head checks
-				// but never render text, so a `max_bytes` inert for them must not
-				// be rejected (see the P2 finding on this validator).
+				// jj-lib diff rendering has no byte budget; refuse instead of
+				// ignoring.
 				if options.max_bytes.is_some() {
 					return Err(Error::Unsupported {
 						operation: "diffMaxBytes",
 						backend:   VcsKind::Jj,
 					});
 				}
-				workspace.diff_text(&options.files, true)
+				ws.diff_text(&options.files, true)
 			},
 		}
 	}
 
-	/// Return changed paths, using destination paths for renames.
 	pub fn changed_files(&self, options: &DiffOptions) -> Result<Vec<String>> {
 		match self {
 			Self::Git(repo) => repo.changed_files(options),
-			Self::Jj(workspace) => {
+			Self::Jj(ws) => {
 				require_jj_diff_options(options)?;
-				workspace.changed_files(&options.files, true)
+				ws.changed_files(&options.files, true)
 			},
 		}
 	}
 
-	/// Return per-file added and removed line counts.
 	pub fn numstat(&self, options: &DiffOptions) -> Result<Vec<NumstatEntry>> {
 		match self {
 			Self::Git(repo) => repo.numstat(options),
-			Self::Jj(workspace) => {
+			Self::Jj(ws) => {
 				require_jj_diff_options(options)?;
-				workspace.numstat(&options.files)
+				ws.numstat(&options.files)
 			},
 		}
 	}
 
-	/// Render every working-copy change since the last commit.
 	pub fn uncommitted_diff(&self, files: &[String]) -> Result<String> {
 		match self {
 			Self::Git(repo) => {
 				if repo.head_sha()?.is_none() {
-					let unstaged = repo
-						.diff_text(&DiffOptions { files: files.to_vec(), ..DiffOptions::default() })?;
-					let staged = repo.diff_text(&DiffOptions {
-						cached: true,
-						files: files.to_vec(),
-						..DiffOptions::default()
-					})?;
-					Ok(git::join_patches(&[unstaged, staged]))
+					let f = files.to_vec();
+					let u = repo.diff_text(&DiffOptions { files: f.clone(), ..Default::default() })?;
+					let s =
+						repo.diff_text(&DiffOptions { cached: true, files: f, ..Default::default() })?;
+					Ok(git::join_patches(&[u, s]))
 				} else {
 					repo.diff_text(&DiffOptions {
-						base: Some("HEAD".to_owned()),
+						base: Some("HEAD".into()),
 						files: files.to_vec(),
-						..DiffOptions::default()
+						..Default::default()
 					})
 				}
 			},
-			Self::Jj(workspace) => workspace.diff_text(files, true),
+			Self::Jj(ws) => ws.diff_text(files, true),
 		}
 	}
 
-	/// Return recent commit subjects, newest first.
-	pub fn log_subjects(&self, count: usize) -> Result<Vec<String>> {
-		match self {
-			Self::Git(repo) => repo.log_subjects(count),
-			Self::Jj(workspace) => workspace.log_subjects(count),
-		}
-	}
-
-	/// Return recent commits in compact one-line form.
 	pub fn log_onelines(&self, count: usize) -> Result<Vec<String>> {
-		match self {
-			Self::Git(repo) => repo.log_onelines(count),
-			Self::Jj(workspace) => workspace.log_onelines(count),
-		}
+		dispatch!(self, r => r.log_onelines(count), w => w.log_onelines(count))
 	}
 
-	/// Read commit identity, parents, author, date, and full message.
 	pub fn commit_details(&self, rev: &str) -> Result<CommitDetails> {
-		match self {
-			Self::Git(repo) => repo.commit_details(rev),
-			Self::Jj(workspace) => workspace.commit_details(rev),
-		}
+		dispatch!(self, r => r.commit_details(rev), w => w.commit_details(rev))
 	}
 
-	/// List tracked paths, or untracked paths when `others` is true.
 	pub fn ls_files(&self, others: bool, exclude_standard: bool) -> Result<Vec<String>> {
-		match self {
-			Self::Git(repo) => repo.ls_files(others, exclude_standard),
-			Self::Jj(workspace) => workspace.ls_files(others),
-		}
+		dispatch!(self, r => r.ls_files(others, exclude_standard), w => w.ls_files(others))
 	}
 
-	/// Filesystem target whose metadata changes when the repository head moves.
-	pub fn watch_target(&self) -> PathBuf {
-		match self {
-			Self::Git(repo) => repo.head_watch_target(),
-			Self::Jj(workspace) => workspace.watch_target(),
-		}
-	}
-
-	/// Access the git-specific handle when this is a git repository.
 	pub const fn as_git(&self) -> Option<&Arc<git::GitRepo>> {
-		match self {
-			Self::Git(repo) => Some(repo),
-			Self::Jj(_) => None,
-		}
+		dispatch!(self, r => Some(r), _w => None)
 	}
 
-	/// Access the Jujutsu-specific handle when this is a Jujutsu workspace.
 	pub const fn as_jj(&self) -> Option<&Arc<jj::JjWorkspace>> {
-		match self {
-			Self::Git(_) => None,
-			Self::Jj(workspace) => Some(workspace),
-		}
+		dispatch!(self, _r => None, w => Some(w))
 	}
 }
 

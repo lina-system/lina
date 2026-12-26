@@ -417,22 +417,11 @@ fn node_line_count(node: Node<'_>) -> u32 {
 }
 
 fn is_comment_kind(language: SupportLang, kind: &str) -> bool {
+	use SupportLang::*;
 	match language {
-		SupportLang::TypeScript | SupportLang::Tsx | SupportLang::JavaScript => kind == "comment",
-		SupportLang::Rust => kind == "block_comment",
-		SupportLang::Python => kind == "comment",
-		SupportLang::Go => kind == "comment",
-		SupportLang::Fortran => kind == "comment",
-		SupportLang::Java => kind == "block_comment",
-		SupportLang::C | SupportLang::Cpp | SupportLang::ObjC => kind == "comment",
-		SupportLang::CSharp => kind == "comment",
-		SupportLang::Ruby => kind == "comment",
-		SupportLang::Php => kind == "comment",
-		SupportLang::Swift => kind == "comment",
-		SupportLang::Kotlin => kind == "block_comment",
-		SupportLang::Scala => kind == "block_comment",
-		SupportLang::Lua => kind == "comment",
-		SupportLang::EmacsLisp => kind == "comment",
+		TypeScript | Tsx | JavaScript | Python | Go | Fortran | C | Cpp | ObjC | CSharp | Ruby
+		| Php | Swift | Lua | EmacsLisp => kind == "comment",
+		Rust | Java | Kotlin | Scala => kind == "block_comment",
 		_ => false,
 	}
 }
@@ -774,69 +763,29 @@ fn is_elidable_kind(language: SupportLang, kind: &str) -> bool {
 }
 
 fn is_groupable_kind(language: SupportLang, kind: &str) -> bool {
+	use SupportLang::*;
 	match language {
-		SupportLang::TypeScript | SupportLang::Tsx | SupportLang::JavaScript => {
-			kind == "import_statement"
-		},
-		SupportLang::Rust => matches!(kind, "use_declaration" | "extern_crate_declaration"),
-		SupportLang::Python => {
+		TypeScript | Tsx | JavaScript => kind == "import_statement",
+		Rust => matches!(kind, "use_declaration" | "extern_crate_declaration"),
+		Python => {
 			matches!(kind, "import_statement" | "import_from_statement" | "future_import_statement")
 		},
-		SupportLang::Go => kind == "import_declaration",
-		SupportLang::Java => kind == "import_declaration",
-		SupportLang::C | SupportLang::Cpp => kind == "preproc_include",
-		SupportLang::ObjC => matches!(kind, "preproc_include" | "import_declaration"),
-		SupportLang::CSharp => kind == "using_directive",
-		SupportLang::Php => kind == "namespace_use_declaration",
-		SupportLang::Swift => kind == "import_declaration",
-		SupportLang::Scala => matches!(kind, "import_declaration" | "import"),
-		SupportLang::Dart => kind == "import_or_export",
-		SupportLang::Ocaml => kind == "open_module",
-		SupportLang::Solidity => kind == "import_directive",
-		SupportLang::Julia => matches!(kind, "import_statement" | "using_statement"),
-		SupportLang::Proto => kind == "import",
-		SupportLang::Fortran => kind == "use_statement",
-		// Languages where imports either have no run pattern, are wrapped in a
-		// single AST node already covered by `is_elidable_kind` (Kotlin's
-		// `import_list`, Haskell's `imports`), or live inside a too-generic
-		// container (Powershell `statement_list`).
-		SupportLang::Kotlin
-		| SupportLang::Haskell
-		| SupportLang::Powershell
-		| SupportLang::Ruby
-		| SupportLang::Lua
-		| SupportLang::Elixir
-		| SupportLang::Erlang
-		| SupportLang::EmacsLisp
-		| SupportLang::Clojure
-		| SupportLang::Sql
-		| SupportLang::Zig
-		| SupportLang::Odin
-		| SupportLang::Verilog
-		| SupportLang::Tlaplus
-		| SupportLang::Nix
-		| SupportLang::R
-		| SupportLang::Starlark
-		| SupportLang::Bash
-		| SupportLang::Astro
-		| SupportLang::Vue
-		| SupportLang::Svelte
-		| SupportLang::Html
-		| SupportLang::Css
-		| SupportLang::Json
-		| SupportLang::Xml
-		| SupportLang::Markdown
-		| SupportLang::Graphql
-		| SupportLang::Hcl
-		| SupportLang::Dockerfile
-		| SupportLang::Cmake
-		| SupportLang::Make
-		| SupportLang::Just
-		| SupportLang::Yaml
-		| SupportLang::Toml
-		| SupportLang::Ini
-		| SupportLang::Diff
-		| SupportLang::Regex => false,
+		Go | Java | Swift => kind == "import_declaration",
+		C | Cpp => kind == "preproc_include",
+		ObjC => matches!(kind, "preproc_include" | "import_declaration"),
+		CSharp => kind == "using_directive",
+		Php => kind == "namespace_use_declaration",
+		Scala => matches!(kind, "import_declaration" | "import"),
+		Dart => kind == "import_or_export",
+		Ocaml => kind == "open_module",
+		Solidity => kind == "import_directive",
+		Julia => matches!(kind, "import_statement" | "using_statement"),
+		Proto => kind == "import",
+		Fortran => kind == "use_statement",
+		// Other languages either have no import run, wrap imports in a single
+		// elidable node (Kotlin `import_list`, Haskell `imports`), or place them
+		// in a generic container (Powershell `statement_list`).
+		_ => false,
 	}
 }
 

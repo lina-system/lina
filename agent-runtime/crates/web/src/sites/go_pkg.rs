@@ -2,58 +2,50 @@
 //! version from the Go module proxy, then the package page's synopsis,
 //! documentation, index and imports.
 
-use std::{fmt::Write as _, ops::Range};
+use std::fmt::Write as _;
 
 use serde_json::Value;
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, fetch, html_to_markdown, segment, str_of};
-use crate::dom::{self, Element, Node};
+use super::{
+	Action, Context, Done, Fetch, Site, fetch,
+	helpers::{dom_escape, dom_find, dom_find_all, dom_has_class, dom_text},
+	html_to_markdown, segment, str_of,
+};
+use crate::dom::{self, Doc, Node};
 
 /// Registry entry.
 pub const SITE: Site = Site { name: "go-pkg", open };
 
-const METHOD: &str = "go-pkg";
 const PROXY: &str = "https://proxy.golang.org";
-/// Exports listed before eliding.
-const EXPORTS: usize = 50;
-/// Imports listed before eliding.
-const IMPORTS: usize = 20;
-/// Documentation paragraphs rendered.
-const PARAGRAPHS: usize = 3;
 
 fn open(url: &Url, _: &Context) -> Option<Action> {
 	if url.host_str()? != "pkg.go.dev" {
 		return None;
 	}
-	let path = url
-		.path()
-		.strip_prefix('/')
-		.filter(|path| !path.is_empty())?
-		.to_owned();
-	let (module, version) = split_version(&path);
-	// Standard-library packages (`net/http`, `fmt`: no dot in the first path
-	// element) belong to module `std`, which the module proxy does not serve.
-	let standard_library = !module.split('/').next().unwrap_or_default().contains('.');
+	let path = url.path().strip_prefix('/').filter(|p| !p.is_empty())?;
+	let (module, version) = match path.split_once('@') {
+		Some((m, rest)) => (m.to_owned(), rest.split('/').next().unwrap_or(rest).to_owned()),
+		None => (path.to_owned(), "latest".to_owned()),
+	};
 	let page = url.as_str().to_owned();
-	if standard_library {
+	// Stdlib packages (`net/http`, `fmt`: no dot in first segment) have no proxy
+	// entry.
+	if !module.split('/').next().unwrap_or_default().contains('.') {
 		return page_action(page, "std".to_owned(), version, None, true);
 	}
 	let latest = version == "latest";
-	let proxy = if latest {
-		Fetch::get(format!("{PROXY}/{}/@latest", segment(&module))).accept_json()
+	let api = if latest {
+		format!("{PROXY}/{}/@latest", segment(&module))
 	} else {
-		Fetch::get(format!("{PROXY}/{}/@v/{}.info", segment(&module), segment(&version)))
-			.accept_json()
+		format!("{PROXY}/{}/@v/{}.info", segment(&module), segment(&version))
 	};
-	fetch(proxy, move |reply, _| {
-		// A failed or unreadable lookup leaves the page's version chip to name
-		// it.
+	fetch(Fetch::get(api).accept_json(), move |reply, _| {
 		let info = reply.json_value();
 		let version = if latest {
 			info
 				.as_ref()
-				.and_then(|info| str_of(info, "Version"))
+				.and_then(|v| str_of(v, "Version"))
 				.map_or(version, str::to_owned)
 		} else {
 			version
@@ -62,34 +54,23 @@ fn open(url: &Url, _: &Context) -> Option<Action> {
 	})
 }
 
-/// Module path and requested version of a pkg.go.dev path.
-fn split_version(path: &str) -> (String, String) {
-	match path.split_once('@') {
-		Some((module, rest)) => {
-			(module.to_owned(), rest.split('/').next().unwrap_or(rest).to_owned())
-		},
-		None => (path.to_owned(), "latest".to_owned()),
-	}
-}
-
 fn page_action(
 	page: String,
 	module: String,
 	version: String,
 	info: Option<Value>,
-	standard_library: bool,
+	stdlib: bool,
 ) -> Option<Action> {
 	fetch(Fetch::get(page), move |reply, _| {
-		let html = reply.body_text()?;
-		let (title, markdown, mut notes) =
-			read_page(&html, &module, &version, info.as_ref(), standard_library)?;
+		let (title, md, mut notes) =
+			read_page(&reply.body_text()?, &module, &version, info.as_ref(), stdlib)?;
 		if let Some(info) = info.as_ref() {
 			notes.push(format!(
 				"published {}",
 				info.get("Time").and_then(Value::as_str).unwrap_or_default()
 			));
 		}
-		let mut done = Done::new(markdown, METHOD).title(title);
+		let mut done = Done::new(md, "go-pkg").title(title);
 		for note in notes {
 			done = done.note(note);
 		}
@@ -97,359 +78,210 @@ fn page_action(
 	})
 }
 
-/// Title, Markdown and notes of a package page.
 fn read_page(
 	html: &str,
 	module: &str,
 	version: &str,
 	info: Option<&Value>,
-	standard_library: bool,
+	stdlib: bool,
 ) -> Option<(String, String, Vec<String>)> {
-	let nodes = dom::parse(html).ok()?;
+	let doc = dom::parse(html).ok()?;
+	let all = 0..doc.len();
 	let mut notes = Vec::new();
-
-	let module = actual_module(&nodes, module, standard_library);
-	let version = named_version(&nodes, version, info.is_some());
-	let license = license(&nodes);
-	let import_path = import_path(&nodes, &module);
-
-	let mut sections = header(&import_path, &module, &version, &license);
-	synopsis(&nodes, &mut sections);
-	documentation(&nodes, &mut sections);
-	index(&nodes, &mut sections, &mut notes);
-	imports(&nodes, &mut sections, &mut notes);
-	Some((import_path, sections.join("\n"), notes))
-}
-
-/// The module the breadcrumb names, which is where a subpackage belongs.
-fn actual_module(nodes: &[Node], module: &str, standard_library: bool) -> String {
-	if standard_library {
-		return module.to_owned();
-	}
-	find_tag(nodes, 0..nodes.len(), |element| has_class(element, "go-Breadcrumb"))
-		.and_then(|(_, breadcrumb)| {
-			find_tag(nodes, breadcrumb.children.clone(), |element| {
-				element.name() == "a"
-					&& element
-						.attr("href")
-						.is_some_and(|href| href.starts_with('/'))
+	let module = if stdlib {
+		module.to_owned()
+	} else {
+		dom_find(&doc, all.clone(), |e| dom_has_class(e, "go-Breadcrumb"))
+			.and_then(|(_, b)| {
+				dom_find(&doc, b.children(), |e| {
+					e.name() == "a" && e.attr("href").is_some_and(|h| h.starts_with('/'))
+				})
 			})
-		})
-		.and_then(|(_, link)| link.attr("href"))
-		.map_or_else(
-			|| module.to_owned(),
-			|href| {
-				href
-					.trim_start_matches('/')
-					.split('@')
-					.next()
-					.unwrap_or_default()
-					.to_owned()
-			},
-		)
-}
-
-/// The page's version chip (`go1.x` for a standard-library package) when the
-/// proxy did not name the version.
-fn named_version(nodes: &[Node], version: &str, known: bool) -> String {
-	if known {
-		return version.to_owned();
-	}
-	find_tag(nodes, 0..nodes.len(), |element| has_class(element, "go-Chip"))
-		.map(|(_, chip)| text_of(nodes, chip.children.clone()))
-		.map(|text| text.trim().to_owned())
-		.filter(|text| text.starts_with('v') || text.starts_with("go"))
-		.unwrap_or_else(|| version.to_owned())
-}
-
-fn license(nodes: &[Node]) -> String {
-	find_tag(nodes, 0..nodes.len(), |element| {
-		element.attr("data-test-id") == Some("UnitHeader-license")
+			.and_then(|(_, a)| a.attr("href"))
+			.map_or_else(
+				|| module.to_owned(),
+				|h| {
+					h.trim_start_matches('/')
+						.split('@')
+						.next()
+						.unwrap_or_default()
+						.to_owned()
+				},
+			)
+	};
+	let version = if info.is_some() {
+		version.to_owned()
+	} else {
+		dom_find(&doc, all.clone(), |e| dom_has_class(e, "go-Chip"))
+			.map(|(_, c)| dom_text(&doc, c.children()).trim().to_owned())
+			.filter(|t| t.starts_with('v') || t.starts_with("go"))
+			.unwrap_or_else(|| version.to_owned())
+	};
+	let license =
+		dom_find(&doc, all.clone(), |e| e.attr("data-test-id") == Some("UnitHeader-license"))
+			.map(|(_, e)| dom_text(&doc, e.children()).trim().to_owned())
+			.filter(|l| !l.is_empty())
+			.unwrap_or_else(|| "Unknown".to_owned());
+	let import_path = dom_find(&doc, all.clone(), |e| {
+		e.name() == "input" && e.attr("data-test-id") == Some("UnitHeader-importPath")
 	})
-	.map(|(_, element)| text_of(nodes, element.children.clone()).trim().to_owned())
-	.filter(|license| !license.is_empty())
-	.unwrap_or_else(|| "Unknown".to_owned())
-}
+	.and_then(|(_, e)| e.attr("value"))
+	.filter(|v| !v.is_empty())
+	.map_or_else(|| module.clone(), str::to_owned);
 
-fn import_path(nodes: &[Node], module: &str) -> String {
-	find_tag(nodes, 0..nodes.len(), |element| {
-		element.name() == "input" && element.attr("data-test-id") == Some("UnitHeader-importPath")
-	})
-	.and_then(|(_, element)| element.attr("value"))
-	.filter(|value| !value.is_empty())
-	.map_or_else(|| module.to_owned(), str::to_owned)
-}
-
-fn header(import_path: &str, module: &str, version: &str, license: &str) -> Vec<String> {
-	vec![
+	let mut out = vec![
 		format!("# {import_path}"),
 		String::new(),
 		format!("**Module:** {module}"),
 		format!("**Version:** {version}"),
 		format!("**License:** {license}"),
 		String::new(),
-	]
-}
-
-fn synopsis(nodes: &[Node], sections: &mut Vec<String>) {
-	let Some((_, header)) =
-		find_tag(nodes, 0..nodes.len(), |element| has_class(element, "go-Main-headerContent"))
-	else {
-		return;
-	};
-	let Some((_, paragraph)) =
-		find_tag(nodes, header.children.clone(), |element| element.name() == "p")
-	else {
-		return;
-	};
-	let synopsis = text_of(nodes, paragraph.children.clone()).trim().to_owned();
-	if synopsis.is_empty() {
-		return;
-	}
-	sections.push("## Synopsis".to_owned());
-	sections.push(String::new());
-	sections.push(synopsis);
-	sections.push(String::new());
-}
-
-fn documentation(nodes: &[Node], sections: &mut Vec<String>) {
-	let Some((_, section)) = find_tag(nodes, 0..nodes.len(), |element| {
-		element.attr("id") == Some("section-documentation")
-	}) else {
-		return;
-	};
-	sections.push("## Documentation".to_owned());
-	sections.push(String::new());
-
-	if let Some((_, message)) =
-		find_tag(nodes, section.children.clone(), |element| has_class(element, "go-Message"))
+	];
+	if let Some(syn) = dom_find(&doc, all.clone(), |e| dom_has_class(e, "go-Main-headerContent"))
+		.and_then(|(_, h)| dom_find(&doc, h.children(), |e| e.name() == "p"))
+		.map(|(_, p)| dom_text(&doc, p.children()).trim().to_owned())
+		.filter(|s| !s.is_empty())
 	{
-		let overview = html_to_markdown(&inner_html(nodes, message.children.clone()), None);
-		sections.push(overview.trim().to_owned());
-		sections.push(String::new());
+		out.extend(["## Synopsis".to_owned(), String::new(), syn, String::new()]);
 	}
-
-	let Some((_, content)) = find_tag(nodes, section.children.clone(), |element| {
-		has_class(element, "Documentation-content")
-	}) else {
-		return;
-	};
-	let mut parts = Vec::new();
-	for (_, paragraph) in find_all(nodes, content.children.clone(), |element| element.name() == "p")
-		.into_iter()
-		.take(PARAGRAPHS)
-	{
-		let text = html_to_markdown(&inner_html(nodes, paragraph.children.clone()), None);
-		let text = text.trim();
-		if !text.is_empty() {
-			parts.push(text.to_owned());
+	if let Some((_, sec)) = dom_find(&doc, all, |e| e.attr("id") == Some("section-documentation")) {
+		out.extend(["## Documentation".to_owned(), String::new()]);
+		if let Some((_, msg)) = dom_find(&doc, sec.children(), |e| dom_has_class(e, "go-Message")) {
+			out.push(
+				html_to_markdown(&inner_html(&doc, msg.children()), None)
+					.trim()
+					.to_owned(),
+			);
+			out.push(String::new());
+		}
+		if let Some((_, content)) =
+			dom_find(&doc, sec.children(), |e| dom_has_class(e, "Documentation-content"))
+		{
+			let parts: Vec<_> = dom_find_all(&doc, content.children(), |e| e.name() == "p")
+				.into_iter()
+				.take(3)
+				.map(|(_, p)| {
+					html_to_markdown(&inner_html(&doc, p.children()), None)
+						.trim()
+						.to_owned()
+				})
+				.filter(|t| !t.is_empty())
+				.collect();
+			if !parts.is_empty() {
+				out.extend([parts.join("\n\n"), String::new()]);
+			}
 		}
 	}
-	if !parts.is_empty() {
-		sections.push(parts.join("\n\n"));
-		sections.push(String::new());
-	}
+	list_section(
+		&doc,
+		"section-index",
+		"Documentation-indexList",
+		"Index",
+		"exports",
+		50,
+		true,
+		&mut out,
+		&mut notes,
+	);
+	list_section(
+		&doc,
+		"section-imports",
+		"go-Message",
+		"Imports",
+		"imports",
+		20,
+		false,
+		&mut out,
+		&mut notes,
+	);
+	Some((import_path, out.join("\n"), notes))
 }
 
-fn index(nodes: &[Node], sections: &mut Vec<String>, notes: &mut Vec<String>) {
-	let Some((_, section)) =
-		find_tag(nodes, 0..nodes.len(), |element| element.attr("id") == Some("section-index"))
-	else {
+#[allow(
+	clippy::too_many_arguments,
+	reason = "section renderer takes document, selectors, labels, and output buffers"
+)]
+fn list_section(
+	doc: &Doc<'_>,
+	sec_id: &str,
+	list_class: &str,
+	heading: &str,
+	noun: &str,
+	limit: usize,
+	via_li: bool,
+	out: &mut Vec<String>,
+	notes: &mut Vec<String>,
+) {
+	let Some((_, sec)) = dom_find(doc, 0..doc.len(), |e| e.attr("id") == Some(sec_id)) else {
 		return;
 	};
-	let Some((_, list)) = find_tag(nodes, section.children.clone(), |element| {
-		has_class(element, "Documentation-indexList")
-	}) else {
+	let Some((_, list)) = dom_find(doc, sec.children(), |e| dom_has_class(e, list_class)) else {
 		return;
 	};
-	sections.push("## Index".to_owned());
-	sections.push(String::new());
-
-	let mut exports = Vec::new();
-	for (_, item) in find_all(nodes, list.children.clone(), |element| element.name() == "li") {
-		let Some((_, link)) = find_tag(nodes, item.children.clone(), |element| element.name() == "a")
-		else {
-			continue;
-		};
-		let name = text_of(nodes, link.children.clone());
-		let name = name.trim();
-		if !name.is_empty() {
-			exports.push(format!("- {name}"));
-		}
-	}
-	if exports.is_empty() {
+	out.extend([format!("## {heading}"), String::new()]);
+	let items: Vec<_> =
+		dom_find_all(doc, list.children(), |e| e.name() == if via_li { "li" } else { "a" })
+			.into_iter()
+			.filter_map(|(_, el)| {
+				let (_, link) = if via_li {
+					dom_find(doc, el.children(), |e| e.name() == "a")?
+				} else {
+					(0, el)
+				};
+				let name = dom_text(doc, link.children());
+				let name = name.trim();
+				(!name.is_empty()).then(|| format!("- {name}"))
+			})
+			.collect();
+	if items.is_empty() {
 		return;
 	}
-	let total = exports.len();
-	sections.push(
-		exports
+	out.push(
+		items
 			.iter()
-			.take(EXPORTS)
+			.take(limit)
 			.cloned()
 			.collect::<Vec<_>>()
 			.join("\n"),
 	);
-	if total > EXPORTS {
-		notes.push(format!("showing {EXPORTS} of {total} exports"));
-		sections.push(format!("\n[…{} exports elided…]", total - EXPORTS));
+	if items.len() > limit {
+		notes.push(format!("showing {limit} of {} {noun}", items.len()));
+		out.push(format!("\n[…{} {noun} elided…]", items.len() - limit));
 	}
-	sections.push(String::new());
+	out.push(String::new());
 }
 
-fn imports(nodes: &[Node], sections: &mut Vec<String>, notes: &mut Vec<String>) {
-	let Some((_, section)) =
-		find_tag(nodes, 0..nodes.len(), |element| element.attr("id") == Some("section-imports"))
-	else {
-		return;
-	};
-	let Some((_, list)) =
-		find_tag(nodes, section.children.clone(), |element| has_class(element, "go-Message"))
-	else {
-		return;
-	};
-	sections.push("## Imports".to_owned());
-	sections.push(String::new());
-
-	let mut imports = Vec::new();
-	for (_, link) in find_all(nodes, list.children.clone(), |element| element.name() == "a") {
-		let name = text_of(nodes, link.children.clone());
-		let name = name.trim();
-		if !name.is_empty() {
-			imports.push(format!("- {name}"));
-		}
-	}
-	if imports.is_empty() {
-		return;
-	}
-	let total = imports.len();
-	sections.push(
-		imports
-			.iter()
-			.take(IMPORTS)
-			.cloned()
-			.collect::<Vec<_>>()
-			.join("\n"),
-	);
-	if total > IMPORTS {
-		notes.push(format!("showing {IMPORTS} of {total} imports"));
-		sections.push(format!("\n[…{} imports elided…]", total - IMPORTS));
-	}
-	sections.push(String::new());
-}
-
-/// Elements of `range` in document order, with their arena index.
-fn elements(nodes: &[Node], range: Range<usize>) -> impl Iterator<Item = (usize, &Element)> + '_ {
-	range.filter_map(move |index| match &nodes[index] {
-		Node::Tag(element) => Some((index, element)),
-		Node::Text(_) => None,
-	})
-}
-
-/// First element of `range` matching `predicate`.
-fn find_tag(
-	nodes: &[Node],
-	range: Range<usize>,
-	predicate: impl Fn(&Element) -> bool,
-) -> Option<(usize, &Element)> {
-	elements(nodes, range).find(|(_, element)| predicate(element))
-}
-
-/// Every element of `range` matching `predicate`, in document order.
-fn find_all(
-	nodes: &[Node],
-	range: Range<usize>,
-	predicate: impl Fn(&Element) -> bool,
-) -> Vec<(usize, &Element)> {
-	elements(nodes, range)
-		.filter(|(_, element)| predicate(element))
-		.collect()
-}
-
-/// Whole-class match, as a `.class` selector does.
-fn has_class(element: &Element, class: &str) -> bool {
-	element
-		.attr("class")
-		.is_some_and(|classes| classes.split_whitespace().any(|name| name == class))
-}
-
-/// Text of `range`, the `textContent` of the element owning it.
-fn text_of(nodes: &[Node], range: Range<usize>) -> String {
+fn inner_html(doc: &Doc<'_>, range: std::ops::Range<usize>) -> String {
 	let mut out = String::new();
-	for node in &nodes[range] {
-		if let Node::Text(text) = node {
-			out.push_str(text);
-		}
+	for node in doc.iter_range(range) {
+		write_node(doc, &node, &mut out);
 	}
 	out
 }
 
-/// HTML of `range`, so an HTML fragment can be rendered as Markdown. The arena
-/// keeps attributes behind key lookups, so links and images are serialized with
-/// the attributes Markdown rendering needs.
-fn inner_html(nodes: &[Node], range: Range<usize>) -> String {
-	let mut out = String::new();
-	for node in &nodes[range] {
-		write_node(nodes, node, &mut out);
-	}
-	out
-}
-
-/// Appends `text` with the characters HTML text needs escaped: `&`, `<`, `>`.
-fn encode_text_to_string(text: &str, out: &mut String) {
-	for character in text.chars() {
-		match character {
-			'&' => out.push_str("&amp;"),
-			'<' => out.push_str("&lt;"),
-			'>' => out.push_str("&gt;"),
-			_ => out.push(character),
-		}
-	}
-}
-
-/// Appends `value` with the characters a double-quoted attribute needs
-/// escaped: `&`, `<`, `>`, `"`.
-fn encode_double_quoted_attribute_to_string(value: &str, out: &mut String) {
-	for character in value.chars() {
-		match character {
-			'&' => out.push_str("&amp;"),
-			'<' => out.push_str("&lt;"),
-			'>' => out.push_str("&gt;"),
-			'"' => out.push_str("&quot;"),
-			_ => out.push(character),
-		}
-	}
-}
-
-fn write_node(nodes: &[Node], node: &Node, out: &mut String) {
+fn write_node(doc: &Doc<'_>, node: &Node, out: &mut String) {
 	match node {
-		Node::Text(text) => {
-			encode_text_to_string(text, out);
-		},
-		Node::Tag(element) => {
-			out.push('<');
-			out.push_str(element.name());
-			match element.name() {
-				"a" => write_attr(element, "href", out),
-				"img" => {
-					write_attr(element, "src", out);
-					write_attr(element, "alt", out);
-				},
-				_ => {},
+		Node::Text(text) => dom_escape(text, false, out),
+		Node::Tag(el) => {
+			let _ = write!(out, "<{}", el.name());
+			let attrs: &[&str] = match el.name() {
+				"a" => &["href"],
+				"img" => &["src", "alt"],
+				_ => &[],
+			};
+			for &name in attrs {
+				if let Some(val) = el.attr(name) {
+					let _ = write!(out, " {name}=\"");
+					dom_escape(val, true, out);
+					out.push('"');
+				}
 			}
 			out.push('>');
-			for child in &nodes[element.children.clone()] {
-				write_node(nodes, child, out);
+			for child in doc.iter_range(el.children()) {
+				write_node(doc, &child, out);
 			}
-			let _ = write!(out, "</{}>", element.name());
+			let _ = write!(out, "</{}>", el.name());
 		},
-	}
-}
-
-fn write_attr(element: &Element, name: &str, out: &mut String) {
-	if let Some(value) = element.attr(name) {
-		let _ = write!(out, " {name}=\"");
-		encode_double_quoted_attribute_to_string(value, out);
-		out.push('"');
 	}
 }
 

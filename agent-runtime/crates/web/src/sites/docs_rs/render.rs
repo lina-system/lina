@@ -22,16 +22,8 @@ pub(super) fn module(
 	version: Option<&str>,
 	path: &[String],
 ) -> String {
-	let mut out = String::from("# ");
-	for (i, name) in path.iter().enumerate() {
-		if i != 0 {
-			out.push_str("::");
-		}
-		out.push_str(name);
-	}
-	out.push_str("\n\n");
+	let mut out = format!("# {}\n\n", path.join("::"));
 	write_docs(&mut out, module);
-
 	let Some(ids) = module["inner"]["module"]["items"].as_array() else {
 		return out;
 	};
@@ -47,18 +39,16 @@ pub(super) fn module(
 			text(item, "name")
 		};
 		let Some(name) = name else { continue };
-		let visibility = &item["visibility"];
-		if visibility.as_str() == Some("crate") || visibility.get("restricted").is_some() {
+		let vis = &item["visibility"];
+		if vis.as_str() == Some("crate") || vis.get("restricted").is_some() {
 			continue;
 		}
-		let Some((kind, data)) = variant(&item["inner"]) else {
-			continue;
-		};
-		if let Some(i) = GROUPS.iter().position(|(group, _)| *group == kind) {
+		if let Some((kind, data)) = variant(&item["inner"])
+			&& let Some(i) = GROUPS.iter().position(|(g, _)| *g == kind)
+		{
 			groups[i].push((name, item, data));
 		}
 	}
-
 	for ((kind, title), entries) in GROUPS.into_iter().zip(groups) {
 		section(&mut out, title, entries.into_iter(), |out, (name, item, data)| {
 			if kind == "function" {
@@ -68,13 +58,7 @@ pub(super) fn module(
 			} else {
 				let _ = write!(out, "- **{name}**");
 			}
-			if let Some(docs) = item["docs"].as_str() {
-				let summary = first_line(docs);
-				if !summary.is_empty() {
-					write_summary(out, summary);
-				}
-			}
-			out.push('\n');
+			write_short_docs(out, item);
 		});
 	}
 	write_version(&mut out, version);
@@ -83,30 +67,28 @@ pub(super) fn module(
 
 pub(super) fn item(item: &Value, index: &Index, version: Option<&str>) -> String {
 	let (kind, data) = variant(&item["inner"]).unwrap_or(("unknown", &Value::Null));
-	let name = item["name"].as_str().unwrap_or("null");
-	let mut out = format!("# {kind} {name}\n\n");
-	if let Some(deprecation) = present(item, "deprecation") {
+	let mut out = format!("# {kind} {}\n\n", item["name"].as_str().unwrap_or("null"));
+	if let Some(dep) = present(item, "deprecation") {
 		out.push_str("> **Deprecated**");
-		if let Some(note) = text(deprecation, "note") {
+		if let Some(note) = text(dep, "note") {
 			let _ = write!(out, ": {note}");
 		}
 		out.push_str("\n\n");
 	}
 	write_declaration(&mut out, kind, item["name"].as_str(), data);
 	write_docs(&mut out, item);
-
 	if matches!(kind, "struct" | "enum" | "trait" | "union") {
 		write_trait_items(&mut out, index, arr_of(data, "items"));
 		write_impls(&mut out, index, arr_of(data, "impls"));
 	}
 	if kind == "enum" {
-		let variants = arr_of(data, "variants")
-			.iter()
-			.filter_map(|id| lookup(index, id))
-			.filter_map(|variant| Some((text(variant, "name")?, variant)));
-		section(&mut out, "Variants", variants, |out, (name, variant)| {
+		let variants = arr_of(data, "variants").iter().filter_map(|id| {
+			let v = lookup(index, id)?;
+			Some((text(v, "name")?, v))
+		});
+		section(&mut out, "Variants", variants, |out, (name, v)| {
 			let _ = write!(out, "- `{name}`");
-			write_short_docs(out, variant);
+			write_short_docs(out, v);
 		});
 	}
 	write_version(&mut out, version);
@@ -114,8 +96,11 @@ pub(super) fn item(item: &Value, index: &Index, version: Option<&str>) -> String
 }
 
 fn variant(value: &Value) -> Option<(&str, &Value)> {
-	let (kind, data) = value.as_object()?.iter().next()?;
-	Some((kind, data))
+	value
+		.as_object()?
+		.iter()
+		.next()
+		.map(|(k, v)| (k.as_str(), v))
 }
 
 fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
@@ -137,35 +122,31 @@ fn write_docs(out: &mut String, item: &Value) {
 }
 
 fn write_short_docs(out: &mut String, item: &Value) {
-	if let Some(docs) = text(item, "docs") {
-		write_summary(out, first_line(docs));
-	}
-	out.push('\n');
-}
-
-fn first_line(docs: &str) -> &str {
-	let line = docs.split_once('\n').map_or(docs, |(first, _)| first);
-	line.trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
-}
-
-fn write_summary(out: &mut String, line: &str) {
-	out.push_str(" — ");
-	if line.len() > 200 {
-		// The TypeScript scraper's 200-character limit counts UTF-16 code units.
-		let mut units = 0;
-		let mut end = 0;
-		for (i, ch) in line.char_indices() {
-			units += ch.len_utf16();
-			if units <= 197 {
-				end = i + ch.len_utf8();
-			} else if units > 200 {
-				out.push_str(&line[..end]);
-				out.push_str("...");
-				return;
+	if let Some(docs) = item["docs"].as_str() {
+		let line = docs
+			.split_once('\n')
+			.map_or(docs, |(first, _)| first)
+			.trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'));
+		if !line.is_empty() {
+			out.push_str(" — ");
+			if line.len() > 200 {
+				// TS scraper's 200-char limit counts UTF-16 code units.
+				let (mut units, mut end) = (0, 0);
+				for (i, ch) in line.char_indices() {
+					units += ch.len_utf16();
+					if units <= 197 {
+						end = i + ch.len_utf8();
+					} else if units > 200 {
+						out.push_str(&line[..end]);
+						out.push_str("...\n");
+						return;
+					}
+				}
 			}
+			out.push_str(line);
 		}
 	}
-	out.push_str(line);
+	out.push('\n');
 }
 
 fn write_version(out: &mut String, version: Option<&str>) {

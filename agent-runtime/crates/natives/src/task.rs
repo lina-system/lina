@@ -534,7 +534,12 @@ where
 /// Never dropped: dropping a runtime from inside another one panics, and this
 /// lives as long as the addon.
 static FS_RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
+	let workers = std::thread::available_parallelism()
+		.map_or(4, std::num::NonZeroUsize::get)
+		.min(8);
 	tokio::runtime::Builder::new_multi_thread()
+		.worker_threads(workers)
+		.thread_stack_size(1024 * 1024)
 		// A distinct name so these threads are tellable apart from the
 		// scheduler's in `/proc/<pid>/task/*/comm` when a stall is diagnosed.
 		.thread_name("pi-fs-worker")

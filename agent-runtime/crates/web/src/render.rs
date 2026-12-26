@@ -95,51 +95,62 @@ pub struct Rendered {
 
 /// Render `html` fetched from `page_url` under `options`.
 pub fn render(html: &str, page_url: Option<&Url>, options: &Options) -> Rendered {
-	// Parsing fails only past the tokenizer's 4 GiB capacity; such input
-	// renders as an empty page.
-	let nodes = dom::parse(html).unwrap_or_default();
-	let facts = match page_url {
-		Some(url) => facts::collect(&nodes, url),
-		None => facts::collect(&nodes, &Url::parse("about:blank").expect("valid URL")),
+	// Parsing fails only past the arena's 2 GiB capacity; such input renders
+	// empty.
+	let doc = dom::parse(html).unwrap_or_default();
+	render_doc(&doc, page_url, options)
+}
+
+/// Render an already-parsed document arena (avoids double-parsing in `Reader`).
+pub(crate) fn render_doc(
+	doc: &dom::Doc<'_>,
+	page_url: Option<&Url>,
+	options: &Options,
+) -> Rendered {
+	let (mut facts, deferred) = if let Some(url) = page_url {
+		facts::collect_lazy(doc, url, options.mode == Mode::Reader)
+	} else {
+		let blank = Url::parse("about:blank").expect("valid URL");
+		facts::collect_lazy(doc, &blank, options.mode == Mode::Reader)
 	};
 	let hidden = options.hidden;
 	let (selection, strategy) = match options.mode {
-		Mode::Reader => (select::reader(&nodes, hidden), "reader"),
-		Mode::Full => (select::full(&nodes, hidden), "full"),
+		Mode::Reader => (select::reader(doc, hidden), "reader"),
+		Mode::Full => (select::full(doc, hidden), "full"),
 	};
-	let base = facts.base.as_ref().or(page_url);
+	let base_opt = facts.base.clone();
+	let base = base_opt.as_ref().or(page_url);
 	let content = match options.format {
-		Format::Markdown => write::markdown::write(&nodes, &selection, base, options.images),
-		Format::Text => write::text::write(&nodes, &selection, options.width),
+		Format::Markdown => write::markdown::write(doc, &selection, base, options.images),
+		Format::Text => write::text::write(doc, &selection, options.width),
 	};
-	// Judged on the selection's text, not the writer's output: link toolbars and
-	// control notation exist in one format only.
-	let visible = visible_text(&nodes, &selection);
-	let mut verdict = wall::page(&nodes, &facts, &visible);
+	let need_full_visible = options.mode == Mode::Reader && deferred.has_faq;
+	let visible = visible_text(doc, &selection, if need_full_visible { None } else { Some(2049) });
+	let mut verdict = wall::page(doc, &facts, &visible);
 	let mut summary = None;
 	let (content, strategy) = match verdict {
 		Verdict::JsShell | Verdict::Empty => {
+			if verdict == Verdict::JsShell {
+				facts::hydrate_scripts(doc, &mut facts, &deferred);
+			}
 			let extracted = match verdict {
-				Verdict::JsShell => embedded::extract(&nodes, &facts),
+				Verdict::JsShell => embedded::extract(doc, &facts),
 				_ => None,
 			};
 			if let Some(markdown) = extracted {
 				(markdown, "embedded")
-			} else if let Some(markdown) = noscript(&nodes, base) {
-				// The page shows this only to readers without scripts: it is script
-				// driven, and this is its content.
+			} else if let Some(markdown) = noscript(doc, base) {
 				verdict = Verdict::JsShell;
 				(markdown, "embedded")
 			} else {
 				if verdict == Verdict::JsShell {
-					summary = embedded::summary(&nodes, &facts);
+					summary = embedded::summary(doc, &facts);
 				}
 				(content, strategy)
 			}
 		},
-		// A wall's challenge text is never page content.
 		Verdict::Wall(_) => (String::new(), strategy),
-		Verdict::Ok if options.mode == Mode::Reader => {
+		Verdict::Ok if options.mode == Mode::Reader && deferred.has_faq => {
 			(with_faq(content, &facts, &visible, options.format), strategy)
 		},
 		Verdict::Ok => (content, strategy),
@@ -149,17 +160,17 @@ pub fn render(html: &str, page_url: Option<&Url>, options: &Options) -> Rendered
 
 /// Markdown of the largest `<noscript>` in the body when it holds content
 /// rather than a request to enable JavaScript.
-fn noscript(nodes: &[dom::Node], base: Option<&Url>) -> Option<String> {
-	let body = nodes.iter().find_map(|node| match node {
-		dom::Node::Tag(tag) if tag.name() == "body" => Some(tag.children.clone()),
+fn noscript(doc: &dom::Doc<'_>, base: Option<&Url>) -> Option<String> {
+	let body = doc.iter().find_map(|node| match node {
+		dom::Node::Tag(tag) if tag.name() == "body" => Some(tag.children()),
 		_ => None,
 	});
-	let range = body.unwrap_or(0..nodes.len());
-	let mask = select::full(nodes, Hidden::All).dropped;
+	let range = body.unwrap_or(0..doc.len());
+	let mask = select::full(doc, Hidden::All).dropped;
 	let mut best: Option<(usize, Range<usize>)> = None;
 	let mut i = range.start;
 	while i < range.end {
-		let dom::Node::Tag(tag) = &nodes[i] else {
+		let Some(tag) = doc.tag(i) else {
 			i += 1;
 			continue;
 		};
@@ -167,19 +178,19 @@ fn noscript(nodes: &[dom::Node], base: Option<&Url>) -> Option<String> {
 			i += 1;
 			continue;
 		}
-		let text = visible_in(nodes, tag.children.clone(), &mask);
+		let text = visible_in(doc, tag.children(), &mask, None);
 		let chars = text.chars().count();
 		if chars > wall::MIN_RENDERED_CHARS
 			&& !wall::is_block_page(&text)
 			&& best.as_ref().is_none_or(|(most, _)| chars > *most)
 		{
-			best = Some((chars, tag.children.clone()));
+			best = Some((chars, tag.children()));
 		}
-		i = tag.children.end;
+		i = doc.end(i);
 	}
 	let (_, root) = best?;
 	let selection = select::Selection { root, dropped: mask, recoverable_only: false };
-	let markdown = write::markdown::write(nodes, &selection, base, true);
+	let markdown = write::markdown::write(doc, &selection, base, true);
 	(!markdown.trim().is_empty()).then_some(markdown)
 }
 
@@ -422,46 +433,63 @@ fn merge_faq(content: String, visible: &str, entries: &[(String, String)]) -> St
 	out
 }
 
-/// Visible text of `selection`, whitespace-collapsed: text nodes and image alt
-/// text, without metadata, scripts or form-control labels.
-fn visible_text(nodes: &[dom::Node], selection: &select::Selection) -> String {
-	visible_in(nodes, selection.root.clone(), &selection.dropped)
+/// Visible text of `selection`, whitespace-collapsed, stopping after `limit`
+/// characters when `limit` is `Some`.
+fn visible_text(doc: &dom::Doc<'_>, selection: &select::Selection, limit: Option<usize>) -> String {
+	visible_in(doc, selection.root.clone(), &selection.dropped, limit)
 }
 
-/// [`visible_text`] of the nodes in `root` under the `dropped` mask.
-fn visible_in(nodes: &[dom::Node], root: Range<usize>, dropped: &[bool]) -> String {
-	let mut out = String::new();
-	let mut push = |text: &str| {
+fn visible_in(
+	doc: &dom::Doc<'_>,
+	root: Range<usize>,
+	dropped: &select::Mask,
+	limit: Option<usize>,
+) -> String {
+	let mut out = String::with_capacity(limit.unwrap_or(256).min(4096));
+	let mut chars = 0usize;
+	let mut push = |text: &str| -> bool {
 		for word in text.split_whitespace() {
 			if !out.is_empty() {
 				out.push(' ');
+				chars += 1;
 			}
-			out.push_str(word);
+			if let Some(lim) = limit {
+				for ch in word.chars() {
+					out.push(ch);
+					chars += 1;
+					if chars >= lim {
+						return true;
+					}
+				}
+			} else {
+				out.push_str(word);
+			}
 		}
+		limit.is_some_and(|lim| chars >= lim)
 	};
-	let end = root.end.min(nodes.len());
+	let end = root.end.min(doc.len());
 	let mut i = root.start;
 	while i < end {
-		if dropped.get(i).copied().unwrap_or(false) {
-			i = match &nodes[i] {
-				dom::Node::Tag(tag) => tag.children.end,
-				dom::Node::Text(_) => i + 1,
-			};
+		if dropped.get(i) {
+			i = doc.end(i);
 			continue;
 		}
-		match &nodes[i] {
+		match doc.node(i) {
 			dom::Node::Text(text) => {
-				push(text);
+				if push(text) {
+					break;
+				}
 				i += 1;
 			},
 			dom::Node::Tag(tag) => match tag.name() {
 				"head" | "title" | "script" | "style" | "template" | "noscript" | "svg" | "button"
-				| "select" | "option" | "datalist" | "textarea" => i = tag.children.end,
+				| "select" | "option" | "datalist" | "textarea" => i = tag.end(),
 				name => {
 					if name == "img"
 						&& let Some(alt) = tag.attr("alt")
+						&& push(alt)
 					{
-						push(alt);
+						break;
 					}
 					i += 1;
 				},

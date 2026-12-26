@@ -3,180 +3,88 @@
 //! the reader's own PDF path reads the paper: the TS handler converted the PDF
 //! with a binary tool, which a sans-I/O handler cannot do.
 
-use std::{fmt::Write as _, ops::Range};
-
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, fetch};
-use crate::dom::{self, Element, Node};
+use super::{
+	Action, Context, Fetch, Site, fetch,
+	helpers::{Md, dom_elements, dom_find, dom_find_all, dom_has_class, dom_text, is_digits},
+};
+use crate::dom::{self, Doc};
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "iacr", open };
-
-const METHOD: &str = "iacr";
-const NOTE: &str = "Fetched from IACR ePrint Archive";
 
 fn open(url: &Url, _: &Context) -> Option<Action> {
 	if url.host_str()? != "eprint.iacr.org" {
 		return None;
 	}
-	let (year, number) = paper(url.path())?;
-	let paper_id = format!("{year}/{number}");
-	fetch(Fetch::get(format!("https://eprint.iacr.org/{paper_id}")), move |reply, _| {
-		let nodes = dom::parse(&reply.body_text()?).ok()?;
-		let title = title(&nodes);
-		let authors = authors(&nodes);
-		let abstract_text = abstract_text(&nodes);
-		let keywords = keywords(&nodes);
-		let date = meta_content(&nodes, "citation_publication_date");
-
-		let mut md = format!("# {title}\n\n");
-		if !authors.is_empty() {
-			let _ = writeln!(md, "**Authors:** {}", authors.join(", "));
-		}
-		if let Some(date) = date {
-			let _ = writeln!(md, "**Date:** {date}");
-		}
-		let _ = writeln!(md, "**ePrint:** {paper_id}");
-		if let Some(keywords) = keywords {
-			let _ = writeln!(md, "**Keywords:** {keywords}");
-		}
-		let _ = write!(md, "\n---\n\n## Abstract\n\n{abstract_text}\n\n");
-
-		Done::new(md, METHOD).title(title).note(NOTE).finish()
-	})
-}
-
-/// The `<year>/<number>` a paper URL names, wherever the pattern starts (the
-/// TS regex was unanchored) and with any `.pdf` suffix.
-fn paper(path: &str) -> Option<(&str, &str)> {
+	let path = url.path();
 	if std::path::Path::new(path)
 		.extension()
-		.is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+		.is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
 	{
 		return None;
 	}
-	for (index, _) in path.match_indices('/') {
-		let rest = path.get(index + 1..)?;
-		let Some((year, number)) = rest.split_once('/') else {
-			continue;
-		};
-		if year.len() == 4 && year.bytes().all(|byte| byte.is_ascii_digit()) && is_number(number) {
-			return Some((year, number));
-		}
-	}
-	None
-}
-
-fn is_number(number: &str) -> bool {
-	!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-fn title(nodes: &[Node]) -> String {
-	find_tag(nodes, 0..nodes.len(), |element| element.name() == "h3" && has_class(element, "mb-3"))
-		.map(|(_, element)| text_of(nodes, element.children.clone()).trim().to_owned())
-		.filter(|title| !title.is_empty())
-		.or_else(|| meta_content(nodes, "citation_title"))
-		.unwrap_or_else(|| "IACR ePrint Paper".to_owned())
-}
-
-fn authors(nodes: &[Node]) -> Vec<String> {
-	find_all(nodes, 0..nodes.len(), |element| {
-		element.name() == "meta" && element.attr("name") == Some("citation_author")
-	})
-	.into_iter()
-	.filter_map(|(_, element)| element.attr("content"))
-	.filter(|author| !author.is_empty())
-	.map(str::to_owned)
-	.collect()
-}
-
-/// The paragraph after the `Abstract` heading, else the meta description.
-fn abstract_text(nodes: &[Node]) -> String {
-	find_all(nodes, 0..nodes.len(), |element| element.name() == "h5")
-		.into_iter()
-		.find(|(_, element)| text_of(nodes, element.children.clone()).contains("Abstract"))
-		.and_then(|(index, _)| parent_of(nodes, index))
-		.and_then(|parent| find_tag(nodes, parent.children.clone(), |element| element.name() == "p"))
-		.map(|(_, element)| text_of(nodes, element.children.clone()).trim().to_owned())
-		.filter(|text| !text.is_empty())
-		.or_else(|| meta_content(nodes, "description"))
-		.unwrap_or_else(|| "No abstract available.".to_owned())
-}
-
-fn keywords(nodes: &[Node]) -> Option<String> {
-	find_tag(nodes, 0..nodes.len(), |element| has_class(element, "keywords"))
-		.map(|(_, element)| {
-			text_of(nodes, element.children.clone())
-				.replacen("Keywords:", "", 1)
-				.trim()
-				.to_owned()
+	let (year, num) = path.match_indices('/').find_map(|(i, _)| {
+		let (y, n) = path.get(i + 1..)?.split_once('/')?;
+		(y.len() == 4 && is_digits(y) && is_digits(n)).then_some((y, n))
+	})?;
+	let paper_id = format!("{year}/{num}");
+	fetch(Fetch::get(format!("https://eprint.iacr.org/{paper_id}")), move |reply, _| {
+		let html = reply.body_text()?;
+		let doc = dom::parse(&html).ok()?;
+		let all = 0..doc.len();
+		let title = dom_find(&doc, all.clone(), |el| el.name() == "h3" && dom_has_class(el, "mb-3"))
+			.map(|(_, el)| dom_text(&doc, el.children()).trim().to_owned())
+			.filter(|s| !s.is_empty())
+			.or_else(|| meta(&doc, "citation_title"))
+			.unwrap_or_else(|| "IACR ePrint Paper".to_owned());
+		let authors: Vec<_> = dom_find_all(&doc, all.clone(), |el| {
+			el.name() == "meta" && el.attr("name") == Some("citation_author")
 		})
-		.filter(|keywords| !keywords.is_empty())
-}
-
-/// `content` of the first `<meta name="...">`.
-fn meta_content(nodes: &[Node], name: &str) -> Option<String> {
-	find_tag(nodes, 0..nodes.len(), |element| {
-		element.name() == "meta" && element.attr("name") == Some(name)
+		.into_iter()
+		.filter_map(|(_, el)| {
+			el.attr("content")
+				.filter(|s| !s.is_empty())
+				.map(str::to_owned)
+		})
+		.collect();
+		let abs = dom_find_all(&doc, all.clone(), |el| el.name() == "h5")
+			.into_iter()
+			.find(|(_, el)| dom_text(&doc, el.children()).contains("Abstract"))
+			.and_then(|(i, _)| {
+				dom_elements(&doc, all.clone())
+					.filter(|(_, el)| el.children().contains(&i))
+					.last()
+			})
+			.and_then(|(_, p)| dom_find(&doc, p.children(), |el| el.name() == "p"))
+			.map(|(_, el)| dom_text(&doc, el.children()).trim().to_owned())
+			.filter(|s| !s.is_empty())
+			.or_else(|| meta(&doc, "description"))
+			.unwrap_or_else(|| "No abstract available.".to_owned());
+		let kw = dom_find(&doc, all, |el| dom_has_class(el, "keywords"))
+			.map(|(_, el)| {
+				dom_text(&doc, el.children())
+					.replacen("Keywords:", "", 1)
+					.trim()
+					.to_owned()
+			})
+			.filter(|s| !s.is_empty());
+		let mut md = Md::new(&title);
+		md.list_kv("Authors", &authors)
+			.kv("Date", meta(&doc, "citation_publication_date"))
+			.kv_req("ePrint", &paper_id)
+			.kv("Keywords", kw)
+			.hr_section("Abstract", Some(abs))
+			.nl()
+			.done("iacr", title, "Fetched from IACR ePrint Archive")
 	})
-	.and_then(|(_, element)| element.attr("content"))
-	.filter(|content| !content.is_empty())
-	.map(str::to_owned)
 }
 
-/// Elements of `range` in document order, with their arena index.
-fn elements(nodes: &[Node], range: Range<usize>) -> impl Iterator<Item = (usize, &Element)> + '_ {
-	range.filter_map(move |index| match &nodes[index] {
-		Node::Tag(element) => Some((index, element)),
-		Node::Text(_) => None,
-	})
-}
-
-/// First element of `range` matching `predicate`.
-fn find_tag(
-	nodes: &[Node],
-	range: Range<usize>,
-	predicate: impl Fn(&Element) -> bool,
-) -> Option<(usize, &Element)> {
-	elements(nodes, range).find(|(_, element)| predicate(element))
-}
-
-/// Every element of `range` matching `predicate`, in document order.
-fn find_all(
-	nodes: &[Node],
-	range: Range<usize>,
-	predicate: impl Fn(&Element) -> bool,
-) -> Vec<(usize, &Element)> {
-	elements(nodes, range)
-		.filter(|(_, element)| predicate(element))
-		.collect()
-}
-
-/// Whole-class match, as a `.class` selector does.
-fn has_class(element: &Element, class: &str) -> bool {
-	element
-		.attr("class")
-		.is_some_and(|classes| classes.split_whitespace().any(|name| name == class))
-}
-
-/// Text of `range`, the `textContent` of the element owning it.
-fn text_of(nodes: &[Node], range: Range<usize>) -> String {
-	let mut out = String::new();
-	for node in &nodes[range] {
-		if let Node::Text(text) = node {
-			out.push_str(text);
-		}
-	}
-	out
-}
-
-/// Innermost element whose descendants contain `index`.
-fn parent_of(nodes: &[Node], index: usize) -> Option<&Element> {
-	elements(nodes, 0..nodes.len())
-		.filter(|(_, element)| element.children.contains(&index))
-		.map(|(_, element)| element)
-		.last()
+fn meta(doc: &Doc<'_>, name: &str) -> Option<String> {
+	dom_find(doc, 0..doc.len(), |el| el.name() == "meta" && el.attr("name") == Some(name))
+		.and_then(|(_, el)| el.attr("content"))
+		.filter(|s| !s.is_empty())
+		.map(str::to_owned)
 }
 
 #[cfg(test)]

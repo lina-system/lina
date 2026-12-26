@@ -26,7 +26,7 @@ use std::{
 
 use super::{
 	aligned_buf, is_dot_or_dot_dot, le16, le64,
-	unix::{Scratch, nanos, type_of_dt, type_of_mode},
+	unix::{Scratch, fstatat_raw, nanos, type_of_dt, type_of_mode},
 };
 use crate::fs::{Detail, FileInfo, FileType, Listing, Stamp};
 
@@ -233,22 +233,6 @@ fn statx(dir: RawFd, path: *const c_char, flags: c_int, mask: c_uint) -> Option<
 	}
 }
 
-/// `fstatat`, retrying `EINTR`.
-fn fstatat(dir: RawFd, path: *const c_char, flags: c_int) -> io::Result<libc::stat> {
-	let mut st = MaybeUninit::<libc::stat>::uninit();
-	loop {
-		// SAFETY: `path` is NUL-terminated and `st` is a valid out-pointer.
-		if unsafe { libc::fstatat(dir, path, st.as_mut_ptr(), flags) } == 0 {
-			// SAFETY: `fstatat` succeeded and filled `st`.
-			return Ok(unsafe { st.assume_init() });
-		}
-		let err = io::Error::last_os_error();
-		if err.kind() != io::ErrorKind::Interrupted {
-			return Err(err);
-		}
-	}
-}
-
 /// Type, regular-file size, and mtime of `name` in `dir`, not following
 /// symlinks; `None` for special files and entries that vanished.
 fn stat_entry(dir: RawFd, name: *const c_char) -> Option<(FileType, Option<u64>, i64)> {
@@ -258,7 +242,7 @@ fn stat_entry(dir: RawFd, name: *const c_char) -> Option<(FileType, Option<u64>,
 		let size = (file_type == FileType::File).then_some(stx.size);
 		return Some((file_type, size, nanos(stx.mtime.sec, i64::from(stx.mtime.nsec))));
 	}
-	let st = fstatat(dir, name, libc::AT_SYMLINK_NOFOLLOW).ok()?;
+	let st = fstatat_raw(dir, name, libc::AT_SYMLINK_NOFOLLOW).ok()?;
 	let file_type = type_of_mode(st.st_mode)?;
 	let size = (file_type == FileType::File).then_some(st.st_size as u64);
 	Some((file_type, size, nanos(st.st_mtime, st.st_mtime_nsec)))
@@ -287,7 +271,7 @@ fn stamp_at(dir: RawFd, path: *const c_char, flags: c_int) -> io::Result<FileInf
 			},
 		});
 	}
-	let st = fstatat(dir, path, flags)?;
+	let st = fstatat_raw(dir, path, flags)?;
 	Ok(FileInfo {
 		file_type: type_of_mode(st.st_mode),
 		size:      st.st_size as u64,

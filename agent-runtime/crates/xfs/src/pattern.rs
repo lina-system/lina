@@ -63,6 +63,13 @@ impl fmt::Display for PatternError {
 
 impl std::error::Error for PatternError {}
 
+/// Single-alternative fast matcher shape exposed for [`crate::ignore`].
+pub(crate) enum SimpleMatch<'a> {
+	BaseLit(&'a [u8]),
+	BaseSuffix(&'a [u8]),
+	PathLit(&'a [u8]),
+}
+
 /// A compiled pattern; it matches when any of its alternatives does.
 /// Immutable and safe to share across threads.
 #[derive(Clone, Debug)]
@@ -103,6 +110,21 @@ impl Glob {
 			out.alts.clear();
 		}
 		out
+	}
+
+	/// Exact literal/suffix shape when this glob has a single simple
+	/// alternative.
+	pub(crate) fn simple_match(&self) -> Option<SimpleMatch<'_>> {
+		if self.all || self.alts.len() != 1 {
+			return None;
+		}
+		let alt = &self.alts[0];
+		match alt.kind {
+			Kind::BaseLit => Some(SimpleMatch::BaseLit(&alt.lit)),
+			Kind::BaseSuffix => Some(SimpleMatch::BaseSuffix(&alt.lit)),
+			Kind::PathLit => Some(SimpleMatch::PathLit(&alt.lit)),
+			_ => None,
+		}
 	}
 
 	/// Whether `path` matches.

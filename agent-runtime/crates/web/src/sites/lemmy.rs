@@ -5,37 +5,29 @@
 //! cache; a handler here has no cross-read state, so a host that is not a Lemmy
 //! instance is simply declined after the API call fails.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, arr_of, fetch, i64_of, str_of, u64_of};
+use super::{
+	Action, Context, Fetch, Site, arr_of, fetch,
+	helpers::{Md, leading_int},
+	i64_of, str_of, u64_of,
+};
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "lemmy", open };
 
-const METHOD: &str = "lemmy-api";
-const NOTE: &str = "Fetched via Lemmy API";
-
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	let path = url.path().strip_prefix('/')?;
-	let (kind, rest) = path.split_once('/')?;
-	if kind != "post" && kind != "comment" {
+	let (kind, rest) = url.path().strip_prefix('/')?.split_once('/')?;
+	if !matches!(kind, "post" | "comment") {
 		return None;
 	}
-	let id: u64 = rest
-		.chars()
-		.take_while(char::is_ascii_digit)
-		.collect::<String>()
-		.parse()
-		.ok()?;
+	let id = u64::try_from(leading_int(rest)?).ok()?;
 	let origin = url.origin().ascii_serialization();
 	if kind == "comment" {
 		return fetch(Fetch::get(format!("{origin}/api/v3/comment?id={id}")), move |reply, _| {
 			let data = reply.json_value()?;
 			let post_id =
-				u64_of(data.get("comment_view")?.get("comment")?, "post_id").filter(|id| *id != 0)?;
+				u64_of(data.pointer("/comment_view/comment")?, "post_id").filter(|&i| i != 0)?;
 			post(origin, post_id)
 		});
 	}
@@ -51,7 +43,6 @@ fn post(origin: String, post_id: u64) -> Option<Action> {
 				if !reply.ok() {
 					return None;
 				}
-				// A non-JSON comment list still yields the post, without comments.
 				let comments = reply.json_value().unwrap_or(Value::Null);
 				render(&post, &comments)
 			},
@@ -60,115 +51,80 @@ fn post(origin: String, post_id: u64) -> Option<Action> {
 }
 
 fn render(post_data: &Value, comments_data: &Value) -> Option<Action> {
-	let post_view = post_data.get("post_view")?;
-	let post = post_view.get("post")?;
+	let view = post_data.get("post_view")?;
+	let post = view.get("post")?;
 	let title = str_of(post, "name")?;
-	let community = post_view.get("community")?;
-	let creator = post_view.get("creator")?;
-	let counts = post_view.get("counts");
+	let counts = view.get("counts");
 	let comments = arr_of(comments_data, "comments");
-
-	let mut md = format!("# {title}\n\n");
-	let _ = writeln!(
-		md,
-		"**Community:** {} · **Author:** {} · **Score:** {} · **Comments:** {}",
-		community_label(community),
-		author_label(creator),
+	let mut md = Md::new(title);
+	md.fmt(format_args!(
+		"**Community:** {} · **Author:** {} · **Score:** {} · **Comments:** {}\n",
+		actor(view.get("community")?, true),
+		actor(view.get("creator")?, false),
+		counts.and_then(|c| i64_of(c, "score")).unwrap_or(0),
 		counts
-			.and_then(|counts| i64_of(counts, "score"))
-			.unwrap_or(0),
-		counts
-			.and_then(|counts| u64_of(counts, "comments"))
+			.and_then(|c| u64_of(c, "comments"))
 			.unwrap_or(comments.len() as u64),
-	);
-	if let Some(link) = str_of(post, "url") {
-		let _ = writeln!(md, "**Link:** {link}");
-	}
-	md.push('\n');
+	))
+	.kv("Link", str_of(post, "url"))
+	.nl();
 	if let Some(body) = str_of(post, "body") {
-		let _ = write!(md, "---\n\n{body}\n\n");
+		md.fmt(format_args!("---\n\n{body}\n\n"));
 	}
 	if !comments.is_empty() {
-		let ids: Vec<u64> = comments
+		let ids: Vec<_> = comments
 			.iter()
-			.filter_map(|view| {
-				view
-					.get("comment")
-					.and_then(|comment| u64_of(comment, "id"))
-			})
+			.filter_map(|v| u64_of(v.get("comment")?, "id"))
 			.collect();
-		let threaded = render_thread(comments, &ids, 0, 0);
-		if !threaded.is_empty() {
-			let _ = write!(md, "---\n\n## Comments\n\n{threaded}\n");
+		let mut buf = String::new();
+		write_thread(&mut buf, comments, &ids, 0, 0);
+		if !buf.is_empty() {
+			md.fmt(format_args!("---\n\n## Comments\n\n{buf}\n"));
 		}
 	}
-	Done::new(md, METHOD).title(title).note(NOTE).finish()
+	md.done("lemmy-api", title, "Fetched via Lemmy API")
 }
 
-/// The comment tree under `parent`, two spaces per level.
-fn render_thread(comments: &[Value], ids: &[u64], parent: u64, depth: usize) -> String {
+fn write_thread(out: &mut String, comments: &[Value], ids: &[u64], parent: u64, depth: usize) {
+	use std::fmt::Write as _;
 	let indent = "  ".repeat(depth);
-	let mut out = String::new();
 	for view in comments {
-		let Some(comment) = view.get("comment") else {
+		let Some(c) = view.get("comment") else {
 			continue;
 		};
-		if resolve_parent(comment, ids) != parent {
+		let pid = u64_of(c, "parent_id")
+			.filter(|id| ids.contains(id))
+			.unwrap_or(0);
+		if pid != parent {
 			continue;
 		}
-		let author = match view.get("creator") {
-			Some(creator) if str_of(creator, "name").is_some() => author_label(creator),
-			_ => "unknown".to_owned(),
-		};
+		let author = view
+			.get("creator")
+			.filter(|cr| str_of(cr, "name").is_some())
+			.map_or_else(|| "unknown".to_owned(), |cr| actor(cr, false));
 		let score = view
 			.get("counts")
-			.and_then(|counts| i64_of(counts, "score"))
+			.and_then(|ct| i64_of(ct, "score"))
 			.unwrap_or(0);
 		let _ = writeln!(out, "{indent}- **{author}** · {score} points");
-		let content = comment
-			.get("content")
-			.and_then(Value::as_str)
-			.unwrap_or_default()
-			.trim();
-		if !content.is_empty() {
-			for line in content.lines() {
-				let _ = writeln!(out, "{indent}  {line}");
-			}
+		for line in c["content"].as_str().unwrap_or_default().trim().lines() {
+			let _ = writeln!(out, "{indent}  {line}");
 		}
-		let id = u64_of(comment, "id").unwrap_or(u64::MAX);
-		out.push_str(&render_thread(comments, ids, id, depth + 1));
+		write_thread(out, comments, ids, u64_of(c, "id").unwrap_or(u64::MAX), depth + 1);
 		out.push('\n');
 	}
-	out
 }
 
-/// A comment's parent when that parent is in the list, root otherwise.
-fn resolve_parent(comment: &Value, ids: &[u64]) -> u64 {
-	u64_of(comment, "parent_id")
-		.filter(|id| ids.contains(id))
-		.unwrap_or(0)
-}
-
-/// `!community@host` when the actor id names a host.
-fn community_label(community: &Value) -> String {
-	let name = str_of(community, "name").unwrap_or("undefined");
-	match str_of(community, "actor_id").and_then(actor_host) {
-		Some(host) => format!("!{name}@{host}"),
-		None => format!("!{name}"),
+fn actor(val: &Value, community: bool) -> String {
+	let name = str_of(val, "name").unwrap_or("undefined");
+	let host =
+		str_of(val, "actor_id").and_then(|a| Url::parse(a).ok()?.host_str().map(str::to_owned));
+	match (community, host) {
+		(true, Some(h)) => format!("!{name}@{h}"),
+		(true, None) => format!("!{name}"),
+		(false, Some(h)) => format!("@{name}@{h}"),
+		(false, None) => name.to_owned(),
 	}
-}
-
-/// `@user@host` when the actor id names a host.
-fn author_label(creator: &Value) -> String {
-	let name = str_of(creator, "name").unwrap_or("undefined");
-	match str_of(creator, "actor_id").and_then(actor_host) {
-		Some(host) => format!("@{name}@{host}"),
-		None => name.to_owned(),
-	}
-}
-
-fn actor_host(actor_id: &str) -> Option<String> {
-	Url::parse(actor_id).ok()?.host_str().map(str::to_owned)
 }
 
 #[cfg(test)]

@@ -38,7 +38,7 @@
 //! ```
 
 pub(crate) mod arena;
-mod cache;
+pub(crate) mod cache;
 mod parallel;
 pub mod tree;
 
@@ -169,9 +169,15 @@ pub struct Options {
 	pub follow_links:        bool,
 	/// Listing metadata; [`Detail::Full`] is needed for sizes and mtimes.
 	pub detail:              Detail,
+	/// Entries deeper than this are listed with [`Detail::Minimal`]; `None`
+	/// applies [`Self::detail`] everywhere.
+	pub detail_max_depth:    Option<usize>,
 	/// Deepest entry depth reported (root's children are depth 1); `None`
 	/// is unlimited.
 	pub max_depth:           Option<usize>,
+	/// A file/symlink name exempt from ignore rules (workspace listing's
+	/// `AGENTS.md`); ignored directories are still pruned.
+	pub unignored_name:      Option<&'static str>,
 	/// Do not descend into directories on another filesystem than the root
 	/// (they are still reported).
 	pub same_file_system:    bool,
@@ -554,9 +560,31 @@ where
 	F: Fn(&mut Worker<'_>, &mut Entry<'_>) -> Action + Send + Sync + 'static,
 {
 	let sink = parallel::CollectSink::new(filter);
-	let started = parallel::start(fs, root, opts, sink, sorted, cache, None).await?;
+	// Collect unordered to skip per-directory `Arc<Slot>`/`Notify`/`Out`
+	// allocations, then sort the flat vector once at the end when requested.
+	let started = parallel::start(fs, root, opts, sink, false, cache, None).await?;
 	started.finished().await;
-	let out = started.into_outcome();
+	let mut out = started.into_outcome();
+	if sorted {
+		// SAFETY: every stored path lives in `out.arenas`, which outlives the
+		// sort.
+		out.entries
+			.sort_unstable_by(|a, b| unsafe { a.path.get().cmp(b.path.get()) });
+	}
+	// Match `Tree`'s `Order::Names` component pre-order so `errors()` is
+	// deterministic across worker schedules (e.g. `a/sub` before `a-b`).
+	out.errors.sort_unstable_by(|a, b| {
+		a.path
+			.as_os_str()
+			.as_encoded_bytes()
+			.split(|&byte| is_separator(byte))
+			.cmp(
+				b.path
+					.as_os_str()
+					.as_encoded_bytes()
+					.split(|&byte| is_separator(byte)),
+			)
+	});
 	Ok(Collection { entries: out.entries, _arenas: out.arenas, errors: out.errors })
 }
 

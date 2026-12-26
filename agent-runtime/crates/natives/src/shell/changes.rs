@@ -471,19 +471,6 @@ impl TouchSession {
 		})
 	}
 
-	/// Snapshot one write independently, sharing this cell's destination
-	/// worktree and privacy policy without draining its pending changes.
-	#[napi(ts_return_type = "Promise<TouchSession>")]
-	#[allow(clippy::use_self, reason = "napi's generated wrapper needs the class name")]
-	pub fn before_write(&self, path: String) -> task::Promise<TouchSession> {
-		let policy = Arc::clone(&self.sink.policy);
-		task::blocking("shell.touch_session.before_write", (), move |_| {
-			let session = Self::with_policy(policy)?;
-			session.collector.touch(Path::new(&path));
-			Ok(session)
-		})
-	}
-
 	/// Returns tracked changes so far without closing the route. A path
 	/// reported again is snapshotted afresh.
 	#[napi]

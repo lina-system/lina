@@ -253,24 +253,33 @@ mod tests {
 		assert_eq!(database.family_name(&Family::Monospace), "Courier Prime");
 	}
 
+	fn decode_png(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
+		let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+		let mut reader = decoder.read_info().expect("result should be PNG");
+		let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+		let info = reader.next_frame(&mut buf).expect("decode PNG frame");
+		buf.truncate(info.buffer_size());
+		(info.width, info.height, buf)
+	}
+
 	#[test]
 	fn rasterizes_svg_at_intrinsic_size() {
 		let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="7"><rect width="12" height="7" fill="red"/></svg>"#;
 		let png = rasterize_svg_sync(svg, 100, 100, 1.0, None).expect("SVG should rasterize");
-		let image = image::load_from_memory(&png).expect("result should be PNG");
-		assert_eq!((image.width(), image.height()), (12, 7));
+		let (w, h, _) = decode_png(&png);
+		assert_eq!((w, h), (12, 7));
 	}
 
 	#[test]
 	fn scales_past_intrinsic_size_within_limits() {
 		let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 10"><rect width="40" height="10"/></svg>"#;
 		let scaled = rasterize_svg_sync(svg, 1000, 1000, 2.5, None).expect("SVG should rasterize");
-		let image = image::load_from_memory(&scaled).expect("result should be PNG");
-		assert_eq!((image.width(), image.height()), (100, 25));
+		let (w, h, _) = decode_png(&scaled);
+		assert_eq!((w, h), (100, 25));
 		// The limits still win over the requested scale, aspect ratio kept.
 		let capped = rasterize_svg_sync(svg, 60, 1000, 2.5, None).expect("SVG should rasterize");
-		let image = image::load_from_memory(&capped).expect("result should be PNG");
-		assert_eq!((image.width(), image.height()), (60, 15));
+		let (w, h, _) = decode_png(&capped);
+		assert_eq!((w, h), (60, 15));
 	}
 
 	#[test]
@@ -279,19 +288,18 @@ mod tests {
 		let cell = SvgCell { width_px: 8, height_px: 18 };
 		// A 100x25 drawing pads to 13x2 cells, transparent past the drawing.
 		let png = rasterize_svg_sync(svg, 1000, 1000, 2.5, Some(cell)).expect("SVG should rasterize");
-		let image = image::load_from_memory(&png)
-			.expect("result should be PNG")
-			.to_rgba8();
-		assert_eq!(image.dimensions(), (104, 36));
-		assert_eq!(image.get_pixel(99, 24)[3], 255);
-		assert_eq!(image.get_pixel(100, 0)[3], 0);
-		assert_eq!(image.get_pixel(0, 25)[3], 0);
+		let (w, h, rgba) = decode_png(&png);
+		assert_eq!((w, h), (104, 36));
+		let alpha = |x: u32, y: u32| rgba[((y * w + x) * 4 + 3) as usize];
+		assert_eq!(alpha(99, 24), 255);
+		assert_eq!(alpha(100, 0), 0);
+		assert_eq!(alpha(0, 25), 0);
 		// The limits round down to whole cells: 60px holds 7 cells, so the
 		// drawing shrinks to 56x14 rather than overflowing into an eighth.
 		let capped =
 			rasterize_svg_sync(svg, 60, 1000, 2.5, Some(cell)).expect("SVG should rasterize");
-		let image = image::load_from_memory(&capped).expect("result should be PNG");
-		assert_eq!((image.width(), image.height()), (56, 18));
+		let (w, h, _) = decode_png(&capped);
+		assert_eq!((w, h), (56, 18));
 	}
 
 	#[test]

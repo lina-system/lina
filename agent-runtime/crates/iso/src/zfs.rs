@@ -5,72 +5,26 @@
 //! matches a mounted ZFS dataset mountpoint, snapshots that dataset, and clones
 //! it to a sibling dataset mounted at `merged`.
 
-use std::path::Path;
-
-use async_trait::async_trait;
-
-#[cfg(not(unix))]
-use crate::IsoError;
-use crate::{BackendKind, IsoResult, IsolationBackend, ProbeResult};
-
-pub struct ZfsBackend;
-
-pub fn backend() -> &'static dyn IsolationBackend {
-	&ZfsBackend
-}
-
-#[async_trait]
-impl IsolationBackend for ZfsBackend {
-	fn kind(&self) -> BackendKind {
-		BackendKind::Zfs
-	}
-
-	fn probe(&self) -> ProbeResult {
-		#[cfg(unix)]
-		{
-			imp::probe()
-		}
-		#[cfg(not(unix))]
-		{
-			ProbeResult::unavailable("ZFS clone isolation is only available on Unix platforms")
-		}
-	}
-
-	fn start(&self, lower: &Path, merged: &Path) -> IsoResult<()> {
-		#[cfg(unix)]
-		{
-			imp::start(lower, merged)
-		}
-		#[cfg(not(unix))]
-		{
-			let _ = (lower, merged);
-			Err(IsoError::unavailable("ZFS clone isolation is only available on Unix platforms"))
-		}
-	}
-
-	fn stop(&self, merged: &Path) -> IsoResult<()> {
-		#[cfg(unix)]
-		{
-			imp::stop(merged)
-		}
-		#[cfg(not(unix))]
-		{
-			let _ = merged;
-			Ok(())
-		}
-	}
-}
+iso_backend!(
+	ZfsBackend, Zfs, #[cfg(unix)],
+	"ZFS clone isolation is only available on Unix platforms",
+	probe: imp::probe(),
+	start: |lower, merged| imp::start(lower, merged),
+	stop: |merged| imp::stop(merged),
+);
 
 #[cfg(unix)]
 mod imp {
 	use std::{
-		fs, io,
+		io,
 		path::Path,
-		process::{Command, Output},
+		process::Output,
 		sync::atomic::{AtomicBool, Ordering},
 	};
 
-	use crate::{IsoError, IsoResult, ProbeResult, tree};
+	use crate::{
+		IsoError, IsoResult, ProbeResult, cmd_output, ensure_parent, remove_dir_if_exists, tree,
+	};
 
 	const SNAP_PREFIX: &str = "pi-iso-";
 	/// `statfs` magic of a ZFS dataset on Linux.
@@ -127,11 +81,7 @@ mod imp {
 			))
 		})?;
 
-		if let Some(parent) = merged.parent() {
-			fs::create_dir_all(parent).map_err(|err| {
-				IsoError::other(format!("unable to create parent of {}: {err}", merged.display()))
-			})?;
-		}
+		ensure_parent(&merged)?;
 
 		stop(&merged)?;
 
@@ -140,15 +90,14 @@ mod imp {
 		let clone = sibling_dataset(&source, &format!("{SNAP_PREFIX}{suffix}"));
 
 		clear_stale_clone(&clone, &source)?;
-		let _ = run_zfs_status(["destroy", snapshot.as_str()]);
+		let _ = cmd_output("zfs", ["destroy", snapshot.as_str()]);
 
-		run_zfs_other(["snapshot", snapshot.as_str()])?;
-		let mountpoint = merged.to_string_lossy();
-		let mount_opt = format!("mountpoint={mountpoint}");
-		match run_zfs_other(["clone", "-o", mount_opt.as_str(), snapshot.as_str(), clone.as_str()]) {
-			Ok(()) => Ok(()),
+		run_zfs(&["snapshot", snapshot.as_str()])?;
+		let mount_opt = format!("mountpoint={}", merged.to_string_lossy());
+		match run_zfs(&["clone", "-o", mount_opt.as_str(), snapshot.as_str(), clone.as_str()]) {
+			Ok(_) => Ok(()),
 			Err(err) => {
-				let _ = run_zfs_status(["destroy", snapshot.as_str()]);
+				let _ = cmd_output("zfs", ["destroy", snapshot.as_str()]);
 				Err(err)
 			},
 		}
@@ -168,32 +117,23 @@ mod imp {
 						merged.display()
 					)));
 				}
-				run_zfs_other(["destroy", dataset.as_str()])?;
-				run_zfs_other(["destroy", origin.as_str()])?;
+				run_zfs(&["destroy", dataset.as_str()])?;
+				run_zfs(&["destroy", origin.as_str()])?;
 				Ok(())
 			},
-			None => match fs::remove_dir_all(&merged) {
-				Ok(()) => Ok(()),
-				Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-				Err(err) => Err(IsoError::other(format!(
-					"unable to remove ZFS clone mountpoint {}: {err}",
-					merged.display()
-				))),
-			},
+			None => remove_dir_if_exists(&merged, "ZFS clone mountpoint"),
 		}
 	}
 
 	fn dataset_for_mountpoint(path: &Path) -> IsoResult<Option<String>> {
 		let wanted = normalize_path(path);
-		let output = run_zfs_output(["list", "-H", "-o", "name,mountpoint", "-t", "filesystem"])?;
+		let output = run_zfs(&["list", "-H", "-o", "name,mountpoint", "-t", "filesystem"])?;
 		let stdout = String::from_utf8_lossy(&output.stdout);
 		for line in stdout.lines() {
-			let mut fields = line.splitn(2, '\t');
-			let Some(name) = fields.next() else { continue };
-			let Some(mountpoint) = fields.next() else {
+			let Some((name, mountpoint)) = line.split_once('\t') else {
 				continue;
 			};
-			if mountpoint == "-" || mountpoint == "none" || mountpoint == "legacy" {
+			if matches!(mountpoint, "-" | "none" | "legacy") {
 				continue;
 			}
 			if normalize_path(Path::new(mountpoint)) == wanted {
@@ -204,15 +144,14 @@ mod imp {
 	}
 
 	fn clear_stale_clone(clone: &str, source: &str) -> IsoResult<()> {
-		let output = run_zfs_status(["get", "-H", "-o", "value", "origin", clone]);
-		match output {
+		match cmd_output("zfs", ["get", "-H", "-o", "value", "origin", clone]) {
 			Ok(output) if output.status.success() => {
 				let origin = trim_stdout(&output);
 				if origin.starts_with(source)
 					&& origin[source.len()..].starts_with('@')
 					&& is_own_snapshot(origin)
 				{
-					run_zfs_other(["destroy", "-r", clone])
+					run_zfs(&["destroy", "-r", clone]).map(drop)
 				} else {
 					Err(IsoError::other(format!(
 						"refusing to destroy existing non-stale ZFS dataset {clone}"
@@ -222,6 +161,7 @@ mod imp {
 			Ok(output) => {
 				let stderr = String::from_utf8_lossy(&output.stderr);
 				stderr_is_unavailable(&stderr)
+					.then_some(())
 					.ok_or_else(|| IsoError::other(format!("zfs get origin {clone}: {}", stderr.trim())))
 			},
 			Err(err) if err.kind() == io::ErrorKind::NotFound => {
@@ -232,31 +172,12 @@ mod imp {
 	}
 
 	fn zfs_get_value(property: &str, dataset: &str) -> IsoResult<String> {
-		let output = run_zfs_output(["get", "-H", "-o", "value", property, dataset])?;
+		let output = run_zfs(&["get", "-H", "-o", "value", property, dataset])?;
 		Ok(trim_stdout(&output).to_owned())
 	}
 
-	fn run_zfs_other<const N: usize>(args: [&str; N]) -> IsoResult<()> {
-		let output = run_zfs_status(args).map_err(|err| {
-			if err.kind() == io::ErrorKind::NotFound {
-				IsoError::unavailable("zfs CLI is unavailable")
-			} else {
-				IsoError::other(format!("unable to execute zfs: {err}"))
-			}
-		})?;
-		if output.status.success() {
-			return Ok(());
-		}
-		let stderr = String::from_utf8_lossy(&output.stderr);
-		if stderr_is_unavailable(&stderr) {
-			Err(IsoError::unavailable(stderr.trim().to_owned()))
-		} else {
-			Err(IsoError::other(format!("zfs failed: {}", stderr.trim())))
-		}
-	}
-
-	fn run_zfs_output<const N: usize>(args: [&str; N]) -> IsoResult<Output> {
-		let output = run_zfs_status(args).map_err(|err| {
+	fn run_zfs(args: &[&str]) -> IsoResult<Output> {
+		let output = cmd_output("zfs", args).map_err(|err| {
 			if err.kind() == io::ErrorKind::NotFound {
 				IsoError::unavailable("zfs CLI is unavailable")
 			} else {
@@ -267,19 +188,16 @@ mod imp {
 			return Ok(output);
 		}
 		let stderr = String::from_utf8_lossy(&output.stderr);
+		let trimmed = stderr.trim();
 		if stderr_is_unavailable(&stderr) {
-			Err(IsoError::unavailable(stderr.trim().to_owned()))
+			Err(IsoError::unavailable(trimmed.to_owned()))
 		} else {
-			Err(IsoError::other(format!("zfs failed: {}", stderr.trim())))
+			Err(IsoError::other(format!("zfs failed: {trimmed}")))
 		}
 	}
 
-	fn run_zfs_status<const N: usize>(args: [&str; N]) -> io::Result<Output> {
-		Command::new("zfs").args(args).output()
-	}
-
 	fn command_available<const N: usize>(args: [&str; N]) -> bool {
-		matches!(run_zfs_status(args), Ok(output) if output.status.success())
+		matches!(cmd_output("zfs", args), Ok(output) if output.status.success())
 	}
 
 	fn stderr_is_unavailable(stderr: &str) -> bool {

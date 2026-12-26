@@ -2,206 +2,140 @@
 //! metadata for Helm charts, OLM operators, Falco rules and the rest, from the
 //! Artifact Hub API in one request.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
 use super::{
-	Action, Context, Done, Fetch, Site, arr_of, fetch, format_number, str_of, strs_of, u64_of,
-	unix_date,
+	Action, Context, Site, arr_of, format_number,
+	helpers::{Md, fetch_json, field_strs, flag, host_segs},
+	str_of, strs_of, u64_of, unix_date,
 };
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "artifacthub", open };
 
-const METHOD: &str = "artifacthub";
-/// Versions listed.
-const RECENT_VERSIONS: usize = 5;
+const KINDS: &[(&str, &str)] = &[
+	("helm", "Helm Chart"),
+	("helm-plugin", "Helm Plugin"),
+	("falco", "Falco Rules"),
+	("opa", "OPA Policy"),
+	("olm", "OLM Operator"),
+	("tbaction", "Tinkerbell Action"),
+	("krew", "Krew Plugin"),
+	("tekton", "Tekton Task"),
+	("tekton-pipeline", "Tekton Pipeline"),
+	("keda", "KEDA Scaler"),
+	("coredns", "CoreDNS Plugin"),
+	("keptn", "Keptn Integration"),
+	("container", "Container Image"),
+	("kubewarden", "Kubewarden Policy"),
+	("gatekeeper", "Gatekeeper Policy"),
+	("kyverno", "Kyverno Policy"),
+	("knative-client", "Knative Client Plugin"),
+	("backstage", "Backstage Plugin"),
+	("argo", "Argo Template"),
+	("kubearmor", "KubeArmor Policy"),
+	("kcl", "KCL Module"),
+	("headlamp", "Headlamp Plugin"),
+	("inspektor", "Inspektor Gadget"),
+	("meshery-design", "Meshery Design"),
+	("opencost-plugin", "OpenCost Plugin"),
+	("radius", "Radius Recipe"),
+];
 
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	if !matches!(url.host_str()?, "artifacthub.io" | "www.artifacthub.io") {
+	let segs = host_segs(url, &["artifacthub.io", "www.artifacthub.io"])?;
+	let ["packages", kind, repo, name, ..] = segs.as_slice() else {
 		return None;
-	}
-	let mut segments = url.path_segments()?;
-	if segments.next()? != "packages" {
-		return None;
-	}
-	let kind = segments.next().filter(|part| !part.is_empty())?.to_owned();
-	let repo = segments.next().filter(|part| !part.is_empty())?.to_owned();
-	let name = segments.next().filter(|part| !part.is_empty())?.to_owned();
-	fetch(
-		Fetch::get(format!("https://artifacthub.io/api/v1/packages/{kind}/{repo}/{name}"))
-			.accept_json(),
-		move |reply, _| {
-			let package = reply.json_value()?;
-			let repository = package.get("repository")?;
-			let kind_label = kind_label(&kind);
-			let display_name = str_of(&package, "display_name")
-				.or_else(|| str_of(&package, "name"))
-				.unwrap_or("Package");
-			let markdown = summary(&package, repository, &kind_label);
-			Done::new(markdown, METHOD)
-				.title(display_name)
-				.note(format!("Fetched via Artifact Hub API ({kind_label})"))
-				.finish()
-		},
-	)
+	};
+	let kind = (*kind).to_owned();
+	let api = format!("https://artifacthub.io/api/v1/packages/{kind}/{repo}/{name}");
+	fetch_json(api, move |pkg, _| {
+		let repo = pkg.get("repository")?;
+		let label = kind_label(&kind);
+		let name = str_of(&pkg, "display_name")
+			.or_else(|| str_of(&pkg, "name"))
+			.unwrap_or("Package");
+		summary(name, &pkg, repo, &label).done(
+			"artifacthub",
+			name,
+			format!("Fetched via Artifact Hub API ({label})"),
+		)
+	})
 }
 
-fn summary(package: &Value, repository: &Value, kind_label: &str) -> String {
-	let name = str_of(package, "display_name")
-		.or_else(|| str_of(package, "name"))
-		.unwrap_or("Package");
-	let mut md = format!("# {name}\n\n");
-	if let Some(description) = str_of(package, "description") {
-		let _ = write!(md, "{description}\n\n");
-	}
-
-	let _ = write!(
-		md,
-		"**Type:** {kind_label} · **Version:** {}",
-		str_of(package, "version").unwrap_or_default()
-	);
-	if let Some(app_version) = str_of(package, "app_version") {
-		let _ = write!(md, " · **App Version:** {app_version}");
-	}
-	if let Some(license) = str_of(package, "license") {
-		let _ = write!(md, " · **License:** {license}");
-	}
-	md.push('\n');
-
-	let mut badges: Vec<String> = Vec::new();
-	if package
-		.get("official")
-		.and_then(Value::as_bool)
-		.unwrap_or(false)
-	{
+fn summary(name: &str, pkg: &Value, repo: &Value, kind: &str) -> Md {
+	let mut md = Md::new(name);
+	md.desc(str_of(pkg, "description")).row(&[
+		("Type", Some(kind)),
+		("Version", Some(str_of(pkg, "version").unwrap_or_default())),
+		("App Version", str_of(pkg, "app_version")),
+		("License", str_of(pkg, "license")),
+	]);
+	let mut badges = Vec::new();
+	if flag(pkg, "official") {
 		badges.push("Official".to_owned());
 	}
-	if package
-		.get("signed")
-		.and_then(Value::as_bool)
-		.unwrap_or(false)
-	{
+	if flag(pkg, "signed") {
 		badges.push("Signed".to_owned());
 	}
-	if let Some(stars) = u64_of(package, "stars").filter(|stars| *stars > 0) {
+	if let Some(stars) = u64_of(pkg, "stars").filter(|n| *n > 0) {
 		badges.push(format!("{} stars", format_number(stars as f64)));
 	}
 	if !badges.is_empty() {
-		let _ = writeln!(md, "**{}**", badges.join(" · "));
+		md.fmt(format_args!("**{}**\n", badges.join(" · ")));
 	}
-	md.push('\n');
-
-	let repo_name = str_of(repository, "organization_display_name")
-		.or_else(|| str_of(repository, "display_name"))
-		.or_else(|| str_of(repository, "name"))
+	let repo_name = str_of(repo, "organization_display_name")
+		.or_else(|| str_of(repo, "display_name"))
+		.or_else(|| str_of(repo, "name"))
 		.unwrap_or_default();
-	let _ = write!(md, "**Repository:** {repo_name}");
-	if let Some(repo_url) = str_of(repository, "url") {
-		let _ = write!(md, " ([{repo_url}]({repo_url}))");
+	md.fmt(format_args!("\n**Repository:** {repo_name}"));
+	if let Some(u) = str_of(repo, "url") {
+		md.fmt(format_args!(" ([{u}]({u}))"));
 	}
-	md.push('\n');
-
-	if let Some(home_url) = str_of(package, "home_url") {
-		let _ = writeln!(md, "**Homepage:** {home_url}");
+	md.nl()
+		.kv("Homepage", str_of(pkg, "home_url"))
+		.list_kv("Keywords", &strs_of(pkg, "keywords"))
+		.list_kv("Maintainers", &field_strs(pkg, "maintainers", "name"));
+	if let Some(report) = pkg.get("security_report_summary") {
+		let parts: Vec<_> = ["critical", "high", "medium", "low"]
+			.into_iter()
+			.filter_map(|lvl| Some(format!("{} {lvl}", u64_of(report, lvl).filter(|n| *n > 0)?)))
+			.collect();
+		md.list_kv("Security", &parts);
 	}
-	let keywords = strs_of(package, "keywords");
-	if !keywords.is_empty() {
-		let _ = writeln!(md, "**Keywords:** {}", keywords.join(", "));
-	}
-
-	let maintainers = arr_of(package, "maintainers")
+	let links: Vec<_> = arr_of(pkg, "links")
 		.iter()
-		.filter_map(|m| str_of(m, "name"))
-		.collect::<Vec<_>>();
-	if !maintainers.is_empty() {
-		let _ = writeln!(md, "**Maintainers:** {}", maintainers.join(", "));
-	}
-
-	if let Some(report) = package.get("security_report_summary") {
-		let parts = ["critical", "high", "medium", "low"]
-			.iter()
-			.filter_map(|level| Some(format!("{} {level}", u64_of(report, level).filter(|n| *n > 0)?)))
-			.collect::<Vec<_>>();
-		if !parts.is_empty() {
-			let _ = writeln!(md, "**Security:** {}", parts.join(", "));
-		}
-	}
-
-	let links = arr_of(package, "links");
-	if !links.is_empty() {
-		md.push_str("\n## Links\n\n");
-		for link in links {
-			let _ = writeln!(
-				md,
-				"- [{}]({})",
-				str_of(link, "name").unwrap_or_default(),
-				str_of(link, "url").unwrap_or_default()
-			);
-		}
-	}
-
-	if let Some(install) = str_of(package, "install") {
-		let _ = write!(md, "\n## Installation\n\n```bash\n{}\n```\n", install.trim());
-	}
-
-	let versions = arr_of(package, "available_versions");
-	if !versions.is_empty() {
-		md.push_str("\n## Recent Versions\n\n");
-		for version in versions.iter().take(RECENT_VERSIONS) {
-			let date = u64_of(version, "ts").map_or_else(String::new, |ts| unix_date(ts as i64));
-			let _ = writeln!(md, "- **{}** ({date})", str_of(version, "version").unwrap_or("?"));
-		}
-	}
-
-	if let Some(readme) = str_of(package, "readme") {
-		let _ = write!(md, "\n---\n\n## README\n\n{readme}\n");
-	}
+		.map(|l| {
+			format!(
+				"[{}]({})",
+				str_of(l, "name").unwrap_or_default(),
+				str_of(l, "url").unwrap_or_default()
+			)
+		})
+		.collect();
+	md.bullets("Links", &links)
+		.code_section("Installation", "bash", str_of(pkg, "install"));
+	let versions: Vec<_> = arr_of(pkg, "available_versions")
+		.iter()
+		.take(5)
+		.map(|v| {
+			let d = u64_of(v, "ts").map_or_else(String::new, |ts| unix_date(ts as i64));
+			format!("**{}** ({d})", str_of(v, "version").unwrap_or("?"))
+		})
+		.collect();
+	md.bullets("Recent Versions", &versions)
+		.hr_section("README", str_of(pkg, "readme"));
 	md
 }
 
-/// Human label for a package kind slug.
 fn kind_label(kind: &str) -> String {
-	let known = match kind {
-		"helm" => Some("Helm Chart"),
-		"helm-plugin" => Some("Helm Plugin"),
-		"falco" => Some("Falco Rules"),
-		"opa" => Some("OPA Policy"),
-		"olm" => Some("OLM Operator"),
-		"tbaction" => Some("Tinkerbell Action"),
-		"krew" => Some("Krew Plugin"),
-		"tekton" => Some("Tekton Task"),
-		"tekton-pipeline" => Some("Tekton Pipeline"),
-		"keda" => Some("KEDA Scaler"),
-		"coredns" => Some("CoreDNS Plugin"),
-		"keptn" => Some("Keptn Integration"),
-		"container" => Some("Container Image"),
-		"kubewarden" => Some("Kubewarden Policy"),
-		"gatekeeper" => Some("Gatekeeper Policy"),
-		"kyverno" => Some("Kyverno Policy"),
-		"knative-client" => Some("Knative Client Plugin"),
-		"backstage" => Some("Backstage Plugin"),
-		"argo" => Some("Argo Template"),
-		"kubearmor" => Some("KubeArmor Policy"),
-		"kcl" => Some("KCL Module"),
-		"headlamp" => Some("Headlamp Plugin"),
-		"inspektor" => Some("Inspektor Gadget"),
-		"meshery-design" => Some("Meshery Design"),
-		"opencost-plugin" => Some("OpenCost Plugin"),
-		"radius" => Some("Radius Recipe"),
-		_ => None,
-	};
-	known.map_or_else(
-		|| {
-			let mut chars = kind.chars();
-			chars.next().map_or_else(String::new, |first| {
-				first.to_uppercase().collect::<String>() + chars.as_str()
-			})
-		},
-		str::to_owned,
-	)
+	if let Some(&(_, label)) = KINDS.iter().find(|&&(k, _)| k == kind) {
+		return label.to_owned();
+	}
+	let mut chars = kind.chars();
+	chars
+		.next()
+		.map_or_else(String::new, |c| c.to_uppercase().collect::<String>() + chars.as_str())
 }
 
 #[cfg(test)]

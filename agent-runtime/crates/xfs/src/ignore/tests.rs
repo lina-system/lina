@@ -163,6 +163,13 @@ fn parse_framing() {
 	assert_eq!(rules.matched(b"keep.log", false), Match::Whitelist);
 	assert_eq!(rules.matched(b"x.txt", false), Match::Ignore);
 	assert!(Rules::parse(b"# only a comment\n\n   \n").is_empty());
+	let mixed = Rules::parse(b"*.log\n!keep.log\nkeep.log/\n");
+	assert_eq!(mixed.matched(b"drop.log", false), Match::Ignore);
+	assert_eq!(mixed.matched(b"keep.log", false), Match::Whitelist);
+	assert_eq!(mixed.matched(b"keep.log", true), Match::Ignore);
+	let ancestor = ancestor_rules(b"other/dir/**\n*.tmp\n", b"sub").expect("kept rule");
+	assert_eq!(ancestor.matched(b"other/dir/x", false), Match::None);
+	assert_eq!(ancestor.matched(b"sub/a.tmp", false), Match::Ignore);
 }
 
 #[test]
@@ -415,7 +422,7 @@ fn global_rules_apply_only_inside_repo_and_last() {
 	let global = Rules::parse(b"*.g\nsub/*.h\n");
 	let ig = Ignorer {
 		sources: VCS,
-		global:  Some(global),
+		global:  Some(Arc::new(global)),
 		cwd:     b"/w".to_vec(),
 		root:    b"/w/repo".to_vec(),
 	};
@@ -512,4 +519,75 @@ async fn custom_ignore_file_precedence_scope_and_parents() {
 		"z.rs",
 		"z.top"
 	]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn global_excludes_cache_tracks_immediate_and_same_tick_mutations() {
+	let tmp = std::env::temp_dir()
+		.canonicalize()
+		.unwrap()
+		.join(format!("pg-ignore-global-{}", std::process::id()));
+	let _ = std::fs::remove_dir_all(&tmp);
+	std::fs::create_dir_all(&tmp).unwrap();
+	struct Cleanup(PathBuf);
+	impl Drop for Cleanup {
+		fn drop(&mut self) {
+			let _ = std::fs::remove_dir_all(&self.0);
+		}
+	}
+	let _cleanup = Cleanup(tmp.clone());
+
+	let config = tmp.join("gitconfig");
+	let exc_a = tmp.join("exc_a");
+	let exc_b = tmp.join("exc_b");
+	let fallback = tmp.join("fallback_ignore");
+	let cache: Mutex<Option<CachedGlobal>> = Mutex::new(None);
+	let env: GlobalEnvKey = (Some(config.clone().into_os_string()), None, None, None);
+	let load = || GitConfigs {
+		configs:  [Some(config.clone()), None, None, None],
+		home:     None,
+		fallback: Some(fallback.clone()),
+	};
+	let mut session = Fs::native().session();
+	let mut buf = Vec::new();
+	let query = async |session: &mut Session, buf: &mut Vec<u8>| {
+		global_excludes_in(session, buf, &cache, env.clone(), load).await
+	};
+
+	std::fs::write(&config, format!("[core]\n\texcludesFile = {}\n", exc_a.display())).unwrap();
+	// Missing excludes file -> None.
+	assert!(query(&mut session, &mut buf).await.is_none());
+
+	// (c) Create excludes file -> immediately seen.
+	std::fs::write(&exc_a, b"*.one\n").unwrap();
+	let r = query(&mut session, &mut buf).await.expect("created");
+	assert_eq!(r.matched(b"f.one", false), Match::Ignore);
+	assert_eq!(r.matched(b"f.two", false), Match::None);
+
+	// Same-tick overwrite right after read must not stay stale once the 50 ms
+	// racy window expires.
+	std::fs::write(&exc_a, b"*.two\n").unwrap();
+	tokio::time::sleep(std::time::Duration::from_millis(65)).await;
+	let r = query(&mut session, &mut buf)
+		.await
+		.expect("same-tick overwrite");
+	assert_eq!(r.matched(b"f.one", false), Match::None);
+	assert_eq!(r.matched(b"f.two", false), Match::Ignore);
+
+	// (a) Immediate modify after settled cache hit.
+	std::fs::write(&exc_a, b"*.three\n").unwrap();
+	let r = query(&mut session, &mut buf).await.expect("modified");
+	assert_eq!(r.matched(b"f.two", false), Match::None);
+	assert_eq!(r.matched(b"f.three", false), Match::Ignore);
+
+	// (d) Move core.excludesFile to exc_b immediately.
+	std::fs::write(&exc_b, b"*.four\n").unwrap();
+	std::fs::write(&config, format!("[core]\n\texcludesFile = {}\n", exc_b.display())).unwrap();
+	let r = query(&mut session, &mut buf).await.expect("moved");
+	assert_eq!(r.matched(b"f.three", false), Match::None);
+	assert_eq!(r.matched(b"f.four", false), Match::Ignore);
+
+	// (b) Remove active excludes file immediately.
+	std::fs::remove_file(&exc_b).unwrap();
+	assert!(query(&mut session, &mut buf).await.is_none());
 }

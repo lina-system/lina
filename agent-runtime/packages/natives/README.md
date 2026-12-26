@@ -6,7 +6,7 @@ Native Rust functionality via N-API.
 
 - **Grep**: Regex-based search powered by ripgrep's engine with native file walking and matching
 - **Find**: Native glob-based file/directory discovery with gitignore support
-- **SIXEL**: Terminal image encoding for SIXEL-capable terminals (decode, resize, encode in one pass)
+- **SIXEL**: Bounded SIXEL terminal-image decoding to PNG (`decodeSixelToPngAsync`)
 - **Audio**: Cross-platform low-latency microphone capture and gapless speaker playback
 - **WebRTC**: Native Opus media, SDP offer/answer negotiation, and data-channel events for live sessions
 - **File locking**: Process-owned cross-process locks with in-memory kernel names on Windows, open-file-description lock sidecars on Linux and `flock(2)` sidecars on other Unix platforms
@@ -16,13 +16,13 @@ Native Rust functionality via N-API.
 
 General-purpose image processing (decode/resize/encode for files and buffers)
 lives in [`Bun.Image`](https://bun.com/docs/runtime/image) on the JS side; this
-crate only ships the SIXEL encoder because no built-in equivalent exists for
+crate only ships the SIXEL decoder because no built-in equivalent exists for
 that terminal protocol.
 
 ## Usage
 
 ```typescript
-import { encodeSixelAsync, grep, pdfToMarkdown } from "@lina-agent-runtime/natives";
+import { decodeSixelToPngAsync, grep, pdfToMarkdown } from "@lina-agent-runtime/natives";
 
 // Grep for a pattern
 const results = await grep({
@@ -39,23 +39,13 @@ const files = await find({
 	fileType: "file",
 });
 
-// SIXEL encode for a terminal cell box (px), off the JS thread
-// (`encodeSixel` is the synchronous form)
-const backgroundRgb = 0x202040; // Actual terminal background, packed 0xRRGGBB
-const sequence = await encodeSixelAsync(pngBytes, widthPx, heightPx, backgroundRgb);
+// Decode a SIXEL control string into PNG bytes off the JS thread
+const pngBytes = await decodeSixelToPngAsync(sixelBytes);
 
 // Extract PDF text and identify pages that still need OCR
 const pdf = await pdfToMarkdown(pdfBytes);
 console.log(pdf.markdown, pdf.pagesNeedingOcr);
 ```
-
-Both SIXEL encoder forms require the terminal background as a fourth argument,
-packed as a 24-bit `0xRRGGBB` number. When resizing images with alpha, RGB is
-premultiplied before Lanczos filtering so transparent pixels cannot darken or
-discolor visible edges. After resizing, the terminal background is composited
-without applying alpha twice. Fully transparent pixels remain transparent;
-unscaled images retain their existing blending path. Re-encode when the terminal
-background RGB changes.
 
 ### Web reader
 

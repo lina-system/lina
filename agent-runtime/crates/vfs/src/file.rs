@@ -728,11 +728,38 @@ impl File {
 		}
 	}
 
-	pub fn metadata(&self) -> io::Result<Metadata> {
+	/// Runs a position-independent operation synchronously against the host
+	/// file or the provider handle.
+	fn target_op<T>(
+		&self,
+		host: impl FnOnce(&std::fs::File) -> io::Result<T>,
+		provider: impl FnOnce(
+			&dyn FileHandle,
+		) -> std::pin::Pin<Box<dyn Future<Output = io::Result<T>> + Send + '_>>,
+	) -> io::Result<T> {
 		match self.target() {
-			Target::Host(file) => native::file_metadata(file),
-			Target::Provider(shared) => shared.run(shared.handle().metadata()),
+			Target::Host(file) => host(file),
+			Target::Provider(shared) => shared.run(provider(shared.handle())),
 		}
+	}
+
+	/// Runs a position-independent operation asynchronously against the host
+	/// file or the provider handle.
+	async fn target_op_async<T>(
+		&self,
+		host: impl FnOnce(&std::fs::File) -> io::Result<T>,
+		provider: impl FnOnce(
+			&dyn FileHandle,
+		) -> std::pin::Pin<Box<dyn Future<Output = io::Result<T>> + Send + '_>>,
+	) -> io::Result<T> {
+		match self.target() {
+			Target::Host(file) => host(file),
+			Target::Provider(shared) => shared.guard(provider(shared.handle())).await,
+		}
+	}
+
+	pub fn metadata(&self) -> io::Result<Metadata> {
+		self.target_op(native::file_metadata, |h| h.metadata())
 	}
 
 	pub fn set_len(&self, size: u64) -> io::Result<()> {
@@ -744,10 +771,10 @@ impl File {
 	}
 
 	pub fn set_permissions(&self, permissions: Permissions) -> io::Result<()> {
-		match self.target() {
-			Target::Host(file) => native::file_set_permissions(file, permissions),
-			Target::Provider(shared) => shared.run(shared.handle().set_permissions(permissions)),
-		}
+		self.target_op(
+			|file| native::file_set_permissions(file, permissions),
+			|handle| handle.set_permissions(permissions),
+		)
 	}
 
 	/// `futimens`: [`FileTime::Omit`] leaves a timestamp, [`FileTime::Now`]
@@ -758,24 +785,18 @@ impl File {
 		modified: impl Into<FileTime>,
 	) -> io::Result<()> {
 		let (accessed, modified) = (accessed.into(), modified.into());
-		match self.target() {
-			Target::Host(file) => native::file_set_times(file, accessed, modified),
-			Target::Provider(shared) => shared.run(shared.handle().set_times(accessed, modified)),
-		}
+		self.target_op(
+			|file| native::file_set_times(file, accessed, modified),
+			|handle| handle.set_times(accessed, modified),
+		)
 	}
 
 	pub fn sync_all(&self) -> io::Result<()> {
-		match self.target() {
-			Target::Host(file) => file.sync_all(),
-			Target::Provider(shared) => shared.run(shared.handle().sync_all()),
-		}
+		self.target_op(std::fs::File::sync_all, |h| h.sync_all())
 	}
 
 	pub fn sync_data(&self) -> io::Result<()> {
-		match self.target() {
-			Target::Host(file) => file.sync_data(),
-			Target::Provider(shared) => shared.run(shared.handle().sync_data()),
-		}
+		self.target_op(std::fs::File::sync_data, |h| h.sync_data())
 	}
 
 	/// Identity of the open object; `Unsupported` when the provider has none.
@@ -792,10 +813,7 @@ impl File {
 	/// Whether another process holds a conflicting advisory write lock
 	/// (`F_GETLK`).
 	pub fn is_locked(&self) -> io::Result<bool> {
-		match self.target() {
-			Target::Host(file) => native::file_is_locked(file),
-			Target::Provider(shared) => shared.run(shared.handle().is_locked()),
-		}
+		self.target_op(native::file_is_locked, |h| h.is_locked())
 	}
 
 	/// Closes this handle and reports errors that dropping would lose. The last
@@ -925,10 +943,9 @@ impl File {
 	}
 
 	pub async fn metadata_async(&self) -> io::Result<Metadata> {
-		match self.target() {
-			Target::Host(file) => native::file_metadata(file),
-			Target::Provider(shared) => shared.guard(shared.handle().metadata()).await,
-		}
+		self
+			.target_op_async(native::file_metadata, |h| h.metadata())
+			.await
 	}
 
 	pub async fn set_len_async(&self, size: u64) -> io::Result<()> {
@@ -940,14 +957,12 @@ impl File {
 	}
 
 	pub async fn set_permissions_async(&self, permissions: Permissions) -> io::Result<()> {
-		match self.target() {
-			Target::Host(file) => native::file_set_permissions(file, permissions),
-			Target::Provider(shared) => {
-				shared
-					.guard(shared.handle().set_permissions(permissions))
-					.await
-			},
-		}
+		self
+			.target_op_async(
+				|file| native::file_set_permissions(file, permissions),
+				|handle| handle.set_permissions(permissions),
+			)
+			.await
 	}
 
 	pub async fn set_times_async(
@@ -956,35 +971,30 @@ impl File {
 		modified: impl Into<FileTime>,
 	) -> io::Result<()> {
 		let (accessed, modified) = (accessed.into(), modified.into());
-		match self.target() {
-			Target::Host(file) => native::file_set_times(file, accessed, modified),
-			Target::Provider(shared) => {
-				shared
-					.guard(shared.handle().set_times(accessed, modified))
-					.await
-			},
-		}
+		self
+			.target_op_async(
+				|file| native::file_set_times(file, accessed, modified),
+				|handle| handle.set_times(accessed, modified),
+			)
+			.await
 	}
 
 	pub async fn sync_all_async(&self) -> io::Result<()> {
-		match self.target() {
-			Target::Host(file) => file.sync_all(),
-			Target::Provider(shared) => shared.guard(shared.handle().sync_all()).await,
-		}
+		self
+			.target_op_async(std::fs::File::sync_all, |h| h.sync_all())
+			.await
 	}
 
 	pub async fn sync_data_async(&self) -> io::Result<()> {
-		match self.target() {
-			Target::Host(file) => file.sync_data(),
-			Target::Provider(shared) => shared.guard(shared.handle().sync_data()).await,
-		}
+		self
+			.target_op_async(std::fs::File::sync_data, |h| h.sync_data())
+			.await
 	}
 
 	pub async fn is_locked_async(&self) -> io::Result<bool> {
-		match self.target() {
-			Target::Host(file) => native::file_is_locked(file),
-			Target::Provider(shared) => shared.guard(shared.handle().is_locked()).await,
-		}
+		self
+			.target_op_async(native::file_is_locked, |h| h.is_locked())
+			.await
 	}
 
 	/// Async [`File::close`].

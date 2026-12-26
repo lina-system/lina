@@ -1,97 +1,86 @@
 //! RAWG (`rawg.io/games/<slug>`): game metadata from the RAWG API.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, arr_of, fetch, html_to_markdown, segment, str_of};
+use super::{
+	Action, Context, Done, Site, arr_of,
+	helpers::{Md, fetch_json, host_segs, push_unique},
+	html_to_markdown, segment, str_of,
+};
 
 /// Registry entry.
 pub const SITE: Site = Site { name: "rawg", open };
 
-const METHOD: &str = "rawg";
-
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	if !matches!(url.host_str()?, "rawg.io" | "www.rawg.io") {
-		return None;
-	}
-	let mut segments = url.path_segments()?;
-	if segments.next()? != "games" {
-		return None;
-	}
-	let slug = segments.next()?.trim().to_owned();
+	let segs = host_segs(url, &["rawg.io", "www.rawg.io"])?;
+	let slug = segs
+		.get(1)
+		.filter(|_| segs[0] == "games")?
+		.trim()
+		.to_owned();
 	if slug.is_empty() {
 		return None;
 	}
-	let request = format!("https://api.rawg.io/api/games/{}", segment(&slug));
-	fetch(Fetch::get(request).accept_json(), move |reply, _| {
-		let game = reply.json_value()?;
-		if requires_api_key(&game) {
-			return None;
-		}
-		summary(&slug, &game).finish()
+	fetch_json(format!("https://api.rawg.io/api/games/{}", segment(&slug)), move |game, _| {
+		(!requires_api_key(&game)).then(|| summary(&slug, &game).finish())?
 	})
 }
 
-/// True when the API answered with a message about a missing API key.
 fn requires_api_key(game: &Value) -> bool {
-	let detail =
-		format!("{} {}", str_of(game, "detail").unwrap_or(""), str_of(game, "error").unwrap_or(""));
-	let detail = detail.to_lowercase();
-	detail.contains("api key") || detail.contains("key is required") || detail.contains("apikey")
+	["detail", "error"]
+		.into_iter()
+		.filter_map(|k| str_of(game, k))
+		.any(|text| {
+			let s = text.to_ascii_lowercase();
+			s.contains("api key") || s.contains("key is required") || s.contains("apikey")
+		})
 }
 
 fn summary(slug: &str, game: &Value) -> Done {
 	let title = str_of(game, "name").unwrap_or(slug);
-	let mut md = format!("# {title}\n\n");
-	if let Some(released) = str_of(game, "released") {
-		let _ = writeln!(md, "**Released:** {released}");
+	let mut md = Md::new(title);
+	md.kv("Released", str_of(game, "released"))
+		.kv(
+			"Rating",
+			game
+				.get("rating")
+				.and_then(Value::as_f64)
+				.map(|r| format!("{r:.2} / 5")),
+		)
+		.list_kv(
+			"Platforms",
+			&unique_names(
+				arr_of(game, "platforms")
+					.iter()
+					.filter_map(|e| str_of(e.get("platform")?, "name")),
+			),
+		)
+		.list_kv(
+			"Genres",
+			&unique_names(
+				arr_of(game, "genres")
+					.iter()
+					.filter_map(|e| str_of(e, "name")),
+			),
+		)
+		.desc(Some(format_args!("**RAWG:** https://rawg.io/games/{}", segment(slug))));
+	if let Some(desc) = description(game) {
+		md.fmt(format_args!("## Description\n\n{desc}\n"));
 	}
-	if let Some(rating) = game.get("rating").and_then(Value::as_f64) {
-		let _ = writeln!(md, "**Rating:** {rating:.2} / 5");
-	}
-	let platforms = collect_names(arr_of(game, "platforms").iter().map(|entry| {
-		entry
-			.get("platform")
-			.and_then(|platform| str_of(platform, "name"))
-	}));
-	if !platforms.is_empty() {
-		let _ = writeln!(md, "**Platforms:** {}", platforms.join(", "));
-	}
-	let genres = collect_names(
-		arr_of(game, "genres")
-			.iter()
-			.map(|entry| str_of(entry, "name")),
-	);
-	if !genres.is_empty() {
-		let _ = writeln!(md, "**Genres:** {}", genres.join(", "));
-	}
-	let _ = write!(md, "**RAWG:** https://rawg.io/games/{}\n\n", segment(slug));
-
-	if let Some(description) = description(game) {
-		let _ = write!(md, "## Description\n\n{description}\n");
-	}
-
-	Done::new(md, METHOD)
+	Done::new(md.finish(), "rawg")
 		.title(title)
 		.note("Fetched via RAWG API")
 }
 
-/// Trimmed unique names, in first-seen order.
-fn collect_names<'a>(values: impl Iterator<Item = Option<&'a str>>) -> Vec<String> {
-	let mut names: Vec<String> = Vec::new();
+fn unique_names<'a>(values: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+	let mut names = Vec::new();
 	for value in values {
-		if let Some(value) = value.map(str::trim).filter(|value| !value.is_empty())
-			&& !names.iter().any(|name| name == value)
-		{
-			names.push(value.to_owned());
-		}
+		push_unique(&mut names, value);
 	}
 	names
 }
 
-/// Raw description text, or the HTML description as Markdown.
 fn description(game: &Value) -> Option<String> {
 	if let Some(raw) = str_of(game, "description_raw") {
 		return Some(raw.to_owned());

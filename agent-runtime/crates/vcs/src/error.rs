@@ -132,13 +132,10 @@ pub enum Error {
 }
 
 impl Error {
-	/// Wrap an arbitrary backend error with the operation it occurred in.
 	pub fn backend(context: &'static str, err: impl std::fmt::Display) -> Self {
 		Self::Backend { context, message: err.to_string() }
 	}
 
-	/// Stable machine-readable discriminant for this failure, used as the
-	/// `code` property on errors crossing the N-API boundary.
 	pub const fn kind(&self) -> &'static str {
 		match self {
 			Self::NotARepository { .. } => "NotARepository",
@@ -159,8 +156,11 @@ impl Error {
 	}
 }
 
-/// Format a CLI failure the way the TS wrapper did: prefer stderr, then
-/// stdout, then a generic exit-code message.
+/// Closure constructor for `.map_err(be("git ..."))`.
+pub(crate) fn be<E: std::fmt::Display>(context: &'static str) -> impl FnOnce(E) -> Error {
+	move |err| Error::backend(context, err)
+}
+
 pub(crate) fn cli_message(command: &str, exit_code: i32, stdout: &str, stderr: &str) -> String {
 	let stderr = stderr.trim();
 	if !stderr.is_empty() {

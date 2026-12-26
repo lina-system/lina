@@ -5,13 +5,12 @@
 use std::{
 	ffi::{CStr, c_char, c_int},
 	io,
-	mem::MaybeUninit,
 	os::fd::{OwnedFd, RawFd},
 };
 
 use super::{
 	is_dot_or_dot_dot,
-	unix::{Scratch, nanos, openat_plain, type_of_mode},
+	unix::{Scratch, fstat_raw, fstatat_raw, nanos, openat_plain, type_of_mode},
 };
 use crate::fs::{Detail, FileInfo, FileType, Listing, Stamp};
 
@@ -59,7 +58,7 @@ pub(super) fn list(
 		if name.is_empty() || is_dot_or_dot_dot(name) {
 			continue;
 		}
-		let Ok(st) = fstatat(dir, cname.as_ptr(), libc::AT_SYMLINK_NOFOLLOW) else {
+		let Ok(st) = fstatat_raw(dir, cname.as_ptr(), libc::AT_SYMLINK_NOFOLLOW) else {
 			continue;
 		};
 		let Some(file_type) = type_of_mode(st.st_mode) else {
@@ -79,34 +78,13 @@ pub(super) fn list(
 	Ok(())
 }
 
-fn fstatat(dir: RawFd, path: *const c_char, flags: c_int) -> io::Result<libc::stat> {
-	let mut st = MaybeUninit::<libc::stat>::uninit();
-	loop {
-		// SAFETY: `path` is NUL-terminated and `st` is a valid out-pointer.
-		if unsafe { libc::fstatat(dir, path, st.as_mut_ptr(), flags) } == 0 {
-			// SAFETY: `fstatat` succeeded and filled `st`.
-			return Ok(unsafe { st.assume_init() });
-		}
-		let err = io::Error::last_os_error();
-		if err.kind() != io::ErrorKind::Interrupted {
-			return Err(err);
-		}
-	}
-}
-
 pub(super) fn stat_path(path: *const c_char, follow: bool) -> io::Result<FileInfo> {
 	let flags = if follow { 0 } else { libc::AT_SYMLINK_NOFOLLOW };
-	fstatat(libc::AT_FDCWD, path, flags).map(|st| info_of(&st))
+	fstatat_raw(libc::AT_FDCWD, path, flags).map(|st| info_of(&st))
 }
 
 pub(super) fn stat_fd(fd: RawFd) -> io::Result<FileInfo> {
-	let mut st = MaybeUninit::<libc::stat>::uninit();
-	// SAFETY: `st` is a valid out-pointer.
-	if unsafe { libc::fstat(fd, st.as_mut_ptr()) } != 0 {
-		return Err(io::Error::last_os_error());
-	}
-	// SAFETY: `fstat` succeeded and filled `st`.
-	Ok(info_of(unsafe { st.assume_init_ref() }))
+	fstat_raw(fd).map(|st| info_of(&st))
 }
 
 fn info_of(st: &libc::stat) -> FileInfo {

@@ -27,7 +27,7 @@ use super::{
 };
 use crate::{
 	exec,
-	fs::{Detail, Dir, File, FileInfo, FileType, Fs, Session},
+	fs::{Detail, Dir, File, FileType, Fs, Session},
 	glob::Selector,
 	walk::{self, Action, Entry, Event, Follow, Order, Tree, TreeOptions, WalkError, Worker},
 };
@@ -105,6 +105,7 @@ impl<M: Matcher> Search<'_, M> {
 struct Scratch {
 	scanner: Scanner,
 	buf:     Vec<u8>,
+	matches: Vec<Match>,
 }
 
 /// Appends `matches` to `out` with `path` attached (cloned for all but the
@@ -348,7 +349,7 @@ async fn search_candidate<M: Matcher + Sync>(
 	} else {
 		Outcome::Skipped
 	};
-	let Ok((mut file, info)) = open_candidate(shared, session, rel).await else {
+	let Ok((mut file, info)) = session.open_file(&shared.fs.join(&shared.root, rel)).await else {
 		return unreadable;
 	};
 	if !prefix && info.size > MAX_FILE_BYTES {
@@ -366,17 +367,17 @@ async fn search_candidate<M: Matcher + Sync>(
 	if !prefix && scratch.buf.len() as u64 > MAX_FILE_BYTES {
 		return Outcome::Defer;
 	}
-	let mut matches = Vec::new();
-	let outcome = search.scan(&mut scratch.scanner, &scratch.buf, &mut matches);
+	let outcome = search.scan(&mut scratch.scanner, &scratch.buf, &mut scratch.matches);
 	if outcome.count == 0 {
+		scratch.matches.clear();
 		return Outcome::Searched { hit: None, binary_match: outcome.binary_match };
 	}
 	let hit = FileHit {
-		path: String::from_utf8_lossy(rel).into_owned(),
-		matches,
-		count: outcome.count,
+		path:          String::from_utf8_lossy(rel).into_owned(),
+		matches:       std::mem::take(&mut scratch.matches),
+		count:         outcome.count,
 		limit_reached: outcome.limit_reached,
-		oversized: prefix,
+		oversized:     prefix,
 	};
 	Outcome::Searched {
 		hit:          Some((hit, outcome.collected)),
@@ -399,6 +400,32 @@ struct Budget {
 }
 
 impl Budget {
+	const fn new(mode: Mode, need: u64) -> Self {
+		Self {
+			mode,
+			need,
+			units: 0,
+			settled: false,
+			hits: Vec::new(),
+			deferred: Vec::new(),
+			searched: 0,
+			oversized: 0,
+			binary: Vec::new(),
+		}
+	}
+
+	const fn settled(&self) -> bool {
+		self.settled
+	}
+
+	fn take_deferred(&mut self) -> Vec<Vec<u8>> {
+		std::mem::take(&mut self.deferred)
+	}
+
+	fn finish(self, opts: &GrepOptions) -> GrepResult {
+		aggregate(self.hits, opts, self.searched, self.oversized, self.binary)
+	}
+
 	/// Takes the outcome of the candidate at `rel`, in path order; returns
 	/// whether `need` units are settled and the search can stop.
 	fn take(&mut self, rel: Vec<u8>, outcome: Outcome) -> bool {
@@ -705,15 +732,6 @@ pub async fn grep(fs: &Fs, root: &Path, mut opts: GrepOptions) -> Result<GrepRes
 	}
 }
 
-/// Opens the file at walk-relative `rel` for a budgeted pass, by path.
-async fn open_candidate(
-	shared: &Shared,
-	session: &mut Session,
-	rel: &[u8],
-) -> io::Result<(File, FileInfo)> {
-	session.open_file(&shared.fs.join(&shared.root, rel)).await
-}
-
 /// A file the unbounded walk found worth searching.
 struct Candidate {
 	/// Walk-relative path.
@@ -846,8 +864,7 @@ async fn search_directory<M: Matcher + Sync>(
 			oversized = true;
 		}
 		found.searched += 1;
-		let mut matches = Vec::new();
-		let outcome = search.scan(&mut scratch.scanner, &scratch.buf, &mut matches);
+		let outcome = search.scan(&mut scratch.scanner, &scratch.buf, &mut scratch.matches);
 		if outcome.binary_match {
 			found
 				.binary
@@ -856,11 +873,13 @@ async fn search_directory<M: Matcher + Sync>(
 		if outcome.count > 0 {
 			found.hits.push(FileHit {
 				path: String::from_utf8_lossy(&candidate.rel).into_owned(),
-				matches,
+				matches: std::mem::take(&mut scratch.matches),
 				count: outcome.count,
 				limit_reached: outcome.limit_reached,
 				oversized,
 			});
+		} else {
+			scratch.matches.clear();
 		}
 	}
 	found
@@ -1039,17 +1058,7 @@ async fn budgeted(
 		same_file_system: wopts.same_file_system,
 		..TreeOptions::default()
 	};
-	let mut budget = Budget {
-		mode:      shared.mode,
-		need:      shared.opts.offset.saturating_add(max),
-		units:     0,
-		settled:   false,
-		hits:      Vec::new(),
-		deferred:  Vec::new(),
-		searched:  0,
-		oversized: 0,
-		binary:    Vec::new(),
-	};
+	let mut budget = Budget::new(shared.mode, shared.opts.offset.saturating_add(max));
 	let workers = wopts.parallelism(&shared.fs);
 	let tree = Tree::new(&shared.fs, &shared.root, &tree_opts)
 		.await
@@ -1070,8 +1079,8 @@ async fn budgeted(
 	{
 		return Err(GrepError::Walk(error));
 	}
-	let deferred = std::mem::take(&mut budget.deferred);
-	if !budget.settled && !deferred.is_empty() {
+	let deferred = budget.take_deferred();
+	if !budget.settled() && !deferred.is_empty() {
 		let mut results = search_in_order(&shared, stream::iter(deferred), workers, window, true);
 		while let Some((rel, outcome)) = results.next().await {
 			if budget.take(rel, outcome) {
@@ -1079,5 +1088,5 @@ async fn budgeted(
 			}
 		}
 	}
-	Ok(aggregate(budget.hits, &shared.opts, budget.searched, budget.oversized, budget.binary))
+	Ok(budget.finish(&shared.opts))
 }

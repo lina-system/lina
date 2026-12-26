@@ -2,17 +2,15 @@
 //! alternate representations, refresh redirects, structured data and text
 //! statistics the judge and the reader decide on.
 
-use std::sync::LazyLock;
+use std::{borrow::Cow, sync::LazyLock};
 
 use regex::Regex;
 use serde_json::Value;
 use url::Url;
 
-use crate::dom::{Element, Node};
+use crate::dom::{Doc, Element, Node, contains_ascii_icase};
 
-/// Extensions of documents a wrapper page links to that the converters read.
 const DOCUMENT_EXTENSIONS: [&str; 5] = [".pdf", ".docx", ".pptx", ".xlsx", ".epub"];
-/// Most linked documents kept, in document order.
 const MAX_DOCUMENT_LINKS: usize = 20;
 /// Most frames kept, in document order.
 const MAX_FRAMES: usize = 4;
@@ -69,14 +67,13 @@ pub struct Facts {
 	/// Meta refresh redirect to another URL.
 	pub refresh:        Option<Refresh>,
 	/// Parsed `application/ld+json` blocks, as written.
-	pub json_ld:        Vec<serde_json::Value>,
+	pub json_ld:        Vec<Value>,
 	/// Parsed application state: JSON data scripts (`__NEXT_DATA__`) and
-	/// `window.__STATE__ = {…}` style assignments.
-	pub state_blobs:    Vec<serde_json::Value>,
+	/// `window.__STATE__ = {…}`.
+	pub state_blobs:    Vec<Value>,
 	/// Linked PDF and office documents (deduplicated, at most 20).
 	pub document_links: Vec<Url>,
-	/// Non-whitespace characters of visible text (outside script, style,
-	/// template, noscript, svg and the title).
+	/// Non-whitespace characters of visible text.
 	pub text_chars:     usize,
 	/// The part of `text_chars` inside links.
 	pub link_chars:     usize,
@@ -84,12 +81,11 @@ pub struct Facts {
 	pub script_bytes:   usize,
 }
 
-/// Raw hrefs and meta values held until the document base is known.
 #[derive(Default)]
 struct Pending<'a> {
 	base:          Option<&'a str>,
 	canonical:     Option<&'a str>,
-	alternates:    Vec<(&'a str, String, &'a str)>,
+	alternates:    Vec<(&'a str, &'a str, &'a str)>,
 	frames:        Vec<&'a str>,
 	documents:     Vec<&'a str>,
 	refresh:       Option<&'a str>,
@@ -97,21 +93,80 @@ struct Pending<'a> {
 	fallback_desc: Option<&'a str>,
 }
 
-/// Gather page facts in one pass over `nodes`. Relative URLs resolve against
-/// `<base href>` when present, else `page_url`.
-pub fn collect(nodes: &[Node], page_url: &Url) -> Facts {
+/// Deferred `<script>` candidates skipped during fast collection and parsed
+/// only when a page turns out to be a JS shell or lacks metadata.
+#[derive(Default)]
+pub(crate) struct DeferredScripts {
+	pub(crate) scripts: Vec<usize>,
+	pub(crate) has_faq: bool,
+}
+
+/// Gather page facts eagerly (parses all JSON-LD and state scripts).
+pub fn collect(doc: &Doc<'_>, page_url: &Url) -> Facts {
+	let (mut facts, deferred) = collect_inner(doc, page_url, false);
+	hydrate_scripts(doc, &mut facts, &deferred);
+	facts
+}
+
+/// Gather page facts lazily: skips `serde_json` and `STATE_ASSIGNMENT` regex
+/// unless a JSON-LD script is needed for `FAQPage` (in reader mode) or missing
+/// `author`/`published`. Call [`hydrate_scripts`] if the verdict is `JsShell`.
+pub(crate) fn collect_lazy(
+	doc: &Doc<'_>,
+	page_url: &Url,
+	need_faq: bool,
+) -> (Facts, DeferredScripts) {
+	collect_inner(doc, page_url, !need_faq)
+}
+
+/// Fast single-pass scan for `<meta http-equiv="refresh">` (and `<base>`).
+pub(crate) fn collect_refresh(doc: &Doc<'_>, page_url: &Url) -> Option<Refresh> {
+	let mut base_href: Option<&str> = None;
+	let mut refresh: Option<&str> = None;
+	let len = doc.len();
+	let mut i = 0;
+	while i < len {
+		if let Some(tag) = doc.tag(i) {
+			match tag.name() {
+				"script" | "style" | "template" | "noscript" | "svg" => {
+					i = tag.end();
+					continue;
+				},
+				"base" if base_href.is_none() => {
+					base_href = nonempty(tag.attr("href"));
+				},
+				"meta"
+					if refresh.is_none()
+						&& tag
+							.attr("http-equiv")
+							.is_some_and(|v| v.trim().eq_ignore_ascii_case("refresh")) =>
+				{
+					refresh = nonempty(tag.attr("content"));
+				},
+				_ => {},
+			}
+		}
+		i += 1;
+	}
+	let base = base_href.and_then(|href| page_url.join(href).ok());
+	parse_refresh(refresh?, base.as_ref().unwrap_or(page_url))
+}
+
+fn collect_inner(doc: &Doc<'_>, page_url: &Url, skip_faq: bool) -> (Facts, DeferredScripts) {
 	let mut facts = Facts::default();
 	let mut pending = Pending::default();
-	// End indices of open `<a>` elements.
+	let mut deferred = DeferredScripts::default();
 	let mut links: Vec<usize> = Vec::new();
+	let mut ld_indices: Vec<usize> = Vec::new();
+	let len = doc.len();
 	let mut i = 0;
-	while i < nodes.len() {
+	while i < len {
 		while links.last().is_some_and(|&end| end <= i) {
 			links.pop();
 		}
-		let tag = match &nodes[i] {
+		let tag = match doc.node(i) {
 			Node::Text(text) => {
-				let visible = text.chars().filter(|c| !c.is_whitespace()).count();
+				let visible = count_nonws(text);
 				facts.text_chars += visible;
 				if !links.is_empty() {
 					facts.link_chars += visible;
@@ -123,49 +178,103 @@ pub fn collect(nodes: &[Node], page_url: &Url) -> Facts {
 		};
 		match tag.name() {
 			"script" => {
-				let body = text_of(nodes, tag);
-				facts.script_bytes += body.len();
-				script(&mut facts, tag, &body);
-				i = tag.children.end;
+				let mut bytes = 0usize;
+				for k in tag.children() {
+					if let Some(t) = doc.text(k) {
+						bytes += t.len();
+					}
+				}
+				facts.script_bytes += bytes;
+				let kind = tag.attr("type").unwrap_or_default().trim();
+				if kind.eq_ignore_ascii_case("application/ld+json") {
+					ld_indices.push(i);
+				} else if bytes > 0 {
+					deferred.scripts.push(i);
+				}
+				i = tag.end();
 				continue;
 			},
 			"title" => {
 				if facts.title.is_none() {
-					facts.title = collapse(&text_of(nodes, tag));
+					let text = text_of(doc, tag);
+					facts.title = collapse(&text);
 				}
-				i = tag.children.end;
+				i = tag.end();
 				continue;
 			},
 			"style" | "template" | "noscript" | "svg" => {
-				i = tag.children.end;
+				i = tag.end();
 				continue;
 			},
 			"base" => {
 				if pending.base.is_none() {
-					pending.base = tag.attr("href").map(str::trim).filter(|s| !s.is_empty());
+					pending.base = nonempty(tag.attr("href"));
 				}
 			},
 			"link" => link(&mut pending, tag),
 			"meta" => meta(&mut facts, &mut pending, tag),
 			"a" => {
-				if let Some(href) = tag.attr("href").map(str::trim).filter(|s| !s.is_empty())
+				if let Some(href) = nonempty(tag.attr("href"))
 					&& has_document_extension(href)
 				{
 					pending.documents.push(href);
 				}
-				links.push(tag.children.end);
+				links.push(tag.end());
 			},
 			"frame" | "iframe" => pending.frames.extend(nonempty(tag.attr("src"))),
 			_ => {},
 		}
 		i += 1;
 	}
+	// Parse JSON-LD scripts only when needed for missing author/published or
+	// FAQPage.
+	let need_meta = facts.author.is_none() || facts.published.is_none();
+	for idx in ld_indices {
+		if let Some(tag) = doc.tag(idx) {
+			let body = text_of(doc, tag);
+			let maybe_faq = !skip_faq && contains_ascii_icase(&body, "faqpage");
+			if maybe_faq {
+				deferred.has_faq = true;
+			}
+			if maybe_faq || need_meta {
+				if let Some(value) = parse_json(&body) {
+					facts.json_ld.push(value);
+				}
+			} else {
+				deferred.scripts.push(idx);
+			}
+		}
+	}
 	resolve(&mut facts, pending, page_url);
-	facts
+	(facts, deferred)
+}
+
+/// Parse deferred `<script>` tags (state blobs and unparsed JSON-LD) when a
+/// page needs embedded extraction.
+pub(crate) fn hydrate_scripts(doc: &Doc<'_>, facts: &mut Facts, deferred: &DeferredScripts) {
+	if deferred.scripts.is_empty() {
+		return;
+	}
+	for &idx in &deferred.scripts {
+		let Some(tag) = doc.tag(idx) else { continue };
+		let body = text_of(doc, tag);
+		script(facts, tag, &body);
+	}
+	if facts.author.is_none() || facts.published.is_none() {
+		fill_ld_meta(facts);
+	}
+}
+
+#[inline]
+fn count_nonws(text: &str) -> usize {
+	if text.is_ascii() {
+		text.bytes().filter(|b| !b.is_ascii_whitespace()).count()
+	} else {
+		text.chars().filter(|c| !c.is_whitespace()).count()
+	}
 }
 
 /// Parse a `Refresh` header or meta refresh value (`5; url=/next`).
-/// Returns `None` without a target: a bare delay only reloads the page.
 pub fn parse_refresh(value: &str, base: &Url) -> Option<Refresh> {
 	let value = value.trim_start();
 	let digits = value
@@ -203,26 +312,36 @@ pub fn parse_refresh(value: &str, base: &Url) -> Option<Refresh> {
 	Some(Refresh { delay_secs, url: base.join(target).ok()? })
 }
 
-fn text_of(nodes: &[Node], tag: &Element) -> String {
+fn text_of<'a>(doc: &'a Doc<'a>, tag: Element<'a>) -> Cow<'a, str> {
+	if let Some(single) = doc.single_text(tag.children()) {
+		return Cow::Borrowed(single);
+	}
 	let mut out = String::new();
-	for node in &nodes[tag.children.clone()] {
-		if let Node::Text(text) = node {
+	for idx in tag.children() {
+		if let Some(text) = doc.text(idx) {
 			out.push_str(text);
 		}
 	}
-	out
+	Cow::Owned(out)
 }
 
 fn collapse(text: &str) -> Option<String> {
-	let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-	(!collapsed.is_empty()).then_some(collapsed)
+	let mut out = String::with_capacity(text.len());
+	for word in text.split_whitespace() {
+		if !out.is_empty() {
+			out.push(' ');
+		}
+		out.push_str(word);
+	}
+	(!out.is_empty()).then_some(out)
 }
 
+#[inline]
 fn nonempty(value: Option<&str>) -> Option<&str> {
 	value.map(str::trim).filter(|s| !s.is_empty())
 }
 
-fn link<'a>(pending: &mut Pending<'a>, tag: &'a Element) {
+fn link<'a>(pending: &mut Pending<'a>, tag: Element<'a>) {
 	let Some(href) = nonempty(tag.attr("href")) else {
 		return;
 	};
@@ -233,14 +352,14 @@ fn link<'a>(pending: &mut Pending<'a>, tag: &'a Element) {
 		} else if token.eq_ignore_ascii_case("alternate") {
 			pending.alternates.push((
 				href,
-				tag.attr("type").unwrap_or_default().to_ascii_lowercase(),
+				tag.attr("type").unwrap_or_default(),
 				tag.attr("title").unwrap_or_default(),
 			));
 		}
 	}
 }
 
-fn meta<'a>(facts: &mut Facts, pending: &mut Pending<'a>, tag: &'a Element) {
+fn meta<'a>(facts: &mut Facts, pending: &mut Pending<'a>, tag: Element<'a>) {
 	let Some(content) = nonempty(tag.attr("content")) else {
 		return;
 	};
@@ -263,34 +382,40 @@ fn meta<'a>(facts: &mut Facts, pending: &mut Pending<'a>, tag: &'a Element) {
 			*slot = collapse(content);
 		}
 	};
-	match key.to_ascii_lowercase().as_str() {
-		"description" => facts.description = collapse(content),
-		"og:description" | "twitter:description" => {
-			pending.fallback_desc.get_or_insert(content);
-		},
-		"og:title" => {
-			pending.og_title.get_or_insert(content);
-		},
-		"og:type" => set(&mut facts.og_type),
-		"author" | "dc.creator" | "dc:creator" | "parsely-author" | "sailthru.author" => {
-			set(&mut facts.author);
-		},
-		"article:author" if !content.starts_with("http") => set(&mut facts.author),
-		"article:published_time"
-		| "og:published_time"
-		| "datepublished"
-		| "dc.date"
-		| "dc.date.issued"
-		| "pubdate"
-		| "publish-date"
-		| "parsely-pub-date"
-		| "sailthru.date" => set(&mut facts.published),
-		_ => {},
+	if key.eq_ignore_ascii_case("description") {
+		facts.description = collapse(content);
+	} else if key.eq_ignore_ascii_case("og:description")
+		|| key.eq_ignore_ascii_case("twitter:description")
+	{
+		pending.fallback_desc.get_or_insert(content);
+	} else if key.eq_ignore_ascii_case("og:title") {
+		pending.og_title.get_or_insert(content);
+	} else if key.eq_ignore_ascii_case("og:type") {
+		set(&mut facts.og_type);
+	} else if ["author", "dc.creator", "dc:creator", "parsely-author", "sailthru.author"]
+		.iter()
+		.any(|k| key.eq_ignore_ascii_case(k))
+		|| (key.eq_ignore_ascii_case("article:author") && !content.starts_with("http"))
+	{
+		set(&mut facts.author);
+	} else if [
+		"article:published_time",
+		"og:published_time",
+		"datepublished",
+		"dc.date",
+		"dc.date.issued",
+		"pubdate",
+		"publish-date",
+		"parsely-pub-date",
+		"sailthru.date",
+	]
+	.iter()
+	.any(|k| key.eq_ignore_ascii_case(k))
+	{
+		set(&mut facts.published);
 	}
 }
 
-/// Matches the first statement of a script assigning an object literal to a
-/// global (`window.__INITIAL_STATE__ = {`), capturing the name.
 static STATE_ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
 	Regex::new(
 		r"^\s*(?:(?:window|self|globalThis)\.|(?:var|let|const)\s+)?([A-Za-z_$][\w$]*)\s*=\s*\{",
@@ -298,23 +423,23 @@ static STATE_ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
 	.expect("state assignment regex")
 });
 
-fn script(facts: &mut Facts, tag: &Element, body: &str) {
-	let kind = tag
-		.attr("type")
-		.unwrap_or_default()
-		.trim()
-		.to_ascii_lowercase();
+fn script(facts: &mut Facts, tag: Element<'_>, body: &str) {
+	let kind = tag.attr("type").unwrap_or_default().trim();
 	let id = tag.attr("id").unwrap_or_default();
-	if kind == "application/ld+json" {
+	if kind.eq_ignore_ascii_case("application/ld+json") {
 		facts.json_ld.extend(parse_json(body));
-	} else if kind == "application/json" || id == "__NEXT_DATA__" || id == "__NUXT_DATA__" {
+	} else if kind.eq_ignore_ascii_case("application/json")
+		|| id == "__NEXT_DATA__"
+		|| id == "__NUXT_DATA__"
+	{
 		facts.state_blobs.extend(parse_json(body));
-	} else if (kind.is_empty() || kind.contains("javascript") || kind == "module")
+	} else if (kind.is_empty()
+		|| contains_ascii_icase(kind, "javascript")
+		|| kind.eq_ignore_ascii_case("module"))
+		&& body.contains('{')
 		&& let Some(captures) = STATE_ASSIGNMENT.captures(body)
 		&& is_state_name(&captures[1])
 	{
-		// Parse one value starting at the brace and ignore the rest of the
-		// script.
 		let start = captures.get(0).map_or(0, |m| m.end() - 1);
 		if let Some(Ok(value)) = serde_json::Deserializer::from_str(&body[start..])
 			.into_iter::<Value>()
@@ -332,8 +457,6 @@ fn is_state_name(name: &str) -> bool {
 		|| name.ends_with("Data")
 }
 
-/// Parse a JSON data block, tolerating the HTML comment and CDATA wrappers
-/// older pages put around inline data.
 fn parse_json(body: &str) -> Option<Value> {
 	let mut text = body.trim();
 	for (open, close) in [("<!--", "-->"), ("//<![CDATA[", "//]]>"), ("<![CDATA[", "]]>")] {
@@ -353,6 +476,9 @@ fn has_document_extension(href: &str) -> bool {
 }
 
 fn resolve(facts: &mut Facts, pending: Pending<'_>, page_url: &Url) {
+	if facts.author.is_none() || facts.published.is_none() {
+		fill_ld_meta(facts);
+	}
 	facts.base = pending.base.and_then(|href| page_url.join(href).ok());
 	let base = facts.base.as_ref().unwrap_or(page_url);
 	facts.canonical = pending.canonical.and_then(|href| base.join(href).ok());
@@ -362,20 +488,6 @@ fn resolve(facts: &mut Facts, pending: Pending<'_>, page_url: &Url) {
 	}
 	if facts.description.is_none() {
 		facts.description = pending.fallback_desc.and_then(collapse);
-	}
-
-	if facts.author.is_none() || facts.published.is_none() {
-		for object in facts.json_ld.iter().flat_map(ld_objects) {
-			if facts.author.is_none() {
-				facts.author = ld_author(object);
-			}
-			if facts.published.is_none() {
-				facts.published = object
-					.get("datePublished")
-					.and_then(Value::as_str)
-					.and_then(collapse);
-			}
-		}
 	}
 
 	// Alternates must describe the requested page, not a site-wide index.
@@ -403,11 +515,13 @@ fn resolve(facts: &mut Facts, pending: Pending<'_>, page_url: &Url) {
 		// A profile's feed often lives outside its path (`/@ada`, `/rss/ada`).
 		let names_person =
 			target.host() == page_url.host() && person.is_some_and(|person| names(title, person));
-		let kind = if page_specific && kind.contains("markdown") {
+		let kind = if page_specific && contains_ascii_icase(kind, "markdown") {
 			AlternateKind::Markdown
 		} else if (page_specific || names_person)
 			&& !page_path.is_empty()
-			&& (kind.contains("rss") || kind.contains("atom") || kind.contains("feed"))
+			&& (contains_ascii_icase(kind, "rss")
+				|| contains_ascii_icase(kind, "atom")
+				|| contains_ascii_icase(kind, "feed"))
 		{
 			AlternateKind::Feed
 		} else {
@@ -442,6 +556,20 @@ fn resolve(facts: &mut Facts, pending: Pending<'_>, page_url: &Url) {
 	}
 }
 
+fn fill_ld_meta(facts: &mut Facts) {
+	for object in facts.json_ld.iter().flat_map(ld_objects) {
+		if facts.author.is_none() {
+			facts.author = ld_author(object);
+		}
+		if facts.published.is_none() {
+			facts.published = object
+				.get("datePublished")
+				.and_then(Value::as_str)
+				.and_then(collapse);
+		}
+	}
+}
+
 /// Whether `title` holds `name` as whole words: `Ada rss` names Ada,
 /// `Adaptations` does not.
 fn names(title: &str, name: &str) -> bool {
@@ -451,17 +579,28 @@ fn names(title: &str, name: &str) -> bool {
 	})
 }
 
-/// Site-wide, wiki-change and comment feeds never stand in for one page.
 fn is_site_wide_feed(href: &str) -> bool {
-	static FEED_PATH: LazyLock<Regex> =
-		LazyLock::new(|| Regex::new(r"/feed(?:/|$|\?)|/comments?/").expect("feed path regex"));
-	href.contains("RecentChanges")
-		|| href.contains("Special:")
-		|| href.contains("action=feed")
-		|| FEED_PATH.is_match(href)
+	if href.contains("RecentChanges") || href.contains("Special:") || href.contains("action=feed") {
+		return true;
+	}
+	let b = href.as_bytes();
+	let mut i = 0;
+	while let Some(pos) = memchr::memchr(b'/', &b[i..]) {
+		let at = i + pos;
+		let rest = &b[at + 1..];
+		if let Some(after) = rest.strip_prefix(b"feed")
+			&& matches!(after.first(), None | Some(b'/' | b'?'))
+		{
+			return true;
+		}
+		if rest.starts_with(b"comment/") || rest.starts_with(b"comments/") {
+			return true;
+		}
+		i = at + 1;
+	}
+	false
 }
 
-/// Top-level JSON-LD objects, including the members of an array or `@graph`.
 fn ld_objects(value: &Value) -> Vec<&Value> {
 	let roots: Vec<&Value> = match value {
 		Value::Array(items) => items.iter().collect(),
@@ -550,7 +689,6 @@ mod tests {
 			(AlternateKind::Markdown, "https://example.test/guide/index.txt"),
 			(AlternateKind::Feed, "https://example.test/guide.atom"),
 		]);
-		// The homepage has no page-specific alternate at all.
 		assert!(facts(head, "https://example.test/").alternates.is_empty());
 	}
 

@@ -1,19 +1,17 @@
 //! `CoinGecko` (`coingecko.com/coins/<id>` and `/en/coins/<id>`): price, market
 //! data, supply, links and the description of one asset from the public API.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
 use super::{
-	Action, Context, Done, Fetch, Site, arr_of, f64_of, fetch, format_number, iso_date, str_of,
+	Action, Context, Site, arr_of, f64_of, format_number,
+	helpers::{Md, decode_lossy, fetch_json, path_segs},
+	iso_date, str_of,
 };
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "coingecko", open };
 
-const METHOD: &str = "coingecko";
 const MONTHS: [&str; 12] =
 	["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -21,188 +19,138 @@ fn open(url: &Url, _: &Context) -> Option<Action> {
 	if !url.host_str()?.contains("coingecko.com") {
 		return None;
 	}
-	let parts: Vec<&str> = url
-		.path()
-		.trim_start_matches('/')
-		.split('/')
-		.filter(|part| !part.is_empty())
-		.collect();
-	let coin_id = match parts.as_slice() {
+	let segs = path_segs(url)?;
+	let coin_id = match segs.as_slice() {
 		["coins", id, ..] => *id,
-		[locale, "coins", id, ..]
-			if locale.len() == 2 && locale.bytes().all(|byte| byte.is_ascii_lowercase()) =>
-		{
+		[loc, "coins", id, ..] if loc.len() == 2 && loc.bytes().all(|b| b.is_ascii_lowercase()) => {
 			*id
 		},
 		_ => return None,
 	};
-	let coin_id = percent_decode(coin_id);
+	let coin_id = decode_lossy(coin_id);
 	let api = format!(
 		"https://api.coingecko.com/api/v3/coins/{coin_id}?localization=false&tickers=false&community_data=false&developer_data=false"
 	);
-
-	fetch(Fetch::get(api).accept_json(), move |reply, _| {
-		let coin = reply.json_value()?;
+	fetch_json(api, move |coin, _| {
 		let name = str_of(&coin, "name").unwrap_or(&coin_id);
-		let symbol = str_of(&coin, "symbol").unwrap_or_default().to_uppercase();
-		let market = coin.get("market_data");
-		let group = |key: &str, field: &str| {
-			market
-				.and_then(|market| market.get(key))
-				.and_then(|value| f64_of(value, field))
-		};
-
-		let mut md = format!("# {name} ({symbol})\n\n");
-		if let Some(price) = group("current_price", "usd") {
-			let _ = write!(md, "**Price:** ${}", format_price(price));
-			if let Some(change) =
-				market.and_then(|market| f64_of(market, "price_change_percentage_24h"))
-			{
-				let sign = if change >= 0.0 { "+" } else { "" };
-				let _ = write!(md, " ({sign}{change:.2}% 24h)");
+		let sym = str_of(&coin, "symbol").unwrap_or_default().to_uppercase();
+		let title = format!("{name} ({sym})");
+		let mkt = coin.get("market_data");
+		let usd = |k: &str| mkt.and_then(|m| f64_of(m.get(k)?, "usd"));
+		let mut md = Md::new(&title);
+		if let Some(p) = usd("current_price") {
+			md.fmt(format_args!("**Price:** ${}", fmt_price(p)));
+			if let Some(ch) = mkt.and_then(|m| f64_of(m, "price_change_percentage_24h")) {
+				md.fmt(format_args!(" ({}{ch:.2}% 24h)", if ch >= 0.0 { "+" } else { "" }));
 			}
-			md.push('\n');
+			md.nl();
 		}
-		if let Some(cap) = group("market_cap", "usd").filter(|cap| *cap != 0.0) {
-			let _ = writeln!(md, "**Market Cap:** ${}", format_number(cap));
+		if let Some(v) = usd("market_cap").filter(|&v| v != 0.0) {
+			md.kv_req("Market Cap", format_args!("${}", format_number(v)));
 		}
-		if let Some(volume) = group("total_volume", "usd").filter(|volume| *volume != 0.0) {
-			let _ = writeln!(md, "**24h Volume:** ${}", format_number(volume));
+		if let Some(v) = usd("total_volume").filter(|&v| v != 0.0) {
+			md.kv_req("24h Volume", format_args!("${}", format_number(v)));
 		}
-		if let Some(high) = group("ath", "usd") {
-			let _ = write!(md, "**All-Time High:** ${}", format_price(high));
-			if let Some(date) = market
-				.and_then(|market| market.get("ath_date"))
-				.and_then(|dates| str_of(dates, "usd"))
+		if let Some(ath) = usd("ath") {
+			md.fmt(format_args!("**All-Time High:** ${}", fmt_price(ath)));
+			if let Some(d) = mkt
+				.and_then(|m| str_of(m.get("ath_date")?, "usd"))
 				.and_then(short_date)
 			{
-				let _ = write!(md, " ({date})");
+				md.fmt(format_args!(" ({d})"));
 			}
-			md.push('\n');
+			md.nl();
 		}
-		md.push('\n');
-
-		if let Some(circulating) = market
-			.and_then(|market| f64_of(market, "circulating_supply"))
-			.filter(|supply| *supply != 0.0)
+		md.nl();
+		if let Some(c) = mkt
+			.and_then(|m| f64_of(m, "circulating_supply"))
+			.filter(|&v| v != 0.0)
 		{
-			let _ = write!(md, "**Circulating Supply:** {}", format_number(circulating.round()));
-			if let Some(maximum) = market
-				.and_then(|market| f64_of(market, "max_supply"))
-				.filter(|supply| *supply != 0.0)
+			md.fmt(format_args!("**Circulating Supply:** {}", format_number(c.round())));
+			if let Some(mx) = mkt
+				.and_then(|m| f64_of(m, "max_supply"))
+				.filter(|&v| v != 0.0)
 			{
-				let _ = write!(
-					md,
-					" / {} ({:.1}%)",
-					format_number(maximum.round()),
-					circulating / maximum * 100.0
-				);
-			} else if let Some(total) = market
-				.and_then(|market| f64_of(market, "total_supply"))
-				.filter(|supply| *supply != 0.0)
+				md.fmt(format_args!(" / {} ({:.1}%)", format_number(mx.round()), c / mx * 100.0));
+			} else if let Some(t) = mkt
+				.and_then(|m| f64_of(m, "total_supply"))
+				.filter(|&v| v != 0.0)
 			{
-				let _ = write!(md, " / {} total", format_number(total.round()));
+				md.fmt(format_args!(" / {} total", format_number(t.round())));
 			}
-			md.push('\n');
+			md.nl();
 		}
-		if let Some(genesis) = str_of(&coin, "genesis_date") {
-			let _ = writeln!(md, "**Launch Date:** {genesis}");
-		}
-		let categories: Vec<&str> = arr_of(&coin, "categories")
-			.iter()
-			.filter_map(Value::as_str)
-			.collect();
-		if !categories.is_empty() {
-			let _ = writeln!(md, "**Categories:** {}", categories.join(", "));
-		}
-
+		md.kv("Launch Date", str_of(&coin, "genesis_date")).list_kv(
+			"Categories",
+			&arr_of(&coin, "categories")
+				.iter()
+				.filter_map(Value::as_str)
+				.collect::<Vec<_>>(),
+		);
 		let links = coin.get("links");
-		let mut row: Vec<String> = Vec::new();
-		if let Some(homepage) = first_link(links, "homepage") {
-			row.push(format!("[Website]({homepage})"));
-		}
-		if let Some(explorer) = first_link(links, "blockchain_site") {
-			row.push(format!("[Explorer]({explorer})"));
-		}
-		if let Some(github) = links
-			.and_then(|links| links.get("repos_url"))
-			.and_then(|repos| first_link(Some(repos), "github"))
-		{
-			row.push(format!("[GitHub]({github})"));
-		}
+		let row: Vec<_> = [
+			("Website", first_link(links, "homepage")),
+			("Explorer", first_link(links, "blockchain_site")),
+			("GitHub", first_link(links.and_then(|l| l.get("repos_url")), "github")),
+		]
+		.into_iter()
+		.filter_map(|(l, u)| Some(format!("[{l}]({})", u?)))
+		.collect();
 		if !row.is_empty() {
-			let _ = writeln!(md, "**Links:** {}", row.join(" · "));
+			md.kv_req("Links", row.join(" · "));
 		}
-
-		if let Some(description) = coin
-			.get("description")
-			.and_then(|description| str_of(description, "en"))
-		{
-			let description = strip_tags(description).replace("\r\n", "\n");
-			let description = description.trim();
-			if !description.is_empty() {
-				let _ = write!(md, "\n## About\n\n{description}\n");
-			}
+		if let Some(d) = coin.get("description").and_then(|d| str_of(d, "en")) {
+			let d = strip_tags(d).replace("\r\n", "\n");
+			md.section("About", Some(d.trim()).filter(|s| !s.is_empty()));
 		}
-		Done::new(md, METHOD)
-			.title(format!("{name} ({symbol})"))
-			.note("Fetched via CoinGecko API")
-			.finish()
+		md.done("coingecko", title, "Fetched via CoinGecko API")
 	})
 }
 
-fn first_link<'a>(section: Option<&'a Value>, key: &str) -> Option<&'a str> {
-	section
-		.and_then(|section| arr_of(section, key).first())
-		.and_then(Value::as_str)
+fn first_link<'a>(sec: Option<&'a Value>, key: &str) -> Option<&'a str> {
+	arr_of(sec?, key)
+		.first()?
+		.as_str()
 		.map(str::trim)
-		.filter(|link| !link.is_empty())
+		.filter(|s| !s.is_empty())
 }
 
-/// The TS handler's `formatPrice`: more decimals the smaller the price.
-fn format_price(price: f64) -> String {
-	if price >= 1_000.0 {
-		let rounded = format!("{:.2}", (price * 100.0).round() / 100.0);
-		with_commas(rounded.trim_end_matches('0').trim_end_matches('.'))
-	} else if price >= 1.0 {
-		format!("{price:.2}")
-	} else if price >= 0.01 {
-		format!("{price:.4}")
-	} else if price >= 0.0001 {
-		format!("{price:.6}")
-	} else {
-		format!("{price:.8}")
-	}
-}
-
-fn with_commas(text: &str) -> String {
-	let (integer, fraction) = text.split_once('.').unwrap_or((text, ""));
-	let digits: Vec<char> = integer.chars().collect();
-	let mut out = String::with_capacity(text.len() + digits.len() / 3);
-	for (index, digit) in digits.iter().enumerate() {
-		if index > 0 && (digits.len() - index).is_multiple_of(3) {
-			out.push(',');
+fn fmt_price(p: f64) -> String {
+	if p >= 1_000.0 {
+		let s = format!("{:.2}", (p * 100.0).round() / 100.0);
+		let s = s.trim_end_matches('0').trim_end_matches('.');
+		let (int, frac) = s.split_once('.').unwrap_or((s, ""));
+		let mut out = String::with_capacity(s.len() + int.len() / 3);
+		for (i, ch) in int.chars().enumerate() {
+			if i > 0 && (int.len() - i).is_multiple_of(3) {
+				out.push(',');
+			}
+			out.push(ch);
 		}
-		out.push(*digit);
+		if !frac.is_empty() {
+			out.push('.');
+			out.push_str(frac);
+		}
+		out
+	} else if p >= 1.0 {
+		format!("{p:.2}")
+	} else if p >= 0.01 {
+		format!("{p:.4}")
+	} else if p >= 0.0001 {
+		format!("{p:.6}")
+	} else {
+		format!("{p:.8}")
 	}
-	if !fraction.is_empty() {
-		out.push('.');
-		out.push_str(fraction);
-	}
-	out
 }
 
-/// `Dec 17, 2017` of an ISO timestamp, `toLocaleDateString("en-US")`-style.
 fn short_date(iso: &str) -> Option<String> {
-	let date = iso_date(iso)?;
-	let mut parts = date.split('-');
-	let year: i32 = parts.next()?.parse().ok()?;
-	let month = MONTHS.get(parts.next()?.parse::<usize>().ok()?.checked_sub(1)?)?;
-	let day: u32 = parts.next()?.parse().ok()?;
-	Some(format!("{month} {day}, {year}"))
+	let mut parts = iso_date(iso)?.split('-');
+	let y: i32 = parts.next()?.parse().ok()?;
+	let m = MONTHS.get(parts.next()?.parse::<usize>().ok()?.checked_sub(1)?)?;
+	let d: u32 = parts.next()?.parse().ok()?;
+	Some(format!("{m} {d}, {y}"))
 }
 
-/// `<[^>]+>` removal.
 fn strip_tags(html: &str) -> String {
 	let mut out = String::with_capacity(html.len());
 	let mut in_tag = false;
@@ -215,36 +163,6 @@ fn strip_tags(html: &str) -> String {
 		}
 	}
 	out
-}
-
-/// `decodeURIComponent` of a percent-encoded path; invalid escapes pass
-/// through.
-fn percent_decode(text: &str) -> String {
-	let bytes = text.as_bytes();
-	let mut out = Vec::with_capacity(bytes.len());
-	let mut index = 0;
-	while index < bytes.len() {
-		if bytes[index] == b'%'
-			&& index + 2 < bytes.len()
-			&& let (Some(high), Some(low)) = (hex(bytes[index + 1]), hex(bytes[index + 2]))
-		{
-			out.push(high * 16 + low);
-			index += 3;
-			continue;
-		}
-		out.push(bytes[index]);
-		index += 1;
-	}
-	String::from_utf8_lossy(&out).into_owned()
-}
-
-const fn hex(byte: u8) -> Option<u8> {
-	match byte {
-		b'0'..=b'9' => Some(byte - b'0'),
-		b'a'..=b'f' => Some(byte - b'a' + 10),
-		b'A'..=b'F' => Some(byte - b'A' + 10),
-		_ => None,
-	}
 }
 
 #[cfg(test)]

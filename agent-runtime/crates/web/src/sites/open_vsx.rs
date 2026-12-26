@@ -1,147 +1,81 @@
 //! Open VSX (`open-vsx.org/extension/<namespace>/<name>`): extension metadata
 //! from the Open VSX API plus the README file it points at.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
 use super::{
-	Action, Context, Done, Fetch, Site, f64_of, fetch, format_number, segment, str_of, strs_of,
-	u64_of,
+	Action, Context, Fetch, Site, f64_of, fetch, format_number,
+	helpers::{Md, decode_lossy, fetch_json, host_segs},
+	segment, str_of, strs_of, u64_of,
 };
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "open-vsx", open };
 
-const METHOD: &str = "open-vsx";
-
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	if !matches!(url.host_str()?, "open-vsx.org" | "www.open-vsx.org") {
-		return None;
-	}
-	let segments: Vec<&str> = url
-		.path()
-		.split('/')
-		.filter(|segment| !segment.is_empty())
-		.collect();
-	if segments.first().copied() != Some("extension") || !matches!(segments.len(), 3 | 4) {
-		return None;
-	}
-	let namespace = percent_decode(segments[1]);
-	let extension = percent_decode(segments[2]);
-	let version = segments.get(3).map(|version| percent_decode(version));
-	let base = format!("https://open-vsx.org/api/{}/{}", segment(&namespace), segment(&extension));
-	let api = match &version {
-		Some(version) => format!("{base}/{}", segment(version)),
-		None => base,
+	let segs = host_segs(url, &["open-vsx.org", "www.open-vsx.org"])?;
+	let (ns, ext, ver) = match segs.as_slice() {
+		["extension", ns, ext] => (decode_lossy(ns), decode_lossy(ext), None),
+		["extension", ns, ext, v] => (decode_lossy(ns), decode_lossy(ext), Some(decode_lossy(v))),
+		_ => return None,
 	};
-	fetch(Fetch::get(api).accept_json(), move |reply, _| {
-		let data = reply.json_value()?;
+	let mut api = format!("https://open-vsx.org/api/{}/{}", segment(&ns), segment(&ext));
+	if let Some(v) = &ver {
+		api.push('/');
+		api.push_str(&segment(v));
+	}
+	fetch_json(api, move |data, _| {
 		let readme = data
 			.get("files")
-			.and_then(|files| str_of(files, "readme"))
+			.and_then(|f| str_of(f, "readme"))
 			.map(str::to_owned);
 		match readme {
-			Some(readme) => fetch(Fetch::get(readme), move |reply, _| {
-				let text = reply.body_text();
-				finish(&data, &namespace, &extension, version.as_deref(), text.as_deref())
+			Some(url) => fetch(Fetch::get(url), move |reply, _| {
+				finish(&data, &ns, &ext, ver.as_deref(), reply.body_text().as_deref())
 			}),
-			None => finish(&data, &namespace, &extension, version.as_deref(), None),
+			None => finish(&data, &ns, &ext, ver.as_deref(), None),
 		}
 	})
 }
 
 fn finish(
 	data: &Value,
-	namespace: &str,
-	extension: &str,
-	version: Option<&str>,
+	ns: &str,
+	ext: &str,
+	ver: Option<&str>,
 	readme: Option<&str>,
 ) -> Option<Action> {
-	let display_name = str_of(data, "displayName")
+	let title = str_of(data, "displayName")
 		.or_else(|| str_of(data, "name"))
-		.map_or_else(|| format!("{namespace}/{extension}"), str::to_owned);
-	let title = display_name.clone();
-	let display_namespace = str_of(data, "namespace").unwrap_or(namespace);
-	let display_version = str_of(data, "version").or(version).unwrap_or("unknown");
-	let mut md = format!("# {display_name}\n\n");
-	if let Some(description) = str_of(data, "description") {
-		let _ = write!(md, "{description}\n\n");
+		.map_or_else(|| format!("{ns}/{ext}"), str::to_owned);
+	let repo = match data.get("repository") {
+		Some(Value::String(s)) => Some(s.as_str()),
+		Some(v) => str_of(v, "url"),
+		None => None,
 	}
-	let _ = writeln!(md, "**Namespace:** {display_namespace}");
-	let _ = writeln!(md, "**Extension:** {}", str_of(data, "name").unwrap_or(extension));
-	let _ = write!(md, "**Version:** {display_version}");
-	if let Some(license) = str_of(data, "license") {
-		let _ = write!(md, " | **License:** {license}");
-	}
-	md.push('\n');
-	if let Some(downloads) = u64_of(data, "downloadCount") {
-		let _ = writeln!(md, "**Downloads:** {}", format_number(downloads as f64));
-	}
-	if let Some(rating) = f64_of(data, "averageRating") {
-		let _ = write!(md, "**Rating:** {rating}");
-		if let Some(reviews) = u64_of(data, "reviewCount") {
-			let _ = write!(md, " ({reviews} reviews)");
+	.map(|u| u.strip_prefix("git+").unwrap_or(u))
+	.map(|u| u.strip_suffix(".git").unwrap_or(u));
+	let mut md = Md::new(&title);
+	md.desc(str_of(data, "description"))
+		.kv_req("Namespace", str_of(data, "namespace").unwrap_or(ns))
+		.kv_req("Extension", str_of(data, "name").unwrap_or(ext))
+		.row_sep(" | ", &[
+			("Version", Some(str_of(data, "version").or(ver).unwrap_or("unknown"))),
+			("License", str_of(data, "license")),
+		])
+		.kv("Downloads", u64_of(data, "downloadCount").map(|n| format_number(n as f64)));
+	if let Some(r) = f64_of(data, "averageRating") {
+		md.fmt(format_args!("**Rating:** {r}"));
+		if let Some(c) = u64_of(data, "reviewCount") {
+			md.fmt(format_args!(" ({c} reviews)"));
 		}
-		md.push('\n');
+		md.nl();
 	}
-	if let Some(repository) = repository(data) {
-		let _ = writeln!(md, "**Repository:** {repository}");
-	}
-	if let Some(homepage) = str_of(data, "homepage") {
-		let _ = writeln!(md, "**Homepage:** {homepage}");
-	}
-	let categories = strs_of(data, "categories");
-	if !categories.is_empty() {
-		let _ = writeln!(md, "**Categories:** {}", categories.join(", "));
-	}
-	if let Some(readme) = readme {
-		let _ = writeln!(md, "\n---\n\n## README\n\n{readme}");
-	}
-	Done::new(md, METHOD)
-		.title(title)
-		.note("Fetched via Open VSX API")
-		.finish()
-}
-
-/// A repository URL with a `git+` prefix and `.git` suffix removed.
-fn repository(data: &Value) -> Option<String> {
-	let url = match data.get("repository")? {
-		Value::String(text) => text.as_str(),
-		value => str_of(value, "url")?,
-	};
-	let url = url.strip_prefix("git+").unwrap_or(url);
-	Some(url.strip_suffix(".git").unwrap_or(url).to_owned())
-}
-
-/// Decode `%XX` escapes; invalid escapes pass through.
-fn percent_decode(text: &str) -> String {
-	let bytes = text.as_bytes();
-	let mut out = Vec::with_capacity(bytes.len());
-	let mut index = 0;
-	while index < bytes.len() {
-		if bytes[index] == b'%'
-			&& index + 2 < bytes.len()
-			&& let (Some(high), Some(low)) = (hex(bytes[index + 1]), hex(bytes[index + 2]))
-		{
-			out.push(high << 4 | low);
-			index += 3;
-		} else {
-			out.push(bytes[index]);
-			index += 1;
-		}
-	}
-	String::from_utf8_lossy(&out).into_owned()
-}
-
-const fn hex(byte: u8) -> Option<u8> {
-	match byte {
-		b'0'..=b'9' => Some(byte - b'0'),
-		b'a'..=b'f' => Some(byte - b'a' + 10),
-		b'A'..=b'F' => Some(byte - b'A' + 10),
-		_ => None,
-	}
+	md.kv("Repository", repo)
+		.kv("Homepage", str_of(data, "homepage"))
+		.list_kv("Categories", &strs_of(data, "categories"))
+		.hr_section("README", readme)
+		.done("open-vsx", title, "Fetched via Open VSX API")
 }
 
 #[cfg(test)]

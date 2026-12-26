@@ -187,33 +187,6 @@ impl<const N: usize> CallbackInfo<N> {
     Ok(instance)
   }
 
-  #[cfg(any(feature = "tokio_rt", feature = "async-runtime"))]
-  pub fn construct_async_generator<
-    const IsEmptyStructHint: bool,
-    T: crate::bindgen_runtime::AsyncGenerator + ObjectFinalize + MaybeTypeTag + 'static,
-  >(
-    &self,
-    js_name: &str,
-    obj: T,
-  ) -> Result<sys::napi_value> {
-    let (instance, generator_ptr) = self._construct::<IsEmptyStructHint, T>(js_name, obj)?;
-    crate::__private::create_async_iterator(self.env, instance, generator_ptr);
-    Ok(instance)
-  }
-
-  #[cfg(any(feature = "tokio_rt", feature = "async-runtime"))]
-  pub fn async_generator_factory<
-    T: ObjectFinalize + crate::bindgen_runtime::AsyncGenerator + MaybeTypeTag + 'static,
-  >(
-    &self,
-    js_name: &str,
-    obj: T,
-  ) -> Result<sys::napi_value> {
-    let (instance, generator_ptr) = self._factory(js_name, obj)?;
-    crate::__private::create_async_iterator(self.env, instance, generator_ptr);
-    Ok(instance)
-  }
-
   fn _factory<T: ObjectFinalize + MaybeTypeTag + 'static>(
     &self,
     js_name: &str,

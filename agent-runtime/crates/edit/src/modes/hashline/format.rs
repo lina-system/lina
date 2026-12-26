@@ -1,8 +1,46 @@
 //! Hashline syntax constants and display helpers.
 
-use std::fmt::Write as _;
-
 use super::types::Cursor;
+
+const DIGITS2: &[u8; 200] = b"\
+0001020304050607080910111213141516171819\
+2021222324252627282930313233343536373839\
+4041424344454647484950515253545556575859\
+6061626364656667686970717273747576777879\
+8081828384858687888990919293949596979899";
+
+#[inline]
+pub(crate) fn push_u32_bytes(out: &mut Vec<u8>, mut n: u32) {
+	if n < 10 {
+		out.push(b'0' + n as u8);
+		return;
+	}
+	let mut buf = [0u8; 10];
+	let mut i = buf.len();
+	while n >= 100 {
+		let d = (n % 100) as usize * 2;
+		n /= 100;
+		i -= 2;
+		buf[i] = DIGITS2[d];
+		buf[i + 1] = DIGITS2[d + 1];
+	}
+	if n >= 10 {
+		let d = n as usize * 2;
+		i -= 2;
+		buf[i] = DIGITS2[d];
+		buf[i + 1] = DIGITS2[d + 1];
+	} else {
+		i -= 1;
+		buf[i] = b'0' + n as u8;
+	}
+	out.extend_from_slice(&buf[i..]);
+}
+
+#[inline]
+pub(crate) fn push_u32(out: &mut String, n: u32) {
+	// SAFETY: `push_u32_bytes` appends ASCII digits only.
+	push_u32_bytes(unsafe { out.as_mut_vec() }, n);
+}
 
 /// File-header opening delimiter.
 pub const HL_FILE_PREFIX: &str = "[";
@@ -90,18 +128,27 @@ pub fn describe_anchor_examples(line_prefix: &str) -> String {
 }
 /// Format a file section header.
 pub fn format_hashline_header(path: &str, tag: &str) -> String {
-	format!("[{path}#{tag}]")
+	let mut out = String::with_capacity(path.len() + tag.len() + 3);
+	out.push('[');
+	out.push_str(path);
+	out.push('#');
+	out.push_str(tag);
+	out.push(']');
+	out
 }
 /// Format one numbered source line.
 pub fn format_numbered_line(line_number: u32, line: &str) -> String {
-	let mut output = String::new();
+	let mut output = String::with_capacity(line.len() + 11);
 	write_numbered_line(&mut output, line_number, line);
 	output
 }
 /// Append one numbered source line to `output`: the single definition of the
 /// numbered-row encoding.
+#[inline]
 fn write_numbered_line(output: &mut String, line_number: u32, line: &str) {
-	write!(output, "{line_number}:{line}").expect("writing to a String cannot fail");
+	push_u32(output, line_number);
+	output.push(':');
+	output.push_str(line);
 }
 /// Split text into lines addressable by hashline anchors.
 pub fn split_addressable_file_lines(text: &str) -> Vec<&str> {
@@ -111,17 +158,32 @@ pub fn split_addressable_file_lines(text: &str) -> Vec<&str> {
 	}
 	lines
 }
+/// Append every LF-delimited numbered row of `text` into `out` (cleared
+/// first), including a terminal blank sentinel.
+pub fn format_numbered_lines_into(text: &str, start_line: u32, out: &mut Vec<u8>) {
+	out.clear();
+	let est_lines = (text.len() >> 4).max(16);
+	let digits = start_line.max(1000).ilog10() as usize + 2;
+	out.reserve(text.len() + est_lines * digits);
+	let mut number = start_line;
+	for (i, line) in text.split('\n').enumerate() {
+		if i > 0 {
+			out.push(b'\n');
+		}
+		push_u32_bytes(out, number);
+		out.push(b':');
+		out.extend_from_slice(line.as_bytes());
+		number = number.saturating_add(1);
+	}
+}
+
 /// Format every LF-delimited row, including a terminal blank sentinel.
 pub fn format_numbered_lines(text: &str, start_line: u32) -> String {
-	let mut output = String::with_capacity(text.len());
-	for (index, line) in text.split('\n').enumerate() {
-		if index > 0 {
-			output.push('\n');
-		}
-		let number = start_line.saturating_add(u32::try_from(index).unwrap_or(u32::MAX));
-		write_numbered_line(&mut output, number, line);
-	}
-	output
+	let mut out = Vec::new();
+	format_numbered_lines_into(text, start_line, &mut out);
+	// SAFETY: only ASCII digits, `:`, `\n`, and slices of valid UTF-8 `text`
+	// were appended.
+	unsafe { String::from_utf8_unchecked(out) }
 }
 /// Compute the normalized four-hex content tag.
 pub use crate::store::file_hash as compute_file_hash;

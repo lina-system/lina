@@ -10,12 +10,6 @@ repository.workspace = true
 [lints]
 workspace = true
 
-[dependencies]
-async-trait.workspace = true
-lina-agent-runtime-diff.workspace = true
-tokio.workspace = true
-xutf.workspace = true
-
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 

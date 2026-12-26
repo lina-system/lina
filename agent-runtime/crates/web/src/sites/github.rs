@@ -5,13 +5,15 @@ mod actions;
 mod commit;
 mod issues;
 
-use std::fmt::Write as _;
-
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::Value;
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, arr_of, fetch, segment, str_of, u64_of};
+use super::{
+	Action, Context, Done, Fetch, Site, arr_of, fetch,
+	helpers::{Md, is_digits},
+	segment, str_of, u64_of,
+};
 
 pub const SITE: Site = Site { name: "github", open };
 
@@ -34,29 +36,29 @@ fn open(url: &Url, context: &Context) -> Option<Action> {
 	if url.host_str()? != "github.com" {
 		return None;
 	}
-	let mut parts = url.path_segments()?.filter(|part| !part.is_empty());
+	let mut parts = url.path_segments()?.filter(|p| !p.is_empty());
 	let repo = Repo { owner: parts.next()?, name: parts.next()? };
 	match parts.next() {
 		None => repository(context, repo.endpoint()),
 		Some("blob") => {
 			let reference = parts.next()?;
-			let file = raw_url(&repo.raw_root(), reference, &join_path(parts));
+			let file =
+				format!("{}/{reference}/{}", repo.raw_root(), parts.collect::<Vec<_>>().join("/"));
 			fetch(Fetch::get(file.clone()), move |reply, _| {
-				let mut done =
-					Done::new(reply.body_text()?, "github-raw").note(format!("Fetched raw: {file}"));
-				done.url = Some(file);
+				let mut done = Done::new(reply.body_text()?, "github-raw")
+					.url(file.clone())
+					.note(format!("Fetched raw: {file}"));
 				done.truncated = reply.truncated;
 				done.finish()
 			})
 		},
-		Some("tree") => tree(context, repo, parts.next(), join_path(parts)),
+		Some("tree") => tree(context, repo, parts.next(), parts.collect::<Vec<_>>().join("/")),
 		Some("commit") => commit::read(context, repo, parts.next()?),
-		Some(section @ ("issues" | "pull")) => {
-			let pull = section == "pull";
-			if let Some(number) = number(parts.next()) {
-				issues::read(context, repo, number, pull)
-			} else {
-				issues::list(context, repo, url, pull)
+		Some(sec @ ("issues" | "pull")) => {
+			let pull = sec == "pull";
+			match number(parts.next()) {
+				Some(n) => issues::read(context, repo, n, pull),
+				None => issues::list(context, repo, url, pull),
 			}
 		},
 		Some("pulls") => issues::list(context, repo, url, true),
@@ -75,27 +77,7 @@ fn open(url: &Url, context: &Context) -> Option<Action> {
 }
 
 fn number(part: Option<&str>) -> Option<u64> {
-	let part = part?;
-	if !part.bytes().all(|b| b.is_ascii_digit()) {
-		return None;
-	}
-	part.parse().ok()
-}
-
-fn join_path<'a>(mut parts: impl Iterator<Item = &'a str>) -> String {
-	let Some(first) = parts.next() else {
-		return String::new();
-	};
-	let mut path = first.to_owned();
-	for part in parts {
-		path.push('/');
-		path.push_str(part);
-	}
-	path
-}
-
-fn raw_url(root: &str, reference: &str, path: &str) -> String {
-	format!("{root}/{reference}/{path}")
+	part.filter(|p| is_digits(p))?.parse().ok()
 }
 
 fn api(context: &Context, endpoint: impl std::fmt::Display) -> Fetch {
@@ -104,8 +86,8 @@ fn api(context: &Context, endpoint: impl std::fmt::Display) -> Fetch {
 		.bearer(context.credential("github"))
 }
 
-fn api_done(markdown: String, method: &'static str) -> Done {
-	Done::new(markdown, method).note("Fetched via GitHub API")
+fn api_done(md: String, method: &'static str) -> Done {
+	Done::new(md, method).note("Fetched via GitHub API")
 }
 
 fn login(data: &Value) -> &str {
@@ -113,63 +95,55 @@ fn login(data: &Value) -> &str {
 }
 
 fn repository(context: &Context, endpoint: String) -> Option<Action> {
-	fetch(api(context, &endpoint), move |reply, context| {
+	fetch(api(context, &endpoint), move |reply, ctx| {
 		let repo = reply.json_value()?;
-		let mut md = format!("# {}\n\n", str_of(&repo, "full_name")?);
-		if let Some(description) = str_of(&repo, "description") {
-			let _ = write!(md, "{description}\n\n");
+		let mut md = Md::new(str_of(&repo, "full_name")?);
+		md.desc(str_of(&repo, "description")).fmt(format_args!(
+			"Stars: {} · Forks: {} · Issues: {}\n",
+			u64_of(&repo, "stargazers_count").unwrap_or(0),
+			u64_of(&repo, "forks_count").unwrap_or(0),
+			u64_of(&repo, "open_issues_count").unwrap_or(0)
+		));
+		if let Some(lang) = str_of(&repo, "language") {
+			md.fmt(format_args!("Language: {lang}\n"));
 		}
-		let count = |key| u64_of(&repo, key).unwrap_or(0);
-		let _ = writeln!(
-			md,
-			"Stars: {} · Forks: {} · Issues: {}",
-			count("stargazers_count"),
-			count("forks_count"),
-			count("open_issues_count"),
-		);
-		if let Some(language) = str_of(&repo, "language") {
-			let _ = writeln!(md, "Language: {language}");
+		if let Some(lic) = str_of(&repo["license"], "name") {
+			md.fmt(format_args!("License: {lic}\n"));
 		}
-		if let Some(license) = str_of(&repo["license"], "name") {
-			let _ = writeln!(md, "License: {license}");
-		}
-		md.push_str("\n---\n\n");
-		fetch(
-			api(context, format_args!("{endpoint}/git/trees/HEAD?recursive=1")),
-			move |reply, context| {
-				if let Some(data) = reply.json_value()
-					&& let Some(tree) = data["tree"].as_array()
-				{
-					md.push_str("## Files\n\n```\n");
-					for item in tree.iter().take(100) {
-						let prefix = if item["type"] == "tree" {
-							"[dir] "
-						} else {
-							"      "
-						};
-						let _ = writeln!(md, "{prefix}{}", str_of(item, "path").unwrap_or_default());
-					}
-					if tree.len() > 100 {
-						let _ = writeln!(md, "[…{} files elided…]", tree.len() - 100);
-					}
-					md.push_str("```\n\n");
+		md.raw("\n---\n\n");
+		fetch(api(ctx, format_args!("{endpoint}/git/trees/HEAD?recursive=1")), move |reply, ctx| {
+			if let Some(tree) = reply
+				.json_value()
+				.and_then(|d| d["tree"].as_array().cloned())
+			{
+				md.raw("## Files\n\n```\n");
+				for item in tree.iter().take(100) {
+					let pfx = if item["type"] == "tree" {
+						"[dir] "
+					} else {
+						"      "
+					};
+					md.fmt(format_args!("{pfx}{}\n", str_of(item, "path").unwrap_or_default()));
 				}
-				fetch(api(context, format_args!("{endpoint}/readme")), move |reply, _| {
-					if let Some(mut readme) = reply.json_value()
-						&& readme["encoding"] == "base64"
-						&& let Some(Value::String(mut content)) =
-							readme.get_mut("content").map(Value::take)
-					{
-						// GitHub wraps base64 at 60 characters per line.
-						content.retain(|c| !c.is_ascii_whitespace());
-						if let Ok(decoded) = STANDARD.decode(content) {
-							let _ = write!(md, "## README\n\n{}", String::from_utf8_lossy(&decoded));
-						}
+				if tree.len() > 100 {
+					md.fmt(format_args!("[…{} files elided…]\n", tree.len() - 100));
+				}
+				md.raw("```\n\n");
+			}
+			fetch(api(ctx, format_args!("{endpoint}/readme")), move |reply, _| {
+				if let Some(mut readme) = reply.json_value()
+					&& readme["encoding"] == "base64"
+					&& let Some(Value::String(mut content)) = readme.get_mut("content").map(Value::take)
+				{
+					// GitHub wraps base64 at 60 characters per line.
+					content.retain(|c| !c.is_ascii_whitespace());
+					if let Ok(decoded) = STANDARD.decode(content) {
+						md.fmt(format_args!("## README\n\n{}", String::from_utf8_lossy(&decoded)));
 					}
-					api_done(md, "github-repo").finish()
-				})
-			},
-		)
+				}
+				api_done(md.finish(), "github-repo").finish()
+			})
+		})
 	})
 }
 
@@ -179,14 +153,13 @@ fn tree(
 	reference: Option<&str>,
 	path: String,
 ) -> Option<Action> {
-	let endpoint = repo.endpoint();
-	let raw_root = repo.raw_root();
-	let reference = reference.map(str::to_owned);
-	fetch(api(context, &endpoint), move |reply, context| {
+	let (endpoint, raw_root, reference) =
+		(repo.endpoint(), repo.raw_root(), reference.map(str::to_owned));
+	fetch(api(context, &endpoint), move |reply, ctx| {
 		let repo = reply.json_value()?;
 		let name = str_of(&repo, "full_name")?.to_owned();
 		let reference = reference.or_else(|| str_of(&repo, "default_branch").map(str::to_owned))?;
-		Tree { endpoint, raw_root, name, reference, path, offset: 0 }.contents(context)
+		Tree { endpoint, raw_root, name, reference, path, offset: 0 }.contents(ctx)
 	})
 }
 
@@ -202,27 +175,25 @@ struct Tree {
 impl Tree {
 	fn contents(mut self, context: &Context) -> Option<Action> {
 		let path = &self.path[self.offset..];
-		let request = api(
+		let req = api(
 			context,
 			format_args!("{}/contents/{path}?ref={}", self.endpoint, segment(&self.reference)),
 		);
-		fetch(request, move |reply, context| {
+		fetch(req, move |reply, ctx| {
 			let path = &self.path[self.offset..];
 			if reply.status == 404 && !path.is_empty() {
-				// In web URLs the slash in a branch name is indistinguishable from
-				// a directory separator. Try moving one path component into the
-				// ref.
+				// Branch slashes are indistinguishable from directory separators in
+				// web URLs.
 				let end = path.find('/').unwrap_or(path.len());
 				self.reference.push('/');
 				self.reference.push_str(&path[..end]);
 				self.offset += (end + 1).min(path.len());
-				return self.contents(context);
+				return self.contents(ctx);
 			}
 			let mut contents = reply.json_value()?;
 			if contents.is_object() {
-				// A tree URL naming a file serves that file instead of a listing.
 				return fetch(
-					Fetch::get(raw_url(&self.raw_root, &self.reference, path)),
+					Fetch::get(format!("{}/{}/{path}", self.raw_root, self.reference)),
 					|reply, _| {
 						let mut done = api_done(reply.body_text()?, "github-tree");
 						done.truncated = reply.truncated;
@@ -232,56 +203,55 @@ impl Tree {
 			}
 			let items = contents.as_array_mut()?;
 			items.sort_unstable_by(|a, b| {
-				let a_dir = a["type"] == "dir";
-				let b_dir = b["type"] == "dir";
-				let a = str_of(a, "name").unwrap_or_default();
-				let b = str_of(b, "name").unwrap_or_default();
-				b_dir.cmp(&a_dir).then_with(|| {
-					a.chars()
-						.flat_map(char::to_lowercase)
-						.cmp(b.chars().flat_map(char::to_lowercase))
-						.then_with(|| b.cmp(a))
-				})
+				(b["type"] == "dir")
+					.cmp(&(a["type"] == "dir"))
+					.then_with(|| {
+						let (an, bn) =
+							(str_of(a, "name").unwrap_or_default(), str_of(b, "name").unwrap_or_default());
+						an.chars()
+							.flat_map(char::to_lowercase)
+							.cmp(bn.chars().flat_map(char::to_lowercase))
+							.then_with(|| bn.cmp(an))
+					})
 			});
-			let dir = if path.is_empty() { "(root)" } else { path };
-			let mut md = format!(
-				"# {}/{dir}\n\n**Branch:** {}\n\n## Contents\n\n```\n",
-				self.name, self.reference
-			);
+			let mut md = Md::new(format_args!(
+				"{}/{}",
+				self.name,
+				if path.is_empty() { "(root)" } else { path }
+			));
+			md.fmt(format_args!("**Branch:** {}\n\n## Contents\n\n```\n", self.reference));
 			let mut readme = None;
 			for item in items {
 				let name = str_of(item, "name")?;
-				let prefix = if item["type"] == "dir" {
-					"[dir] "
-				} else {
-					"      "
-				};
-				let _ = write!(md, "{prefix}{name}");
-				if item["type"] == "file" {
-					if let Some(size) = u64_of(item, "size").filter(|size| *size > 0) {
-						let _ = write!(md, " ({size} bytes)");
+				let is_dir = item["type"] == "dir";
+				md.fmt(format_args!("{}{name}", if is_dir { "[dir] " } else { "      " }));
+				if !is_dir && item["type"] == "file" {
+					if let Some(sz) = u64_of(item, "size").filter(|&s| s > 0) {
+						md.fmt(format_args!(" ({sz} bytes)"));
 					}
 					if readme.is_none() && name.eq_ignore_ascii_case("readme.md") {
 						readme = Some(name);
 					}
 				}
-				md.push('\n');
+				md.nl();
 			}
-			md.push_str("```\n\n");
+			md.raw("```\n\n");
 			let Some(readme) = readme else {
-				return api_done(md, "github-tree").finish();
+				return api_done(md.finish(), "github-tree").finish();
 			};
-			let parent = if path.is_empty() { "" } else { "/" };
-			let raw = format!("{}/{}/{path}{parent}{readme}", self.raw_root, self.reference);
-			fetch(Fetch::get(raw), move |reply, _| {
-				let text = reply.body_text();
-				if let Some(text) = text.as_deref() {
-					let _ = write!(md, "---\n\n## README\n\n{text}");
-				}
-				let mut done = api_done(md, "github-tree");
-				done.truncated = text.is_some() && reply.truncated;
-				done.finish()
-			})
+			let sep = if path.is_empty() { "" } else { "/" };
+			fetch(
+				Fetch::get(format!("{}/{}/{path}{sep}{readme}", self.raw_root, self.reference)),
+				move |reply, _| {
+					let text = reply.body_text();
+					if let Some(t) = text.as_deref() {
+						md.fmt(format_args!("---\n\n## README\n\n{t}"));
+					}
+					let mut done = api_done(md.finish(), "github-tree");
+					done.truncated = text.is_some() && reply.truncated;
+					done.finish()
+				},
+			)
 		})
 	}
 }

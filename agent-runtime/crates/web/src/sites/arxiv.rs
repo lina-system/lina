@@ -2,42 +2,44 @@
 //! request. `/pdf/` URLs are declined so the reader converts the PDF itself;
 //! a metadata-only answer would drop the paper text.
 
-use std::{fmt::Write as _, sync::LazyLock};
-
 use quick_xml::{Reader, XmlVersion, events::Event};
-use regex::Regex;
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, fetch, iso_date};
+use super::{Action, Context, Fetch, Site, fetch, helpers::Md, iso_date};
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "arxiv", open };
-
-const METHOD: &str = "arxiv";
-const API: &str = "https://export.arxiv.org/api/query";
-
-static PATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^/abs/(.+)$").unwrap());
 
 fn open(url: &Url, _: &Context) -> Option<Action> {
 	if url.host_str()? != "arxiv.org" {
 		return None;
 	}
-	let captures = PATH.captures(url.path())?;
-	let paper_id = captures.get(1)?.as_str().to_owned();
-	fetch(Fetch::get(format!("{API}?id_list={paper_id}")), move |reply, _| {
+	let id = url
+		.path()
+		.strip_prefix("/abs/")
+		.filter(|s| !s.is_empty())?
+		.to_owned();
+	fetch(Fetch::get(format!("https://export.arxiv.org/api/query?id_list={id}")), move |reply, _| {
 		let atom = parse_atom(&reply.body_text()?)?;
-		let title = atom
-			.title
-			.clone()
-			.unwrap_or_else(|| "arXiv Paper".to_owned());
-		Done::new(markdown(&paper_id, &atom), METHOD)
-			.title(title)
-			.note("Fetched via arXiv API")
-			.finish()
+		let title = atom.title.as_deref().unwrap_or("arXiv Paper");
+		let mut md = Md::new(title);
+		md.list_kv("Authors", &atom.authors)
+			.kv("Published", atom.published.as_deref())
+			.list_kv("Categories", &atom.categories)
+			.kv_req("arXiv", &id)
+			.hr_section(
+				"Abstract",
+				Some(
+					atom
+						.summary
+						.as_deref()
+						.filter(|s| !s.is_empty())
+						.unwrap_or("No abstract available."),
+				),
+			)
+			.done("arxiv", title, "Fetched via arXiv API")
 	})
 }
 
-/// Fields of the first Atom entry.
 #[derive(Default)]
 struct Atom {
 	title:      Option<String>,
@@ -47,104 +49,56 @@ struct Atom {
 	categories: Vec<String>,
 }
 
-#[derive(Clone, Copy)]
-enum Field {
-	Title,
-	Summary,
-	Published,
-	Author,
-}
-
-fn markdown(paper_id: &str, atom: &Atom) -> String {
-	let mut md = format!("# {}\n\n", atom.title.as_deref().unwrap_or("arXiv Paper"));
-	if !atom.authors.is_empty() {
-		let _ = writeln!(md, "**Authors:** {}", atom.authors.join(", "));
-	}
-	if let Some(published) = atom.published.as_deref() {
-		let _ = writeln!(md, "**Published:** {published}");
-	}
-	if !atom.categories.is_empty() {
-		let _ = writeln!(md, "**Categories:** {}", atom.categories.join(", "));
-	}
-	let _ = write!(md, "**arXiv:** {paper_id}\n\n");
-	md.push_str("---\n\n## Abstract\n\n");
-	md.push_str(
-		atom
-			.summary
-			.as_deref()
-			.filter(|text| !text.is_empty())
-			.unwrap_or("No abstract available."),
-	);
-	md.push('\n');
-	md
-}
-
-/// Parse the first `<entry>` of an arXiv Atom feed; `None` when the feed has no
-/// entry or the XML is malformed.
 fn parse_atom(xml: &str) -> Option<Atom> {
 	let mut reader = Reader::from_str(xml);
 	reader.config_mut().expand_empty_elements = true;
-	let mut level = 0usize;
-	let mut entry_level = 0usize;
-	let mut capture: Option<(Field, usize, String)> = None;
+	let (mut level, mut entry_level) = (0usize, 0usize);
+	let mut capture: Option<(u8, usize, String)> = None;
 	let mut atom = Atom::default();
 	loop {
 		match reader.read_event().ok()? {
 			Event::Start(tag) => {
 				level += 1;
 				let name = tag.local_name();
-				let name = name.as_ref();
-				if name == b"entry" && entry_level == 0 {
-					entry_level = level;
-				} else if entry_level > 0 {
-					match name {
-						b"title" if level == entry_level + 1 => {
-							capture = Some((Field::Title, level, String::new()));
-						},
-						b"summary" if level == entry_level + 1 => {
-							capture = Some((Field::Summary, level, String::new()));
-						},
-						b"published" if level == entry_level + 1 => {
-							capture = Some((Field::Published, level, String::new()));
-						},
-						b"name" if level == entry_level + 2 => {
-							capture = Some((Field::Author, level, String::new()));
-						},
-						b"category" => {
-							if let Some(term) = attribute(&tag, "term", &reader) {
-								atom.categories.push(term);
-							}
-						},
-						_ => {},
-					}
+				match name.as_ref() {
+					b"entry" if entry_level == 0 => entry_level = level,
+					b"title" if entry_level > 0 && level == entry_level + 1 => {
+						capture = Some((0, level, String::new()));
+					},
+					b"summary" if entry_level > 0 && level == entry_level + 1 => {
+						capture = Some((1, level, String::new()));
+					},
+					b"published" if entry_level > 0 && level == entry_level + 1 => {
+						capture = Some((2, level, String::new()));
+					},
+					b"name" if entry_level > 0 && level == entry_level + 2 => {
+						capture = Some((3, level, String::new()));
+					},
+					b"category" if entry_level > 0 => {
+						if let Some(attr) = tag.try_get_attribute("term").ok().flatten()
+							&& let Ok(v) =
+								attr.decoded_and_normalized_value(XmlVersion::Implicit1_0, reader.decoder())
+						{
+							atom.categories.push(v.into_owned());
+						}
+					},
+					_ => {},
 				}
 			},
 			Event::End(_) => {
-				if capture
-					.as_ref()
-					.is_some_and(|(_, depth, _)| *depth == level)
-				{
+				if capture.as_ref().is_some_and(|c| c.1 == level) {
 					let (field, _, text) = capture.take()?;
 					match field {
-						Field::Title => {
-							let title = text.split_whitespace().collect::<Vec<_>>().join(" ");
-							if !title.is_empty() {
-								atom.title = Some(title);
+						0 => {
+							let t = text.split_whitespace().collect::<Vec<_>>().join(" ");
+							if !t.is_empty() {
+								atom.title = Some(t);
 							}
 						},
-						Field::Summary => {
-							let summary = text.trim();
-							if !summary.is_empty() {
-								atom.summary = Some(summary.to_owned());
-							}
-						},
-						Field::Published => atom.published = iso_date(&text).map(str::to_owned),
-						Field::Author => {
-							let name = text.trim();
-							if !name.is_empty() {
-								atom.authors.push(name.to_owned());
-							}
-						},
+						1 if !text.trim().is_empty() => atom.summary = Some(text.trim().to_owned()),
+						2 => atom.published = iso_date(&text).map(str::to_owned),
+						3 if !text.trim().is_empty() => atom.authors.push(text.trim().to_owned()),
+						_ => {},
 					}
 				}
 				if level == entry_level {
@@ -152,27 +106,27 @@ fn parse_atom(xml: &str) -> Option<Atom> {
 				}
 				level = level.checked_sub(1)?;
 			},
-			Event::Text(text) => {
-				if let Some((_, _, buffer)) = capture.as_mut() {
-					buffer.push_str(text.decode().ok()?.as_ref());
+			Event::Text(t) => {
+				if let Some(c) = capture.as_mut() {
+					c.2.push_str(&t.decode().ok()?);
 				}
 			},
-			Event::CData(text) => {
-				if let Some((_, _, buffer)) = capture.as_mut() {
-					buffer.push_str(text.decode().ok()?.as_ref());
+			Event::CData(t) => {
+				if let Some(c) = capture.as_mut() {
+					c.2.push_str(&t.decode().ok()?);
 				}
 			},
-			Event::GeneralRef(reference) => {
-				if let Some((_, _, buffer)) = capture.as_mut() {
-					if let Some(value) = reference.resolve_char_ref().ok().flatten() {
-						buffer.push(value);
-					} else if let Ok(name) = reference.decode() {
-						if let Some(value) = quick_xml::escape::resolve_xml_entity(&name) {
-							buffer.push_str(value);
+			Event::GeneralRef(r) => {
+				if let Some(c) = capture.as_mut() {
+					if let Some(ch) = r.resolve_char_ref().ok().flatten() {
+						c.2.push(ch);
+					} else if let Ok(n) = r.decode() {
+						if let Some(v) = quick_xml::escape::resolve_xml_entity(&n) {
+							c.2.push_str(v);
 						} else {
-							buffer.push('&');
-							buffer.push_str(&name);
-							buffer.push(';');
+							c.2.push('&');
+							c.2.push_str(&n);
+							c.2.push(';');
 						}
 					}
 				}
@@ -181,32 +135,12 @@ fn parse_atom(xml: &str) -> Option<Atom> {
 			_ => {},
 		}
 	}
-	atom.entry_seen()
-}
-
-impl Atom {
-	/// The feed had an entry when any field was seen.
-	fn entry_seen(self) -> Option<Self> {
-		let seen = self.title.is_some()
-			|| self.summary.is_some()
-			|| self.published.is_some()
-			|| !self.authors.is_empty()
-			|| !self.categories.is_empty();
-		seen.then_some(self)
-	}
-}
-
-/// Decoded, unescaped value of `name` on `tag`.
-fn attribute(
-	tag: &quick_xml::events::BytesStart<'_>,
-	name: &str,
-	reader: &Reader<&[u8]>,
-) -> Option<String> {
-	let attribute = tag.try_get_attribute(name).ok().flatten()?;
-	attribute
-		.decoded_and_normalized_value(XmlVersion::Implicit1_0, reader.decoder())
-		.ok()
-		.map(std::borrow::Cow::into_owned)
+	(atom.title.is_some()
+		|| atom.summary.is_some()
+		|| atom.published.is_some()
+		|| !atom.authors.is_empty()
+		|| !atom.categories.is_empty())
+	.then_some(atom)
 }
 
 #[cfg(test)]

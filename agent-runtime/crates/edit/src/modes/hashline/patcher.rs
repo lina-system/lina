@@ -1,5 +1,4 @@
-//! Section staging: prepare/commit split (`packages/hashline/src/patcher.ts` +
-//! `coding-agent/src/edit/hashline/execute.ts`).
+//! Section staging: prepare/commit split for hashline patches.
 
 use std::{
 	borrow::Cow,
@@ -8,19 +7,12 @@ use std::{
 };
 
 use super::{
-	apply::{ApplyOptions, EmptyPaste, apply_edits},
+	apply::{ApplyOptions, EmptyPaste, apply_edits, replacement_groups},
 	block::{Unresolved, has_block_edit, resolve_block_edits},
 	clipboard::validate_clipboard_sequence,
 	input::{Parsed, Patch, PatchSection},
-	messages::{
-		HEADTAIL_DRIFT_WARNING, RevealedLine, UnseenLinesReveal, path_recovered_from_tag_message,
-		stale_unseen_lines_message, unseen_lines_message, unverified_wide_lines_message,
-		wide_unseen_lines_message,
-	},
-	mismatch::{
-		MismatchDetails, format_header_only_message, mismatch_context_lines, mismatch_error,
-		tag_from_other_file_error, tag_path_missing_error,
-	},
+	messages::{RevealedLine, UnseenLinesReveal, format_line_ranges, unseen_lines_message},
+	mismatch::{MismatchDetails, mismatch_context_lines, mismatch_error},
 	parser::ParseFailure,
 	recovery::{RecoveryArgs, Relocation, current_line_map, relocate_lines, try_recover},
 	types::{ApplyResult, BlockOpKind, BlockResolution, Edit, FileOp},
@@ -33,32 +25,25 @@ use crate::{
 	store::{Clipboard, EditStore, Snapshot, file_hash, payload_hash},
 };
 
-const SEEN_LINE_REVEAL_CAP: usize = 40;
-const SEEN_LINE_REVEAL_MAX_COLUMNS: usize = 512;
-
-#[allow(
-	clippy::suspicious_operation_groupings,
-	reason = "span start is compared to the authored start line"
-)]
 fn parse_with_range_diagnostics(
 	section: &PatchSection,
 	files: &mut dyn FileSource,
 ) -> Result<Parsed, EditError> {
 	match section.parse_body(false) {
 		Ok(parsed) => Ok(parsed),
-		Err(ParseFailure::InvalidAbsoluteRange(error)) => {
+		Err(ParseFailure::InvalidAbsoluteRange(err)) => {
+			let start_line = err.start_line;
 			let enriched = files.read(&section.path).ok().and_then(|read| {
-				super::block::native_block_resolver(&section.path, &read.text, error.start_line)
-					.filter(|span| span.start == error.start_line && span.end > span.start)
-					.map(|span| error.with_block(span))
+				super::block::native_block_resolver(&section.path, &read.text, start_line)
+					.filter(|s| s.start == start_line && s.end > s.start)
+					.map(|s| err.with_block(s))
 			});
-			Err(ParseFailure::InvalidAbsoluteRange(enriched.unwrap_or(error)).into())
+			Err(ParseFailure::InvalidAbsoluteRange(enriched.unwrap_or(err)).into())
 		},
-		Err(error) => Err(error.into()),
+		Err(err) => Err(err.into()),
 	}
 }
 
-/// Diagnostic for a clean, byte-identical hashline apply.
 pub fn no_change_diagnostic(path: &str) -> String {
 	format!(
 		"Edits to {path} parsed and applied cleanly, but produced no change: your body row(s) are \
@@ -68,7 +53,6 @@ pub fn no_change_diagnostic(path: &str) -> String {
 	)
 }
 
-/// Escalated diagnostic for a repeated identical no-op payload.
 pub fn no_change_loop_diagnostic(path: &str, count: u32) -> String {
 	format!(
 		"STOP. Edits to {path} have been a byte-identical no-op {count} times in a row — the patch \
@@ -80,23 +64,6 @@ pub fn no_change_loop_diagnostic(path: &str, count: u32) -> String {
 	)
 }
 
-fn has_anchor_scoped_edit(edits: &[Edit]) -> bool {
-	edits.iter().any(|edit| match edit {
-		Edit::Delete { .. } | Edit::Block { .. } | Edit::Cut { .. } => true,
-		Edit::Paste { at, .. } => match at {
-			super::types::PasteTarget::Span { .. } => true,
-			super::types::PasteTarget::Gap { cursor } => matches!(
-				cursor,
-				super::types::Cursor::BeforeAnchor(_) | super::types::Cursor::AfterAnchor(_)
-			),
-		},
-		Edit::Insert { cursor, .. } => matches!(
-			cursor,
-			super::types::Cursor::BeforeAnchor(_) | super::types::Cursor::AfterAnchor(_)
-		),
-	})
-}
-
 pub(crate) fn mismatch(
 	section: &PatchSection,
 	canonical: &Location,
@@ -104,175 +71,110 @@ pub(crate) fn mismatch(
 	expected: &str,
 	store: &EditStore,
 ) -> EditError {
-	let actual = file_hash(normalized);
-	let file_lines: Vec<String> = normalized.split('\n').map(str::to_owned).collect();
-	let authored_anchors = section.collect_anchor_lines().unwrap_or_default();
+	let (actual, file_lines) = (
+		file_hash(normalized),
+		normalized
+			.split('\n')
+			.map(str::to_owned)
+			.collect::<Vec<_>>(),
+	);
+	let authored = section.collect_anchor_lines().unwrap_or_default();
 	let previous = store.by_hash(canonical, expected);
-	// Anchors marked `*` in the reply: where the anchored lines sit now.
-	let mut anchor_lines = Vec::new();
-	let mut moved_anchors = Vec::new();
-	let mut changed_anchors = Vec::new();
-	let mut removed_anchors = Vec::new();
-	// Authored numbers whose line now sits elsewhere: under the current tag
-	// they name a different row, so a resend reusing them would edit it.
-	let mut withheld = BTreeSet::new();
+	let (mut anchor_lines, mut moved, mut changed, mut removed, mut withheld) =
+		(Vec::new(), Vec::new(), Vec::new(), Vec::new(), BTreeSet::new());
 	match &previous {
-		// A stale tag this session issued names the content the anchors were
-		// numbered against, so show the rows where those lines sit now, not the
-		// rows that now hold the old numbers.
-		Some(previous) => {
-			let relocated = relocate_lines(&previous.text, normalized, &authored_anchors);
-			for (&old, relocation) in authored_anchors.iter().zip(relocated) {
-				match relocation {
+		Some(prev) => {
+			for (&old, rel) in authored
+				.iter()
+				.zip(relocate_lines(&prev.text, normalized, &authored))
+			{
+				match rel {
 					Relocation::Exact(new) => {
 						anchor_lines.push(new);
 						if new != old {
-							moved_anchors.push((old, new));
+							moved.push((old, new));
 							withheld.insert(old);
 						}
 					},
-					// Rewritten: the rows nearest to where the line was are
-					// shown. When that is the old number itself (a rewrite in
-					// place), the reply prints the rewrite in full, so it counts
-					// as seen like any printed row.
 					Relocation::Changed(near) => {
-						changed_anchors.push((old, near));
+						changed.push((old, near));
 						if near != old {
 							withheld.insert(old);
 						}
 					},
-					// Removed: even when a neighbour slid into the old number,
-					// that row is an unrelated line.
 					Relocation::Removed(near) => {
-						removed_anchors.push((old, near));
+						removed.push((old, near));
 						withheld.insert(old);
 					},
 				}
 			}
 			anchor_lines.sort_unstable();
 			anchor_lines.dedup();
-			for line in &anchor_lines {
-				withheld.remove(line);
+			for l in &anchor_lines {
+				withheld.remove(l);
 			}
 		},
-		None => anchor_lines = authored_anchors,
+		None => anchor_lines = authored,
 	}
-	// The reply hands back the current tag and prints the rows around each
-	// anchor in full, so those rows count as seen for a resend under it, minus
-	// the withheld authored numbers: a shift of one or two keeps them inside
-	// the printed window.
 	record_reply_provenance(store, canonical, normalized, || {
-		mismatch_context_lines(
-			&anchor_lines,
-			changed_anchors.iter().chain(&removed_anchors),
-			file_lines.len(),
-		)
-		.difference(&withheld)
-		.copied()
-		.collect()
+		mismatch_context_lines(&anchor_lines, changed.iter().chain(&removed), file_lines.len())
+			.difference(&withheld)
+			.copied()
+			.collect()
 	});
-	// When the tag isn't from this exact path, list the other paths in this
-	// session that *did* issue the same tag — so the rejection can name the
-	// file the tag was actually for and the model doesn't follow a wrong-tree
-	// suggestion.
 	mismatch_error(&MismatchDetails {
 		path: Some(section.path.clone()),
 		expected_file_hash: expected.to_owned(),
 		actual_file_hash: actual,
 		file_lines,
 		anchor_lines,
-		moved_anchors,
-		changed_anchors,
-		removed_anchors,
+		moved_anchors: moved,
+		changed_anchors: changed,
+		removed_anchors: removed,
 		hash_recognized: previous.is_some(),
 		tag_origin_paths: tag_origin_paths(store, canonical, expected),
 	})
 }
 
-/// Paths other than `canonical` this session issued `tag` for, sorted and
-/// deduplicated (the store lists one entry per retained version).
 fn tag_origin_paths(store: &EditStore, canonical: &Location, tag: &str) -> Vec<String> {
-	let mut paths: Vec<String> = store
+	let mut paths: Vec<_> = store
 		.paths_with_hash(tag)
 		.into_iter()
-		.filter(|path| path != canonical)
-		.map(|path| path.display().into_owned())
+		.filter(|p| p != canonical)
+		.map(|p| p.display().into_owned())
 		.collect();
 	paths.sort();
 	paths.dedup();
 	paths
 }
 
-/// Answer input that is only a section header (no ops) with the file's
-/// current tag, as an unknown tag would get.
 pub fn header_only_error(path: &str, files: &mut dyn FileSource) -> EditError {
 	let resolved = match files.resolve(path, false) {
-		Ok(resolved) => resolved,
-		Err(err) => return err,
+		Ok(r) => r,
+		Err(e) => return e,
 	};
 	match files.try_read(&resolved) {
 		Ok(Some(read)) => EditError::rejected(
 			Rejection::HeaderOnly,
-			format_header_only_message(path, &file_hash(&read.text)),
+			format!(
+				"Edit rejected for {path}: no ops follow the header; put them under this file's \
+				 current tag, #{}.",
+				file_hash(&read.text)
+			),
 		),
 		Ok(None) => EditError::rejected(
 			Rejection::FileNotFound,
 			format!("File not found: {path}. Use the write tool to create new files."),
 		),
-		Err(err) => err,
+		Err(e) => e,
 	}
 }
 
-/// Minimum trimmed length, in chars, for a current-content line to count as
-/// targeting evidence. Short closers (`}`, `});`) repeat everywhere; accepting
-/// on those would let stale anchors through.
-const SHIFT_RESCUE_EVIDENCE_MIN_CHARS: usize = 8;
-
-/// One replacement op's anchors plus its payload body lines.
-struct ReplaceGroup {
-	anchors: Vec<u32>,
-	body:    Vec<String>,
-}
-
-/// Group a section's replacement ops. The parser lowers `PUT a.=b:` to a run
-/// of replacement inserts immediately followed by the consumed lines' deletes,
-/// so each insert-run/delete-run pair is one op. Pure insertions and cuts
-/// carry no replaced content to evidence against, so they form no group.
-fn replace_groups(section: &PatchSection) -> Result<Vec<ReplaceGroup>, EditError> {
-	let edits = section.edits()?;
-	let mut groups = Vec::new();
-	let mut cursor = 0;
-	while cursor < edits.len() {
-		let mut body = Vec::new();
-		while let Some(Edit::Insert { text, replacement: true, .. }) = edits.get(cursor) {
-			body.push(text.clone());
-			cursor += 1;
-		}
-		let mut anchors = Vec::new();
-		while let Some(Edit::Delete { anchor, .. }) = edits.get(cursor) {
-			anchors.push(anchor.line);
-			cursor += 1;
-		}
-		if !body.is_empty() && !anchors.is_empty() {
-			anchors.sort_unstable();
-			groups.push(ReplaceGroup { anchors, body });
-		} else if body.is_empty() && anchors.is_empty() {
-			cursor += 1;
-		}
-	}
-	Ok(groups)
-}
-
-/// Map every current-numbered line back through `old_text → new_text`: the
-/// old line it images when it lands inside an unchanged run (`None` for added
-/// lines and lines inside rewritten spans). One Myers walk serves every
-/// anchor, instead of one full-file diff per line.
 fn shifted_images(old_text: &str, new_text: &str) -> Vec<Option<u32>> {
-	let old_lines: Vec<&str> = old_text.split('\n').collect();
-	let new_lines: Vec<&str> = new_text.split('\n').collect();
+	let (old_lines, new_lines): (Vec<_>, Vec<_>) =
+		(old_text.split('\n').collect(), new_text.split('\n').collect());
 	let (old_ids, new_ids) = lina_agent_runtime_diff::intern(&old_lines, &new_lines);
-	let mut image = vec![None; new_lines.len()];
-	let (mut old_line, mut current) = (1_u32, 1_u32);
+	let (mut image, mut old_line, mut current) = (vec![None; new_lines.len()], 1_u32, 1_u32);
 	for run in lina_agent_runtime_diff::myers_diff(&old_ids, &new_ids) {
 		if run.added {
 			current += run.count;
@@ -282,117 +184,62 @@ fn shifted_images(old_text: &str, new_text: &str) -> Vec<Option<u32>> {
 			old_line += run.count;
 			continue;
 		}
-		let (mut new_line, mut old) = (current, old_line);
 		for _ in 0..run.count {
-			if let Some(slot) = image.get_mut(new_line as usize - 1) {
-				*slot = Some(old);
+			if let Some(slot) = image.get_mut(current as usize - 1) {
+				*slot = Some(old_line);
 			}
-			new_line += 1;
-			old += 1;
+			current += 1;
+			old_line += 1;
 		}
-		old_line = old;
-		current = new_line;
 	}
 	image
 }
 
-/// One retained version's seen set plus its lines' images in the current
-/// text, computed once per rescue instead of once per anchor.
-struct VersionMap {
-	seen:      Arc<BTreeSet<u32>>,
-	same_text: bool,
-	image:     Vec<Option<u32>>,
-}
+type VersionMap = (Arc<BTreeSet<u32>>, bool, Vec<Option<u32>>);
 
-/// Snapshot histories newest-first into reusable shift mappings, skipping
-/// versions that displayed nothing.
 fn version_maps(versions: &[Snapshot], current_text: &str) -> Vec<VersionMap> {
 	versions
 		.iter()
-		.filter_map(|version| {
-			let seen = version.seen_lines.clone()?;
-			if seen.is_empty() {
-				return None;
-			}
-			if &*version.text == current_text {
-				Some(VersionMap { seen, same_text: true, image: Vec::new() })
-			} else {
-				Some(VersionMap {
-					seen,
-					same_text: false,
-					image: shifted_images(&version.text, current_text),
-				})
-			}
+		.filter_map(|v| {
+			let seen = v.seen_lines.clone().filter(|s| !s.is_empty())?;
+			let same = &*v.text == current_text;
+			Some((
+				seen,
+				same,
+				if same {
+					Vec::new()
+				} else {
+					shifted_images(&v.text, current_text)
+				},
+			))
 		})
 		.collect()
 }
 
-/// True when `line` (current numbering) images a line some retained version
-/// displayed: the model saw exactly this content, only at another number.
-fn images_seen(maps: &[VersionMap], line: u32) -> bool {
-	maps.iter().any(|map| {
-		if map.same_text {
-			map.seen.contains(&line)
-		} else {
-			usize::try_from(line)
-				.ok()
-				.and_then(|n| n.checked_sub(1))
-				.and_then(|n| map.image.get(n).copied().flatten())
-				.is_some_and(|source| map.seen.contains(&source))
-		}
-	})
-}
-
-/// Trimmed content of current line `line` when it is long enough to serve as
-/// evidence and occurs exactly once in the file. Repeated content cannot name
-/// which copy an anchor meant: a stale number could image a twin line.
 fn unique_evidence<'a>(current_lines: &[&'a str], line: u32) -> Option<&'a str> {
 	let content = usize::try_from(line)
 		.ok()
 		.and_then(|n| n.checked_sub(1))
 		.and_then(|n| current_lines.get(n))?
 		.trim();
-	if content.chars().count() < SHIFT_RESCUE_EVIDENCE_MIN_CHARS {
-		return None;
-	}
-	let occurrences = current_lines
-		.iter()
-		.filter(|other| other.trim() == content)
-		.count();
-	(occurrences == 1).then_some(content)
+	(content.chars().count() >= 8
+		&& current_lines.iter().filter(|o| o.trim() == content).count() == 1)
+		.then_some(content)
 }
 
-fn is_ident_char(c: char) -> bool {
-	c.is_alphanumeric() || c == '_'
-}
-
-/// True when `body_line` carries `evidence` as a token-bounded span: the line
-/// verbatim, or with edits around it (an appended comment, a wrapping call),
-/// but never as the prefix of a longer identifier or number (`foo(bar)` is
-/// not carried by `foo(bar_baz)`, `= 18` not by `= 180`).
 fn line_carries(body_line: &str, evidence: &str) -> bool {
-	let starts_ident = evidence.starts_with(is_ident_char);
-	let ends_ident = evidence.ends_with(is_ident_char);
-	let glued =
-		|edge_ident: bool, neighbor: Option<char>| edge_ident && neighbor.is_some_and(is_ident_char);
+	let is_id = |c: char| c.is_alphanumeric() || c == '_';
+	let (si, ei) = (evidence.starts_with(is_id), evidence.ends_with(is_id));
 	body_line.match_indices(evidence).any(|(at, _)| {
-		let before = body_line[..at].chars().next_back();
-		let after = body_line[at + evidence.len()..].chars().next();
-		!glued(starts_ident, before) && !glued(ends_ident, after)
+		(!si || !body_line[..at].chars().next_back().is_some_and(is_id))
+			&& (!ei
+				|| !body_line[at + evidence.len()..]
+					.chars()
+					.next()
+					.is_some_and(is_id))
 	})
 }
 
-/// Body evidence that an op targets `first..=last` as currently numbered: the
-/// payload carries the first anchor's current content and, for ranges, the
-/// last anchor's current content at or after it. Checking both ends is what
-/// rejects stale numbers whichever way lines moved: after lines shift down,
-/// a stale range's first line holds content from above the intended range;
-/// after lines shift up, its last line holds content from below it. Either
-/// way that end's content is absent from the payload. A payload that also
-/// carries the line just below the full authored replacement (not the unseen
-/// span, which may end before already-seen rows) defeats this when the head is
-/// an echoed context row (lines shifted down, body restates the line above), so
-/// such payloads never count as evidence.
 fn body_targets(
 	body: &[String],
 	current_lines: &[&str],
@@ -403,35 +250,25 @@ fn body_targets(
 	let Some(head) = unique_evidence(current_lines, first) else {
 		return false;
 	};
-	let Some(head_at) = body.iter().position(|line| line_carries(line, head)) else {
+	let Some(head_at) = body.iter().position(|l| line_carries(l, head)) else {
 		return false;
 	};
 	if replaced_through
 		.checked_add(1)
-		.and_then(|line| unique_evidence(current_lines, line))
-		.is_some_and(|next| body.iter().any(|line| line_carries(line, next)))
+		.and_then(|l| unique_evidence(current_lines, l))
+		.is_some_and(|n| body.iter().any(|l| line_carries(l, n)))
 	{
 		return false;
 	}
-	if first == last {
-		return true;
-	}
-	let Some(tail) = unique_evidence(current_lines, last) else {
-		return false;
-	};
-	body
-		.iter()
-		.rposition(|line| line_carries(line, tail))
-		.is_some_and(|tail_at| tail_at >= head_at)
+	first == last
+		|| unique_evidence(current_lines, last).is_some_and(|tail| {
+			body
+				.iter()
+				.rposition(|l| line_carries(l, tail))
+				.is_some_and(|at| at >= head_at)
+		})
 }
 
-/// Anchors the guard would reject that a shift-aware reading accepts: every
-/// unseen anchor of a replacement op images a displayed line of a retained
-/// version (same content, older number), and the payload carries the current
-/// content of both ends of the unseen span ([`body_targets`]). Stale-numbered
-/// anchors fail the payload check and stay rejected, as do anchors no retained
-/// version displayed, ends too short or repeated to identify a line, and pure
-/// inserts/cuts (no payload to evidence against).
 fn rescue_shifted_anchors(
 	section: &PatchSection,
 	store: &EditStore,
@@ -439,77 +276,52 @@ fn rescue_shifted_anchors(
 	current_text: &str,
 	unseen: &[u32],
 ) -> Result<Vec<u32>, EditError> {
-	let pending: BTreeSet<u32> = unseen.iter().copied().collect();
-	let current_lines: Vec<&str> = current_text.split('\n').collect();
+	let (pending, current_lines): (BTreeSet<u32>, Vec<&str>) =
+		(unseen.iter().copied().collect(), current_text.split('\n').collect());
 	let maps = version_maps(&store.versions(canonical), current_text);
 	let mut rescued = Vec::new();
-	for group in replace_groups(section)? {
-		let group_unseen: Vec<u32> = group
-			.anchors
-			.iter()
-			.copied()
-			.filter(|line| pending.contains(line))
-			.collect();
-		let (Some(&first), Some(&last), Some(&end)) =
-			(group_unseen.first(), group_unseen.last(), group.anchors.last())
-		else {
+	for g in replacement_groups(section.edits()?) {
+		let gu: Vec<u32> = (g.start..=g.end).filter(|l| pending.contains(l)).collect();
+		let (Some(&first), Some(&last)) = (gu.first(), gu.last()) else {
 			continue;
 		};
-		if body_targets(&group.body, &current_lines, first, last, end)
-			&& group_unseen.iter().all(|line| images_seen(&maps, *line))
-		{
-			rescued.extend(group_unseen);
+		if body_targets(&g.payload, &current_lines, first, last, g.end)
+			&& gu.iter().all(|&l| {
+				maps.iter().any(|(seen, same, img)| {
+					if *same {
+						seen.contains(&l)
+					} else {
+						usize::try_from(l)
+							.ok()
+							.and_then(|n| n.checked_sub(1))
+							.and_then(|n| img.get(n).copied().flatten())
+							.is_some_and(|src| seen.contains(&src))
+					}
+				})
+			}) {
+			rescued.extend(gu);
 		}
 	}
 	Ok(rescued)
 }
 
-/// Lines the seen-line guard checks: the section's authored anchors plus every
-/// line a resolved `PUT N*:`/`CUT N*` replaces or removes. Block inserts and
-/// pastes after a block leave its lines intact, so they keep only their anchor.
 fn guarded_lines(
 	section: &PatchSection,
 	blocks: &[BlockResolution],
 ) -> Result<Vec<u32>, EditError> {
 	let mut lines: BTreeSet<u32> = section.collect_anchor_lines()?.into_iter().collect();
-	for block in blocks {
-		if matches!(block.op, BlockOpKind::Replace | BlockOpKind::Cut) {
-			lines.extend(block.start..=block.end);
+	for b in blocks {
+		if matches!(b.op, BlockOpKind::Replace | BlockOpKind::Cut) {
+			lines.extend(b.start..=b.end);
 		}
 	}
 	Ok(lines.into_iter().collect())
 }
 
-/// Guarded lines longer than `max_columns` bytes, which some display path
-/// may have cut, so the model may never have seen them whole.
-fn possibly_cut_anchors(
-	section: &PatchSection,
-	blocks: &[BlockResolution],
-	text: &str,
-	max_columns: usize,
-) -> Result<Vec<u32>, EditError> {
-	if max_columns == 0 {
-		return Ok(Vec::new());
-	}
-	let mut anchors = guarded_lines(section, blocks)?.into_iter().peekable();
-	let mut wide = Vec::new();
-	for (number, line) in (1u32..).zip(text.split('\n')) {
-		while anchors.next_if(|&anchor| anchor < number).is_some() {}
-		if anchors.peek().is_none() {
-			break;
-		}
-		if anchors.next_if_eq(&number).is_some() && line.len() > max_columns {
-			wide.push(number);
-		}
-	}
-	Ok(wide)
-}
-
-/// `text` is the content `expected` names.
-///
-/// When that tag is stale, `current` is the live file: a reply that asks for a
-/// read then names the lines' current numbers and tag, because a read at the
-/// tag's numbers shows other rows.
+#[allow(
+	clippy::too_many_arguments,
+	reason = "validation passes caller snapshot, store, and display cap directly"
+)]
 fn assert_seen_lines(
 	section: &PatchSection,
 	blocks: &[BlockResolution],
@@ -521,99 +333,115 @@ fn assert_seen_lines(
 	max_columns: usize,
 ) -> Result<(), EditError> {
 	let Some(snapshot) = store.by_content(canonical, text) else {
-		// No retained read (restart, store eviction): the tag still matches the
-		// file, but which rows were displayed whole is unknown. Lines within
-		// every display cap were shown whole wherever they were shown; a longer
-		// one may have been cut, and replacing it from a cut view drops its tail.
-		let wide = possibly_cut_anchors(section, blocks, text, max_columns)?;
+		if max_columns == 0 {
+			return Ok(());
+		}
+		let mut anchors = guarded_lines(section, blocks)?.into_iter().peekable();
+		let mut wide = Vec::new();
+		for (n, line) in (1u32..).zip(text.split('\n')) {
+			while anchors.next_if(|&a| a < n).is_some() {}
+			if anchors.peek().is_none() {
+				break;
+			}
+			if anchors.next_if_eq(&n).is_some() && line.len() > max_columns {
+				wide.push(n);
+			}
+		}
 		if wide.is_empty() {
 			return Ok(());
 		}
+		let r = format_line_ranges(&wide);
 		return Err(EditError::rejected(
 			Rejection::UnseenLines,
-			unverified_wide_lines_message(section.path.as_str(), &wide),
+			format!(
+				"This edit anchors to lines {r} of {}, which exceed the display column cap, and no \
+				 retained read shows them in full. Read `{}:{}:raw` for their full content, then \
+				 re-issue the edit.",
+				section.path,
+				section.path,
+				r.replace(", ", ",")
+			),
 		));
 	};
-	let Some(seen) = snapshot.seen_lines else {
+	let Some(seen) = snapshot.seen_lines.filter(|s| !s.is_empty()) else {
 		return Ok(());
 	};
-	if seen.is_empty() {
-		return Ok(());
-	}
 	let guarded = guarded_lines(section, blocks)?;
-	let mut unseen = guarded
+	let mut unseen: Vec<u32> = guarded
 		.iter()
 		.copied()
-		.filter(|line| !seen.contains(line))
-		.collect::<Vec<_>>();
+		.filter(|l| !seen.contains(l))
+		.collect();
 	if unseen.is_empty() {
 		return Ok(());
 	}
-	// A follow-up edit below an earlier shifting edit anchors moved lines at
-	// their new numbers. When the payload carries the anchored content, the
-	// model targeted the lines as numbered — accept them instead of forcing a
-	// wasted reveal round-trip.
-	let rescued = rescue_shifted_anchors(section, store, canonical, text, &unseen)?;
+	let rescued: BTreeSet<u32> = rescue_shifted_anchors(section, store, canonical, text, &unseen)?
+		.into_iter()
+		.collect();
 	if !rescued.is_empty() {
-		let rescued: BTreeSet<u32> = rescued.into_iter().collect();
-		unseen.retain(|line| !rescued.contains(line));
+		unseen.retain(|l| !rescued.contains(l));
 		if unseen.is_empty() {
 			return Ok(());
 		}
 	}
-	let source = snapshot.text.split('\n').collect::<Vec<_>>();
-	let mut revealed = Vec::new();
-	// Some display cut a line the reply cannot reveal whole: a plain re-read
-	// cuts it again, so the reply asks for `:raw`.
+	let source: Vec<&str> = snapshot.text.split('\n').collect();
 	let mut cut = false;
 	for &line in &unseen {
-		let Some(value) = usize::try_from(line)
+		let Some(val) = usize::try_from(line)
 			.ok()
 			.and_then(|n| n.checked_sub(1))
 			.and_then(|n| source.get(n))
 		else {
 			continue;
 		};
-		cut |= max_columns != 0 && value.len() > max_columns;
-		if value.chars().count() > SEEN_LINE_REVEAL_MAX_COLUMNS {
-			if let Some(current) = current {
-				return Err(stale_unseen_rejection(
-					section, &unseen, &guarded, expected, canonical, store, text, current, true,
-				));
-			}
-			return Err(EditError::rejected(
-				Rejection::UnseenLines,
-				wide_unseen_lines_message(section.path.as_str(), &unseen),
-			));
+		cut |= max_columns != 0 && val.len() > max_columns;
+		if val.chars().count() > 512 {
+			return Err(if let Some(curr) = current {
+				stale_unseen_rejection(
+					section, &unseen, &guarded, expected, canonical, store, text, curr, true,
+				)
+			} else {
+				let r = format_line_ranges(&unseen);
+				EditError::rejected(
+					Rejection::UnseenLines,
+					format!(
+						"This edit anchors to lines {r} of {} that were not fully displayed. Read \
+						 `{}:{}:raw` for their full content, then re-issue the edit.",
+						section.path,
+						section.path,
+						r.replace(", ", ",")
+					),
+				)
+			});
 		}
 	}
-	for &line in unseen.iter().take(SEEN_LINE_REVEAL_CAP) {
-		let Some(value) = usize::try_from(line)
-			.ok()
-			.and_then(|n| n.checked_sub(1))
-			.and_then(|n| source.get(n))
-		else {
-			continue;
-		};
-		revealed.push(RevealedLine { line, text: (*value).to_owned() });
-	}
+	let revealed: Vec<_> = unseen
+		.iter()
+		.take(40)
+		.filter_map(|&line| {
+			Some(RevealedLine {
+				line,
+				text: (*source.get(usize::try_from(line).ok()?.checked_sub(1)?)?).to_owned(),
+			})
+		})
+		.collect();
 	let truncated = unseen.len() > revealed.len();
-	if truncated && let Some(current) = current {
+	if truncated && let Some(curr) = current {
 		return Err(stale_unseen_rejection(
-			section, &unseen, &guarded, expected, canonical, store, text, current, cut,
+			section, &unseen, &guarded, expected, canonical, store, text, curr, cut,
 		));
 	}
 	if !truncated {
 		store.record_seen_lines(
 			canonical,
 			expected,
-			&revealed.iter().map(|item| item.line).collect::<Vec<_>>(),
+			&revealed.iter().map(|r| r.line).collect::<Vec<_>>(),
 		);
 	}
 	Err(EditError::rejected(
 		Rejection::UnseenLines,
 		unseen_lines_message(
-			section.path.as_str(),
+			&section.path,
 			&unseen,
 			expected,
 			&UnseenLinesReveal { lines: revealed, truncated },
@@ -622,17 +450,10 @@ fn assert_seen_lines(
 	))
 }
 
-/// The guard's read-first reply under a stale tag.
-///
-/// `expected` names the content `text`; the reply gives the unseen lines'
-/// numbers in `current` and its tag. Every guarded line is a recovered anchor,
-/// so each maps; if one does not, the mismatch reply hands back the current
-/// tag and rows instead.
-///
-/// The reply asks for `unseen` only, so the live snapshot carries the other
-/// `guarded` anchors: the earlier read displayed them, and a line the map
-/// carries over holds the same text. Without them the edit reissued after the
-/// requested read meets the guard again on an anchor nobody can read away.
+#[allow(
+	clippy::too_many_arguments,
+	reason = "rejection builder forwards caller snapshot, current text, and store context"
+)]
 fn stale_unseen_rejection(
 	section: &PatchSection,
 	unseen: &[u32],
@@ -647,8 +468,8 @@ fn stale_unseen_rejection(
 	let map = current_line_map(text, current);
 	let Some(live) = unseen
 		.iter()
-		.map(|line| map.get(line).copied())
-		.collect::<Option<Vec<u32>>>()
+		.map(|l| map.get(l).copied())
+		.collect::<Option<Vec<_>>>()
 	else {
 		return mismatch(section, canonical, current, expected, store);
 	};
@@ -656,44 +477,42 @@ fn stale_unseen_rejection(
 	let live_tag = record_reply_provenance(store, canonical, current, || {
 		guarded
 			.iter()
-			.filter(|line| !unseen_set.contains(line))
-			.filter_map(|line| map.get(line).copied())
+			.filter(|l| !unseen_set.contains(l))
+			.filter_map(|l| map.get(l).copied())
 			.collect()
 	});
+	let (r, lr, raw_s) =
+		(format_line_ranges(unseen), format_line_ranges(&live), if raw { ":raw" } else { "" });
 	EditError::rejected(
 		Rejection::UnseenLines,
-		stale_unseen_lines_message(section.path.as_str(), unseen, expected, &live, &live_tag, raw),
+		format!(
+			"This edit anchors to lines {r} of {p} that [{p}#{expected}] never displayed in full. \
+			 The file has changed since that tag: those lines are now lines {lr}, under \
+			 [{p}#{live_tag}]. Read `{p}:{}{raw_s}` first, then re-issue the edit under \
+			 [{p}#{live_tag}] with current line numbers.",
+			lr.replace(", ", ","),
+			p = section.path
+		),
 	)
 }
 
-/// Records `text`, whose tag a rejection hands back, with the rows that reply
-/// `displayed` in full; returns the tag.
-///
-/// Content no snapshot holds starts from those rows (recording it with no seen
-/// set would let the guard accept every line), and a read's seen set gains
-/// them. Line 0, never an anchor, keeps the set restrictive when the reply
-/// printed no rows, as `store.ts` does for a read whose every row was cut.
-/// Content already unrestricted (no seen set, or an empty one as a `write`
-/// records) stays so.
 fn record_reply_provenance(
 	store: &EditStore,
 	canonical: &Location,
 	text: &str,
 	displayed: impl FnOnce() -> Vec<u32>,
 ) -> String {
-	let restricted = store
+	if store
 		.by_content(canonical, text)
-		.is_none_or(|snapshot| snapshot.seen_lines.is_some_and(|seen| !seen.is_empty()));
-	if !restricted {
+		.is_some_and(|s| s.seen_lines.is_none_or(|seen| seen.is_empty()))
+	{
 		return store.record(canonical, text, None);
 	}
 	let mut lines = displayed();
-	lines.push(0);
+	lines.push(0); // keeps seen set restrictive even when no rows printed
 	store.record(canonical, text, Some(&lines))
 }
 
-/// `seen_line_guard` enables the displayed-line guard with its column cap
-/// (see [`crate::session::SessionConfig::max_columns`]); `None` disables it.
 pub(crate) fn apply_with_recovery(
 	section: &PatchSection,
 	canonical: &Location,
@@ -705,29 +524,31 @@ pub(crate) fn apply_with_recovery(
 ) -> Result<ApplyResult, EditError> {
 	let expected = section.file_hash.as_deref().unwrap_or_default();
 	let live_matches = file_hash(normalized).eq_ignore_ascii_case(expected);
-	// Tags hash content only, so a file identical to one this session read (a
-	// sibling checkout, a copied fixture) matches a tag it never held. When the
-	// tag was issued for other paths and never for this one, the header most
-	// likely resolved to the wrong file (a relative path under another cwd).
 	if live_matches && !store.has_hash(canonical, expected) {
 		let origins = tag_origin_paths(store, canonical, expected);
 		if !origins.is_empty() {
-			return Err(tag_from_other_file_error(
-				&section.path,
-				&canonical.display(),
-				expected,
-				&origins,
+			return Err(EditError::rejected(
+				Rejection::OtherFileTag,
+				format!(
+					"Edit rejected for {}: the header resolves to {}, but hash #{expected} was issued \
+					 in this session for {} (identical content shares a tag). Nothing was applied. To \
+					 edit the file you read, put its full path in the header; to edit {}, read it \
+					 first.",
+					section.path,
+					canonical.display(),
+					origins.join(", "),
+					canonical.display()
+				),
 			));
 		}
 	}
 	let stored = store.by_hash(canonical, expected);
-	let mut block_resolutions = Vec::new();
-	let mut resolve_warnings = Vec::new();
+	let (mut block_resolutions, mut warnings) = (Vec::new(), Vec::new());
 	let resolved = if has_block_edit(edits) {
 		let base = if live_matches {
 			normalized
-		} else if let Some(snapshot) = &stored {
-			&snapshot.text
+		} else if let Some(s) = &stored {
+			&s.text
 		} else {
 			return Err(mismatch(section, canonical, normalized, expected, store));
 		};
@@ -736,15 +557,15 @@ pub(crate) fn apply_with_recovery(
 			base,
 			&section.path,
 			Unresolved::Throw,
-			&mut |item| block_resolutions.push(item),
-			&mut |warning| resolve_warnings.push(warning),
+			&mut |r| block_resolutions.push(r),
+			&mut |w| warnings.push(w),
 		)?
 	} else {
 		Cow::Borrowed(edits)
 	};
 	validate_clipboard_sequence(&resolved, clipboard)?;
 	if live_matches {
-		if let Some(max_columns) = seen_line_guard {
+		if let Some(max_cols) = seen_line_guard {
 			assert_seen_lines(
 				section,
 				&block_resolutions,
@@ -753,94 +574,88 @@ pub(crate) fn apply_with_recovery(
 				store,
 				normalized,
 				None,
-				max_columns,
+				max_cols,
 			)?;
 		}
-		let mut result = apply_edits(normalized, &resolved, ApplyOptions {
+		let mut res = apply_edits(normalized, &resolved, ApplyOptions {
 			clipboard:      Some(clipboard),
 			path:           Some(canonical.display().as_ref()),
 			on_empty_paste: EmptyPaste::Throw,
 		})?;
-		result.block_resolutions = block_resolutions;
-		resolve_warnings.extend(result.warnings);
-		result.warnings = resolve_warnings;
-		return Ok(result);
+		res.block_resolutions = block_resolutions;
+		warnings.extend(res.warnings);
+		res.warnings = warnings;
+		return Ok(res);
 	}
-	// A bare `MV`/`REM` has no content edit to stand on; the tag is its only
-	// evidence the caller saw this file.
 	if resolved.is_empty() {
 		return Err(mismatch(section, canonical, normalized, expected, store));
 	}
-	if !has_anchor_scoped_edit(&resolved) {
-		let mut result = apply_edits(normalized, &resolved, ApplyOptions {
+	if !resolved.iter().any(Edit::is_anchor_scoped) {
+		let mut res = apply_edits(normalized, &resolved, ApplyOptions {
 			clipboard:      Some(clipboard),
 			path:           Some(canonical.display().as_ref()),
 			on_empty_paste: EmptyPaste::Throw,
 		})?;
-		resolve_warnings.push(HEADTAIL_DRIFT_WARNING.to_owned());
-		resolve_warnings.extend(result.warnings);
-		result.warnings = resolve_warnings;
-		return Ok(result);
+		warnings.push(
+			"Applied the `PUT <1:`/`PUT >$:` edit despite a stale snapshot tag (file changed since \
+			 your read) — head/tail position is content-independent. Re-read if the drift was \
+			 unexpected."
+				.to_owned(),
+		);
+		warnings.extend(res.warnings);
+		res.warnings = warnings;
+		return Ok(res);
 	}
-	if let Some(recovered) = try_recover(store, RecoveryArgs {
+	if let Some(rec) = try_recover(store, RecoveryArgs {
 		path:         canonical,
 		current_text: normalized,
 		file_hash:    expected,
 		edits:        &resolved,
 		clipboard:    Some(clipboard),
 	})? {
-		// A stale tag still names what its read displayed: an anchor outside
-		// that version's seen lines gets the reveal a live tag would get. The
-		// check waits for recovery to succeed, so a tag that cannot be
-		// recovered keeps its mismatch reply instead of a reveal of old content.
-		if let (Some(max_columns), Some(snapshot)) = (seen_line_guard, &stored) {
+		if let (Some(max_cols), Some(snap)) = (seen_line_guard, &stored) {
 			assert_seen_lines(
 				section,
 				&block_resolutions,
 				expected,
 				canonical,
 				store,
-				&snapshot.text,
+				&snap.text,
 				Some(normalized),
-				max_columns,
+				max_cols,
 			)?;
 		}
-		resolve_warnings.extend(recovered.warnings);
+		warnings.extend(rec.warnings);
 		return Ok(ApplyResult {
-			text:               recovered.text,
-			first_changed_line: recovered.first_changed_line,
-			warnings:           resolve_warnings,
-			block_resolutions:  Vec::new(),
+			text: rec.text,
+			first_changed_line: rec.first_changed_line,
+			warnings,
+			block_resolutions: Vec::new(),
 		});
 	}
 	Err(mismatch(section, canonical, normalized, expected, store))
 }
 
-fn format_block_resolution(resolution: &BlockResolution) -> String {
-	let (template, suffix) = match resolution.op {
-		BlockOpKind::Replace => ("PUT N*:", ""),
-		BlockOpKind::InsertAfter => ("PUT >N*:", "; body lands after line "),
-		BlockOpKind::Cut => ("CUT N*", ""),
-		BlockOpKind::PasteAfter => ("PUT >N*", "; clipboard lands after line "),
+fn format_block_resolution(r: &BlockResolution) -> String {
+	let (op, suffix) = match r.op {
+		BlockOpKind::Replace => (format!("PUT {}*:", r.anchor_line), String::new()),
+		BlockOpKind::InsertAfter => {
+			(format!("PUT >{}*:", r.anchor_line), format!("; body lands after line {}", r.end))
+		},
+		BlockOpKind::Cut => (format!("CUT {}*", r.anchor_line), String::new()),
+		BlockOpKind::PasteAfter => {
+			(format!("PUT >{}*", r.anchor_line), format!("; clipboard lands after line {}", r.end))
+		},
 	};
-	let op = template.replace('N', &resolution.anchor_line.to_string());
-	let lines = resolution.end - resolution.start + 1;
-	let span = if resolution.start == resolution.end {
-		format!("line {}", resolution.start)
+	let lines = r.end - r.start + 1;
+	let span = if r.start == r.end {
+		format!("line {}", r.start)
 	} else {
-		format!("lines {}-{}", resolution.start, resolution.end)
-	};
-	let suffix = if suffix.is_empty() {
-		String::new()
-	} else {
-		format!("{suffix}{}", resolution.end)
+		format!("lines {}-{}", r.start, r.end)
 	};
 	format!("{op} → resolved {span} ({lines} line{}){suffix}", if lines == 1 { "" } else { "s" })
 }
 
-/// Rebind a missing disk path to the unique local snapshot with its tag and
-/// name when the replacement is inside the session's sandbox. Otherwise,
-/// report the other path without rebinding.
 pub(crate) fn recover_target(
 	section: &PatchSection,
 	initial: &Resolved,
@@ -854,13 +669,12 @@ pub(crate) fn recover_target(
 	let Some(tag) = section.file_hash.as_deref() else {
 		return Ok(None);
 	};
-	let authored_name = initial_path.file_name();
-	let mut candidates = store
+	let mut candidates: Vec<_> = store
 		.paths_with_hash(tag)
 		.into_iter()
-		.map(|Location::Disk(path)| path)
-		.filter(|path| path.file_name() == authored_name && path != initial_path)
-		.collect::<Vec<_>>();
+		.map(|Location::Disk(p)| p)
+		.filter(|p| p.file_name() == initial_path.file_name() && p != initial_path)
+		.collect();
 	candidates.sort();
 	candidates.dedup();
 	let [path] = candidates.as_slice() else {
@@ -868,57 +682,35 @@ pub(crate) fn recover_target(
 	};
 	let display = path.to_string_lossy().into_owned();
 	if !files.policy().allow_tag_path_recovery(&section.path, path) {
-		return Err(tag_path_missing_error(&section.path, &display, tag));
+		return Err(EditError::rejected(
+			Rejection::FileNotFound,
+			format!(
+				"File not found: {}. Hash #{tag} was issued in this session for {display}; if that is \
+				 the file you mean, re-issue the edit under [{display}#{tag}]. Nothing was applied.",
+				section.path
+			),
+		));
 	}
 	Ok(Some((section.with_path(&display), Resolved {
 		location: Location::Disk(path.clone()),
 		display,
 	})))
 }
-/// Stage a whole-file delete for a target whose bytes cannot be decoded:
-/// existence is proven, but there is no content to diff or snapshot.
-#[allow(
-	clippy::too_many_arguments,
-	reason = "delete staging threads section, resolution, dedup, and clipboard state"
-)]
-fn undecodable_delete_staged(
-	section: &PatchSection,
-	resolved: &Resolved,
-	original_path: &str,
-	tag: &str,
-	mut warnings: Vec<String>,
-	canonical_paths: &mut HashMap<Location, String>,
-	clipboard: &Clipboard,
-) -> Result<StagedFile, EditError> {
-	if section.path != original_path {
-		warnings.push(path_recovered_from_tag_message(original_path, &section.path, tag));
+
+fn claim_canonical(
+	map: &mut HashMap<Location, String>,
+	key: Location,
+	path: &str,
+) -> Result<(), EditError> {
+	match map.insert(key, path.to_owned()) {
+		Some(prev) => Err(EditError::apply(format!(
+			"Multiple hashline sections resolve to the same file ({prev} and {path}). Merge their \
+			 ops under one header before applying."
+		))),
+		None => Ok(()),
 	}
-	if let Some(previous) =
-		canonical_paths.insert(resolved.location.canonical_key(), original_path.to_owned())
-	{
-		return Err(EditError::apply(format!(
-			"Multiple hashline sections resolve to the same file ({previous} and {original_path}). \
-			 Merge their ops under one header before applying."
-		)));
-	}
-	let mut item =
-		StagedFile::new(section.path.clone(), resolved.location.clone(), EngineFileOp::Delete);
-	item.header = HeaderKind::HashlineTag;
-	item.warnings = warnings;
-	item.record_snapshot = true;
-	item.clipboard_after = Some(clipboard.fork());
-	Ok(item)
 }
 
-/// Stage every parsed hashline section atomically.
-///
-/// A seen-line rejection does not end the walk: later sections are still
-/// checked, so one reply reveals the unseen lines of every file and the
-/// identical resend applies. The reply keeps the `unseen_lines` kind and also
-/// carries any other rejection a later section gets, since that reply may have
-/// recorded provenance too. Other failures after it are left for the resend
-/// to report: a paste fails when its cut sits in a rejected section, which
-/// never reached the clipboard.
 pub fn stage_patch(
 	patch: &Patch,
 	raw_input: &str,
@@ -927,39 +719,27 @@ pub fn stage_patch(
 	files: &mut dyn FileSource,
 	store: &EditStore,
 ) -> Result<Vec<StagedFile>, EditError> {
-	let seen_line_guard = enforce_seen_lines.then_some(max_columns);
-	let mut clipboard = store.start_clipboard_batch();
-	let mut staged = Vec::with_capacity(patch.sections.len());
-	let mut canonical_paths = HashMap::<Location, String>::new();
-	let mut replies = Vec::new();
-	for original in &patch.sections {
-		match stage_section(
-			original,
-			seen_line_guard,
-			files,
-			store,
-			&mut clipboard,
-			&mut canonical_paths,
-		) {
+	let (seen_guard, mut clipboard) =
+		(enforce_seen_lines.then_some(max_columns), store.start_clipboard_batch());
+	let (mut staged, mut canonical_paths, mut replies) =
+		(Vec::with_capacity(patch.sections.len()), HashMap::new(), Vec::new());
+	for orig in &patch.sections {
+		match stage_section(orig, seen_guard, files, store, &mut clipboard, &mut canonical_paths) {
 			Ok(item) => staged.push(item),
 			Err(EditError::Rejected { reason: Rejection::UnseenLines, message }) => {
 				replies.push(message);
 			},
 			Err(err) if replies.is_empty() => return Err(err),
-			// Unseen-line replies name their file; `InFile` would repeat its
-			// atomicity trailer once per file.
-			Err(err @ EditError::Rejected { .. }) => {
-				replies.push(format!("[{}]: {err}", original.path));
-			},
+			Err(err @ EditError::Rejected { .. }) => replies.push(format!("[{}]: {err}", orig.path)),
 			Err(_) => {},
 		}
 	}
 	if !replies.is_empty() {
 		return Err(EditError::rejected(Rejection::UnseenLines, replies.join("\n\n")));
 	}
-	if let Some(item) = staged.iter_mut().find(|item| item.op == EngineFileOp::Noop) {
-		let canonical = item.location.canonical_key();
-		let (count, escalate) = store.record_noop(&canonical, payload_hash(raw_input));
+	if let Some(item) = staged.iter_mut().find(|i| i.op == EngineFileOp::Noop) {
+		let (count, escalate) =
+			store.record_noop(&item.location.canonical_key(), payload_hash(raw_input));
 		let [only] = patch.sections.as_slice() else {
 			return Err(EditError::rejected(
 				Rejection::NoChange,
@@ -981,85 +761,82 @@ pub fn stage_patch(
 	Ok(staged)
 }
 
-/// Stage one section of [`stage_patch`].
 fn stage_section(
-	original: &PatchSection,
-	seen_line_guard: Option<usize>,
+	orig: &PatchSection,
+	seen_guard: Option<usize>,
 	files: &mut dyn FileSource,
 	store: &EditStore,
 	clipboard: &mut Clipboard,
 	canonical_paths: &mut HashMap<Location, String>,
 ) -> Result<StagedFile, EditError> {
-	let parsed = parse_with_range_diagnostics(original, files)?;
-	let tag = original.file_hash.as_deref();
-	let initial = files.resolve(&original.path, false)?;
-	let recovered = recover_target(original, &initial, files, store)?;
-	let (section, resolved) = recovered
-		.as_ref()
-		.map_or((original, &initial), |(section, resolved)| (section, resolved));
-	// Whole-file delete needs existence, not text, so an undecodable file
-	// stages without its content; anything else still rejects.
-	let undecodable_delete = tag.filter(|_| matches!(parsed.file_op, Some(FileOp::Rem)));
+	let parsed = parse_with_range_diagnostics(orig, files)?;
+	let (tag, initial) = (orig.file_hash.as_deref(), files.resolve(&orig.path, false)?);
+	let recovered = recover_target(orig, &initial, files, store)?;
+	let (section, resolved) = recovered.as_ref().map_or((orig, &initial), |(s, r)| (s, r));
+	let undecodable_del = tag.filter(|_| matches!(parsed.file_op, Some(FileOp::Rem)));
 	let read = match files.try_read(resolved) {
 		Ok(read) => read,
-		Err(err) if err.is_invalid_utf8() && undecodable_delete.is_some() => None,
+		Err(err) if err.is_invalid_utf8() && undecodable_del.is_some() => None,
 		Err(err) => return Err(err),
 	};
+	let mut warnings = parsed.warnings.clone();
 	let Some(read) = read else {
-		if let Some(tag) = undecodable_delete
+		if let Some(tag) = undecodable_del
 			&& files.exists(&resolved.location)
 		{
-			return undecodable_delete_staged(
-				section,
-				resolved,
-				&original.path,
-				tag,
-				parsed.warnings.clone(),
-				canonical_paths,
-				&clipboard.fork(),
-			);
+			if section.path != orig.path {
+				warnings.push(format!(
+					"Path \"{}\" does not exist; matched its filename and snapshot tag #{tag} to {} \
+					 (read earlier this session). Anchor future edits on [{}#TAG].",
+					orig.path, section.path, section.path
+				));
+			}
+			claim_canonical(canonical_paths, resolved.location.canonical_key(), &orig.path)?;
+			let mut item =
+				StagedFile::new(section.path.clone(), resolved.location.clone(), EngineFileOp::Delete);
+			item.header = HeaderKind::HashlineTag;
+			item.warnings = warnings;
+			item.record_snapshot = true;
+			item.clipboard_after = Some(clipboard.fork());
+			return Ok(item);
 		}
 		return Err(EditError::rejected(
 			Rejection::FileNotFound,
 			format!("File not found: {}. Use the write tool to create new files.", section.path),
 		));
 	};
-	// A section with no tag (missing, or a placeholder like `#AUTO`) never
-	// applies; like an unknown tag, it gets the current tag and context.
 	let Some(tag) = tag else {
 		return Err(mismatch(section, &read.canonical, &read.text, "", store));
 	};
-	if let Some(previous) = canonical_paths.insert(read.canonical.clone(), original.path.clone()) {
-		return Err(EditError::apply(format!(
-			"Multiple hashline sections resolve to the same file ({previous} and {}). Merge their \
-			 ops under one header before applying.",
-			original.path
-		)));
-	}
-	if let Some(FileOp::Move { dest }) = &parsed.file_op {
-		let destination = files.resolve(dest, false)?;
-		if destination.location.canonical_key() == read.canonical {
+	claim_canonical(canonical_paths, read.canonical.clone(), &orig.path)?;
+	let move_to = if let Some(FileOp::Move { dest }) = &parsed.file_op {
+		let dst = files.resolve(dest, false)?;
+		if dst.location.canonical_key() == read.canonical {
 			return Err(EditError::apply(format!("MV destination is the same as {}.", section.path)));
 		}
-	}
-	let edits = parsed.edits.as_slice();
+		Some(dst)
+	} else {
+		None
+	};
 	let mut apply = apply_with_recovery(
 		section,
 		&read.canonical,
 		&read.text,
-		edits,
+		&parsed.edits,
 		clipboard,
 		store,
-		seen_line_guard,
+		seen_guard,
 	)?;
-	// A REM section's cuts only fill registers; the file is deleted whole.
 	if matches!(parsed.file_op, Some(FileOp::Rem)) {
 		apply.text.clone_from(&read.text);
 		apply.first_changed_line = None;
 	}
-	let mut warnings = parsed.warnings.clone();
-	if section.path != original.path {
-		warnings.push(path_recovered_from_tag_message(&original.path, &section.path, tag));
+	if section.path != orig.path {
+		warnings.push(format!(
+			"Path \"{}\" does not exist; matched its filename and snapshot tag #{tag} to {} (read \
+			 earlier this session). Anchor future edits on [{}#TAG].",
+			orig.path, section.path, section.path
+		));
 	}
 	warnings.extend(apply.warnings.clone());
 	let engine_op = match parsed.file_op {
@@ -1072,16 +849,9 @@ fn stage_section(
 		lang:      None,
 		streaming: false,
 	});
-	let move_to = if let Some(FileOp::Move { dest }) = &parsed.file_op {
-		Some(files.resolve(dest, false)?)
-	} else {
-		None
-	};
-	let persisted = if matches!(engine_op, EngineFileOp::Delete | EngineFileOp::Noop) {
-		None
-	} else {
-		Some(read.persist(&apply.text)?)
-	};
+	let persisted = (!matches!(engine_op, EngineFileOp::Delete | EngineFileOp::Noop))
+		.then(|| read.persist(&apply.text))
+		.transpose()?;
 	let mut item = StagedFile::new(section.path.clone(), read.resolved.location.clone(), engine_op);
 	item.move_to = move_to;
 	item.before_raw = Some(read.raw.clone());

@@ -2,7 +2,7 @@
 //! headers and body markers, and page-level verdicts from the rendering.
 
 use crate::{
-	dom::{self, Node},
+	dom::{self, Doc, Node, contains_ascii_icase},
 	facts::Facts,
 	strategy::header,
 };
@@ -40,7 +40,6 @@ const BLOCK_PAGE_PHRASES: [(&str, &str); 6] = [
 	("verify you are human", "human verification"),
 	("are you a robot", "human verification"),
 	("access to this page has been denied", "access denied page"),
-	// Discourse's and older Cloudflare interstitials.
 	("checking your browser", "browser check"),
 	("please enable js and disable any ad blocker", "DataDome"),
 ];
@@ -75,29 +74,44 @@ impl Verdict {
 }
 
 /// At most `max` characters.
+#[inline]
 fn chars_at_most(text: &str, max: usize) -> bool {
 	text.len() <= max || text.chars().nth(max).is_none()
 }
 
 /// Name the bot protection whose challenge or block page an HTML response is.
-///
-/// A 2xx page counts only from Cloudflare's header or a live challenge form,
-/// since an article can quote any marker as text; vendor markers in the body
-/// count on an error status. Pass an empty body to judge headers alone.
 pub fn http(status: u16, headers: &[(String, String)], body: &str) -> Option<String> {
+	http_with_doc(status, headers, body, None)
+}
+
+/// Same as [`http`], reusing an already-parsed DOM when available.
+pub(crate) fn http_with_doc(
+	status: u16,
+	headers: &[(String, String)],
+	body: &str,
+	doc: Option<&Doc<'_>>,
+) -> Option<String> {
 	let content_type = header(headers, "content-type")?;
-	if !content_type.to_ascii_lowercase().contains("html") {
+	if !contains_ascii_icase(content_type, "html") {
 		return None;
 	}
 	if header(headers, "cf-mitigated").is_some_and(|v| v.trim().eq_ignore_ascii_case("challenge")) {
 		return Some("Cloudflare".to_owned());
 	}
-	if !body.is_empty()
-		&& chars_at_most(body, CHALLENGE_PAGE_MAX_CHARS)
-		&& let Ok(nodes) = dom::parse(body)
-		&& has_challenge_form(&nodes)
-	{
-		return Some("JavaScript challenge".to_owned());
+	if !body.is_empty() && chars_at_most(body, CHALLENGE_PAGE_MAX_CHARS) {
+		let challenge = if let Some(doc) = doc {
+			has_challenge_form(doc)
+		} else {
+			// Avoid parsing HTML bodies that cannot contain an `<input>`
+			// challenge field.
+			let maybe = contains_ascii_icase(body, "<input")
+				&& (contains_ascii_icase(body, "js_challenge")
+					|| (body.contains('&') && contains_ascii_icase(body, "challenge")));
+			maybe && dom::parse(body).is_ok_and(|parsed| has_challenge_form(&parsed))
+		};
+		if challenge {
+			return Some("JavaScript challenge".to_owned());
+		}
 	}
 	if (200..300).contains(&status) {
 		return None;
@@ -118,7 +132,6 @@ pub fn http(status: u16, headers: &[(String, String)], body: &str) -> Option<Str
 	Some(name.to_owned())
 }
 
-/// Last path segments of a sign-in form.
 const LOGIN_SEGMENTS: [&str; 6] =
 	["login", "log-in", "signin", "sign-in", "sign_in", "authenticate"];
 
@@ -137,43 +150,44 @@ pub fn is_login_url(url: &url::Url) -> bool {
 }
 
 /// True when a short rendering is a wall's block page or a JavaScript gate
-/// rather than content: what a remote reader is served by a wall.
+/// rather than content.
 pub fn is_block_page(text: &str) -> bool {
 	let text = text.trim();
 	if !chars_at_most(text, BLOCK_PAGE_MAX_CHARS) {
 		return false;
 	}
-	let lower = text.to_lowercase();
 	BLOCK_PAGE_PHRASES
 		.iter()
-		.any(|(phrase, _)| lower.contains(phrase))
-		|| JS_GATE_PHRASES.iter().any(|phrase| lower.contains(phrase))
+		.any(|(phrase, _)| contains_ascii_icase(text, phrase))
+		|| JS_GATE_PHRASES
+			.iter()
+			.any(|phrase| contains_ascii_icase(text, phrase))
 }
 
 /// Judge a rendered page: a wall's block page, a script shell, nothing, or
 /// content.
-pub fn page(nodes: &[Node], facts: &Facts, rendered: &str) -> Verdict {
-	if facts.text_chars + facts.script_bytes <= CHALLENGE_PAGE_MAX_CHARS && has_challenge_form(nodes)
-	{
+pub fn page(doc: &Doc<'_>, facts: &Facts, rendered: &str) -> Verdict {
+	if facts.text_chars + facts.script_bytes <= CHALLENGE_PAGE_MAX_CHARS && has_challenge_form(doc) {
 		return Verdict::Wall("JavaScript challenge".to_owned());
 	}
 	let text = rendered.trim();
 	if chars_at_most(text, BLOCK_PAGE_MAX_CHARS) {
-		let lower = text.to_lowercase();
 		if let Some((_, name)) = BLOCK_PAGE_PHRASES
 			.iter()
-			.find(|(phrase, _)| lower.contains(phrase))
+			.find(|(phrase, _)| contains_ascii_icase(text, phrase))
 		{
 			return Verdict::Wall((*name).to_owned());
 		}
 		if chars_at_most(text, JS_GATE_MAX_CHARS - 1)
-			&& JS_GATE_PHRASES.iter().any(|phrase| lower.contains(phrase))
+			&& JS_GATE_PHRASES
+				.iter()
+				.any(|phrase| contains_ascii_icase(text, phrase))
 		{
 			return Verdict::JsShell;
 		}
 	}
 	if chars_at_most(text, MIN_RENDERED_CHARS) {
-		return if is_app_shell(nodes, facts) || noscript_gate(nodes) {
+		return if is_app_shell(doc, facts) || noscript_gate(doc) {
 			Verdict::JsShell
 		} else {
 			Verdict::Empty
@@ -183,15 +197,15 @@ pub fn page(nodes: &[Node], facts: &Facts, rendered: &str) -> Verdict {
 }
 
 /// True when the page holds an `<input name="js_challenge">` field outside
-/// `<template>`. Markup quoted in comments, scripts, raw-text elements or
-/// attributes is text in the arena, so it never counts.
-fn has_challenge_form(nodes: &[Node]) -> bool {
+/// `<template>`.
+fn has_challenge_form(doc: &Doc<'_>) -> bool {
 	let mut i = 0;
-	while i < nodes.len() {
-		if let Node::Tag(tag) = &nodes[i] {
+	let len = doc.len();
+	while i < len {
+		if let Node::Tag(tag) = doc.node(i) {
 			match tag.name() {
 				"template" => {
-					i = tag.children.end;
+					i = tag.end();
 					continue;
 				},
 				"input"
@@ -209,27 +223,26 @@ fn has_challenge_form(nodes: &[Node]) -> bool {
 	false
 }
 
-/// True when a `<noscript>` fallback asks for JavaScript: the page shows its
-/// content only to scripts (crates.io's `SvelteKit` shell).
-fn noscript_gate(nodes: &[Node]) -> bool {
-	nodes.iter().any(|node| {
-		let Node::Tag(tag) = node else { return false };
-		tag.name() == "noscript"
-			&& nodes[tag.children.clone()].iter().any(|child| {
-				let Node::Text(text) = child else {
-					return false;
-				};
-				let lower = text.to_lowercase();
-				JS_GATE_PHRASES.iter().any(|phrase| lower.contains(phrase))
-			})
-	})
+fn noscript_gate(doc: &Doc<'_>) -> bool {
+	let mut i = 0;
+	let len = doc.len();
+	while i < len {
+		if let Node::Tag(tag) = doc.node(i)
+			&& tag.name() == "noscript"
+			&& doc.iter_range(tag.children()).any(|child| {
+				matches!(child, Node::Text(text)
+					if JS_GATE_PHRASES.iter().any(|phrase| contains_ascii_icase(text, phrase)))
+			}) {
+			return true;
+		}
+		i += 1;
+	}
+	false
 }
 
-/// A page that loads its content by script: much inline script, an external
-/// script, or an application mount point.
-fn is_app_shell(nodes: &[Node], facts: &Facts) -> bool {
+fn is_app_shell(doc: &Doc<'_>, facts: &Facts) -> bool {
 	facts.script_bytes >= APP_SCRIPT_BYTES
-		|| nodes.iter().any(|node| match node {
+		|| doc.iter().any(|node| match node {
 			Node::Tag(tag) => {
 				(tag.name() == "script" && tag.has_attr("src"))
 					|| tag.attr("id").is_some_and(|id| APP_MOUNT_IDS.contains(&id))
@@ -305,9 +318,9 @@ mod tests {
 	fn page_verdicts() {
 		let url = Url::parse("https://example.test/").unwrap();
 		let judge = |html: &str, rendered: &str| {
-			let nodes = dom::parse(html).unwrap();
-			let facts = collect(&nodes, &url);
-			page(&nodes, &facts, rendered)
+			let doc = dom::parse(html).unwrap();
+			let facts = collect(&doc, &url);
+			page(&doc, &facts, rendered)
 		};
 		assert_eq!(judge("<div id=root></div><script>start()</script>", ""), Verdict::JsShell);
 		assert_eq!(judge("<p>Hi</p>", "Hi"), Verdict::Empty);

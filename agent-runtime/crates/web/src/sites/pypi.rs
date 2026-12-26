@@ -1,103 +1,68 @@
 //! `PyPI` (`pypi.org/project/<name>`): package metadata from the `PyPI` JSON
 //! API and the weekly download count from pypistats.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, fetch, format_number, str_of, strs_of, u64_of};
+use super::{
+	Action, Context, Fetch, Site, fetch, format_number,
+	helpers::{Md, fetch_json, host_segs},
+	str_of, strs_of, u64_of,
+};
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "pypi", open };
 
-const METHOD: &str = "pypi";
-
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	if !matches!(url.host_str()?, "pypi.org" | "www.pypi.org") {
+	let segs = host_segs(url, &["pypi.org", "www.pypi.org"])?;
+	let ["project", name, ..] = segs.as_slice() else {
 		return None;
-	}
-	let mut segments = url.path_segments()?;
-	if segments.next()? != "project" {
-		return None;
-	}
-	let name = segments.next().filter(|name| !name.is_empty())?.to_owned();
-	// The TS handler inserts the decoded name verbatim, so no encoding here.
-	fetch(Fetch::get(format!("https://pypi.org/pypi/{name}/json")).accept_json(), move |reply, _| {
-		let data = reply.json_value()?;
-		fetch(
-			Fetch::get(format!("https://pypistats.org/api/packages/{name}/recent")).accept_json(),
-			move |reply, _| {
-				let weekly = reply
-					.json_value()
-					.and_then(|stats| u64_of(stats.get("data")?, "last_week"));
-				summary(&name, &data, data.get("info")?, weekly).finish()
-			},
-		)
-	})
-}
-
-fn summary(name: &str, data: &Value, info: &Value, weekly: Option<u64>) -> Done {
-	let mut md = format!("# {}\n\n", str_of(info, "name").unwrap_or(name));
-	if let Some(summary) = str_of(info, "summary") {
-		let _ = write!(md, "{summary}\n\n");
-	}
-
-	let _ = write!(md, "**Latest:** {}", str_of(info, "version").unwrap_or("unknown"));
-	if let Some(license) = str_of(info, "license") {
-		let _ = write!(md, " · **License:** {license}");
-	}
-	md.push('\n');
-	if let Some(weekly) = weekly {
-		let _ = writeln!(md, "**Weekly Downloads:** {}", format_number(weekly as f64));
-	}
-	md.push('\n');
-
-	if let Some(author) = str_of(info, "author") {
-		let _ = write!(md, "**Author:** {author}");
-		if let Some(email) = str_of(info, "author_email") {
-			let _ = write!(md, " <{email}>");
-		}
-		md.push('\n');
-	}
-	if let Some(python) = str_of(info, "requires_python") {
-		let _ = writeln!(md, "**Python:** {python}");
-	}
-	if let Some(homepage) = str_of(info, "home_page") {
-		let _ = writeln!(md, "**Homepage:** {homepage}");
-	}
-	if let Some(urls) = info
-		.get("project_urls")
-		.and_then(Value::as_object)
-		.filter(|urls| !urls.is_empty())
-	{
-		md.push_str("\n**Project URLs:**\n");
-		for (label, url) in urls {
-			if let Some(url) = url.as_str() {
-				let _ = writeln!(md, "- {label}: {url}");
+	};
+	let name = (*name).to_owned();
+	fetch_json(format!("https://pypi.org/pypi/{name}/json"), move |data, _| {
+		let recent = format!("https://pypistats.org/api/packages/{name}/recent");
+		fetch(Fetch::get(recent).accept_json(), move |reply, _| {
+			let info = data.get("info")?;
+			let weekly = reply
+				.json_value()
+				.and_then(|s| u64_of(s.get("data")?, "last_week"));
+			let title = str_of(info, "name").unwrap_or(&name);
+			let mut md = Md::new(title);
+			md.desc(str_of(info, "summary"))
+				.row(&[
+					("Latest", Some(str_of(info, "version").unwrap_or("unknown"))),
+					("License", str_of(info, "license")),
+				])
+				.kv("Weekly Downloads", weekly.map(|n| format_number(n as f64)))
+				.nl();
+			if let Some(author) = str_of(info, "author") {
+				md.fmt(format_args!("**Author:** {author}"));
+				if let Some(email) = str_of(info, "author_email") {
+					md.fmt(format_args!(" <{email}>"));
+				}
+				md.nl();
 			}
-		}
-	}
-	if let Some(keywords) = str_of(info, "keywords") {
-		let _ = write!(md, "\n**Keywords:** {keywords}\n");
-	}
-
-	// The TS handler reads `requires_dist` off the response root.
-	let dependencies = strs_of(data, "requires_dist");
-	if !dependencies.is_empty() {
-		md.push_str("\n## Dependencies\n\n");
-		for dependency in dependencies {
-			let _ = writeln!(md, "- {dependency}");
-		}
-	}
-
-	if let Some(description) = str_of(info, "description") {
-		let _ = write!(md, "\n---\n\n## Description\n\n{description}\n");
-	}
-
-	Done::new(md, METHOD)
-		.title(str_of(info, "name").unwrap_or(name))
-		.note("Fetched via PyPI JSON API")
+			md.kv("Python", str_of(info, "requires_python"))
+				.kv("Homepage", str_of(info, "home_page"));
+			if let Some(urls) = info
+				.get("project_urls")
+				.and_then(Value::as_object)
+				.filter(|m| !m.is_empty())
+			{
+				md.raw("\n**Project URLs:**\n");
+				for (k, v) in urls {
+					if let Some(u) = v.as_str() {
+						md.fmt(format_args!("- {k}: {u}\n"));
+					}
+				}
+			}
+			if let Some(kw) = str_of(info, "keywords") {
+				md.fmt(format_args!("\n**Keywords:** {kw}\n"));
+			}
+			md.bullets("Dependencies", &strs_of(&data, "requires_dist"))
+				.hr_section("Description", str_of(info, "description"))
+				.done("pypi", title, "Fetched via PyPI JSON API")
+		})
+	})
 }
 
 #[cfg(test)]

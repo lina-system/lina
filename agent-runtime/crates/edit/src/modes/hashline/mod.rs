@@ -1,6 +1,4 @@
 //! `hashline` mode: `[path#TAG]` sections of line-anchored ops.
-//! Port of the `@oh-my-pi/hashline` engine package plus the coding-agent
-//! runner (`edit/hashline/*`).
 
 pub mod apply;
 pub mod block;
@@ -32,7 +30,6 @@ use crate::{
 
 pub struct HashlineEngine {
 	pub enforce_seen_lines: bool,
-	/// See [`crate::session::SessionConfig::max_columns`].
 	pub max_columns:        usize,
 }
 
@@ -48,7 +45,7 @@ impl ModeEngine for HashlineEngine {
 		files: &mut dyn FileSource,
 		store: &EditStore,
 	) -> Vec<PreviewFile> {
-		let Some(input) = args.input.as_deref().filter(|input| !input.is_empty()) else {
+		let Some(input) = args.input.as_deref().filter(|s| !s.is_empty()) else {
 			return Vec::new();
 		};
 		match Patch::parse(input, &SplitOptions { cwd: Some(&files.policy().cwd), path: None }) {
@@ -57,9 +54,7 @@ impl ModeEngine for HashlineEngine {
 			},
 			Ok(_) => Vec::new(),
 			Err(_) if streaming => Vec::new(),
-			Err(error) => {
-				vec![PreviewFile { error: Some(error.to_string()), ..PreviewFile::default() }]
-			},
+			Err(err) => vec![PreviewFile { error: Some(err.to_string()), ..PreviewFile::default() }],
 		}
 	}
 
@@ -70,14 +65,10 @@ impl ModeEngine for HashlineEngine {
 		store: &EditStore,
 	) -> Result<Vec<StagedFile>, EditError> {
 		let input = args.input.as_deref().unwrap_or_default();
-		let patch =
-			Patch::parse(input, &SplitOptions { cwd: Some(&files.policy().cwd), path: None })?;
+		let opts = SplitOptions { cwd: Some(&files.policy().cwd), path: None };
+		let patch = Patch::parse(input, &opts)?;
 		if patch.sections.is_empty() {
-			let path = input::first_header_path(input, &SplitOptions {
-				cwd:  Some(&files.policy().cwd),
-				path: None,
-			});
-			return Err(match path {
+			return Err(match input::first_header_path(input, &opts) {
 				Some(path) => patcher::header_only_error(&path, files),
 				None => EditError::parse("No hashline sections found in input."),
 			});
@@ -90,14 +81,11 @@ impl ModeEngine for HashlineEngine {
 	}
 }
 
-/// Header rows with their paths and spans. The approval gate is shown these
-/// paths as the files the call writes, so a row counts and its path is read
-/// by the function execution uses ([`input::header_row_path`]), and the two
-/// cannot name different files.
+/// Header rows parsed via [`input::header_row_path`] so approval matches
+/// execution.
 fn header_parts(input: &str) -> Vec<(String, usize, usize)> {
 	let body = input.strip_prefix('\u{feff}').unwrap_or(input);
-	let mut start = input.len() - body.len();
-	let mut headers = Vec::new();
+	let (mut start, mut headers) = (input.len() - body.len(), Vec::new());
 	for row in body.split_inclusive('\n') {
 		if let Some(path) = input::header_row_path(row.trim_end()) {
 			headers.push((path, start, start + row.len()));
@@ -109,17 +97,15 @@ fn header_parts(input: &str) -> Vec<(String, usize, usize)> {
 
 fn inspect_input(input: &str) -> Inspection {
 	let headers = header_parts(input);
-	let paths = headers.iter().map(|(path, ..)| path.clone()).collect();
+	let paths = headers.iter().map(|(p, ..)| p.clone()).collect();
 	let mut entries = Vec::<(String, String)>::new();
-	for (index, (path, _, body_start)) in headers.iter().enumerate() {
-		let body_end = headers
-			.get(index + 1)
-			.map_or(input.len(), |(_, start, _)| *start);
+	for (idx, (path, _, body_start)) in headers.iter().enumerate() {
+		let body_end = headers.get(idx + 1).map_or(input.len(), |(_, s, _)| *s);
 		let digest = super::added_lines(input[*body_start..body_end].lines()).unwrap_or_default();
 		if digest.is_empty() {
 			continue;
 		}
-		if let Some((_, existing)) = entries.iter_mut().find(|(candidate, _)| candidate == path) {
+		if let Some((_, existing)) = entries.iter_mut().find(|(c, _)| c == path) {
 			existing.push('\n');
 			existing.push_str(&digest);
 		} else {
@@ -127,14 +113,15 @@ fn inspect_input(input: &str) -> Inspection {
 		}
 	}
 	let mut file_ops = Vec::new();
-	if let Ok(patch) = Patch::parse(input, &SplitOptions { cwd: None, path: None }) {
-		for section in patch.sections {
-			if let Ok(Some(op)) = section.file_op() {
-				match op {
-					FileOp::Rem => file_ops.push(FileOpIntent::Delete { path: section.path.clone() }),
-					FileOp::Move { dest } => file_ops
-						.push(FileOpIntent::Move { from: section.path.clone(), to: dest.clone() }),
-				}
+	if let Ok(patch) = Patch::parse(input, &SplitOptions::default()) {
+		for s in patch.sections {
+			match s.file_op() {
+				Ok(Some(FileOp::Rem)) => file_ops.push(FileOpIntent::Delete { path: s.path }),
+				Ok(Some(FileOp::Move { dest })) => {
+					let to = dest.clone();
+					file_ops.push(FileOpIntent::Move { from: s.path, to });
+				},
+				_ => {},
 			}
 		}
 	}

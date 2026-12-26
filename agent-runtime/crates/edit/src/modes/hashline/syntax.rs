@@ -3,7 +3,7 @@
 use std::{
 	collections::{HashMap, VecDeque},
 	path::Path,
-	sync::{LazyLock, Mutex},
+	sync::LazyLock,
 };
 
 use lina_agent_runtime_ast::{
@@ -15,6 +15,7 @@ use lina_agent_runtime_ast::{
 	parse_cache::parse_cached,
 	summary::parse_code_status,
 };
+use parking_lot::Mutex;
 use xxhash_rust::xxh64::xxh64;
 
 const CACHE_MAX: usize = 256;
@@ -66,15 +67,20 @@ pub fn node_chain(lines: &[&str], path: &str, line: u32) -> Vec<NodeSpan> {
 	if exceeds_parse_budget(lines) {
 		return Vec::new();
 	}
-	let text = lines.join("\n");
-	let cache_key = key(&text, path, line, line);
-	if let Ok(cache) = CACHE.lock()
-		&& let Some(cached) = cache.chains.get(&cache_key)
-	{
+	node_chain_str(&lines.join("\n"), path, line)
+}
+
+/// [`node_chain`] over an already-joined source string.
+pub fn node_chain_str(text: &str, path: &str, line: u32) -> Vec<NodeSpan> {
+	if text.len() > MAX_PARSED_SOURCE_BYTES {
+		return Vec::new();
+	}
+	let cache_key = key(text, path, line, line);
+	if let Some(cached) = CACHE.lock().chains.get(&cache_key) {
 		return cached.clone();
 	}
 	let chain = node_chain_at(BlockRangeOptions {
-		code: text,
+		code: text.to_owned(),
 		lang: None,
 		path: Some(path.to_owned()),
 		line,
@@ -82,10 +88,9 @@ pub fn node_chain(lines: &[&str], path: &str, line: u32) -> Vec<NodeSpan> {
 	.ok()
 	.flatten()
 	.unwrap_or_default();
-	if let Ok(mut cache) = CACHE.lock() {
-		let SyntaxCache { chains, chain_order, .. } = &mut *cache;
-		insert_fifo(chains, chain_order, cache_key, chain.clone());
-	}
+	let mut cache = CACHE.lock();
+	let SyntaxCache { chains, chain_order, .. } = &mut *cache;
+	insert_fifo(chains, chain_order, cache_key, chain.clone());
 	chain
 }
 
@@ -94,15 +99,20 @@ pub fn enclosing_boundaries(lines: &[&str], path: &str, start: u32, end: u32) ->
 	if exceeds_parse_budget(lines) {
 		return Vec::new();
 	}
-	let text = lines.join("\n");
-	let cache_key = key(&text, path, start, end);
-	if let Ok(cache) = CACHE.lock()
-		&& let Some(cached) = cache.boundaries.get(&cache_key)
-	{
+	enclosing_boundaries_str(&lines.join("\n"), path, start, end)
+}
+
+/// [`enclosing_boundaries`] over an already-joined source string.
+pub fn enclosing_boundaries_str(text: &str, path: &str, start: u32, end: u32) -> Vec<u32> {
+	if text.len() > MAX_PARSED_SOURCE_BYTES {
+		return Vec::new();
+	}
+	let cache_key = key(text, path, start, end);
+	if let Some(cached) = CACHE.lock().boundaries.get(&cache_key) {
 		return cached.clone();
 	}
 	let boundaries = enclosing_block_boundaries(EnclosingBoundaryOptions {
-		code:   text,
+		code:   text.to_owned(),
 		lang:   None,
 		path:   Some(path.to_owned()),
 		ranges: vec![LineRange { start_line: start, end_line: end }],
@@ -110,10 +120,9 @@ pub fn enclosing_boundaries(lines: &[&str], path: &str, start: u32, end: u32) ->
 	.ok()
 	.flatten()
 	.unwrap_or_default();
-	if let Ok(mut cache) = CACHE.lock() {
-		let SyntaxCache { boundaries: values, boundary_order, .. } = &mut *cache;
-		insert_fifo(values, boundary_order, cache_key, boundaries.clone());
-	}
+	let mut cache = CACHE.lock();
+	let SyntaxCache { boundaries: values, boundary_order, .. } = &mut *cache;
+	insert_fifo(values, boundary_order, cache_key, boundaries.clone());
 	boundaries
 }
 
@@ -125,16 +134,13 @@ pub fn parses_cleanly(path: Option<&str>, text: &str) -> bool {
 		return false;
 	};
 	let cache_key = key(text, path, 0, 0);
-	if let Ok(cache) = CACHE.lock()
-		&& let Some(cached) = cache.parses.get(&cache_key)
-	{
+	if let Some(cached) = CACHE.lock().parses.get(&cache_key) {
 		return *cached;
 	}
 	let parsed = parse_code_status(text, None, Some(path)).is_ok_and(|language| language.is_some());
-	if let Ok(mut cache) = CACHE.lock() {
-		let SyntaxCache { parses, parse_order, .. } = &mut *cache;
-		insert_fifo(parses, parse_order, cache_key, parsed);
-	}
+	let mut cache = CACHE.lock();
+	let SyntaxCache { parses, parse_order, .. } = &mut *cache;
+	insert_fifo(parses, parse_order, cache_key, parsed);
 	parsed
 }
 

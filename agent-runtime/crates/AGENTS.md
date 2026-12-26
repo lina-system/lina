@@ -15,7 +15,7 @@ Read the [runtime guide](../AGENTS.md) first. `shell/`, `builtins/` and `natives
 | `xfs/` | Parallel walk, glob, grep, ignore rules, file watching | `vfs/` |
 | `vfs/` | Async filesystem that a host can replace, including `scheme://` paths | none |
 | `vcs/` | git (gitoxide) and Jujutsu in process | `iso/` |
-| `iso/` | Copy-on-write clones and overlay work trees | `diff/` |
+| `iso/` | Copy-on-write clones and overlay work trees | none |
 | `diff/` | jsdiff-compatible diff core | none |
 | `web/` | Web reader and HTML to Markdown, with no network code | none |
 | `vendor/` | Patched copies of crates.io crates | none |

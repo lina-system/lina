@@ -1,18 +1,19 @@
 //! Sourcegraph public GraphQL search, repository metadata and file contents.
 
-use std::fmt::Write as _;
-
 use serde_json::{Value, json};
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, arr_of, decode_segment, fetch, str_of};
+use super::{
+	Action, Context, Fetch, Site, arr_of, decode_segment, fetch,
+	helpers::{Md, host_is, query_param},
+	str_of,
+};
 
 pub const SITE: Site = Site { name: "sourcegraph", open };
 
 const GRAPHQL: &str = "https://sourcegraph.com/.api/graphql";
 const NOTE: &str = "Fetched via Sourcegraph GraphQL API";
 const MAX_RESULTS: usize = 10;
-const MAX_LINES: usize = 5;
 
 const REPO_QUERY: &str = "query Repo($name: String!) {
 	repository(name: $name) {
@@ -54,74 +55,59 @@ const SEARCH_QUERY: &str = "query Search($query: String!) {
 }";
 
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	if !matches!(url.host_str()?, "sourcegraph.com" | "www.sourcegraph.com") {
+	if !host_is(url, &["sourcegraph.com", "www.sourcegraph.com"]) {
 		return None;
 	}
 	if url.path().starts_with("/search") {
-		let query = url.query_pairs().find(|(key, _)| key == "q")?.1;
-		let query = query.trim();
+		let query = query_param(url, "q")?.trim().to_owned();
 		if query.is_empty() {
 			return None;
 		}
-		let request = graphql(SEARCH_QUERY, json!({ "query": query }));
-		let query = query.to_owned();
-		return fetch(request, move |reply, _| {
-			let data = reply.json_value()?;
-			render_search(&data_field(&data)?["search"]["results"], &query)
+		return fetch(graphql(SEARCH_QUERY, json!({ "query": query })), move |reply, _| {
+			render_search(&data_field(&reply.json_value()?)?["search"]["results"], &query)
 		});
 	}
-
 	let parts: Vec<_> = url
 		.path_segments()?
-		.filter(|part| !part.is_empty())
+		.filter(|p| !p.is_empty())
 		.map(decode_segment)
 		.collect::<Option<_>>()?;
-	let repo_end = parts
-		.iter()
-		.position(|part| part == "-")
-		.unwrap_or(parts.len());
+	let repo_end = parts.iter().position(|p| p == "-").unwrap_or(parts.len());
 	if repo_end < 3 {
 		return None;
 	}
 	let (head, tail) = parts.split_at(repo_end - 1);
-	let at = tail[0].find('@').filter(|&at| at > 0);
-	let (repo_tail, rev) =
-		at.map_or_else(|| (tail[0].as_ref(), ""), |at| (&tail[0][..at], &tail[0][at + 1..]));
-	let mut name = head.join("/");
-	name.push('/');
-	name.push_str(repo_tail);
+	let (repo_tail, rev) = tail[0]
+		.find('@')
+		.filter(|&i| i > 0)
+		.map_or((&*tail[0], ""), |i| (&tail[0][..i], &tail[0][i + 1..]));
+	let name = format!("{}/{repo_tail}", head.join("/"));
 	let route = &parts[repo_end..];
-	if route.get(1).is_some_and(|part| part == "blob") {
+	if route.get(1).is_some_and(|p| p == "blob") {
 		let path = route[2..].join("/");
 		if path.is_empty() {
 			return None;
 		}
-		let rev = if rev.is_empty() { "HEAD" } else { rev };
-		let request = graphql(FILE_QUERY, json!({ "name": name, "path": path, "rev": rev }));
-		let rev = rev.to_owned();
-		return fetch(request, move |reply, _| {
-			let data = reply.json_value()?;
-			let repo = &data_field(&data)?["repository"];
-			let content = repo["commit"]["blob"]["content"].as_str()?;
-			let (title, mut md) = repo_markdown(repo)?;
-			let _ = writeln!(
-				md,
-				"\n**Path:** {path}\n**Revision:** {rev}\n\n---\n\n## File\n\n```text\n{content}\n```"
-			);
-			Done::new(md, "sourcegraph-file")
-				.title(title)
-				.note(NOTE)
-				.finish()
-		});
+		let rev = if rev.is_empty() { "HEAD" } else { rev }.to_owned();
+		return fetch(
+			graphql(FILE_QUERY, json!({ "name": name, "path": path, "rev": rev })),
+			move |reply, _| {
+				let data = reply.json_value()?;
+				let repo = &data_field(&data)?["repository"];
+				let content = repo["commit"]["blob"]["content"].as_str()?;
+				let (title, mut md) = repo_md(repo)?;
+				md.fmt(format_args!(
+					"\n**Path:** {path}\n**Revision:** {rev}\n\n---\n\n## \
+					 File\n\n```text\n{content}\n```\n"
+				));
+				md.done("sourcegraph-file", title, NOTE)
+			},
+		);
 	}
-
 	fetch(graphql(REPO_QUERY, json!({ "name": name })), |reply, _| {
 		let data = reply.json_value()?;
-		let (title, md) = repo_markdown(&data_field(&data)?["repository"])?;
-		Done::new(md, "sourcegraph-repo")
-			.title(title)
-			.note(NOTE)
-			.finish()
+		let (title, mut md) = repo_md(&data_field(&data)?["repository"])?;
+		md.done("sourcegraph-repo", title, NOTE)
 	})
 }
 
@@ -130,97 +116,80 @@ fn graphql(query: &str, variables: Value) -> Fetch {
 }
 
 fn data_field(reply: &Value) -> Option<&Value> {
-	if !arr_of(reply, "errors").is_empty() {
-		return None;
-	}
-	reply.get("data")
+	arr_of(reply, "errors")
+		.is_empty()
+		.then(|| reply.get("data"))
+		.flatten()
 }
 
-fn repo_markdown(repo: &Value) -> Option<(&str, String)> {
+fn repo_md(repo: &Value) -> Option<(String, Md)> {
 	let title = str_of(repo, "name")?;
-	let link = str_of(repo, "url")?;
-	let mut md = format!("# {title}\n\n");
-	if let Some(description) = str_of(repo, "description") {
-		let _ = write!(md, "{description}\n\n");
-	}
-	let _ = writeln!(md, "**URL:** {link}");
-	if let Some(branch) = str_of(&repo["defaultBranch"], "name") {
-		let _ = writeln!(md, "**Default branch:** {branch}");
-	}
-	Some((title, md))
+	let mut md = Md::new(title);
+	md.desc(str_of(repo, "description"))
+		.kv_req("URL", str_of(repo, "url")?)
+		.kv("Default branch", str_of(&repo["defaultBranch"], "name"));
+	Some((title.to_owned(), md))
 }
 
 fn render_search(data: &Value, query: &str) -> Option<Action> {
 	if !data.is_object() {
 		return None;
 	}
-	let title = "Sourcegraph Search";
-	let mut md = format!("# {title}\n\n**Query:** `{query}`\n");
-	if let Value::Number(count) = &data["matchCount"] {
-		let _ = writeln!(md, "**Matches:** {count}");
-	}
-	if let Some(limit_hit) = data["limitHit"].as_bool() {
-		let _ = writeln!(md, "**Limit hit:** {}", if limit_hit { "yes" } else { "no" });
-	}
-	md.push('\n');
+	let mut md = Md::new("Sourcegraph Search");
+	md.kv_req("Query", format_args!("`{query}`"))
+		.kv("Matches", data["matchCount"].as_number())
+		.kv(
+			"Limit hit",
+			data["limitHit"]
+				.as_bool()
+				.map(|b| if b { "yes" } else { "no" }),
+		)
+		.nl();
 	let results = arr_of(data, "results");
 	if results.is_empty() {
-		md.push_str("_No results._\n");
+		md.raw("_No results._\n");
 	} else {
-		md.push_str("## Results\n\n");
-		for result in results.iter().take(MAX_RESULTS) {
-			match result["__typename"].as_str() {
-				Some("FileMatch") => write_file_match(&mut md, result),
-				Some("Repository") => {
-					let title = result["name"].as_str().unwrap_or("unknown");
-					let _ = write!(md, "### {title}\n\n");
-					if let Some(link) = str_of(result, "url") {
-						let _ = writeln!(md, "**Repository:** {link}");
+		md.raw("## Results\n\n");
+		for r in results.iter().take(MAX_RESULTS) {
+			match r["__typename"].as_str() {
+				Some("FileMatch") => {
+					let (repo, file) = (&r["repository"], &r["file"]);
+					md.fmt(format_args!(
+						"### {}/{}\n\n",
+						repo["name"].as_str().unwrap_or("unknown"),
+						file["path"].as_str().unwrap_or("unknown")
+					))
+					.kv("Repository", str_of(repo, "url"))
+					.kv("File", str_of(file, "url"));
+					let lines = arr_of(r, "lineMatches");
+					if !lines.is_empty() {
+						md.raw("\n```text\n");
+						for l in lines.iter().take(5) {
+							md.fmt(format_args!("L{}: ", l["lineNumber"].as_i64().unwrap_or(0)));
+							let preview: Vec<_> = l["preview"]
+								.as_str()
+								.unwrap_or_default()
+								.trim()
+								.lines()
+								.collect();
+							md.fmt(format_args!("{}\n", preview.join(" ")));
+						}
+						md.raw("```\n\n");
 					}
-					md.push('\n');
+				},
+				Some("Repository") => {
+					md.fmt(format_args!("### {}\n\n", r["name"].as_str().unwrap_or("unknown")))
+						.kv("Repository", str_of(r, "url"))
+						.nl();
 				},
 				_ => {},
 			}
 		}
 		if results.len() > MAX_RESULTS {
-			let _ = writeln!(md, "[…{} results elided…]", results.len() - MAX_RESULTS);
+			md.fmt(format_args!("[…{} results elided…]\n", results.len() - MAX_RESULTS));
 		}
 	}
-	Done::new(md, "sourcegraph-search")
-		.title(title)
-		.note(NOTE)
-		.finish()
-}
-
-fn write_file_match(md: &mut String, result: &Value) {
-	let repo = &result["repository"];
-	let file = &result["file"];
-	let name = repo["name"].as_str().unwrap_or("unknown");
-	let path = file["path"].as_str().unwrap_or("unknown");
-	let _ = write!(md, "### {name}/{path}\n\n");
-	if let Some(link) = str_of(repo, "url") {
-		let _ = writeln!(md, "**Repository:** {link}");
-	}
-	if let Some(link) = str_of(file, "url") {
-		let _ = writeln!(md, "**File:** {link}");
-	}
-	let lines = arr_of(result, "lineMatches");
-	if lines.is_empty() {
-		return;
-	}
-	md.push_str("\n```text\n");
-	for line in lines.iter().take(MAX_LINES) {
-		let number = line["lineNumber"].as_i64().unwrap_or(0);
-		let _ = write!(md, "L{number}: ");
-		let mut parts = line["preview"].as_str().unwrap_or_default().trim().lines();
-		md.push_str(parts.next().unwrap_or_default());
-		for part in parts {
-			md.push(' ');
-			md.push_str(part);
-		}
-		md.push('\n');
-	}
-	md.push_str("```\n\n");
+	md.done("sourcegraph-search", "Sourcegraph Search", NOTE)
 }
 
 #[cfg(test)]

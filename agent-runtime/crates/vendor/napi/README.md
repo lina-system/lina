@@ -54,22 +54,29 @@ dependency here through `[patch.crates-io]`. MIT licensed; see `LICENSE`.
 - `Cargo.toml`: `publish = false`, `rust-version` inherited from the
   workspace (upstream's 1.88 would cap cargo's MSRV-aware resolution of every
   workspace dependency at 1.88), and a `[lints.clippy]` block that keeps the
-  workspace's lint config off upstream code. `CHANGELOG.md`: the vendor
-  import entries under `[Unreleased]`. The crates.io `Cargo.lock`,
-  `Cargo.toml.orig`, `README.md` and VCS metadata are dropped; `BUILD.bazel`
-  and `rustfmt.toml` are workspace wiring.
+  workspace's lint config off upstream code. The crates.io `Cargo.lock`,
+  `Cargo.toml.orig`, `CHANGELOG.md`, `README.md` and VCS metadata are dropped;
+  `BUILD.bazel` and `rustfmt.toml` are workspace wiring.
+- Unused optional-feature and WASI modules removed to keep vendored surface
+  minimal (`src/lib.rs`, `src/bindgen_runtime/{callback_info,js_values,mod}.rs`,
+  `src/js_values/{mod,string/mod}.rs` edited accordingly): deleted
+  `src/bindgen_runtime/async_iterator.rs`,
+  `src/bindgen_runtime/js_values/{date,serde,stream}.rs`,
+  `src/bindgen_runtime/js_values/stream/{read,write}.rs`,
+  `src/js_values/{de,ser}.rs`, `src/js_values/string/latin1.rs`,
+  `src/wasi_heap_break.rs`, and `src/wasi_heap_sync.rs`.
 
-Everything else is byte-identical to the 3.16.3 release.
+All remaining source files are byte-identical to the 3.16.3 release.
 
 ## Updating
 
-Copy the new release's `src/`, `build.rs`, `Cargo.toml` and `CHANGELOG.md`
+Copy the new release's `src/`, `build.rs`, and `Cargo.toml`
 over this directory, then from here run
 `patch -p1 < patches/0001-release-superseded-env-handles.patch`,
 `patch -p1 < patches/0002-external-release-hook.patch`, and
 `patch -p1 < patches/0003-abort-signal-wrap-reference.patch` (drop a patch if
 upstream covers it) and regenerate them against the new release.
-Restore the `Cargo.toml` and `CHANGELOG.md` edits above, bump `version` in
+Restore the `Cargo.toml` edit and unused-module removals above, bump `version` in
 `BUILD.bazel` and sync its `crate_features` with
 `cargo tree -p lina-agent-runtime-natives -i napi -e normal -f '{p} [{f}]'`, then run
 `cargo update -p napi -p napi-derive` and `bun scripts/gen-bazel-lock.ts`.

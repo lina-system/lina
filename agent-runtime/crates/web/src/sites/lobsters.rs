@@ -1,139 +1,122 @@
 //! Lobste.rs: a story with its comment tree, and the front, newest and tag
 //! listings, from the site's JSON API.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
 use super::{
-	Action, Context, Done, Fetch, Site, arr_of, fetch, i64_of, iso_date, str_of, strs_of, u64_of,
+	Action, Context, Fetch, Site, arr_of, fetch, helpers::Md, i64_of, iso_date, str_of, strs_of,
+	u64_of,
 };
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "lobsters", open };
 
-const METHOD: &str = "lobsters";
 const NOTE: &str = "Fetched via Lobste.rs JSON API";
-/// Stories in a listing.
-const LISTING_SIZE: usize = 20;
-/// Comment nesting rendered.
-const MAX_DEPTH: u64 = 5;
 
 fn open(url: &Url, _: &Context) -> Option<Action> {
 	if !url.host_str()?.contains("lobste.rs") {
 		return None;
 	}
 	let path = url.path();
-	if let Some(rest) = path.strip_prefix("/s/") {
-		let short_id = rest.split('/').next().filter(|id| !id.is_empty())?;
-		return fetch(Fetch::get(format!("https://lobste.rs/s/{short_id}.json")), move |reply, _| {
-			let story = reply.json_value()?;
-			story_page(&story)
+	if let Some(id) = path
+		.strip_prefix("/s/")
+		.and_then(|r| r.split('/').next())
+		.filter(|s| !s.is_empty())
+	{
+		return fetch(Fetch::get(format!("https://lobste.rs/s/{id}.json")), |reply, _| {
+			story_page(&reply.json_value()?)
 		});
 	}
-	let (json_url, title) = if path == "/" {
-		("https://lobste.rs/hottest.json".to_owned(), "Lobste.rs Front Page".to_owned())
-	} else if path == "/newest" {
-		("https://lobste.rs/newest.json".to_owned(), "Lobste.rs Newest".to_owned())
-	} else {
-		let tag_path = path.strip_prefix("/t/")?;
-		let tag = tag_path.split('/').next().filter(|tag| !tag.is_empty())?;
-		(format!("https://lobste.rs/t/{tag}.json"), format!("Lobste.rs Tag: {tag}"))
+	let (api, title) = match path {
+		"/" => ("https://lobste.rs/hottest.json".to_owned(), "Lobste.rs Front Page".to_owned()),
+		"/newest" => ("https://lobste.rs/newest.json".to_owned(), "Lobste.rs Newest".to_owned()),
+		_ => {
+			let tag = path
+				.strip_prefix("/t/")?
+				.split('/')
+				.next()
+				.filter(|s| !s.is_empty())?;
+			(format!("https://lobste.rs/t/{tag}.json"), format!("Lobste.rs Tag: {tag}"))
+		},
 	};
-	fetch(Fetch::get(json_url), move |reply, _| {
-		let stories = reply.json_value()?;
-		let stories = stories.as_array()?;
-		let mut md = format!("# {title}\n\n");
-		for story in stories.iter().take(LISTING_SIZE) {
-			let _ = write!(
-				md,
+	fetch(Fetch::get(api), move |reply, _| {
+		let data = reply.json_value()?;
+		let mut md = Md::new(&title);
+		for s in data.as_array()?.iter().take(20) {
+			md.fmt(format_args!(
 				"- **{}** ({} pts, {} comments)\n  by {}",
-				str_of(story, "title").unwrap_or_default(),
-				i64_of(story, "score").unwrap_or(0),
-				u64_of(story, "comment_count").unwrap_or(0),
-				str_of(story, "submitter_user").unwrap_or_default(),
-			);
-			let tags = strs_of(story, "tags");
+				str_of(s, "title").unwrap_or_default(),
+				i64_of(s, "score").unwrap_or(0),
+				u64_of(s, "comment_count").unwrap_or(0),
+				str_of(s, "submitter_user").unwrap_or_default(),
+			));
+			let tags = strs_of(s, "tags");
 			if !tags.is_empty() {
-				let _ = write!(md, " · [{}]", tags.join(", "));
+				md.fmt(format_args!(" · [{}]", tags.join(", ")));
 			}
-			md.push('\n');
-			if let Some(link) = str_of(story, "url") {
-				let _ = writeln!(md, "  {link}");
+			md.nl();
+			if let Some(u) = str_of(s, "url") {
+				md.fmt(format_args!("  {u}\n"));
 			}
-			let _ =
-				writeln!(md, "  https://lobste.rs/s/{}", str_of(story, "short_id").unwrap_or_default());
-			md.push('\n');
+			md.fmt(format_args!(
+				"  https://lobste.rs/s/{}\n\n",
+				str_of(s, "short_id").unwrap_or_default()
+			));
 		}
-		Done::new(md, METHOD).title(title).note(NOTE).finish()
+		md.done("lobsters", title, NOTE)
 	})
 }
 
-fn story_page(story: &Value) -> Option<Action> {
-	let title = str_of(story, "title").unwrap_or_default();
-	let mut md = format!("# {title}\n\n");
-	let _ = write!(
-		md,
+fn story_page(s: &Value) -> Option<Action> {
+	let title = str_of(s, "title").unwrap_or_default();
+	let mut md = Md::new(title);
+	md.fmt(format_args!(
 		"**{}** · {} points · {} comments",
-		str_of(story, "submitter_user").unwrap_or_default(),
-		i64_of(story, "score").unwrap_or(0),
-		u64_of(story, "comment_count").unwrap_or(0),
-	);
-	let tags = strs_of(story, "tags");
+		str_of(s, "submitter_user").unwrap_or_default(),
+		i64_of(s, "score").unwrap_or(0),
+		u64_of(s, "comment_count").unwrap_or(0),
+	));
+	let tags = strs_of(s, "tags");
 	if !tags.is_empty() {
-		let _ = write!(md, " · [{}]", tags.join(", "));
+		md.fmt(format_args!(" · [{}]", tags.join(", ")));
 	}
-	md.push('\n');
-	let _ = writeln!(
-		md,
-		"*{}*\n",
-		str_of(story, "created_at")
+	md.fmt(format_args!(
+		"\n*{}*\n\n",
+		str_of(s, "created_at")
 			.and_then(iso_date)
 			.unwrap_or_default()
-	);
-
-	if let Some(description) = str_of(story, "description") {
-		let _ = write!(md, "---\n\n{description}\n\n");
-	} else if let Some(link) = str_of(story, "url") {
-		let _ = writeln!(md, "**Link:** {link}\n");
+	));
+	if let Some(d) = str_of(s, "description") {
+		md.fmt(format_args!("---\n\n{d}\n\n"));
+	} else if let Some(u) = str_of(s, "url") {
+		md.fmt(format_args!("**Link:** {u}\n\n"));
 	}
-	let comments = arr_of(story, "comments");
+	let comments = arr_of(s, "comments");
 	if !comments.is_empty() {
-		md.push_str("---\n\n## Comments\n\n");
-		render_comments(comments, &mut md);
+		md.raw("---\n\n## Comments\n\n");
+		write_comments(comments, &mut md);
 	}
-
-	Done::new(md, METHOD).title(title).note(NOTE).finish()
+	md.done("lobsters", title, NOTE)
 }
 
-/// Comments, one `###` block per comment, nested by `indent_level`.
-fn render_comments(comments: &[Value], out: &mut String) {
-	for comment in comments {
-		let level = u64_of(comment, "indent_level").unwrap_or(0);
-		if level >= MAX_DEPTH {
+fn write_comments(comments: &[Value], md: &mut Md) {
+	for c in comments {
+		let level = u64_of(c, "indent_level").unwrap_or(0);
+		if level >= 5 {
 			continue;
 		}
 		let indent = "  ".repeat(level as usize);
-		let _ = write!(
-			out,
+		md.fmt(format_args!(
 			"{indent}### {} · {} points\n\n",
-			str_of(comment, "commenting_user").unwrap_or_default(),
-			i64_of(comment, "score").unwrap_or(0),
-		);
-		let text = comment
-			.get("comment")
-			.and_then(Value::as_str)
-			.unwrap_or_default();
-		for line in text.split('\n') {
-			let _ = writeln!(out, "{indent}{line}");
+			str_of(c, "commenting_user").unwrap_or_default(),
+			i64_of(c, "score").unwrap_or(0),
+		));
+		for line in c["comment"].as_str().unwrap_or_default().split('\n') {
+			md.fmt(format_args!("{indent}{line}\n"));
 		}
-		out.push('\n');
-		let children = arr_of(comment, "comments");
-		if !children.is_empty() {
-			render_comments(children, out);
-		}
-		let _ = write!(out, "{indent}---\n\n");
+		md.nl();
+		write_comments(arr_of(c, "comments"), md);
+		md.fmt(format_args!("{indent}---\n\n"));
 	}
 }
 

@@ -16,7 +16,6 @@ use ast_grep_core::{
 	meta_var::MetaVariable,
 	tree_sitter::{LanguageExt, StrDoc, TSLanguage, TSRange},
 };
-use phf::phf_map;
 
 use self::grammar::{GrammarSource, LanguageGrammar, WasmGrammar};
 
@@ -41,55 +40,12 @@ fn parse_doc<L: LanguageExt + LanguageGrammar>(src: &str, lang: L) -> Result<Str
 	Ok(StrDoc { src: src.to_owned(), lang, tree })
 }
 
-/// `LanguageExt::ast_grep` through [`parse_doc`]; panics when parsing fails,
-/// like ast-grep's default.
 fn ast_grep_doc<L: LanguageExt + LanguageGrammar>(src: &str, lang: L) -> AstGrep<StrDoc<L>> {
 	AstGrep::doc(parse_doc(src, lang).unwrap_or_else(|err| panic!("{err}")))
 }
 
-/// `LanguageExt::get_ts_language` for `lang`; panics when its wasm grammar is
-/// not installed (see [`grammar`]).
 fn loaded_language(lang: &impl LanguageGrammar) -> TSLanguage {
 	lang.grammar().load().unwrap_or_else(|err| panic!("{err}"))
-}
-
-/// Implements a stub language (no expando / `pre_process_pattern` needed).
-/// Use when the language grammar accepts `$VAR` as valid identifiers.
-macro_rules! impl_lang {
-	($lang:ident, $($grammar:tt)+) => {
-		#[derive(Clone, Copy, Debug)]
-		pub struct $lang;
-		impl LanguageGrammar for $lang {
-			fn grammar(&self) -> GrammarSource {
-				grammar!($($grammar)+)
-			}
-		}
-		impl Language for $lang {
-			fn kind_to_id(&self, kind: &str) -> u16 {
-				self.get_ts_language().id_for_node_kind(kind, true)
-			}
-
-			fn field_to_id(&self, field: &str) -> Option<u16> {
-				self
-					.get_ts_language()
-					.field_id_for_name(field)
-					.map(|f| f.get())
-			}
-
-			fn build_pattern(&self, builder: &PatternBuilder) -> Result<Pattern, PatternError> {
-				builder.build(|src| parse_doc(src, *self))
-			}
-		}
-		impl LanguageExt for $lang {
-			fn ast_grep<S: AsRef<str>>(&self, source: S) -> AstGrep<StrDoc<Self>> {
-				ast_grep_doc(source.as_ref(), *self)
-			}
-
-			fn get_ts_language(&self) -> TSLanguage {
-				loaded_language(self)
-			}
-		}
-	};
 }
 
 fn pre_process_pattern(expando: char, query: &str) -> Cow<'_, str> {
@@ -111,10 +67,20 @@ fn pre_process_pattern(expando: char, query: &str) -> Cow<'_, str> {
 	Cow::Owned(ret.into_iter().collect())
 }
 
-/// Implements a language with `expando_char` / `pre_process_pattern`.
-/// Use when the language does NOT accept `$` as a valid identifier character.
-macro_rules! impl_lang_expando {
+macro_rules! impl_lang_struct {
+	($lang:ident, custom, $($grammar:tt)+) => {};
+	($lang:ident, stub, $($grammar:tt)+) => {
+		impl_lang_struct!(@emit $lang, (), $($grammar)+);
+	};
 	($lang:ident, $char:expr, $($grammar:tt)+) => {
+		impl_lang_struct!(@emit $lang, (
+			fn expando_char(&self) -> char { $char }
+			fn pre_process_pattern<'q>(&self, query: &'q str) -> Cow<'q, str> {
+				pre_process_pattern(self.expando_char(), query)
+			}
+		), $($grammar)+);
+	};
+	(@emit $lang:ident, ($($extra:tt)*), $($grammar:tt)+) => {
 		#[derive(Clone, Copy, Debug)]
 		pub struct $lang;
 		impl LanguageGrammar for $lang {
@@ -126,22 +92,10 @@ macro_rules! impl_lang_expando {
 			fn kind_to_id(&self, kind: &str) -> u16 {
 				self.get_ts_language().id_for_node_kind(kind, true)
 			}
-
 			fn field_to_id(&self, field: &str) -> Option<u16> {
-				self
-					.get_ts_language()
-					.field_id_for_name(field)
-					.map(|f| f.get())
+				self.get_ts_language().field_id_for_name(field).map(|f| f.get())
 			}
-
-			fn expando_char(&self) -> char {
-				$char
-			}
-
-			fn pre_process_pattern<'q>(&self, query: &'q str) -> Cow<'q, str> {
-				pre_process_pattern(self.expando_char(), query)
-			}
-
+			$($extra)*
 			fn build_pattern(&self, builder: &PatternBuilder) -> Result<Pattern, PatternError> {
 				builder.build(|src| parse_doc(src, *self))
 			}
@@ -150,7 +104,6 @@ macro_rules! impl_lang_expando {
 			fn ast_grep<S: AsRef<str>>(&self, source: S) -> AstGrep<StrDoc<Self>> {
 				ast_grep_doc(source.as_ref(), *self)
 			}
-
 			fn get_ts_language(&self) -> TSLanguage {
 				loaded_language(self)
 			}
@@ -158,71 +111,155 @@ macro_rules! impl_lang_expando {
 	};
 }
 
-// ── Customized languages with expando_char ──────────────────────────────
+/// Declares every supported language struct, `SupportLang`, alias lookup,
+/// extension mapping, and trait dispatch from one table.
+macro_rules! define_langs {
+	($( $lang:ident => {
+		name: $name:expr,
+		ext: [$($ext:expr),* $(,)?],
+		aliases: [$($alias:expr),* $(,)?],
+		expando: $expando:tt,
+		grammar: $($grammar:tt)+
+	} ),* $(,)?) => {
+		$( impl_lang_struct!($lang, $expando, $($grammar)+); )*
 
-impl_lang_expando!(C, '𐀀', native language_c);
-impl_lang_expando!(Cpp, '𐀀', native language_cpp);
-impl_lang_expando!(CSharp, 'µ', wasm CSHARP);
-impl_lang_expando!(Cmake, 'µ', wasm CMAKE);
-impl_lang_expando!(Css, '_', native language_css);
-impl_lang_expando!(Dockerfile, 'µ', wasm DOCKERFILE);
-impl_lang_expando!(Elixir, 'µ', wasm ELIXIR);
-impl_lang_expando!(Erlang, 'µ', wasm ERLANG);
-impl_lang_expando!(Fortran, '𐀀', wasm FORTRAN);
-impl_lang_expando!(Go, 'µ', native language_go);
-impl_lang!(Graphql, wasm GRAPHQL);
-impl_lang_expando!(Haskell, 'µ', wasm HASKELL);
-impl_lang_expando!(Hcl, 'µ', wasm HCL);
-impl_lang_expando!(Ini, 'µ', wasm INI);
-impl_lang_expando!(Just, 'µ', wasm JUST);
-impl_lang_expando!(Kotlin, 'µ', wasm KOTLIN);
-impl_lang_expando!(Nix, '_', wasm NIX);
-impl_lang_expando!(Ocaml, 'µ', wasm OCAML);
-impl_lang_expando!(Php, 'µ', wasm PHP);
-impl_lang_expando!(Powershell, 'µ', wasm POWERSHELL);
-impl_lang_expando!(Proto, 'µ', wasm PROTOBUF);
-impl_lang_expando!(Python, 'µ', native language_python);
-impl_lang_expando!(R, 'µ', wasm R);
-impl_lang_expando!(Ruby, 'µ', wasm RUBY);
-impl_lang_expando!(Rust, 'µ', native language_rust);
-impl_lang_expando!(Sql, 'µ', wasm SQL);
-impl_lang_expando!(Swift, 'µ', wasm SWIFT);
+		/// All supported languages for ast-grep structural search/replace.
+		#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+		pub enum SupportLang { $( $lang, )* }
 
-// New expando languages
-impl_lang_expando!(Make, 'µ', wasm MAKE);
-impl_lang_expando!(ObjC, '𐀀', wasm OBJC);
-impl_lang_expando!(Starlark, 'µ', wasm STARLARK);
-impl_lang_expando!(Odin, 'µ', wasm ODIN);
-impl_lang_expando!(Julia, 'µ', wasm JULIA);
-impl_lang_expando!(Verilog, 'µ', wasm VERILOG);
-impl_lang_expando!(Zig, 'µ', wasm ZIG);
-impl_lang_expando!(Tlaplus, 'µ', wasm TLAPLUS);
+		static SORTED_ALIASES: LazyLock<Box<[&'static str]>> = LazyLock::new(|| {
+			let mut aliases = vec![ $( $( $alias, )* )* ];
+			aliases.sort_unstable();
+			aliases.into_boxed_slice()
+		});
 
-// ── Stub languages ($ accepted in grammar) ──────────────────────────────
+		impl SupportLang {
+			pub const fn all_langs() -> &'static [Self] {
+				&[ $( Self::$lang, )* ]
+			}
 
-impl_lang!(Astro, wasm ASTRO);
-impl_lang!(Bash, native language_bash);
-impl_lang!(Clojure, wasm CLOJURE);
-impl_lang!(Java, native language_java);
-impl_lang!(JavaScript, native language_javascript);
-impl_lang!(Json, native language_json);
-impl_lang!(Lua, wasm LUA);
-impl_lang!(Scala, wasm SCALA);
-impl_lang!(Solidity, wasm SOLIDITY);
-impl_lang!(Svelte, wasm SVELTE);
-impl_lang!(Tsx, native language_tsx);
-impl_lang!(TypeScript, native language_typescript);
-impl_lang!(Vue, wasm VUE);
-impl_lang!(Yaml, native language_yaml);
+			/// The canonical lowercase name used as a stable key in alias maps,
+			/// file-type inference results, and error messages.
+			pub const fn canonical_name(self) -> &'static str {
+				match self { $( Self::$lang => $name, )* }
+			}
 
-// New stub languages
-impl_lang!(Markdown, native language_markdown);
-impl_lang!(Toml, native language_toml);
-impl_lang!(Diff, native language_diff);
-impl_lang!(Xml, wasm XML);
-impl_lang!(Regex, native language_regex);
-impl_lang!(Dart, wasm DART);
-impl_lang!(EmacsLisp, wasm EMACS_LISP);
+			pub fn from_alias(value: &str) -> Option<Self> {
+				let lowered = value.trim().to_ascii_lowercase();
+				match lowered.as_str() {
+					$( $( $alias => Some(Self::$lang), )* )*
+					_ => None,
+				}
+			}
+
+			pub fn from_path(path: &Path) -> Option<Self> {
+				from_extension(path)
+			}
+
+			/// Whether a file whose name maps to `self` parses as `explicit` too.
+			pub fn parses_as(self, explicit: Self) -> bool {
+				use SupportLang::{C, Cpp, JavaScript, ObjC, Tsx, TypeScript};
+				self == explicit
+					|| matches!(
+						(self, explicit),
+						(C, Cpp | ObjC) | (JavaScript, TypeScript | Tsx) | (TypeScript, Tsx)
+					)
+			}
+
+			pub fn sorted_aliases() -> &'static [&'static str] {
+				&SORTED_ALIASES
+			}
+
+			/// The WebAssembly grammar this language downloads on demand; `None`
+			/// when its grammar is linked into the addon.
+			pub fn wasm_grammar(self) -> Option<&'static WasmGrammar> {
+				match self.grammar() {
+					GrammarSource::Wasm(grammar) => Some(grammar),
+					GrammarSource::Native(_) => None,
+				}
+			}
+		}
+
+		macro_rules! execute_lang_method {
+			($me:expr, $method:ident) => {
+				match *$me {
+					$( SupportLang::$lang => $lang.$method(), )*
+				}
+			};
+			($me:expr, $method:ident, $arg:expr) => {
+				match *$me {
+					$( SupportLang::$lang => $lang.$method($arg), )*
+				}
+			};
+		}
+
+		const fn extensions(lang: SupportLang) -> &'static [&'static str] {
+			match lang {
+				$( SupportLang::$lang => &[ $($ext),* ], )*
+			}
+		}
+	};
+}
+
+define_langs! {
+	Astro      => { name: "astro",      ext: ["astro"],                                                                 aliases: ["astro"],                                              expando: stub,   grammar: wasm ASTRO },
+	Bash       => { name: "bash",       ext: ["bash","bats","cgi","command","env","fcgi","ksh","sh","tmux","tool","zsh"], aliases: ["bash","sh","zsh","ksh","bats"],                     expando: stub,   grammar: native language_bash },
+	C          => { name: "c",          ext: ["c","h"],                                                                 aliases: ["c","h"],                                              expando: '𐀀',    grammar: native language_c },
+	Cmake      => { name: "cmake",      ext: ["cmake"],                                                                 aliases: ["cmake"],                                              expando: 'µ',    grammar: wasm CMAKE },
+	Cpp        => { name: "cpp",        ext: ["cc","hpp","cpp","c++","hh","cxx","cu","cuh","ino"],                      aliases: ["cpp","c++","cc","cxx","hh","hpp","cu","cuh","ino"], expando: '𐀀',    grammar: native language_cpp },
+	CSharp     => { name: "csharp",     ext: ["cs"],                                                                    aliases: ["csharp","c#","cs"],                                   expando: 'µ',    grammar: wasm CSHARP },
+	Dart       => { name: "dart",       ext: ["dart"],                                                                  aliases: ["dart"],                                               expando: stub,   grammar: wasm DART },
+	Clojure    => { name: "clojure",    ext: ["clj","cljs","cljc","edn"],                                               aliases: ["clj","cljc","cljs","clojure","clojurescript","edn"], expando: stub,   grammar: wasm CLOJURE },
+	Css        => { name: "css",        ext: ["css","scss"],                                                            aliases: ["css"],                                                expando: '_',    grammar: native language_css },
+	Diff       => { name: "diff",       ext: ["diff","patch"],                                                          aliases: ["diff","patch"],                                       expando: stub,   grammar: native language_diff },
+	Dockerfile => { name: "dockerfile", ext: ["dockerfile"],                                                            aliases: ["docker","dockerfile","containerfile"],                expando: 'µ',    grammar: wasm DOCKERFILE },
+	EmacsLisp  => { name: "emacs-lisp", ext: ["el"],                                                                    aliases: ["emacs-lisp","emacslisp","elisp","el"],                expando: stub,   grammar: wasm EMACS_LISP },
+	Elixir     => { name: "elixir",     ext: ["ex","exs"],                                                              aliases: ["elixir","ex","exs"],                                  expando: 'µ',    grammar: wasm ELIXIR },
+	Erlang     => { name: "erlang",     ext: ["erl","hrl"],                                                             aliases: ["erlang","erl","hrl"],                                 expando: 'µ',    grammar: wasm ERLANG },
+	Fortran    => { name: "fortran",    ext: ["f90","f95","f03","f08"],                                                 aliases: ["fortran","f90","f95","f03","f08"],                    expando: '𐀀',    grammar: wasm FORTRAN },
+	Go         => { name: "go",         ext: ["go"],                                                                    aliases: ["go","golang"],                                        expando: 'µ',    grammar: native language_go },
+	Graphql    => { name: "graphql",    ext: ["graphql","gql"],                                                         aliases: ["graphql","gql"],                                      expando: stub,   grammar: wasm GRAPHQL },
+	Haskell    => { name: "haskell",    ext: ["hs"],                                                                    aliases: ["haskell","hs"],                                       expando: 'µ',    grammar: wasm HASKELL },
+	Hcl        => { name: "hcl",        ext: ["hcl","tf","tfvars"],                                                     aliases: ["hcl","tf","tfvars","terraform"],                      expando: 'µ',    grammar: wasm HCL },
+	Html       => { name: "html",       ext: ["html","htm","xhtml"],                                                    aliases: ["html","htm","xhtml"],                                 expando: custom, grammar: native language_html },
+	Ini        => { name: "ini",        ext: ["ini","cfg","conf","properties"],                                         aliases: ["ini","cfg","conf","config","properties"],             expando: 'µ',    grammar: wasm INI },
+	Java       => { name: "java",       ext: ["java"],                                                                  aliases: ["java"],                                               expando: stub,   grammar: native language_java },
+	JavaScript => { name: "javascript", ext: ["cjs","js","mjs","jsx"],                                                  aliases: ["javascript","js","jsx","mjs","cjs"],                  expando: stub,   grammar: native language_javascript },
+	Json       => { name: "json",       ext: ["json"],                                                                  aliases: ["json"],                                               expando: stub,   grammar: native language_json },
+	Just       => { name: "just",       ext: [],                                                                        aliases: ["just","justfile"],                                    expando: 'µ',    grammar: wasm JUST },
+	Julia      => { name: "julia",      ext: ["jl"],                                                                    aliases: ["julia","jl"],                                         expando: 'µ',    grammar: wasm JULIA },
+	Kotlin     => { name: "kotlin",     ext: ["kt","ktm","kts"],                                                        aliases: ["kotlin","kt","kts","ktm"],                            expando: 'µ',    grammar: wasm KOTLIN },
+	Lua        => { name: "lua",        ext: ["lua"],                                                                   aliases: ["lua"],                                                expando: stub,   grammar: wasm LUA },
+	Make       => { name: "make",       ext: ["mk","mak"],                                                              aliases: ["make","makefile","gnumake","mk","mak"],               expando: 'µ',    grammar: wasm MAKE },
+	Markdown   => { name: "markdown",   ext: ["md","markdown","mdx"],                                                   aliases: ["markdown","md","mdx"],                                expando: stub,   grammar: native language_markdown },
+	Nix        => { name: "nix",        ext: ["nix"],                                                                   aliases: ["nix"],                                                expando: '_',    grammar: wasm NIX },
+	ObjC       => { name: "objc",       ext: ["m"],                                                                     aliases: ["objc","obj-c","objective-c","m","mm"],                expando: '𐀀',    grammar: wasm OBJC },
+	Ocaml      => { name: "ocaml",      ext: ["ml"],                                                                    aliases: ["ocaml","ml"],                                         expando: 'µ',    grammar: wasm OCAML },
+	Odin       => { name: "odin",       ext: ["odin"],                                                                  aliases: ["odin"],                                               expando: 'µ',    grammar: wasm ODIN },
+	Php        => { name: "php",        ext: ["php"],                                                                   aliases: ["php"],                                                expando: 'µ',    grammar: wasm PHP },
+	Powershell => { name: "powershell", ext: ["ps1","psm1"],                                                            aliases: ["powershell","ps1","psm1"],                            expando: 'µ',    grammar: wasm POWERSHELL },
+	Proto      => { name: "protobuf",   ext: ["proto"],                                                                 aliases: ["protobuf","proto"],                                   expando: 'µ',    grammar: wasm PROTOBUF },
+	Python     => { name: "python",     ext: ["py","py3","pyi"],                                                        aliases: ["python","py","py3","pyi"],                            expando: 'µ',    grammar: native language_python },
+	R          => { name: "r",          ext: ["r"],                                                                     aliases: ["r"],                                                  expando: 'µ',    grammar: wasm R },
+	Regex      => { name: "regex",      ext: [],                                                                        aliases: ["regex","re"],                                         expando: stub,   grammar: native language_regex },
+	Ruby       => { name: "ruby",       ext: ["rb","rbw","gemspec"],                                                    aliases: ["ruby","rb","rbw","gemspec"],                          expando: 'µ',    grammar: wasm RUBY },
+	Rust       => { name: "rust",       ext: ["rs"],                                                                    aliases: ["rust","rs"],                                          expando: 'µ',    grammar: native language_rust },
+	Scala      => { name: "scala",      ext: ["scala","sc","sbt"],                                                      aliases: ["scala","sc","sbt"],                                   expando: stub,   grammar: wasm SCALA },
+	Solidity   => { name: "solidity",   ext: ["sol"],                                                                   aliases: ["solidity","sol"],                                     expando: stub,   grammar: wasm SOLIDITY },
+	Sql        => { name: "sql",        ext: ["sql"],                                                                   aliases: ["sql"],                                                expando: 'µ',    grammar: wasm SQL },
+	Starlark   => { name: "starlark",   ext: ["star","bzl"],                                                            aliases: ["starlark","star","bzl","bazel","skylark"],            expando: 'µ',    grammar: wasm STARLARK },
+	Svelte     => { name: "svelte",     ext: ["svelte"],                                                                aliases: ["svelte"],                                             expando: stub,   grammar: wasm SVELTE },
+	Swift      => { name: "swift",      ext: ["swift"],                                                                 aliases: ["swift"],                                              expando: 'µ',    grammar: wasm SWIFT },
+	Toml       => { name: "toml",       ext: ["toml"],                                                                  aliases: ["toml"],                                               expando: stub,   grammar: native language_toml },
+	Tlaplus    => { name: "tlaplus",    ext: ["tla"],                                                                   aliases: ["tla","tla+","tlaplus","pluscal","pcal"],              expando: 'µ',    grammar: wasm TLAPLUS },
+	Tsx        => { name: "tsx",        ext: ["tsx"],                                                                   aliases: ["tsx"],                                                expando: stub,   grammar: native language_tsx },
+	TypeScript => { name: "typescript", ext: ["ts","cts","mts"],                                                        aliases: ["typescript","ts","mts","cts"],                        expando: stub,   grammar: native language_typescript },
+	Verilog    => { name: "verilog",    ext: ["v","sv","svh","vh"],                                                     aliases: ["verilog","systemverilog","sv","svh","vh","v"],        expando: 'µ',    grammar: wasm VERILOG },
+	Vue        => { name: "vue",        ext: ["vue"],                                                                   aliases: ["vue"],                                                expando: stub,   grammar: wasm VUE },
+	Xml        => { name: "xml",        ext: ["xml","xsl","xslt","svg","plist"],                                        aliases: ["xml","xsl","xslt","svg","plist"],                     expando: stub,   grammar: wasm XML },
+	Yaml       => { name: "yaml",       ext: ["yaml","yml"],                                                            aliases: ["yaml","yml"],                                         expando: stub,   grammar: native language_yaml },
+	Zig        => { name: "zig",        ext: ["zig"],                                                                   aliases: ["zig"],                                                expando: 'µ',    grammar: wasm ZIG },
+}
 
 // ── Html (custom implementation with injection support) ──────────────────
 
@@ -279,20 +316,12 @@ impl LanguageExt for Html {
 	) -> Vec<(String, Vec<TSRange>)> {
 		let lang = root.lang();
 		let mut injections = Vec::new();
-		let matcher = KindMatcher::new("script_element", lang.clone());
-		for script in root.find_all(matcher) {
-			let injected = find_html_lang(&script).unwrap_or_else(|| "js".into());
-			let content = script.children().find(|c| c.kind() == "raw_text");
-			if let Some(content) = content {
-				injections.push((injected, vec![node_to_range(&content)]));
-			}
-		}
-		let matcher = KindMatcher::new("style_element", lang.clone());
-		for style in root.find_all(matcher) {
-			let injected = find_html_lang(&style).unwrap_or_else(|| "css".into());
-			let content = style.children().find(|c| c.kind() == "raw_text");
-			if let Some(content) = content {
-				injections.push((injected, vec![node_to_range(&content)]));
+		for (elem, default_lang) in [("script_element", "js"), ("style_element", "css")] {
+			for node in root.find_all(KindMatcher::new(elem, lang.clone())) {
+				let injected = find_html_lang(&node).unwrap_or_else(|| default_lang.into());
+				if let Some(content) = node.children().find(|c| c.kind() == "raw_text") {
+					injections.push((injected, vec![node_to_range(&content)]));
+				}
 			}
 		}
 		injections
@@ -309,201 +338,19 @@ fn find_html_lang<D: Doc>(node: &Node<D>) -> Option<String> {
 		if name.text() != "lang" {
 			return None;
 		}
-		let val = attr.find(&val_matcher)?;
-		Some(val.text().to_string())
+		Some(attr.find(&val_matcher)?.text().to_string())
 	})
 }
 
 fn node_to_range<D: Doc>(node: &Node<D>) -> TSRange {
 	let r = node.range();
-	let start = node.start_pos();
-	let sp = start.byte_point();
-	let sp = tree_sitter::Point::new(sp.0, sp.1);
-	let end = node.end_pos();
-	let ep = end.byte_point();
-	let ep = tree_sitter::Point::new(ep.0, ep.1);
-	TSRange { start_byte: r.start, end_byte: r.end, start_point: sp, end_point: ep }
-}
-
-// ── SupportLang enum ────────────────────────────────────────────────────
-
-/// All supported languages for ast-grep structural search/replace.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum SupportLang {
-	Astro,
-	Bash,
-	C,
-	Cmake,
-	Cpp,
-	CSharp,
-	Dart,
-	Clojure,
-	Css,
-	Diff,
-	Dockerfile,
-	EmacsLisp,
-	Elixir,
-	Erlang,
-	Fortran,
-	Go,
-	Graphql,
-	Haskell,
-	Hcl,
-	Html,
-	Ini,
-	Java,
-	JavaScript,
-	Json,
-	Just,
-	Julia,
-	Kotlin,
-	Lua,
-	Make,
-	Markdown,
-	Nix,
-	ObjC,
-	Ocaml,
-	Odin,
-	Php,
-	Powershell,
-	Proto,
-	Python,
-	R,
-	Regex,
-	Ruby,
-	Rust,
-	Scala,
-	Solidity,
-	Sql,
-	Starlark,
-	Svelte,
-	Swift,
-	Toml,
-	Tlaplus,
-	Tsx,
-	TypeScript,
-	Verilog,
-	Vue,
-	Xml,
-	Yaml,
-	Zig,
-}
-
-static SORTED_ALIASES: LazyLock<Box<[&'static str]>> = LazyLock::new(|| {
-	let mut aliases = LANG_ALIASES.keys().copied().collect::<Box<[_]>>();
-	aliases.sort_unstable();
-	aliases
-});
-
-impl SupportLang {
-	pub const fn all_langs() -> &'static [Self] {
-		use SupportLang::*;
-		&[
-			Astro, Bash, C, Cmake, Cpp, CSharp, Dart, Clojure, Css, Diff, Dockerfile, EmacsLisp,
-			Elixir, Erlang, Fortran, Go, Graphql, Haskell, Hcl, Html, Ini, Java, JavaScript, Json,
-			Just, Julia, Kotlin, Lua, Make, Markdown, Nix, ObjC, Ocaml, Odin, Php, Powershell, Proto,
-			Python, R, Regex, Ruby, Rust, Scala, Solidity, Sql, Starlark, Svelte, Swift, Toml,
-			Tlaplus, Tsx, TypeScript, Verilog, Vue, Xml, Yaml, Zig,
-		]
-	}
-
-	/// The canonical lowercase name used as a stable key in alias maps,
-	/// file-type inference results, and error messages.
-	pub const fn canonical_name(self) -> &'static str {
-		match self {
-			Self::Astro => "astro",
-			Self::Bash => "bash",
-			Self::C => "c",
-			Self::Cmake => "cmake",
-			Self::Cpp => "cpp",
-			Self::CSharp => "csharp",
-			Self::Dart => "dart",
-			Self::Clojure => "clojure",
-			Self::Css => "css",
-			Self::Diff => "diff",
-			Self::Dockerfile => "dockerfile",
-			Self::EmacsLisp => "emacs-lisp",
-			Self::Elixir => "elixir",
-			Self::Erlang => "erlang",
-			Self::Fortran => "fortran",
-			Self::Go => "go",
-			Self::Graphql => "graphql",
-			Self::Haskell => "haskell",
-			Self::Hcl => "hcl",
-			Self::Html => "html",
-			Self::Ini => "ini",
-			Self::Java => "java",
-			Self::JavaScript => "javascript",
-			Self::Json => "json",
-			Self::Just => "just",
-			Self::Julia => "julia",
-			Self::Kotlin => "kotlin",
-			Self::Lua => "lua",
-			Self::Make => "make",
-			Self::Markdown => "markdown",
-			Self::Nix => "nix",
-			Self::ObjC => "objc",
-			Self::Ocaml => "ocaml",
-			Self::Odin => "odin",
-			Self::Php => "php",
-			Self::Powershell => "powershell",
-			Self::Proto => "protobuf",
-			Self::Python => "python",
-			Self::R => "r",
-			Self::Regex => "regex",
-			Self::Ruby => "ruby",
-			Self::Rust => "rust",
-			Self::Scala => "scala",
-			Self::Solidity => "solidity",
-			Self::Sql => "sql",
-			Self::Starlark => "starlark",
-			Self::Svelte => "svelte",
-			Self::Swift => "swift",
-			Self::Toml => "toml",
-			Self::Tlaplus => "tlaplus",
-			Self::Tsx => "tsx",
-			Self::TypeScript => "typescript",
-			Self::Verilog => "verilog",
-			Self::Vue => "vue",
-			Self::Xml => "xml",
-			Self::Yaml => "yaml",
-			Self::Zig => "zig",
-		}
-	}
-
-	pub fn from_alias(value: &str) -> Option<Self> {
-		let lowered = value.trim().to_ascii_lowercase();
-		LANG_ALIASES.get(lowered.as_str()).copied()
-	}
-
-	pub fn from_path(path: &Path) -> Option<Self> {
-		from_extension(path)
-	}
-
-	/// Whether a file whose name maps to `self` parses as `explicit` too, so
-	/// an explicit language keeps it: the same language, C under C++ or
-	/// Objective-C (`.h` is either), JavaScript under TypeScript, and either
-	/// under TSX.
-	pub fn parses_as(self, explicit: Self) -> bool {
-		use SupportLang::{C, Cpp, JavaScript, ObjC, Tsx, TypeScript};
-		self == explicit
-			|| matches!(
-				(self, explicit),
-				(C, Cpp | ObjC) | (JavaScript, TypeScript | Tsx) | (TypeScript, Tsx)
-			)
-	}
-
-	pub fn sorted_aliases() -> &'static [&'static str] {
-		&SORTED_ALIASES
-	}
-
-	/// The WebAssembly grammar this language downloads on demand; `None` when
-	/// its grammar is linked into the addon.
-	pub fn wasm_grammar(self) -> Option<&'static WasmGrammar> {
-		match self.grammar() {
-			GrammarSource::Wasm(grammar) => Some(grammar),
-			GrammarSource::Native(_) => None,
-		}
+	let sp = node.start_pos().byte_point();
+	let ep = node.end_pos().byte_point();
+	TSRange {
+		start_byte:  r.start,
+		end_byte:    r.end,
+		start_point: tree_sitter::Point::new(sp.0, sp.1),
+		end_point:   tree_sitter::Point::new(ep.0, ep.1),
 	}
 }
 
@@ -514,7 +361,7 @@ impl fmt::Display for SupportLang {
 }
 
 /// A rule file's `language:` field: any alias [`SupportLang::from_alias`]
-/// accepts (`TypeScript`, `ts`, `rust`, …).
+/// accepts.
 impl<'de> serde::Deserialize<'de> for SupportLang {
 	fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
 		let alias = <Cow<'de, str>>::deserialize(deserializer)?;
@@ -523,78 +370,11 @@ impl<'de> serde::Deserialize<'de> for SupportLang {
 	}
 }
 
-// ── Dispatch macro ──────────────────────────────────────────────────────
-
-macro_rules! execute_lang_method {
-	($me:expr, $method:ident, $($pname:tt),*) => {
-		use SupportLang as S;
-		match *$me {
-			S::Astro => Astro.$method($($pname,)*),
-			S::Bash => Bash.$method($($pname,)*),
-			S::C => C.$method($($pname,)*),
-			S::Cmake => Cmake.$method($($pname,)*),
-			S::Cpp => Cpp.$method($($pname,)*),
-			S::CSharp => CSharp.$method($($pname,)*),
-			S::Dart => Dart.$method($($pname,)*),
-			S::Clojure => Clojure.$method($($pname,)*),
-			S::Css => Css.$method($($pname,)*),
-			S::Diff => Diff.$method($($pname,)*),
-			S::Dockerfile => Dockerfile.$method($($pname,)*),
-			S::EmacsLisp => EmacsLisp.$method($($pname,)*),
-			S::Elixir => Elixir.$method($($pname,)*),
-			S::Erlang => Erlang.$method($($pname,)*),
-			S::Fortran => Fortran.$method($($pname,)*),
-			S::Go => Go.$method($($pname,)*),
-			S::Graphql => Graphql.$method($($pname,)*),
-			S::Haskell => Haskell.$method($($pname,)*),
-			S::Hcl => Hcl.$method($($pname,)*),
-			S::Html => Html.$method($($pname,)*),
-			S::Ini => Ini.$method($($pname,)*),
-			S::Java => Java.$method($($pname,)*),
-			S::JavaScript => JavaScript.$method($($pname,)*),
-			S::Json => Json.$method($($pname,)*),
-			S::Just => Just.$method($($pname,)*),
-			S::Julia => Julia.$method($($pname,)*),
-			S::Kotlin => Kotlin.$method($($pname,)*),
-			S::Lua => Lua.$method($($pname,)*),
-			S::Make => Make.$method($($pname,)*),
-			S::Markdown => Markdown.$method($($pname,)*),
-			S::Nix => Nix.$method($($pname,)*),
-			S::ObjC => ObjC.$method($($pname,)*),
-			S::Ocaml => Ocaml.$method($($pname,)*),
-			S::Odin => Odin.$method($($pname,)*),
-			S::Php => Php.$method($($pname,)*),
-			S::Powershell => Powershell.$method($($pname,)*),
-			S::Proto => Proto.$method($($pname,)*),
-			S::Python => Python.$method($($pname,)*),
-			S::R => R.$method($($pname,)*),
-			S::Regex => Regex.$method($($pname,)*),
-			S::Ruby => Ruby.$method($($pname,)*),
-			S::Rust => Rust.$method($($pname,)*),
-			S::Scala => Scala.$method($($pname,)*),
-			S::Solidity => Solidity.$method($($pname,)*),
-			S::Sql => Sql.$method($($pname,)*),
-			S::Starlark => Starlark.$method($($pname,)*),
-			S::Svelte => Svelte.$method($($pname,)*),
-			S::Swift => Swift.$method($($pname,)*),
-			S::Toml => Toml.$method($($pname,)*),
-			S::Tlaplus => Tlaplus.$method($($pname,)*),
-			S::Tsx => Tsx.$method($($pname,)*),
-			S::TypeScript => TypeScript.$method($($pname,)*),
-			S::Verilog => Verilog.$method($($pname,)*),
-			S::Vue => Vue.$method($($pname,)*),
-			S::Xml => Xml.$method($($pname,)*),
-			S::Yaml => Yaml.$method($($pname,)*),
-			S::Zig => Zig.$method($($pname,)*),
-		}
-	};
-}
-
 macro_rules! impl_lang_method {
 	($method:ident, ($($pname:tt: $ptype:ty),*) => $return_type:ty) => {
 		#[inline]
 		fn $method(&self, $($pname: $ptype),*) -> $return_type {
-			execute_lang_method! { self, $method, $($pname),* }
+			execute_lang_method! { self, $method $(, $pname)* }
 		}
 	};
 }
@@ -645,101 +425,25 @@ impl LanguageExt for SupportLang {
 	}
 }
 
-// ── File extension mapping ──────────────────────────────────────────────
-
-const fn extensions(lang: SupportLang) -> &'static [&'static str] {
-	use SupportLang::*;
-	match lang {
-		Astro => &["astro"],
-		Bash => {
-			&["bash", "bats", "cgi", "command", "env", "fcgi", "ksh", "sh", "tmux", "tool", "zsh"]
-		},
-		C => &["c", "h"],
-		Cmake => &["cmake"],
-		Cpp => &["cc", "hpp", "cpp", "c++", "hh", "cxx", "cu", "cuh", "ino"],
-		CSharp => &["cs"],
-		Dart => &["dart"],
-		Clojure => &["clj", "cljs", "cljc", "edn"],
-		Css => &["css", "scss"],
-		Diff => &["diff", "patch"],
-		Dockerfile => &["dockerfile"],
-		EmacsLisp => &["el"],
-		Elixir => &["ex", "exs"],
-		Erlang => &["erl", "hrl"],
-		Fortran => &["f90", "f95", "f03", "f08"],
-		Go => &["go"],
-		Graphql => &["graphql", "gql"],
-		Haskell => &["hs"],
-		Hcl => &["hcl", "tf", "tfvars"],
-		Html => &["html", "htm", "xhtml"],
-		Ini => &["ini", "cfg", "conf", "properties"],
-		Java => &["java"],
-		JavaScript => &["cjs", "js", "mjs", "jsx"],
-		Json => &["json"],
-		Just => &[],
-		Julia => &["jl"],
-		Kotlin => &["kt", "ktm", "kts"],
-		Lua => &["lua"],
-		Make => &["mk", "mak"],
-		Markdown => &["md", "markdown", "mdx"],
-		Nix => &["nix"],
-		ObjC => &["m"],
-		Ocaml => &["ml"],
-		Odin => &["odin"],
-		Php => &["php"],
-		Powershell => &["ps1", "psm1"],
-		Proto => &["proto"],
-		Python => &["py", "py3", "pyi"],
-		R => &["r"],
-		Regex => &[],
-		Ruby => &["rb", "rbw", "gemspec"],
-		Rust => &["rs"],
-		Scala => &["scala", "sc", "sbt"],
-		Solidity => &["sol"],
-		Sql => &["sql"],
-		Starlark => &["star", "bzl"],
-		Svelte => &["svelte"],
-		Swift => &["swift"],
-		Toml => &["toml"],
-		Tlaplus => &["tla"],
-		Tsx => &["tsx"],
-		TypeScript => &["ts", "cts", "mts"],
-		Verilog => &["v", "sv", "svh", "vh"],
-		Vue => &["vue"],
-		Xml => &["xml", "xsl", "xslt", "svg", "plist"],
-		Yaml => &["yaml", "yml"],
-		Zig => &["zig"],
-	}
-}
-
 /// Guess language from file extension.
 fn from_extension(path: &Path) -> Option<SupportLang> {
 	let name = path.file_name()?.to_str()?;
-	if name == "Makefile" || name == "makefile" || name == "GNUmakefile" {
-		return Some(SupportLang::Make);
-	}
-	if name == "Justfile" || name == "justfile" {
-		return Some(SupportLang::Just);
-	}
-	if name == "CMakeLists.txt" {
-		return Some(SupportLang::Cmake);
-	}
-	if name == "Dockerfile"
-		|| name == "dockerfile"
-		|| name.starts_with("Dockerfile.")
-		|| name.starts_with("dockerfile.")
-		|| name == "Containerfile"
-		|| name == "containerfile"
-	{
-		return Some(SupportLang::Dockerfile);
-	}
-	if name == ".emacs" {
-		return Some(SupportLang::EmacsLisp);
+	match name {
+		"Makefile" | "makefile" | "GNUmakefile" => return Some(SupportLang::Make),
+		"Justfile" | "justfile" => return Some(SupportLang::Just),
+		"CMakeLists.txt" => return Some(SupportLang::Cmake),
+		".emacs" => return Some(SupportLang::EmacsLisp),
+		"Dockerfile" | "dockerfile" | "Containerfile" | "containerfile" => {
+			return Some(SupportLang::Dockerfile);
+		},
+		_ if name.starts_with("Dockerfile.") || name.starts_with("dockerfile.") => {
+			return Some(SupportLang::Dockerfile);
+		},
+		_ => {},
 	}
 
 	// Extensionless shell rc/profile files. `Path::extension` returns `None`
-	// for both bare (`zshrc`) and dotfile (`.zshrc`) forms, so they would
-	// otherwise resolve to no language and disable block-aware ops on them.
+	// for both bare (`zshrc`) and dotfile (`.zshrc`) forms.
 	let stem = name.strip_prefix('.').unwrap_or(name);
 	if matches!(
 		stem,
@@ -767,175 +471,12 @@ fn from_extension(path: &Path) -> Option<SupportLang> {
 	if ext == "C" || ext == "H" {
 		return Some(SupportLang::Cpp);
 	}
-	// Otherwise tables list lowercase extensions; `analysis.R` and `MAIN.PY` are
-	// the same languages.
 	SupportLang::all_langs().iter().copied().find(|&l| {
 		extensions(l)
 			.iter()
 			.any(|known| known.eq_ignore_ascii_case(ext))
 	})
 }
-
-static LANG_ALIASES: phf::Map<&'static str, SupportLang> = phf_map! {
-"astro"          => SupportLang::Astro,
-"bash"           => SupportLang::Bash,
-"sh"             => SupportLang::Bash,
-"zsh"            => SupportLang::Bash,
-"ksh"            => SupportLang::Bash,
-"bats"           => SupportLang::Bash,
-"c"              => SupportLang::C,
-"h"              => SupportLang::C,
-"cmake"          => SupportLang::Cmake,
-"cpp"            => SupportLang::Cpp,
-"c++"            => SupportLang::Cpp,
-"cc"             => SupportLang::Cpp,
-"cxx"            => SupportLang::Cpp,
-"hh"             => SupportLang::Cpp,
-"hpp"            => SupportLang::Cpp,
-"cu"             => SupportLang::Cpp,
-"cuh"            => SupportLang::Cpp,
-"ino"            => SupportLang::Cpp,
-"csharp"         => SupportLang::CSharp,
-"c#"             => SupportLang::CSharp,
-"cs"             => SupportLang::CSharp,
-"dart"           => SupportLang::Dart,
-"css"            => SupportLang::Css,
-"clj"            => SupportLang::Clojure,
-"cljc"           => SupportLang::Clojure,
-"cljs"           => SupportLang::Clojure,
-"clojure"        => SupportLang::Clojure,
-"clojurescript"  => SupportLang::Clojure,
-"edn"            => SupportLang::Clojure,
-"diff"           => SupportLang::Diff,
-"patch"          => SupportLang::Diff,
-"docker"         => SupportLang::Dockerfile,
-"dockerfile"     => SupportLang::Dockerfile,
-"containerfile"  => SupportLang::Dockerfile,
-"emacs-lisp"     => SupportLang::EmacsLisp,
-"emacslisp"      => SupportLang::EmacsLisp,
-"elisp"          => SupportLang::EmacsLisp,
-"el"             => SupportLang::EmacsLisp,
-"elixir"         => SupportLang::Elixir,
-"ex"             => SupportLang::Elixir,
-"exs"            => SupportLang::Elixir,
-"erlang"         => SupportLang::Erlang,
-"erl"            => SupportLang::Erlang,
-"hrl"            => SupportLang::Erlang,
-"fortran"        => SupportLang::Fortran,
-"f90"            => SupportLang::Fortran,
-"f95"            => SupportLang::Fortran,
-"f03"            => SupportLang::Fortran,
-"f08"            => SupportLang::Fortran,
-"go"             => SupportLang::Go,
-"golang"         => SupportLang::Go,
-"graphql"        => SupportLang::Graphql,
-"gql"            => SupportLang::Graphql,
-"haskell"        => SupportLang::Haskell,
-"hs"             => SupportLang::Haskell,
-"hcl"            => SupportLang::Hcl,
-"tf"             => SupportLang::Hcl,
-"tfvars"         => SupportLang::Hcl,
-"terraform"      => SupportLang::Hcl,
-"html"           => SupportLang::Html,
-"htm"            => SupportLang::Html,
-"xhtml"          => SupportLang::Html,
-"ini"            => SupportLang::Ini,
-"cfg"            => SupportLang::Ini,
-"conf"           => SupportLang::Ini,
-"config"         => SupportLang::Ini,
-"properties"     => SupportLang::Ini,
-"java"           => SupportLang::Java,
-"javascript"     => SupportLang::JavaScript,
-"js"             => SupportLang::JavaScript,
-"jsx"            => SupportLang::JavaScript,
-"mjs"            => SupportLang::JavaScript,
-"cjs"            => SupportLang::JavaScript,
-"json"           => SupportLang::Json,
-"just"           => SupportLang::Just,
-"justfile"       => SupportLang::Just,
-"julia"          => SupportLang::Julia,
-"jl"             => SupportLang::Julia,
-"kotlin"         => SupportLang::Kotlin,
-"kt"             => SupportLang::Kotlin,
-"kts"            => SupportLang::Kotlin,
-"ktm"            => SupportLang::Kotlin,
-"lua"            => SupportLang::Lua,
-"make"           => SupportLang::Make,
-"makefile"       => SupportLang::Make,
-"gnumake"        => SupportLang::Make,
-"mk"             => SupportLang::Make,
-"mak"            => SupportLang::Make,
-"markdown"       => SupportLang::Markdown,
-"md"             => SupportLang::Markdown,
-"mdx"            => SupportLang::Markdown,
-"nix"            => SupportLang::Nix,
-"objc"           => SupportLang::ObjC,
-"obj-c"          => SupportLang::ObjC,
-"objective-c"    => SupportLang::ObjC,
-"m"              => SupportLang::ObjC,
-"mm"             => SupportLang::ObjC,
-"ocaml"          => SupportLang::Ocaml,
-"ml"             => SupportLang::Ocaml,
-"odin"           => SupportLang::Odin,
-"php"            => SupportLang::Php,
-"powershell"     => SupportLang::Powershell,
-"ps1"            => SupportLang::Powershell,
-"psm1"           => SupportLang::Powershell,
-"protobuf"       => SupportLang::Proto,
-"proto"          => SupportLang::Proto,
-"python"         => SupportLang::Python,
-"py"             => SupportLang::Python,
-"py3"            => SupportLang::Python,
-"pyi"            => SupportLang::Python,
-"r"              => SupportLang::R,
-"regex"          => SupportLang::Regex,
-"re"             => SupportLang::Regex,
-"ruby"           => SupportLang::Ruby,
-"rb"             => SupportLang::Ruby,
-"rbw"            => SupportLang::Ruby,
-"gemspec"        => SupportLang::Ruby,
-"rust"           => SupportLang::Rust,
-"rs"             => SupportLang::Rust,
-"scala"          => SupportLang::Scala,
-"sc"             => SupportLang::Scala,
-"sbt"            => SupportLang::Scala,
-"solidity"       => SupportLang::Solidity,
-"sol"            => SupportLang::Solidity,
-"sql"            => SupportLang::Sql,
-"starlark"       => SupportLang::Starlark,
-"star"           => SupportLang::Starlark,
-"bzl"            => SupportLang::Starlark,
-"bazel"          => SupportLang::Starlark,
-"skylark"        => SupportLang::Starlark,
-"svelte"         => SupportLang::Svelte,
-"swift"          => SupportLang::Swift,
-"toml"           => SupportLang::Toml,
-"tla"            => SupportLang::Tlaplus,
-"tla+"           => SupportLang::Tlaplus,
-"tlaplus"        => SupportLang::Tlaplus,
-"pluscal"        => SupportLang::Tlaplus,
-"pcal"           => SupportLang::Tlaplus,
-"tsx"            => SupportLang::Tsx,
-"typescript"     => SupportLang::TypeScript,
-"ts"             => SupportLang::TypeScript,
-"mts"            => SupportLang::TypeScript,
-"cts"            => SupportLang::TypeScript,
-"verilog"        => SupportLang::Verilog,
-"systemverilog"  => SupportLang::Verilog,
-"sv"             => SupportLang::Verilog,
-"svh"            => SupportLang::Verilog,
-"vh"             => SupportLang::Verilog,
-"v"              => SupportLang::Verilog,
-"vue"            => SupportLang::Vue,
-"xml"            => SupportLang::Xml,
-"xsl"            => SupportLang::Xml,
-"xslt"           => SupportLang::Xml,
-"svg"            => SupportLang::Xml,
-"plist"          => SupportLang::Xml,
-"yaml"           => SupportLang::Yaml,
-"yml"            => SupportLang::Yaml,
-"zig"            => SupportLang::Zig,
-};
 
 #[cfg(test)]
 mod tests {

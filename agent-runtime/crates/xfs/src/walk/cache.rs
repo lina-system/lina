@@ -48,7 +48,7 @@ const SHARDS: usize = 64;
 /// How old a stamp must be before its listing is trusted. It covers the
 /// coarsest timestamp clock among the allowed filesystems (Linux's
 /// tick-granular coarse clock, Windows' 15.6 ms timer).
-const RACY_WINDOW_NS: i64 = 50_000_000;
+pub(crate) const RACY_WINDOW_NS: i64 = 50_000_000;
 
 /// Fixed per-listing overhead charged against the budget.
 const ENTRY_OVERHEAD: i64 = 128;
@@ -230,7 +230,7 @@ impl Cache {
 	}
 }
 
-fn now_nanos() -> i64 {
+pub(crate) fn now_nanos() -> i64 {
 	SystemTime::now()
 		.duration_since(UNIX_EPOCH)
 		.map_or(0, |elapsed| i64::try_from(elapsed.as_nanos()).unwrap_or(i64::MAX))

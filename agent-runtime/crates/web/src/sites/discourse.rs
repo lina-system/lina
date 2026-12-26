@@ -1,72 +1,81 @@
 //! Discourse topics and individual posts. The topic API identifies the forum
 //! and supplies the thread, including raw Markdown on servers that expose it.
 
-use std::{
-	borrow::Cow,
-	fmt::{self, Write as _},
-	sync::LazyLock,
-};
+use std::{borrow::Cow, fmt};
 
-use regex::Regex;
 use serde_json::Value;
 use url::Url;
 
 use super::{
-	Action, Context, Done, Fetch, Fetched, NEGATIVE_PROBE_TTL_SECS, Site, arr_of, fetch,
-	html_to_markdown, is_conclusive_probe_status, iso_date, str_of, u64_of,
+	Action, Context, Fetch, Fetched, NEGATIVE_PROBE_TTL_SECS, Site, arr_of, fetch,
+	helpers::{Md, is_digits},
+	html_to_markdown, is_conclusive_probe_status, iso_date, str_of, strs_of, u64_of,
 };
 
 /// Registry entry.
 pub const SITE: Site = Site { name: "discourse", open };
 
-const MAX_POSTS: usize = 20;
-static TOPIC: LazyLock<Regex> =
-	LazyLock::new(|| Regex::new(r"^(.*?)/t/(?:[^/]+/)?([0-9]+)(?:\.json)?(?:/|$)").unwrap());
-static POST: LazyLock<Regex> =
-	LazyLock::new(|| Regex::new(r"^(.*?)/posts/([0-9]+)(?:\.json)?(?:/|$)").unwrap());
+fn match_path(path: &str) -> Option<(&str, &str, bool)> {
+	let segs: Vec<(usize, &str)> = path
+		.split('/')
+		.scan(0usize, |pos, s| {
+			let start = *pos;
+			*pos += s.len() + 1;
+			Some((start, s))
+		})
+		.collect();
+	fn clean_id(s: &str) -> &str {
+		s.strip_suffix(".json").unwrap_or(s)
+	}
+	for i in 1..segs.len() {
+		if segs[i].1 == "t" {
+			for offset in [1, 2] {
+				if let Some(&(_, raw)) = segs.get(i + offset)
+					&& is_digits(clean_id(raw))
+				{
+					return Some((&path[..segs[i].0 - 1], clean_id(raw), false));
+				}
+			}
+		}
+	}
+	for i in 1..segs.len() {
+		if segs[i].1 == "posts"
+			&& let Some(&(_, raw)) = segs.get(i + 1)
+			&& is_digits(clean_id(raw))
+		{
+			return Some((&path[..segs[i].0 - 1], clean_id(raw), true));
+		}
+	}
+	None
+}
 
 fn open(url: &Url, context: &Context) -> Option<Action> {
 	if !matches!(url.scheme(), "http" | "https") {
 		return None;
 	}
-	let (captures, is_post) = match TOPIC.captures(url.path()) {
-		Some(topic) => (topic, false),
-		None => (POST.captures(url.path())?, true),
-	};
-	let (_, [mount, id]) = captures.extract();
-	let mut base = url.origin().ascii_serialization();
-	base.push_str(mount.strip_suffix('/').unwrap_or(mount));
+	let (mount, id, is_post) = match_path(url.path())?;
+	let base =
+		format!("{}{}", url.origin().ascii_serialization(), mount.strip_suffix('/').unwrap_or(mount));
 	let key = format!("discourse:{base}");
 	if context.cache_get(&key).as_deref() == Some("no") {
 		return None;
 	}
 	if is_post {
-		fetch(Fetch::get(format!("{base}/posts/{id}.json?include_raw=1")), move |reply, context| {
-			let post = api_json(&reply, context, &key)?;
-			let id = u64_of(&post, "topic_id").filter(|&id| id != 0)?;
-			topic(&base, id, key, Some(post))
+		fetch(Fetch::get(format!("{base}/posts/{id}.json?include_raw=1")), move |reply, ctx| {
+			let post = api_json(&reply, ctx, &key)?;
+			topic(&base, u64_of(&post, "topic_id").filter(|&id| id != 0)?, key, Some(post))
 		})
 	} else {
 		topic(&base, id, key, None)
 	}
 }
 
-fn topic(
-	base: &str,
-	id: impl fmt::Display,
-	key: String,
-	requested: Option<Value>,
-) -> Option<Action> {
-	fetch(Fetch::get(format!("{base}/t/{id}.json?include_raw=1")), move |reply, context| {
-		let data = api_json(&reply, context, &key)?;
+fn topic(base: &str, id: impl fmt::Display, key: String, req: Option<Value>) -> Option<Action> {
+	fetch(Fetch::get(format!("{base}/t/{id}.json?include_raw=1")), move |reply, ctx| {
+		let data = api_json(&reply, ctx, &key)?;
 		let title = str_of(&data, "title").or_else(|| str_of(&data, "fancy_title"))?;
-		// Only negatives gate requests. A successful concurrent read can clear
-		// one.
-		context.cache_put(&key, "yes".to_owned(), u64::MAX);
-		Done::new(markdown(&data, title, requested.as_ref()), "discourse-api")
-			.title(title)
-			.note("Fetched via Discourse API")
-			.finish()
+		ctx.cache_put(&key, "yes".to_owned(), u64::MAX);
+		render(&data, title, req.as_ref()).done("discourse-api", title, "Fetched via Discourse API")
 	})
 }
 
@@ -81,13 +90,13 @@ fn api_json(reply: &Fetched, context: &Context, key: &str) -> Option<Value> {
 		.strip_prefix(b"\xef\xbb\xbf")
 		.unwrap_or(&reply.body);
 	match serde_json::from_slice::<Value>(body) {
-		Ok(value) if !reply.ok() && !value.is_null() => None,
-		Ok(value)
-			if !matches!(value, Value::Null | Value::Bool(false))
-				&& value.as_f64() != Some(0.0)
-				&& value.as_str() != Some("") =>
+		Ok(v) if !reply.ok() && !v.is_null() => None,
+		Ok(v)
+			if !matches!(v, Value::Null | Value::Bool(false))
+				&& v.as_f64() != Some(0.0)
+				&& v.as_str() != Some("") =>
 		{
-			Some(value)
+			Some(v)
 		},
 		_ => {
 			context.cache_put(key, "no".to_owned(), NEGATIVE_PROBE_TTL_SECS);
@@ -96,134 +105,111 @@ fn api_json(reply: &Fetched, context: &Context, key: &str) -> Option<Value> {
 	}
 }
 
-fn markdown(topic: &Value, title: &str, requested: Option<&Value>) -> String {
+fn render(topic: &Value, title: &str, requested: Option<&Value>) -> Md {
 	let stream = topic
 		.get("post_stream")
-		.map_or(&[][..], |stream| arr_of(stream, "posts"));
-	let requested = requested.filter(|post| !stream.iter().any(|p| p.get("id") == post.get("id")));
-	let mut posts = requested
-		.into_iter()
-		.chain(stream)
-		.take(MAX_POSTS)
-		.peekable();
-	let mut md = format!("# {title}\n\n");
-
-	let mut separator = "";
-	for (key, label) in
+		.map_or(&[][..], |s| arr_of(s, "posts"));
+	let requested = requested.filter(|p| !stream.iter().any(|s| s.get("id") == p.get("id")));
+	let mut posts = requested.into_iter().chain(stream).take(20).peekable();
+	let mut md = Md::new(title);
+	let stats: Vec<(&str, Option<String>)> =
 		[("id", "Topic ID"), ("posts_count", "Posts"), ("views", "Views"), ("like_count", "Likes")]
-	{
-		if let Some(n) = u64_of(topic, key) {
-			let _ = write!(md, "{separator}**{label}:** {n}");
-			separator = " | ";
+			.into_iter()
+			.filter_map(|(k, l)| Some((l, Some(u64_of(topic, k)?.to_string()))))
+			.collect();
+	if !stats.is_empty() {
+		let mut first = true;
+		for (label, val) in stats {
+			if !first {
+				md.raw(" | ");
+			}
+			first = false;
+			md.fmt(format_args!("**{label}:** {}", val.unwrap_or_default()));
 		}
+		md.nl();
 	}
-	if !separator.is_empty() {
-		md.push('\n');
-	}
-
-	let category = topic.get("category");
-	let category_name = category
-		.and_then(|category| category.get("name"))
-		.and_then(Value::as_str)
-		.or_else(|| str_of(topic, "category_slug"))
-		.filter(|name| !name.is_empty());
-	let category_id = category
-		.and_then(|category| u64_of(category, "id"))
+	let cat = topic.get("category");
+	let cat_name = cat
+		.and_then(|c| str_of(c, "name"))
+		.or_else(|| str_of(topic, "category_slug"));
+	let cat_id = cat
+		.and_then(|c| u64_of(c, "id"))
 		.or_else(|| u64_of(topic, "category_id"));
-	if category_name.is_some() || category_id.is_some() {
-		md.push_str("**Category:**");
-		if let Some(name) = category_name {
-			let _ = write!(md, " {name}");
+	if cat_name.is_some() || cat_id.is_some() {
+		md.raw("**Category:**");
+		if let Some(name) = cat_name {
+			md.fmt(format_args!(" {name}"));
 		}
-		if let Some(id) = category_id {
-			let _ = write!(md, " #{id}");
+		if let Some(id) = cat_id {
+			md.fmt(format_args!(" #{id}"));
 		}
-		md.push('\n');
+		md.nl();
 	}
-	let mut tags = arr_of(topic, "tags").iter().filter_map(Value::as_str);
-	if let Some(first) = tags.next() {
-		let _ = write!(md, "**Tags:** {first}");
-		for tag in tags {
-			let _ = write!(md, ", {tag}");
-		}
-		md.push('\n');
-	}
-	let created_by = topic
+	md.list_kv("Tags", &strs_of(topic, "tags"));
+	let creator = topic
 		.get("details")
 		.and_then(|d| d.get("created_by"))
 		.and_then(author);
 	let created_at = str_of(topic, "created_at");
-	if created_by.is_some() || created_at.is_some() {
-		let _ = writeln!(
-			md,
-			"**Created by:** {} - {}",
-			named_or_unknown(created_by),
-			created_at.and_then(iso_date).unwrap_or_default(),
-		);
+	if creator.is_some() || created_at.is_some() {
+		md.fmt(format_args!(
+			"**Created by:** {} - {}\n",
+			creator.as_deref().unwrap_or("unknown"),
+			created_at.and_then(iso_date).unwrap_or_default()
+		));
 	}
-	md.push('\n');
-
-	let excerpt = str_of(topic, "excerpt").map(|html| html_to_markdown(html, None));
-	let mut first_body = if excerpt.is_none() {
-		posts.peek().copied().map(post_body)
-	} else {
-		None
-	};
-	if let Some(description) = excerpt
+	md.nl();
+	let excerpt = str_of(topic, "excerpt").map(|h| html_to_markdown(h, None));
+	let mut first_body = excerpt
+		.is_none()
+		.then(|| posts.peek().copied().map(post_body))
+		.flatten();
+	if let Some(desc) = excerpt
 		.as_deref()
 		.or(first_body.as_deref())
 		.filter(|s| !s.is_empty())
 	{
-		let _ = write!(md, "## Description\n\n{description}\n\n");
+		md.fmt(format_args!("## Description\n\n{desc}\n\n"));
 	}
 	if posts.peek().is_some() {
-		md.push_str("## Posts\n\n");
+		md.raw("## Posts\n\n");
 	}
 	for post in posts {
 		let label = u64_of(post, "post_number")
 			.or_else(|| u64_of(post, "id"))
 			.unwrap_or(0);
-		let author = named_or_unknown(author(post));
-		let date = str_of(post, "created_at")
-			.and_then(iso_date)
-			.unwrap_or_default();
-		let likes = u64_of(post, "like_count").unwrap_or(0);
-		let _ = write!(md, "### Post {label} - {author} - {date} - Likes: {likes}\n\n");
 		let body = first_body.take().unwrap_or_else(|| post_body(post));
-		let text = if body.is_empty() {
-			"_No content available._"
-		} else {
-			body.as_ref()
-		};
-		let _ = write!(md, "{text}\n\n---\n\n");
+		md.fmt(format_args!(
+			"### Post {label} - {} - {} - Likes: {}\n\n{}\n\n---\n\n",
+			author(post).unwrap_or_else(|| "unknown".to_owned()),
+			str_of(post, "created_at")
+				.and_then(iso_date)
+				.unwrap_or_default(),
+			u64_of(post, "like_count").unwrap_or(0),
+			if body.is_empty() {
+				"_No content available._"
+			} else {
+				body.as_ref()
+			}
+		));
 	}
 	md
 }
 
-fn author(user: &Value) -> Option<impl fmt::Display + '_> {
-	let name = str_of(user, "name");
-	let username = str_of(user, "username");
-	(name.is_some() || username.is_some()).then(|| {
-		fmt::from_fn(move |f| match (name, username) {
-			(Some(name), Some(user)) if name != user => write!(f, "{name} (@{user})"),
-			(_, Some(user)) => write!(f, "@{user}"),
-			(name, None) => f.write_str(name.unwrap_or_default()),
-		})
-	})
-}
-
-fn named_or_unknown(author: Option<impl fmt::Display>) -> impl fmt::Display {
-	fmt::from_fn(move |f| match &author {
-		Some(author) => fmt::Display::fmt(author, f),
-		None => f.write_str("unknown"),
-	})
+fn author(user: &Value) -> Option<String> {
+	match (str_of(user, "name"), str_of(user, "username")) {
+		(Some(n), Some(u)) if n != u => Some(format!("{n} (@{u})")),
+		(_, Some(u)) => Some(format!("@{u}")),
+		(Some(n), None) => Some(n.to_owned()),
+		(None, None) => None,
+	}
 }
 
 fn post_body(post: &Value) -> Cow<'_, str> {
 	if let Some(raw) = str_of(post, "raw") {
 		return Cow::Borrowed(raw);
 	}
-	str_of(post, "cooked").map_or(Cow::Borrowed(""), |html| Cow::Owned(html_to_markdown(html, None)))
+	str_of(post, "cooked").map_or(Cow::Borrowed(""), |h| Cow::Owned(html_to_markdown(h, None)))
 }
 
 #[cfg(test)]

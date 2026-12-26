@@ -3,14 +3,13 @@
 //! needs two requests: the handle is resolved to a DID, then the thread is
 //! read.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
 use super::{
-	Action, Context, Done, Fetch, Site, arr_of, f64_of, fetch, format_number, segment, str_of,
-	u64_of,
+	Action, Context, Site, arr_of, format_number,
+	helpers::{Md, count_str, fetch_json, host_segs},
+	segment, str_of, u64_of,
 };
 
 /// Registry entry.
@@ -18,248 +17,190 @@ pub const SITE: Site = Site { name: "bluesky", open };
 
 const API: &str = "https://public.api.bsky.app/xrpc";
 const METHOD: &str = "bluesky-api";
-/// Replies rendered under a post.
-const REPLIES: usize = 10;
 
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	if !matches!(url.host_str()?, "bsky.app" | "www.bsky.app") {
+	let parts = host_segs(url, &["bsky.app", "www.bsky.app"])?;
+	let ["profile", handle, rest @ ..] = parts.as_slice() else {
 		return None;
-	}
-	let parts: Vec<&str> = url
-		.path()
-		.split('/')
-		.filter(|part| !part.is_empty())
-		.collect();
-	if *parts.first()? != "profile" {
-		return None;
-	}
-	let handle = *parts.get(1)?;
-	if parts.get(2).copied() == Some("post")
-		&& let Some(rkey) = parts.get(3)
-	{
+	};
+	if let ["post", rkey, ..] = rest {
 		return thread(handle, rkey);
 	}
 	profile(handle)
-}
-
-/// Profile stats from one `getProfile` request.
-fn profile(handle: &str) -> Option<Action> {
-	fetch(Fetch::get(actor_url(handle)).accept_json(), move |reply, _| {
-		let profile = reply.json_value()?;
-		let name = str_of(&profile, "displayName")
-			.or_else(|| str_of(&profile, "handle"))
-			.unwrap_or("Bluesky");
-		let mut md = format!("# {name}\n\n");
-		let _ = write!(md, "**@{}**\n\n", str_of(&profile, "handle").unwrap_or_default());
-		if let Some(description) = str_of(&profile, "description") {
-			let _ = write!(md, "{description}\n\n");
-		}
-		md.push_str("---\n\n");
-		let _ = writeln!(md, "- **Followers:** {}", count(&profile, "followersCount"));
-		let _ = writeln!(md, "- **Following:** {}", count(&profile, "followsCount"));
-		let _ = writeln!(md, "- **Posts:** {}", count(&profile, "postsCount"));
-		if let Some(created_at) = str_of(&profile, "createdAt") {
-			let _ = writeln!(md, "- **Joined:** {}", long_date(created_at));
-		}
-		let _ = write!(md, "\n**DID:** `{}`\n", str_of(&profile, "did").unwrap_or_default());
-		Done::new(md, METHOD)
-			.title(name)
-			.note("Fetched via AT Protocol API")
-			.finish()
-	})
-}
-
-/// A post with its parent and first replies; the handle is resolved first.
-fn thread(handle: &str, rkey: &str) -> Option<Action> {
-	let rkey = rkey.to_owned();
-	fetch(Fetch::get(actor_url(handle)).accept_json(), move |reply, _| {
-		let did = str_of(&reply.json_value()?, "did")?.to_owned();
-		let at_uri = format!("at://{did}/app.bsky.feed.post/{rkey}");
-		let url = format!(
-			"{API}/app.bsky.feed.getPostThread?uri={}&depth=6&parentHeight=3",
-			segment(&at_uri)
-		);
-		fetch(Fetch::get(url).accept_json(), move |reply, _| {
-			let data = reply.json_value()?;
-			let thread = data.get("thread")?;
-			let post = thread.get("post")?;
-			let mut md = String::from("# Bluesky Post\n\n");
-			if let Some(parent) = thread.get("parent").and_then(|parent| parent.get("post")) {
-				md.push_str("**Replying to:**\n");
-				md.push_str(&format_post(parent, true));
-				md.push_str("\n---\n\n");
-			}
-			md.push_str(&format_post(post, false));
-			let replies = arr_of(thread, "replies");
-			if !replies.is_empty() {
-				md.push_str("\n---\n\n## Replies\n\n");
-				for reply in replies
-					.iter()
-					.filter_map(|reply| reply.get("post"))
-					.take(REPLIES)
-				{
-					md.push_str(&format_post(reply, false));
-					md.push_str("\n---\n\n");
-				}
-			}
-			Done::new(md, METHOD)
-				.title("Bluesky Post")
-				.note(format!("AT URI: {at_uri}"))
-				.finish()
-		})
-	})
 }
 
 fn actor_url(handle: &str) -> String {
 	format!("{API}/app.bsky.actor.getProfile?actor={}", segment(handle))
 }
 
-fn count(profile: &Value, key: &str) -> String {
-	format_number(f64_of(profile, key).unwrap_or(0.0))
+fn profile(handle: &str) -> Option<Action> {
+	fetch_json(actor_url(handle), move |p, _| {
+		let name = str_of(&p, "displayName")
+			.or_else(|| str_of(&p, "handle"))
+			.unwrap_or("Bluesky");
+		let mut md = Md::new(name);
+		md.fmt(format_args!("**@{}**\n\n", str_of(&p, "handle").unwrap_or_default()))
+			.desc(str_of(&p, "description"))
+			.raw("---\n\n")
+			.fmt(format_args!(
+				"- **Followers:** {}\n- **Following:** {}\n- **Posts:** {}\n",
+				count_str(&p, "followersCount"),
+				count_str(&p, "followsCount"),
+				count_str(&p, "postsCount")
+			));
+		if let Some(created) = str_of(&p, "createdAt") {
+			md.fmt(format_args!("- **Joined:** {}\n", fmt_date(created, true)));
+		}
+		md.fmt(format_args!("\n**DID:** `{}`\n", str_of(&p, "did").unwrap_or_default()));
+		md.done(METHOD, name, "Fetched via AT Protocol API")
+	})
 }
 
-/// One post, quoted (parent, indented) or shown in full with its embeds, date
-/// and stats.
-fn format_post(post: &Value, quote: bool) -> String {
+fn thread(handle: &str, rkey: &str) -> Option<Action> {
+	let rkey = rkey.to_owned();
+	fetch_json(actor_url(handle), move |actor, _| {
+		let at_uri = format!("at://{}/app.bsky.feed.post/{rkey}", str_of(&actor, "did")?);
+		let url = format!(
+			"{API}/app.bsky.feed.getPostThread?uri={}&depth=6&parentHeight=3",
+			segment(&at_uri)
+		);
+		fetch_json(url, move |data, _| {
+			let t = data.get("thread")?;
+			let mut md = Md::new("Bluesky Post");
+			if let Some(parent) = t.get("parent").and_then(|p| p.get("post")) {
+				md.raw("**Replying to:**\n");
+				write_post(&mut md, parent, true);
+				md.raw("\n---\n\n");
+			}
+			write_post(&mut md, t.get("post")?, false);
+			let replies = arr_of(t, "replies");
+			if !replies.is_empty() {
+				md.raw("\n---\n\n## Replies\n\n");
+				for r in replies.iter().filter_map(|r| r.get("post")).take(10) {
+					write_post(&mut md, r, false);
+					md.raw("\n---\n\n");
+				}
+			}
+			md.done(METHOD, "Bluesky Post", format!("AT URI: {at_uri}"))
+		})
+	})
+}
+
+fn write_post(md: &mut Md, post: &Value, quote: bool) {
 	let author = post.get("author");
+	let handle = author.and_then(|a| str_of(a, "handle")).unwrap_or_default();
 	let name = author
-		.and_then(|author| str_of(author, "displayName").or_else(|| str_of(author, "handle")))
-		.unwrap_or_default();
-	let handle = author
-		.and_then(|author| str_of(author, "handle"))
-		.unwrap_or_default();
+		.and_then(|a| str_of(a, "displayName"))
+		.unwrap_or(handle);
 	let record = post.get("record");
 	let date = record
-		.and_then(|record| str_of(record, "createdAt"))
-		.map_or_else(String::new, concise_date);
-	let text = record
-		.and_then(|record| str_of(record, "text"))
-		.unwrap_or_default();
-
-	let mut md = String::new();
+		.and_then(|r| str_of(r, "createdAt"))
+		.map_or_else(String::new, |s| fmt_date(s, false));
+	let text = record.and_then(|r| str_of(r, "text")).unwrap_or_default();
 	if quote {
-		let _ = write!(md, "> **{name}** (@{handle}) - {date}\n>\n");
-		md.push_str(
-			&text
-				.lines()
-				.map(|line| format!("> {line}"))
-				.collect::<Vec<_>>()
-				.join("\n"),
-		);
-		md.push('\n');
+		md.fmt(format_args!("> **{name}** (@{handle}) - {date}\n>\n"));
+		write_quoted(md, text);
 	} else {
-		let _ = write!(md, "**{name}** (@{handle})\n*{date}*\n\n{text}\n");
+		md.fmt(format_args!("**{name}** (@{handle})\n*{date}*\n\n{text}\n"));
 	}
-
 	if let Some(embed) = post.get("embed") {
-		let kind = str_of(embed, "$type");
-		if kind == Some("app.bsky.embed.external#view") {
-			if let Some(external) = embed.get("external") {
-				let uri = str_of(external, "uri").unwrap_or_default();
-				let _ = write!(md, "\n📎 [{}]({uri})", str_of(external, "title").unwrap_or(uri));
-				if let Some(description) = str_of(external, "description") {
-					let _ = write!(md, "\n*{description}*");
-				}
-				md.push('\n');
-			}
-		} else if kind == Some("app.bsky.embed.images#view") {
-			if let Some(images) = embed.get("images").and_then(Value::as_array) {
-				let _ = write!(md, "\n🖼️ {} image(s)", images.len());
-				for image in images {
-					if let Some(alt) = str_of(image, "alt") {
-						let _ = write!(md, "\n- Alt: \"{alt}\"");
+		match str_of(embed, "$type") {
+			Some("app.bsky.embed.external#view") => {
+				if let Some(ext) = embed.get("external") {
+					let uri = str_of(ext, "uri").unwrap_or_default();
+					md.fmt(format_args!("\n📎 [{}]({uri})", str_of(ext, "title").unwrap_or(uri)));
+					if let Some(d) = str_of(ext, "description") {
+						md.fmt(format_args!("\n*{d}*"));
 					}
+					md.nl();
 				}
-				md.push('\n');
-			}
-		} else if matches!(
-			kind,
-			Some("app.bsky.embed.record#view" | "app.bsky.embed.recordWithMedia#view")
-		) && let Some(record) = embed.get("record")
-		{
-			let quoted_text = record.get("value").and_then(|value| str_of(value, "text"));
-			if let (Some(quoted_text), Some(author)) = (quoted_text, record.get("author")) {
-				let handle = str_of(author, "handle");
-				let name = str_of(author, "displayName").or(handle).unwrap_or_default();
-				let handle = handle.unwrap_or_default();
-				let _ = write!(md, "\n**Quoted post:**\n> **{name}** (@{handle})\n");
-				md.push_str(
-					&quoted_text
-						.lines()
-						.map(|line| format!("> {line}"))
-						.collect::<Vec<_>>()
-						.join("\n"),
-				);
-				md.push('\n');
-			}
+			},
+			Some("app.bsky.embed.images#view") => {
+				if let Some(imgs) = embed.get("images").and_then(Value::as_array) {
+					md.fmt(format_args!("\n🖼️ {} image(s)", imgs.len()));
+					for img in imgs {
+						if let Some(alt) = str_of(img, "alt") {
+							md.fmt(format_args!("\n- Alt: \"{alt}\""));
+						}
+					}
+					md.nl();
+				}
+			},
+			Some("app.bsky.embed.record#view" | "app.bsky.embed.recordWithMedia#view") => {
+				if let Some(rec) = embed.get("record")
+					&& let (Some(qt), Some(a)) =
+						(rec.get("value").and_then(|v| str_of(v, "text")), rec.get("author"))
+				{
+					let h = str_of(a, "handle").unwrap_or_default();
+					md.fmt(format_args!(
+						"\n**Quoted post:**\n> **{}** (@{h})\n",
+						str_of(a, "displayName").unwrap_or(h)
+					));
+					write_quoted(md, qt);
+				}
+			},
+			_ => {},
 		}
 	}
-
 	if !quote {
-		let stats =
+		let stats: Vec<String> =
 			[("likeCount", "❤️"), ("repostCount", "🔁"), ("replyCount", "💬"), ("quoteCount", "📝")]
-				.iter()
-				.filter_map(|(key, emoji)| {
-					let count = u64_of(post, key).filter(|count| *count > 0)?;
-					Some(format!("{emoji} {}", format_number(count as f64)))
+				.into_iter()
+				.filter_map(|(k, icon)| {
+					Some(format!("{icon} {}", format_number(u64_of(post, k).filter(|&c| c > 0)? as f64)))
 				})
-				.collect::<Vec<_>>();
+				.collect();
 		if !stats.is_empty() {
-			let _ = write!(md, "\n{}\n", stats.join(" • "));
+			md.fmt(format_args!("\n{}\n", stats.join(" • ")));
 		}
 	}
-	md
 }
 
-const MONTHS_SHORT: [&str; 12] =
-	["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const MONTHS_LONG: [&str; 12] = [
-	"January",
-	"February",
-	"March",
-	"April",
-	"May",
-	"June",
-	"July",
-	"August",
-	"September",
-	"October",
-	"November",
-	"December",
+fn write_quoted(md: &mut Md, text: &str) {
+	for (i, line) in text.lines().enumerate() {
+		if i > 0 {
+			md.nl();
+		}
+		md.fmt(format_args!("> {line}"));
+	}
+	md.nl();
+}
+
+const MONTHS: [(&str, &str); 12] = [
+	("Jan", "January"),
+	("Feb", "February"),
+	("Mar", "March"),
+	("Apr", "April"),
+	("May", "May"),
+	("Jun", "June"),
+	("Jul", "July"),
+	("Aug", "August"),
+	("Sep", "September"),
+	("Oct", "October"),
+	("Nov", "November"),
+	("Dec", "December"),
 ];
 
-/// `Month D, YYYY, HH:MM AM/PM` (UTC) of an ISO-8601 timestamp.
-fn concise_date(text: &str) -> String {
-	let Some((year, month, day, hour, minute)) = parts(text) else {
+fn fmt_date(text: &str, long: bool) -> String {
+	let num = |a, b| text.get(a..b)?.parse::<i64>().ok();
+	let (Some(y), Some(m), Some(d)) =
+		(num(0, 4), num(5, 7).filter(|m| (1..=12).contains(m)), num(8, 10))
+	else {
 		return String::new();
 	};
-	let meridiem = if hour < 12 { "AM" } else { "PM" };
-	let hour = if hour % 12 == 0 { 12 } else { hour % 12 };
-	let month = MONTHS_SHORT[(month - 1) as usize];
-	format!("{month} {day}, {year}, {hour:02}:{minute:02} {meridiem}")
-}
-
-/// `Month D, YYYY` of an ISO-8601 timestamp.
-fn long_date(text: &str) -> String {
-	let Some((year, month, day, ..)) = parts(text) else {
-		return String::new();
-	};
-	let month = MONTHS_LONG[(month - 1) as usize];
-	format!("{month} {day}, {year}")
-}
-
-/// `(year, month, day, hour, minute)` of an ISO-8601 timestamp.
-fn parts(text: &str) -> Option<(i64, i64, i64, i64, i64)> {
-	if text.len() < 16 {
-		return None;
+	let (short, full) = MONTHS[(m - 1) as usize];
+	if long {
+		return if num(11, 13).is_some() && num(14, 16).is_some() {
+			format!("{full} {d}, {y}")
+		} else {
+			String::new()
+		};
 	}
-	let number = |from: usize, to: usize| text.get(from..to)?.parse::<i64>().ok();
-	let year = number(0, 4)?;
-	let month = number(5, 7).filter(|month| (1..=12).contains(month))?;
-	let day = number(8, 10)?;
-	let hour = number(11, 13)?;
-	let minute = number(14, 16)?;
-	Some((year, month, day, hour, minute))
+	let (Some(h), Some(min)) = (num(11, 13), num(14, 16)) else {
+		return String::new();
+	};
+	let (h12, ap) = (if h % 12 == 0 { 12 } else { h % 12 }, if h < 12 { "AM" } else { "PM" });
+	format!("{short} {d}, {y}, {h12:02}:{min:02} {ap}")
 }
 
 #[cfg(test)]

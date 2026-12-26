@@ -17,7 +17,7 @@ use gix::{
 };
 
 use super::open::load_index_or_empty;
-use crate::error::{Error, Result};
+use crate::error::{Result, be};
 
 pub(crate) struct WorktreeFilter<'repo> {
 	pipeline: gix::filter::Pipeline<'repo>,
@@ -38,9 +38,7 @@ impl<'repo> WorktreeFilter<'repo> {
 		op: &'static str,
 		index: gix::index::State,
 	) -> Result<Self> {
-		let (pipeline, _) = repo
-			.filter_pipeline(None)
-			.map_err(|err| Error::backend(op, err))?;
+		let (pipeline, _) = repo.filter_pipeline(None).map_err(be(op))?;
 		Ok(Self { pipeline, index, verbatim: BTreeSet::new(), op })
 	}
 
@@ -69,7 +67,7 @@ impl<'repo> WorktreeFilter<'repo> {
 		let converted = match self
 			.pipeline
 			.convert_to_git(bytes.as_slice(), Path::new(path), &self.index)
-			.map_err(|err| Error::backend(self.op, err))?
+			.map_err(be(self.op))?
 		{
 			ToGitOutcome::Unchanged(_) => None,
 			ToGitOutcome::Buffer(buf) => Some(buf.to_vec()),
@@ -82,8 +80,6 @@ impl<'repo> WorktreeFilter<'repo> {
 		Ok(converted.unwrap_or(bytes))
 	}
 
-	/// Convert blob `bytes` destined for repo-relative `path` to worktree
-	/// content.
 	pub(crate) fn git_to_worktree(&mut self, path: &str, bytes: Vec<u8>) -> Result<Vec<u8>> {
 		let converted = match self
 			.pipeline
@@ -91,7 +87,7 @@ impl<'repo> WorktreeFilter<'repo> {
 				can_delay:        Delay::Forbid,
 				unknown_encoding: to_worktree::UnknownEncoding::Fail,
 			})
-			.map_err(|err| Error::backend(self.op, err))?
+			.map_err(be(self.op))?
 		{
 			ToWorktreeOutcome::Unchanged(_) => None,
 			ToWorktreeOutcome::Buffer(buf) => Some(buf.to_vec()),

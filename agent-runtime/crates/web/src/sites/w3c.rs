@@ -2,62 +2,97 @@
 //! latest version from the W3C API, plus the editor list when the API links
 //! one.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, arr_of, fetch, html_to_markdown, segment, str_of};
+use super::{
+	Action, Context, Done, Fetch, Site, fetch,
+	helpers::{Md, decode_lossy, fetch_json, field_strs, host_segs, is_digits},
+	html_to_markdown, segment, str_of,
+};
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "w3c", open };
 
 const API: &str = "https://api.w3.org/specifications";
-const METHOD: &str = "w3c-api";
 
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	if !matches!(url.host_str()?, "www.w3.org" | "w3.org") {
-		return None;
-	}
-	let shortname = shortname(url.path())?;
+	let segs = host_segs(url, &["www.w3.org", "w3.org"])?;
+	let is_year = |s: &str| s.len() == 4 && is_digits(s);
+	let shortname = match segs.as_slice() {
+		["TR", s] if !is_year(s) => decode_lossy(s),
+		["TR", yr, ver, ..] if is_year(yr) => {
+			let word = ver.bytes().take_while(u8::is_ascii_alphabetic).count();
+			if word == 0 || ver.as_bytes().get(word) != Some(&b'-') {
+				return None;
+			}
+			let rest = &ver[word + 1..];
+			let (mid, tail) = rest.split_at(rest.len().checked_sub(9)?);
+			if mid.is_empty() || !tail.starts_with('-') || !is_digits(&tail[1..]) {
+				return None;
+			}
+			decode_lossy(mid)
+		},
+		_ => return None,
+	};
 	let spec_url = format!("{API}/{}", segment(&shortname));
 	let latest_url = format!("{spec_url}/versions/latest");
-	fetch(Fetch::get(spec_url).accept_json(), move |reply, _| {
-		let spec = reply.json_value()?;
-		fetch(Fetch::get(latest_url).accept_json(), move |reply, _| {
-			let latest = reply.json_value()?;
-			let title = str_of(&spec, "title").map(str::to_owned);
+	fetch_json(spec_url, move |spec, _| {
+		fetch_json(latest_url, move |latest, _| {
 			let name = str_of(&spec, "shortname").unwrap_or(&shortname).to_owned();
-			let description = str_of(&spec, "description").or_else(|| str_of(&spec, "abstract"));
-			let abstract_md = description
-				.map(|description| html_to_markdown(description, None).trim().to_owned())
-				.filter(|abstract_md| !abstract_md.is_empty());
-			let latest_version = str_of(&latest, "uri")
+			let title = str_of(&spec, "title").map(str::to_owned);
+			let abs = str_of(&spec, "description")
+				.or_else(|| str_of(&spec, "abstract"))
+				.map(|d| html_to_markdown(d, None).trim().to_owned())
+				.filter(|s| !s.is_empty());
+			let latest_ver = str_of(&latest, "uri")
 				.or_else(|| str_of(&latest, "shortlink"))
 				.or_else(|| str_of(&spec, "shortlink"))
 				.map(str::to_owned);
 			let status = str_of(&latest, "status").map(str::to_owned);
 			let history = link(&spec, "version-history").map(str::to_owned);
 			let editors_url = link(&latest, "editors").map(str::to_owned);
-
 			let finish = move |editors: Vec<String>| {
-				let md = render(
-					&name,
-					title.as_deref(),
-					abstract_md.as_deref(),
-					status.as_deref(),
-					&editors,
-					latest_version.as_deref(),
-					history.as_deref(),
-				);
-				let mut done = Done::new(md, METHOD).note("Fetched via W3C API");
-				done.url = latest_version;
-				Some(Action::Done(done))
+				let mut md = Md::new(title.as_deref().unwrap_or(&name));
+				if let Some(a) = abs {
+					md.fmt(format_args!("## Abstract\n\n{a}\n\n"));
+				}
+				md.raw("## Metadata\n\n").kv_req("Shortname", &name);
+				if let Some(st) = status {
+					let l = st.to_ascii_lowercase();
+					let code = [
+						("working draft", "WD"),
+						("candidate recommendation", "CR"),
+						("proposed recommendation", "PR"),
+						("recommendation", "REC"),
+					]
+					.into_iter()
+					.find_map(|(needle, c)| l.contains(needle).then_some(c));
+					match code {
+						Some(c) => md.kv_req("Status", format_args!("{c} ({st})")),
+						None => md.kv_req("Status", st),
+					};
+				}
+				md.list_kv("Editors", &editors)
+					.kv("Latest Version", latest_ver.as_deref())
+					.kv("History", history);
+				let mut done = Done::new(md.finish(), "w3c-api").note("Fetched via W3C API");
+				done.url = latest_ver;
+				done.finish()
 			};
-			// `finish` moves its captures; both arms are exclusive.
 			match editors_url {
-				Some(editors_url) => fetch(Fetch::get(editors_url), move |reply, _| {
-					finish(editors(reply.json_value().as_ref()))
+				Some(u) => fetch(Fetch::get(u), move |reply, _| {
+					let names = reply
+						.json_value()
+						.and_then(|p| {
+							Some(
+								field_strs(p.get("_links")?, "editors", "title")
+									.into_iter()
+									.map(str::to_owned)
+									.collect(),
+							)
+						})
+						.unwrap_or_default();
+					finish(names)
 				}),
 				None => finish(Vec::new()),
 			}
@@ -65,143 +100,8 @@ fn open(url: &Url, _: &Context) -> Option<Action> {
 	})
 }
 
-/// The `href` a `_links/<key>` entry points at.
 fn link<'a>(payload: &'a Value, key: &str) -> Option<&'a str> {
-	payload.get("_links")?.get(key)?.get("href")?.as_str()
-}
-
-/// Editor names from an editors payload.
-fn editors(payload: Option<&Value>) -> Vec<String> {
-	let Some(links) = payload.and_then(|payload| payload.get("_links")) else {
-		return Vec::new();
-	};
-	arr_of(links, "editors")
-		.iter()
-		.filter_map(|entry| str_of(entry, "title"))
-		.map(str::to_owned)
-		.collect()
-}
-
-/// The specification shortname of a `/TR/…` path.
-fn shortname(path: &str) -> Option<String> {
-	let segments = path
-		.trim_end_matches('/')
-		.split('/')
-		.filter(|segment| !segment.is_empty())
-		.collect::<Vec<_>>();
-	if segments.len() < 2 || segments[0] != "TR" {
-		return None;
-	}
-	if segments.len() == 2 {
-		return (!is_year(segments[1])).then(|| decode(segments[1]));
-	}
-	if !is_year(segments[1]) {
-		return None;
-	}
-	// `WORD-<shortname>-YYYYMMDD`, e.g. `PR-webdriver2-20240928`.
-	let version = segments[2];
-	let word = version
-		.chars()
-		.take_while(char::is_ascii_alphabetic)
-		.count();
-	if word == 0 || version.as_bytes().get(word) != Some(&b'-') {
-		return None;
-	}
-	let rest = &version[word + 1..];
-	let (middle, tail) = rest.split_at(rest.len().checked_sub(9)?);
-	if middle.is_empty()
-		|| !tail.starts_with('-')
-		|| !tail[1..].bytes().all(|byte| byte.is_ascii_digit())
-	{
-		return None;
-	}
-	Some(decode(middle))
-}
-
-fn is_year(segment: &str) -> bool {
-	segment.len() == 4 && segment.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-/// `WD`/`CR`/`PR`/`REC` with the API's own wording as the label.
-fn status_code(status: &str) -> Option<&'static str> {
-	let lower = status.to_lowercase();
-	if lower.contains("working draft") {
-		return Some("WD");
-	}
-	if lower.contains("candidate recommendation") {
-		return Some("CR");
-	}
-	if lower.contains("proposed recommendation") {
-		return Some("PR");
-	}
-	if lower.contains("recommendation") {
-		return Some("REC");
-	}
-	None
-}
-
-/// The Markdown body.
-fn render(
-	name: &str,
-	title: Option<&str>,
-	abstract_md: Option<&str>,
-	status: Option<&str>,
-	editors: &[String],
-	latest_version: Option<&str>,
-	history: Option<&str>,
-) -> String {
-	let mut md = format!("# {}\n\n", title.unwrap_or(name));
-	if let Some(abstract_md) = abstract_md {
-		let _ = writeln!(md, "## Abstract\n\n{abstract_md}\n");
-	}
-	md.push_str("## Metadata\n\n");
-	let _ = writeln!(md, "**Shortname:** {name}");
-	if let Some(status) = status {
-		match status_code(status) {
-			Some(code) => {
-				let _ = writeln!(md, "**Status:** {code} ({status})");
-			},
-			None => {
-				let _ = writeln!(md, "**Status:** {status}");
-			},
-		}
-	}
-	if !editors.is_empty() {
-		let _ = writeln!(md, "**Editors:** {}", editors.join(", "));
-	}
-	if let Some(latest_version) = latest_version {
-		let _ = writeln!(md, "**Latest Version:** {latest_version}");
-	}
-	if let Some(history) = history {
-		let _ = writeln!(md, "**History:** {history}");
-	}
-	md
-}
-
-/// Percent-decode a URL component (UTF-8, `%XX`).
-fn decode(text: &str) -> String {
-	let bytes = text.as_bytes();
-	let mut out = Vec::with_capacity(bytes.len());
-	let mut i = 0;
-	while i < bytes.len() {
-		if bytes[i] == b'%'
-			&& i + 2 < bytes.len()
-			&& let (Some(high), Some(low)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
-		{
-			out.push(high << 4 | low);
-			i += 3;
-			continue;
-		}
-		out.push(bytes[i]);
-		i += 1;
-	}
-	String::from_utf8_lossy(&out).into_owned()
-}
-
-fn hex(byte: u8) -> Option<u8> {
-	(byte as char)
-		.to_digit(16)
-		.and_then(|digit| u8::try_from(digit).ok())
+	payload.pointer(&format!("/_links/{key}/href"))?.as_str()
 }
 
 #[cfg(test)]

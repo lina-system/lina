@@ -2,78 +2,57 @@
 //! the license's YAML front matter (title, SPDX id, permissions, conditions,
 //! limitations) plus its full text, from the site's own raw files.
 
-use std::fmt::Write as _;
-
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, fetch};
+use super::{
+	Action, Context, Fetch, Site, fetch,
+	helpers::{Md, decode_lossy, host_is},
+};
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "choosealicense", open };
 
-const METHOD: &str = "choosealicense";
 const RAW: &str = "https://raw.githubusercontent.com/github/choosealicense.com/gh-pages";
 
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	if !matches!(url.host_str()?, "choosealicense.com" | "www.choosealicense.com") {
+	if !host_is(url, &["choosealicense.com", "www.choosealicense.com"]) {
 		return None;
 	}
-	let path = url.path();
-	let license = license_slug(path);
-	let is_appendix = license.is_none()
-		&& path
-			.strip_suffix('/')
-			.unwrap_or(path)
-			.eq_ignore_ascii_case("/appendix");
-	if license.is_none() && !is_appendix {
-		return None;
-	}
-	let slug =
-		license.map_or_else(|| "appendix".to_owned(), |slug| percent_decode(slug).to_lowercase());
-	let is_license = license.is_some();
-	let raw = if is_license {
-		format!("{RAW}/_licenses/{slug}.txt")
+	let path = url.path().strip_suffix('/').unwrap_or_else(|| url.path());
+	let (slug, raw, source) = if let Some((pfx, s)) = path.strip_prefix('/')?.split_once('/')
+		&& pfx.eq_ignore_ascii_case("licenses")
+		&& !s.is_empty()
+		&& !s.contains('/')
+	{
+		let slug = decode_lossy(s).to_lowercase();
+		(slug.clone(), format!("{RAW}/_licenses/{slug}.txt"), format!("/licenses/{slug}/"))
+	} else if path.eq_ignore_ascii_case("/appendix") {
+		("appendix".to_owned(), format!("{RAW}/_pages/appendix.md"), "/appendix".to_owned())
 	} else {
-		format!("{RAW}/_pages/appendix.md")
+		return None;
 	};
-
 	fetch(Fetch::get(raw).header("Accept", "text/plain"), move |reply, _| {
 		let content = reply.body_text()?;
-		let (frontmatter, body) = parse_frontmatter(&content);
-		let title = frontmatter.title.unwrap_or_else(|| format_label(&slug));
-		let spdx_id = frontmatter.spdx_id.unwrap_or_else(|| "Unknown".to_owned());
-		let source = if is_license {
-			format!("/licenses/{slug}/")
-		} else {
-			"/appendix".to_owned()
-		};
-
-		let mut md = format!("# {title}\n\n");
-		if let Some(description) = frontmatter.description.as_deref() {
-			let _ = write!(md, "{description}\n\n");
+		let (fm, body) = parse_frontmatter(&content);
+		let title = fm.title.unwrap_or_else(|| format_label(&slug));
+		let mut md = Md::new(&title);
+		md.desc(fm.description.as_deref())
+			.kv_req("SPDX ID", fm.spdx_id.as_deref().unwrap_or("Unknown"))
+			.kv_req("Source", format_args!("https://choosealicense.com{source}"));
+		for (heading, items) in [
+			("Permissions", &fm.permissions),
+			("Conditions", &fm.conditions),
+			("Limitations", &fm.limitations),
+		] {
+			let items: Vec<_> = if items.is_empty() {
+				vec!["None listed".to_owned()]
+			} else {
+				items.iter().map(|s| format_label(s)).collect()
+			};
+			md.bullets(heading, &items);
 		}
-		let _ = writeln!(md, "**SPDX ID:** {spdx_id}");
-		let _ = write!(md, "**Source:** https://choosealicense.com{source}\n\n");
-		section(&mut md, "Permissions", &frontmatter.permissions);
-		section(&mut md, "Conditions", &frontmatter.conditions);
-		section(&mut md, "Limitations", &frontmatter.limitations);
-		let text = body.trim();
-		if !text.is_empty() {
-			let _ = write!(md, "---\n\n## License Text\n\n{text}\n");
-		}
-		Done::new(md, METHOD)
-			.title(title)
-			.note("Fetched via Choose a License")
-			.finish()
+		md.hr_section("License Text", Some(body.trim()).filter(|s| !s.is_empty()))
+			.done("choosealicense", title, "Fetched via Choose a License")
 	})
-}
-
-/// `^\/licenses\/([^/]+)\/?$`: the still-encoded slug of a license page.
-fn license_slug(path: &str) -> Option<&str> {
-	let rest = path.strip_suffix('/').unwrap_or(path).strip_prefix('/')?;
-	let (prefix, slug) = rest.split_once('/')?;
-	(prefix.eq_ignore_ascii_case("licenses") && !slug.is_empty() && !slug.contains('/'))
-		.then_some(slug)
 }
 
 #[derive(Default)]
@@ -86,141 +65,86 @@ struct Frontmatter {
 	limitations: Vec<String>,
 }
 
-/// Split a `---`-delimited front matter off `content`; no front matter leaves
-/// the whole content as the body.
 fn parse_frontmatter(content: &str) -> (Frontmatter, String) {
-	let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
-	let mut frontmatter = Frontmatter::default();
-	let Some(rest) = normalized.strip_prefix("---") else {
-		return (frontmatter, normalized.trim().to_owned());
+	let norm = content.replace("\r\n", "\n").replace('\r', "\n");
+	let mut fm = Frontmatter::default();
+	let Some(rest) = norm.strip_prefix("---") else {
+		return (fm, norm.trim().to_owned());
 	};
-	let (metadata, body) = if let Some(end) = rest.find("\n---\n") {
-		(&rest[..end], rest[end + 5..].trim().to_owned())
-	} else if let Some(metadata) = rest.strip_suffix("\n---") {
-		(metadata, String::new())
+	let (meta, body) = if let Some((m, b)) = rest.split_once("\n---\n") {
+		(m, b.trim().to_owned())
+	} else if let Some(m) = rest.strip_suffix("\n---") {
+		(m, String::new())
 	} else {
-		return (frontmatter, normalized.trim().to_owned());
+		return (fm, norm.trim().to_owned());
 	};
-	let mut key: Option<String> = None;
-	for line in metadata.lines() {
-		let line = line.trim();
-		if line.is_empty() || line.starts_with('#') {
-			continue;
-		}
-		if let Some(item) = line.strip_prefix("- ") {
-			let item = item.trim();
-			let list = match key.as_deref() {
-				Some("permissions") => &mut frontmatter.permissions,
-				Some("conditions") => &mut frontmatter.conditions,
-				Some("limitations") => &mut frontmatter.limitations,
+	let mut key = "";
+	for line in meta
+		.lines()
+		.map(str::trim)
+		.filter(|l| !l.is_empty() && !l.starts_with('#'))
+	{
+		if let Some(item) = line
+			.strip_prefix("- ")
+			.map(str::trim)
+			.filter(|s| !s.is_empty())
+		{
+			let list = match key {
+				"permissions" => &mut fm.permissions,
+				"conditions" => &mut fm.conditions,
+				"limitations" => &mut fm.limitations,
 				_ => continue,
 			};
-			if !item.is_empty() {
-				list.push(item.to_owned());
-			}
+			list.push(item.to_owned());
 			continue;
 		}
-		let Some((name, value)) = line.split_once(':') else {
+		let Some((name, val)) = line.split_once(':') else {
 			continue;
 		};
-		let name = name.trim();
-		let value = value.trim().trim_matches(|c| c == '"' || c == '\'');
-		key = Some(name.to_owned());
-		match name {
-			"title" => frontmatter.title = non_empty(value),
-			"spdx-id" | "spdxId" => frontmatter.spdx_id = non_empty(value),
-			"description" => frontmatter.description = non_empty(value),
-			"permissions" => frontmatter.permissions = split_list(value),
-			"conditions" => frontmatter.conditions = split_list(value),
-			"limitations" => frontmatter.limitations = split_list(value),
+		key = name.trim();
+		let val = val.trim().trim_matches(['"', '\'']);
+		let opt = (!val.is_empty()).then(|| val.to_owned());
+		match key {
+			"title" => fm.title = opt,
+			"spdx-id" | "spdxId" => fm.spdx_id = opt,
+			"description" => fm.description = opt,
+			"permissions" => fm.permissions = split_list(val),
+			"conditions" => fm.conditions = split_list(val),
+			"limitations" => fm.limitations = split_list(val),
 			_ => {},
 		}
 	}
-	(frontmatter, body)
+	(fm, body)
 }
 
-fn non_empty(value: &str) -> Option<String> {
-	(!value.is_empty()).then(|| value.to_owned())
-}
-
-/// A comma-separated (or bracket-flow) inline list.
 fn split_list(value: &str) -> Vec<String> {
-	let value = value
-		.strip_prefix('[')
-		.and_then(|rest| rest.strip_suffix(']'))
-		.unwrap_or(value);
 	value
+		.strip_prefix('[')
+		.and_then(|r| r.strip_suffix(']'))
+		.unwrap_or(value)
 		.split(',')
 		.map(str::trim)
-		.filter(|item| !item.is_empty())
+		.filter(|s| !s.is_empty())
 		.map(str::to_owned)
 		.collect()
 }
 
-/// `formatLabel`: slug-ish text to a human label.
 fn format_label(value: &str) -> String {
-	let mut cleaned = String::with_capacity(value.len());
-	let mut spaced = false;
-	for ch in value.chars() {
-		if ch == '-' || ch == '_' || ch.is_whitespace() {
-			if !spaced {
-				cleaned.push(' ');
-				spaced = true;
-			}
-		} else {
-			cleaned.push(ch);
-			spaced = false;
-		}
-	}
-	let cleaned = cleaned.trim();
-	if cleaned.is_empty() {
+	let words: Vec<_> = value
+		.split(|c: char| c == '-' || c == '_' || c.is_whitespace())
+		.filter(|s| !s.is_empty())
+		.collect();
+	if words.is_empty() {
 		return value.to_owned();
 	}
-	let mut chars = cleaned.chars();
-	let first = chars.next().unwrap_or_default().to_uppercase();
-	first.chain(chars).collect()
-}
-
-fn section(out: &mut String, title: &str, items: &[String]) {
-	let _ = write!(out, "## {title}\n\n");
-	if items.is_empty() {
-		out.push_str("- None listed\n\n");
-		return;
-	}
-	for item in items {
-		let _ = writeln!(out, "- {}", format_label(item));
-	}
-	out.push('\n');
-}
-
-/// `decodeURIComponent` of a percent-encoded path; invalid escapes pass
-/// through.
-fn percent_decode(text: &str) -> String {
-	let bytes = text.as_bytes();
-	let mut out = Vec::with_capacity(bytes.len());
-	let mut index = 0;
-	while index < bytes.len() {
-		if bytes[index] == b'%'
-			&& index + 2 < bytes.len()
-			&& let (Some(high), Some(low)) = (hex(bytes[index + 1]), hex(bytes[index + 2]))
-		{
-			out.push(high * 16 + low);
-			index += 3;
-			continue;
-		}
-		out.push(bytes[index]);
-		index += 1;
-	}
-	String::from_utf8_lossy(&out).into_owned()
-}
-
-const fn hex(byte: u8) -> Option<u8> {
-	match byte {
-		b'0'..=b'9' => Some(byte - b'0'),
-		b'a'..=b'f' => Some(byte - b'a' + 10),
-		b'A'..=b'F' => Some(byte - b'A' + 10),
-		_ => None,
-	}
+	let joined = words.join(" ");
+	let mut chars = joined.chars();
+	chars
+		.next()
+		.unwrap_or_default()
+		.to_uppercase()
+		.chain(chars)
+		.collect()
 }
 
 #[cfg(test)]

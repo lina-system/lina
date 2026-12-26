@@ -27,22 +27,32 @@ pub(super) struct Selector {
 }
 
 impl Selector {
-	fn matches(&self, tag: &Element) -> bool {
-		let name = tag.name();
+	fn matches_attrs(
+		&self,
+		name: &str,
+		class: Option<&str>,
+		id: Option<&str>,
+		itemprop: Option<&str>,
+	) -> bool {
 		// XPath `list` names any list element.
 		let list = matches!(name, "ul" | "ol" | "dl");
-		(self.tags.contains(&name) || (list && self.tags.contains(&"list")))
-			&& self.rules.iter().any(|&Rule(attribute, kind, needle)| {
-				let test = |key: &str| {
-					tag.attr(key)
-						.is_some_and(|value| kind.matches(value, needle))
-				};
-				match attribute {
-					Class => test("class"),
-					Id => test("id"),
-					ItemProp => test("itemprop"),
-					IdClass => test("id") || test("class"),
-				}
+		if !(self.tags.contains(&name) || (list && self.tags.contains(&"list"))) {
+			return false;
+		}
+		if class.is_none() && id.is_none() && itemprop.is_none() {
+			return false;
+		}
+		self
+			.rules
+			.iter()
+			.any(|&Rule(attribute, kind, needle)| match attribute {
+				Class => class.is_some_and(|v| kind.matches(v, needle)),
+				Id => id.is_some_and(|v| kind.matches(v, needle)),
+				ItemProp => itemprop.is_some_and(|v| kind.matches(v, needle)),
+				IdClass => {
+					id.is_some_and(|v| kind.matches(v, needle))
+						|| class.is_some_and(|v| kind.matches(v, needle))
+				},
 			})
 	}
 }
@@ -72,8 +82,34 @@ fn folded_eq(text: &[u8], needle: &[u8], caps: &[u8]) -> bool {
 	})
 }
 
-pub(super) fn matches_any(selectors: &[Selector], tag: &Element) -> bool {
-	selectors.iter().any(|selector| selector.matches(tag))
+pub(super) fn matches_any(selectors: &[Selector], tag: Element<'_>) -> bool {
+	if !tag.has_attrs() {
+		return false;
+	}
+	let mut class = None;
+	let mut id = None;
+	let mut itemprop = None;
+	for (k, v) in tag.attrs() {
+		match k {
+			"class" => class = Some(v),
+			"id" => id = Some(v),
+			"itemprop" => itemprop = Some(v),
+			_ => {},
+		}
+	}
+	matches_any_attrs(selectors, tag.name(), class, id, itemprop)
+}
+
+pub(super) fn matches_any_attrs(
+	selectors: &[Selector],
+	name: &str,
+	class: Option<&str>,
+	id: Option<&str>,
+	itemprop: Option<&str>,
+) -> bool {
+	selectors
+		.iter()
+		.any(|selector| selector.matches_attrs(name, class, id, itemprop))
 }
 
 pub(super) const COMMENTS: &[Selector] = &[

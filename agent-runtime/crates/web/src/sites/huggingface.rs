@@ -1,16 +1,19 @@
 //! Hugging Face Hub repository cards and user profiles.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, arr_of, f64_of, fetch, format_number, str_of};
+use super::{
+	Action, Context, Done, Fetch, Site, f64_of, fetch, format_number,
+	helpers::{Md, field_strs, flag, host_segs, raw_strs},
+	str_of,
+};
 
 pub const SITE: Site = Site { name: "huggingface", open };
 
 const ORIGIN: &str = "https://huggingface.co";
-const METHOD: &str = "huggingface";
+const RESERVED: &[&str] =
+	&["datasets", "spaces", "docs", "blog", "pricing", "enterprise", "join", "login", "settings"];
 
 #[derive(Clone, Copy)]
 enum Repo {
@@ -19,60 +22,39 @@ enum Repo {
 	Space,
 }
 
-impl Repo {
-	const fn route(self) -> (&'static str, &'static str, &'static str) {
-		match self {
-			Self::Model { .. } => ("models", "", "Model Card"),
-			Self::Dataset => ("datasets", "datasets/", "Dataset Card"),
-			Self::Space => ("spaces", "spaces/", "Space Info"),
-		}
-	}
-}
-
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	if url.host_str()? != "huggingface.co" {
-		return None;
-	}
-	let mut parts = url.path_segments()?.filter(|part| !part.is_empty());
-	let first = parts.next()?;
-	let second = parts.next();
-	let third = parts.next();
-	if parts.next().is_some() {
-		return None;
-	}
-	let (kind, id) = match (first, second, third) {
-		("datasets", Some(name), None) => (Repo::Dataset, name.to_owned()),
-		("datasets", Some(owner), Some(name)) => (Repo::Dataset, format!("{owner}/{name}")),
-		("spaces", Some(owner), Some(name)) => (Repo::Space, format!("{owner}/{name}")),
-		(
-			"datasets" | "spaces" | "docs" | "blog" | "pricing" | "enterprise" | "join" | "login"
-			| "settings",
-			..,
-		) => {
-			return None;
-		},
-		(owner, Some(name), None) => (Repo::Model { short: false }, format!("{owner}/{name}")),
-		(name, None, None) => (Repo::Model { short: true }, name.to_owned()),
+	let segs = host_segs(url, &["huggingface.co"])?;
+	let (kind, id) = match segs.as_slice() {
+		["datasets", n] => (Repo::Dataset, (*n).to_owned()),
+		["datasets", o, n] => (Repo::Dataset, format!("{o}/{n}")),
+		["spaces", o, n] => (Repo::Space, format!("{o}/{n}")),
+		[f, ..] if RESERVED.contains(f) => return None,
+		[o, n] => (Repo::Model { short: false }, format!("{o}/{n}")),
+		[n] => (Repo::Model { short: true }, (*n).to_owned()),
 		_ => return None,
 	};
-	let (api, prefix, card_name) = kind.route();
+	let (api, pfx, card) = match kind {
+		Repo::Model { .. } => ("models", "", "Model Card"),
+		Repo::Dataset => ("datasets", "datasets/", "Dataset Card"),
+		Repo::Space => ("spaces", "spaces/", "Space Info"),
+	};
 	fetch(Fetch::get(format!("{ORIGIN}/api/{api}/{id}")).accept_json(), move |reply, _| {
 		let data = reply.json_value();
-		let summary = data.as_ref().and_then(|data| repo_summary(data, kind));
-		match summary {
-			Some((title, md)) => {
-				let done = with_url(Done::new(md, METHOD).title(title), reply.url);
-				fetch(
-					Fetch::get(format!("{ORIGIN}/{prefix}{id}/raw/main/README.md")),
-					move |readme, _| {
-						let mut done = done;
-						if let Some(text) = readme.body_text().filter(|text| !text.trim().is_empty()) {
-							let _ = write!(done.markdown, "## {card_name}\n\n{text}");
-							done.truncated = readme.truncated;
-						}
-						done.finish()
-					},
-				)
+		match data.as_ref().and_then(|d| repo_summary(d, kind)) {
+			Some((title, mut md)) => {
+				let url = reply.url;
+				fetch(Fetch::get(format!("{ORIGIN}/{pfx}{id}/raw/main/README.md")), move |readme, _| {
+					let truncated = if let Some(t) = readme.body_text().filter(|t| !t.trim().is_empty())
+					{
+						md.fmt(format_args!("## {card}\n\n{t}"));
+						readme.truncated
+					} else {
+						false
+					};
+					let mut done = with_url(Done::new(md.finish(), "huggingface").title(title), url);
+					done.truncated = truncated;
+					done.finish()
+				})
 			},
 			None if matches!(kind, Repo::Model { short: true }) => user(id),
 			None => None,
@@ -87,7 +69,11 @@ fn with_url(mut done: Done, url: String) -> Done {
 	done
 }
 
-fn repo_summary(data: &Value, kind: Repo) -> Option<(String, String)> {
+fn count(md: &mut Md, data: &Value, key: &str, label: &str) {
+	md.kv(label, f64_of(data, key).map(format_number));
+}
+
+fn repo_summary(data: &Value, kind: Repo) -> Option<(String, Md)> {
 	let title = str_of(
 		data,
 		if matches!(kind, Repo::Model { .. }) {
@@ -96,110 +82,64 @@ fn repo_summary(data: &Value, kind: Repo) -> Option<(String, String)> {
 			"id"
 		},
 	)?;
-	let mut md = format!("# {title}\n\n");
+	let mut md = Md::new(title);
 	match kind {
-		Repo::Model { .. } => {
-			field(&mut md, "Task", str_of(data, "pipeline_tag"));
-			field(&mut md, "Library", str_of(data, "library_name"));
-		},
-		Repo::Dataset => paragraph(&mut md, str_of(data, "description")),
-		Repo::Space => {
-			paragraph(&mut md, str_of(data, "title"));
-			field(&mut md, "Author", str_of(data, "author"));
-			field(&mut md, "SDK", str_of(data, "sdk"));
-		},
-	}
+		Repo::Model { .. } => md.kvs(data, &[("Task", "pipeline_tag"), ("Library", "library_name")]),
+		Repo::Dataset => md.desc(str_of(data, "description")),
+		Repo::Space => md
+			.desc(str_of(data, "title"))
+			.kvs(data, &[("Author", "author"), ("SDK", "sdk")]),
+	};
 	if !matches!(kind, Repo::Space) {
 		count(&mut md, data, "downloads", "Downloads");
 	}
 	count(&mut md, data, "likes", "Likes");
 	if !matches!(kind, Repo::Model { short: true }) {
-		if data.get("private").and_then(Value::as_bool) == Some(true) {
-			md.push_str("**Visibility:** Private\n");
+		if flag(data, "private") {
+			md.raw("**Visibility:** Private\n");
 		}
-		if !matches!(kind, Repo::Space)
-			&& (data.get("gated").and_then(Value::as_bool) == Some(true)
-				|| str_of(data, "gated").is_some())
-		{
-			md.push_str("**Access:** Gated\n");
+		if !matches!(kind, Repo::Space) && (flag(data, "gated") || str_of(data, "gated").is_some()) {
+			md.raw("**Access:** Gated\n");
 		}
 		if let Some(card) = data.get("cardData") {
-			field(&mut md, "License", str_of(card, "license"));
+			md.kv("License", str_of(card, "license"));
 			if !matches!(kind, Repo::Space) {
-				if let Some(language) = str_of(card, "language") {
-					field(&mut md, "Language", Some(language));
+				if let Some(l) = str_of(card, "language") {
+					md.kv_req("Language", l);
 				} else {
-					list(&mut md, "Language", arr_of(card, "language").iter().filter_map(Value::as_str));
+					md.list_kv("Language", &raw_strs(card, "language"));
 				}
 			}
-			for (key, label) in match kind {
+			for &(k, lbl) in match kind {
 				Repo::Model { .. } => &[("datasets", "Datasets"), ("metrics", "Metrics")][..],
 				Repo::Dataset => &[("task_categories", "Tasks"), ("size_categories", "Size")],
 				Repo::Space => &[],
 			} {
-				list(&mut md, label, arr_of(card, key).iter().filter_map(Value::as_str));
+				md.list_kv(lbl, &raw_strs(card, k));
 			}
 			if matches!(kind, Repo::Space) {
-				field(&mut md, "App File", str_of(card, "app_file"));
+				md.kv("App File", str_of(card, "app_file"));
 			}
 		}
 	}
-	list(&mut md, "Tags", arr_of(data, "tags").iter().filter_map(Value::as_str));
-	md.push('\n');
+	md.list_kv("Tags", &raw_strs(data, "tags")).nl();
 	Some((title.to_owned(), md))
 }
 
 fn user(id: String) -> Option<Action> {
 	fetch(Fetch::get(format!("{ORIGIN}/api/users/{id}")).accept_json(), move |reply, _| {
-		let data = reply.json_value()?;
-		if !data.is_object() {
-			return None;
-		}
+		let data = reply.json_value().filter(Value::is_object)?;
 		let title = str_of(&data, "user").unwrap_or(&id);
-		let mut md = format!("# {title}\n\n");
-		field(&mut md, "Name", str_of(&data, "fullname"));
-		for (key, label) in
+		let mut md = Md::new(title);
+		md.kv("Name", str_of(&data, "fullname"));
+		for (k, lbl) in
 			[("numModels", "Models"), ("numDatasets", "Datasets"), ("numSpaces", "Spaces")]
 		{
-			count(&mut md, &data, key, label);
+			count(&mut md, &data, k, lbl);
 		}
-		list(
-			&mut md,
-			"Organizations",
-			arr_of(&data, "orgs")
-				.iter()
-				.filter_map(|org| str_of(org, "name")),
-		);
-		with_url(Done::new(md, METHOD).title(title), reply.url).finish()
+		md.list_kv("Organizations", &field_strs(&data, "orgs", "name"));
+		with_url(Done::new(md.finish(), "huggingface").title(title), reply.url).finish()
 	})
-}
-
-fn paragraph(md: &mut String, value: Option<&str>) {
-	if let Some(value) = value {
-		let _ = write!(md, "{value}\n\n");
-	}
-}
-
-fn field(md: &mut String, label: &str, value: Option<&str>) {
-	if let Some(value) = value {
-		let _ = writeln!(md, "**{label}:** {value}");
-	}
-}
-
-fn count(md: &mut String, data: &Value, key: &str, label: &str) {
-	if let Some(value) = f64_of(data, key) {
-		let _ = writeln!(md, "**{label}:** {}", format_number(value));
-	}
-}
-
-fn list<'a>(md: &mut String, label: &str, mut values: impl Iterator<Item = &'a str>) {
-	if let Some(first) = values.next() {
-		let _ = write!(md, "**{label}:** {first}");
-		for other in values {
-			let _ = write!(md, ", {other}");
-		}
-		md.push('\n');
-	}
 }
 
 #[cfg(test)]

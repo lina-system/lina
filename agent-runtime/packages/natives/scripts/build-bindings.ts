@@ -98,8 +98,18 @@ async function cleanupStaleTemps(dir: string): Promise<void> {
 }
 
 async function installBinary(src: string, dest: string): Promise<void> {
-	const tempPath = `${dest}.tmp.${process.pid}`;
+	// `src` sits under `nativeDir/.build/`, so rename moves the 100+ MiB addon
+	// without copying it; fall back to copy-then-rename only across devices.
+	try {
+		await fs.rename(src, dest);
+		return;
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code !== "EXDEV" && process.platform !== "win32") {
+			throw new Error(`Failed to install ${path.basename(dest)}: ${(err as Error).message}`);
+		}
+	}
 
+	const tempPath = `${dest}.tmp.${process.pid}`;
 	await fs.copyFile(src, tempPath);
 
 	try {

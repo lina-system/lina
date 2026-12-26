@@ -1,14 +1,8 @@
 //! Raw child processes for the omp daemon.
 //!
-//! # Overview
-//! The daemon supervises children through plain OS pipe fds so they can be
-//! kept across an in-place re-exec ([`exec_replace`]) and re-attached by the
-//! new image: [`spawn_raw`] hands out the parent-side pipe ends, [`FdStream`]
-//! drives one of them asynchronously, and [`reap_child`] collects the exit
-//! status of a direct child (including one inherited across the exec).
-//!
-//! Bun's own `process.execve` closes every fd above 2, which is why the
-//! replacement exec lives here.
+//! [`spawn_raw`] hands out parent-side pipe ends, [`FdStream`] drives one
+//! asynchronously, and [`reap_child`] collects the exit status of a direct
+//! child.
 
 use std::{
 	collections::{HashMap, VecDeque},
@@ -86,7 +80,7 @@ fn errno_code(error: &io::Error) -> String {
 
 // --- spawnRaw -------------------------------------------------------------
 
-/// Options for `spawnRaw` and `spawnBreakaway`.
+/// Options for `spawnRaw`.
 #[napi(object)]
 pub struct SpawnRawOptions {
 	/// Executable name or path (resolved against `env.PATH`).
@@ -180,64 +174,6 @@ pub fn spawn_raw(env: &Env, options: SpawnRawOptions) -> Result<RawChild> {
 	}
 }
 
-// --- spawnBreakaway -------------------------------------------------------
-
-/// Start a detached Windows process outside this process's job objects.
-///
-/// Like Bun's `detached` spawn, the child gets no console (`DETACHED_PROCESS`),
-/// its own process group, and null stdio. Unlike it, the child also leaves
-/// every job this process belongs to (`CREATE_BREAKAWAY_FROM_JOB`), so a
-/// terminal host that terminates its job on close does not take the child
-/// down. A job that forbids breakaway makes `CreateProcessW` fail with
-/// `ERROR_ACCESS_DENIED`; the child is then started inside the job.
-///
-/// Returns the child's pid.
-///
-/// # Errors
-/// The spawn error, as a JS error whose `code` is errno-style; `ENOSYS` off
-/// Windows.
-#[napi]
-pub fn spawn_breakaway(env: &Env, options: SpawnRawOptions) -> Result<u32> {
-	#[cfg(windows)]
-	{
-		use std::os::windows::process::CommandExt;
-		const DETACHED_PROCESS: u32 = 0x0000_0008;
-		const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-		const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-		let spawn = |flags: u32| {
-			Command::new(&options.application)
-				.args(&options.args)
-				.env_clear()
-				.envs(&options.env)
-				.current_dir(&options.cwd)
-				.stdin(Stdio::null())
-				.stdout(Stdio::null())
-				.stderr(Stdio::null())
-				.creation_flags(flags)
-				.spawn()
-		};
-		let detached = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
-		let child = match spawn(detached | CREATE_BREAKAWAY_FROM_JOB) {
-			Err(error) if error.kind() == io::ErrorKind::PermissionDenied => spawn(detached),
-			spawned => spawned,
-		}
-		.map_err(|error| {
-			coded_error(
-				env,
-				&errno_code(&error),
-				format!("spawnBreakaway {}: {error}", options.application),
-			)
-		})?;
-		// Dropping `child` only closes its handles; the process runs on.
-		Ok(child.id())
-	}
-	#[cfg(not(windows))]
-	{
-		let _ = options;
-		Err(coded_error(env, "ENOSYS", "spawnBreakaway is Windows-only"))
-	}
-}
-
 #[cfg(unix)]
 fn set_nonblocking(fd: i32) -> io::Result<()> {
 	// SAFETY: fcntl on a caller-owned fd with scalar arguments.
@@ -263,7 +199,7 @@ pub struct RawExit {
 	pub signal:    Option<i32>,
 }
 
-/// waitpid for a direct child (also one inherited across execReplace).
+/// waitpid for a direct child.
 #[napi(ts_return_type = "Promise<RawExit>")]
 pub fn reap_child(env: &Env, pid: i32) -> Result<PromiseRaw<'_, RawExit>> {
 	task::future(env, "rawproc.reap_child", async move {
@@ -343,81 +279,6 @@ fn wait_child(pid: i32) -> io::Result<RawExit> {
 		return Err(error);
 	}
 	Ok(RawExit { exit_code: Some(code as i32), signal: None })
-}
-
-// --- execReplace ----------------------------------------------------------
-
-/// execve in place: clears CLOEXEC on keepFds, replaces the image, same PID.
-/// Throws ENOSYS on Windows.
-///
-/// On success this never returns: no JS or native cleanup runs afterwards, so
-/// callers flush logs and restore the terminal first. On failure the
-/// `CLOEXEC` flags are restored and a JS error whose `code` is the errno name
-/// is thrown.
-#[napi(ts_return_type = "never")]
-#[allow(
-	clippy::implicit_hasher,
-	reason = "napi marshals a JS object into the default-hasher HashMap"
-)]
-pub fn exec_replace(
-	js_env: &Env,
-	path: String,
-	argv: Vec<String>,
-	env: HashMap<String, String>,
-	keep_fds: Vec<i32>,
-) -> Result<()> {
-	#[cfg(unix)]
-	{
-		use std::ffi::CString;
-
-		let invalid = |what: &str| coded_error(js_env, "EINVAL", format!("execReplace: {what}"));
-		let path = CString::new(path).map_err(|_| invalid("path contains NUL"))?;
-		let args = argv
-			.into_iter()
-			.map(CString::new)
-			.collect::<std::result::Result<Vec<_>, _>>()
-			.map_err(|_| invalid("argument contains NUL"))?;
-		let vars = env
-			.into_iter()
-			.map(|(key, value)| CString::new(format!("{key}={value}")))
-			.collect::<std::result::Result<Vec<_>, _>>()
-			.map_err(|_| invalid("environment contains NUL"))?;
-		let mut arg_ptrs: Vec<*const libc::c_char> = args.iter().map(|arg| arg.as_ptr()).collect();
-		arg_ptrs.push(std::ptr::null());
-		let mut env_ptrs: Vec<*const libc::c_char> = vars.iter().map(|var| var.as_ptr()).collect();
-		env_ptrs.push(std::ptr::null());
-
-		let mut restore = Vec::with_capacity(keep_fds.len());
-		let fail = |restore: &[(i32, i32)], error: io::Error, what: &str| {
-			for &(fd, flags) in restore {
-				// SAFETY: restores the descriptor flags read below.
-				unsafe { libc::fcntl(fd, libc::F_SETFD, flags) };
-			}
-			coded_error(js_env, &errno_code(&error), format!("execReplace {what}: {error}"))
-		};
-		for fd in keep_fds {
-			// SAFETY: fcntl with scalar arguments; a bad fd reports EBADF.
-			let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-			if flags < 0 {
-				return Err(fail(&restore, io::Error::last_os_error(), &format!("fd {fd}")));
-			}
-			// SAFETY: as above.
-			if unsafe { libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) } < 0 {
-				return Err(fail(&restore, io::Error::last_os_error(), &format!("fd {fd}")));
-			}
-			restore.push((fd, flags));
-		}
-		// SAFETY: `path`, `arg_ptrs` and `env_ptrs` are NUL-terminated and point
-		// into `args`/`vars`, which outlive the call; execve only returns on
-		// failure.
-		unsafe { libc::execve(path.as_ptr(), arg_ptrs.as_ptr(), env_ptrs.as_ptr()) };
-		Err(fail(&restore, io::Error::last_os_error(), &path.to_string_lossy()))
-	}
-	#[cfg(not(unix))]
-	{
-		let _ = (path, argv, env, keep_fds);
-		Err(coded_error(js_env, "ENOSYS", "execReplace is unsupported on this platform"))
-	}
 }
 
 // --- FdStream -------------------------------------------------------------

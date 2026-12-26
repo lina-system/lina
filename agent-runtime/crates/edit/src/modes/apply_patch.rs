@@ -1,13 +1,12 @@
 //! `apply_patch` mode: Codex `*** Begin Patch` envelopes expanded to per-file
-//! patch entries. Port of `packages/coding-agent/src/edit/apply-patch/*` and
-//! `modes/apply-patch.ts`.
+//! patch entries.
 
 use std::{
-	collections::{HashMap, HashSet},
+	collections::{HashMap, HashSet, hash_map::Entry},
 	sync::Arc,
 };
 
-use super::patch::{Operation, PatchEngine, PatchInput, stage_patch};
+use super::patch::{Operation, PatchEngine, PatchInput, create_exists_error, stage_patch};
 use crate::{
 	engine::{
 		EditMode, FileOp, FileOpIntent, Inspection, Location, ModeEngine, PreviewFile, Resolved,
@@ -23,19 +22,22 @@ use crate::{
 	text::{LineEnding, detect_line_ending, js_trim, normalize_to_lf, strip_bom},
 };
 
-const BEGIN_PATCH_MARKER: &str = "*** Begin Patch";
-const END_PATCH_MARKER: &str = "*** End Patch";
-const ADD_FILE_MARKER: &str = "*** Add File: ";
-const DELETE_FILE_MARKER: &str = "*** Delete File: ";
-const UPDATE_FILE_MARKER: &str = "*** Update File: ";
-const MOVE_TO_MARKER: &str = "*** Move to: ";
+const BEGIN_PATCH: &str = "*** Begin Patch";
+const END_PATCH: &str = "*** End Patch";
+const ADD_FILE: &str = "*** Add File: ";
+const DELETE_FILE: &str = "*** Delete File: ";
+const UPDATE_FILE: &str = "*** Update File: ";
+const MOVE_TO: &str = "*** Move to: ";
 
-/// Strips a file or move header accidentally nested in a path.
 fn strip_path_header<'a>(value: &'a str, verbs: &[&str], noun: &str) -> Option<&'a str> {
 	let rest = value.trim_start().strip_prefix("***")?.trim_start();
-	let rest = verbs.iter().find_map(|verb| keyword(rest, verb))?;
-	let rest = keyword(space(rest)?, noun)?;
-	Some(rest.trim_start().strip_prefix(':')?.trim_start())
+	let rest = verbs.iter().find_map(|v| keyword(rest, v))?;
+	Some(
+		keyword(space(rest)?, noun)?
+			.trim_start()
+			.strip_prefix(':')?
+			.trim_start(),
+	)
 }
 
 /// Remove an accidentally nested apply-patch header from a path.
@@ -46,20 +48,25 @@ pub fn strip_apply_patch_path_noise(value: &str) -> String {
 		.to_owned()
 }
 
-/// Parses a case-sensitive file header and finds the start of its path.
+fn is_file_header(line: &str) -> bool {
+	["*** Add File:", "*** Delete File:", "*** Update File:"]
+		.iter()
+		.any(|h| line.starts_with(h))
+}
+
 fn envelope_path_start(line: &str) -> Option<&str> {
 	let rest = space(line.strip_prefix("***")?)?;
-	let rest = rest
-		.strip_prefix("Add")
-		.or_else(|| rest.strip_prefix("Update"))
-		.or_else(|| rest.strip_prefix("Delete"))?;
-	let rest = space(rest)?.strip_prefix("File")?;
-	let path = rest.trim_start().strip_prefix(':')?.trim_start();
+	let rest = ["Add", "Update", "Delete"]
+		.iter()
+		.find_map(|v| rest.strip_prefix(v))?;
+	let path = space(rest)?
+		.strip_prefix("File")?
+		.trim_start()
+		.strip_prefix(':')?
+		.trim_start();
 	(!path.is_empty()).then_some(path)
 }
 
-/// Finds authored paths in an envelope, including headers with wrapped
-/// whitespace.
 fn envelope_paths(mut input: &str) -> impl Iterator<Item = &str> {
 	std::iter::from_fn(move || {
 		loop {
@@ -69,7 +76,6 @@ fn envelope_paths(mut input: &str) -> impl Iterator<Item = &str> {
 			}
 			if let Some(path) = envelope_path_start(line) {
 				let (path, rest) = path.split_once('\n').unwrap_or((path, ""));
-				// Any remaining whitespace is also skipped before the next header.
 				input = rest;
 				return Some(path.trim_end());
 			}
@@ -81,154 +87,100 @@ fn envelope_paths(mut input: &str) -> impl Iterator<Item = &str> {
 /// One parsed Codex envelope entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApplyPatchEntry {
-	/// Authored source path.
 	pub path:   String,
-	/// Requested file operation.
 	pub op:     Operation,
-	/// Optional update destination.
 	pub rename: Option<String>,
-	/// Full create content or update hunks.
 	pub diff:   Option<String>,
 }
 
-fn parse_error(message: impl Into<String>, line: Option<usize>) -> EditError {
-	let message = message.into();
-	EditError::parse(match line {
-		Some(line) => format!("Line {line}: {message}"),
-		None => message,
-	})
+fn parse_error(msg: impl Into<String>, line: Option<usize>) -> EditError {
+	let msg = msg.into();
+	EditError::parse(line.map_or_else(|| msg.clone(), |n| format!("Line {n}: {msg}")))
 }
 
 fn parse_with_options(
 	patch_text: &str,
 	streaming: bool,
 ) -> Result<Vec<ApplyPatchEntry>, EditError> {
-	// A payload written on Windows (or by a model emitting `\r\n`) splits on
-	// `\n` into rows that keep a trailing `\r`, which would land in a path
-	// (`*** Move to: dest\r`) or in every added line. Normalize first.
 	let normalized = normalize_to_lf(patch_text);
-	let mut lines = js_trim(&normalized).split('\n').collect::<Vec<_>>();
-	if lines.len() >= 2
-		&& matches!(lines[0], "<<EOF" | "<<'EOF'" | "<<\"EOF\"")
-		&& js_trim(lines[lines.len() - 1]) == "EOF"
+	let all: Vec<&str> = js_trim(&normalized).split('\n').collect();
+	let lines = if all.len() >= 2
+		&& matches!(all[0], "<<EOF" | "<<'EOF'" | "<<\"EOF\"")
+		&& js_trim(all[all.len() - 1]) == "EOF"
 	{
-		lines = lines[1..lines.len() - 1].to_vec();
-	}
-	if lines.is_empty()
-		|| lines
-			.first()
-			.is_none_or(|line| js_trim(line) != BEGIN_PATCH_MARKER)
-	{
+		&all[1..all.len() - 1]
+	} else {
+		&all
+	};
+	if lines.first().is_none_or(|l| js_trim(l) != BEGIN_PATCH) {
 		return if streaming {
 			Ok(Vec::new())
 		} else {
 			Err(parse_error("The first line of the patch must be '*** Begin Patch'", None))
 		};
 	}
-	let has_end = lines
-		.last()
-		.is_some_and(|line| js_trim(line) == END_PATCH_MARKER);
+	let has_end = lines.last().is_some_and(|l| js_trim(l) == END_PATCH);
 	if !has_end && !streaming {
 		return Err(parse_error("The last line of the patch must be '*** End Patch'", None));
 	}
-	let end = if has_end {
-		lines.len() - 1
-	} else {
-		lines.len()
+	let (end, mut i, mut out) = (lines.len() - usize::from(has_end), 1, Vec::new());
+	let push = |out: &mut Vec<ApplyPatchEntry>, path: &str, op, rename, diff| {
+		out.push(ApplyPatchEntry { path: path.to_owned(), op, rename, diff });
 	};
-	let mut index = 1;
-	let mut output = Vec::new();
-	while index < end {
-		if js_trim(lines[index]).is_empty() {
-			index += 1;
+	while i < end {
+		let first = js_trim(lines[i]);
+		if first.is_empty() {
+			i += 1;
 			continue;
 		}
-		let first = js_trim(lines[index]);
-		if let Some(path) = first.strip_prefix(ADD_FILE_MARKER) {
-			index += 1;
-			let mut content = String::new();
-			while index < end {
-				let Some(line) = lines[index].strip_prefix('+') else {
-					break;
-				};
-				content.push_str(line);
-				content.push('\n');
-				index += 1;
-			}
-			output.push(ApplyPatchEntry {
-				path:   path.to_owned(),
-				op:     Operation::Create,
-				rename: None,
-				diff:   Some(content),
-			});
-			continue;
-		}
-		if let Some(path) = first.strip_prefix(DELETE_FILE_MARKER) {
-			output.push(ApplyPatchEntry {
-				path:   path.to_owned(),
-				op:     Operation::Delete,
-				rename: None,
-				diff:   None,
-			});
-			index += 1;
-			continue;
-		}
-		if let Some(path) = first.strip_prefix(UPDATE_FILE_MARKER) {
-			let path = path.to_owned();
-			index += 1;
-			let mut rename = None;
-			if index < end
-				&& let Some(destination) = lines[index].strip_prefix(MOVE_TO_MARKER)
+		if let Some(path) = first.strip_prefix(ADD_FILE) {
+			i += 1;
+			let mut body = String::new();
+			while i < end
+				&& let Some(line) = lines[i].strip_prefix('+')
 			{
-				rename = Some(destination.to_owned());
-				index += 1;
+				body.push_str(line);
+				body.push('\n');
+				i += 1;
 			}
-			let body_start = index;
-			while index < end {
-				let line = lines[index];
-				if line.starts_with("*** Add File:")
-					|| line.starts_with("*** Delete File:")
-					|| line.starts_with("*** Update File:")
-				{
-					break;
-				}
-				index += 1;
+			push(&mut out, path, Operation::Create, None, Some(body));
+		} else if let Some(path) = first.strip_prefix(DELETE_FILE) {
+			push(&mut out, path, Operation::Delete, None, None);
+			i += 1;
+		} else if let Some(path) = first.strip_prefix(UPDATE_FILE) {
+			i += 1;
+			let rename = if i < end
+				&& let Some(dest) = lines[i].strip_prefix(MOVE_TO)
+			{
+				i += 1;
+				Some(dest.to_owned())
+			} else {
+				None
+			};
+			let body_start = i;
+			while i < end && !is_file_header(lines[i]) {
+				i += 1;
 			}
-			if body_start == index {
-				if streaming || rename.is_some() {
-					output.push(ApplyPatchEntry {
-						path,
-						op: Operation::Update,
-						rename,
-						diff: Some(String::new()),
-					});
-					continue;
-				}
+			if body_start == i && !streaming && rename.is_none() {
 				return Err(parse_error(
 					format!("Update file hunk for path '{path}' is empty"),
 					Some(body_start + 1),
 				));
 			}
-			output.push(ApplyPatchEntry {
-				path,
-				op: Operation::Update,
-				rename,
-				diff: Some(lines[body_start..index].join("\n")),
-			});
-			continue;
-		}
-		if streaming {
+			push(&mut out, path, Operation::Update, rename, Some(lines[body_start..i].join("\n")));
+		} else if streaming {
 			break;
+		} else {
+			return Err(parse_error(
+				format!(
+					"'{first}' is not a valid hunk header. Valid hunk headers: '*** Add File: \
+					 {{path}}', '*** Delete File: {{path}}', '*** Update File: {{path}}'"
+				),
+				Some(i + 1),
+			));
 		}
-		return Err(parse_error(
-			format!(
-				"'{first}' is not a valid hunk header. Valid hunk headers: '*** Add File: {{path}}', \
-				 '*** Delete File: {{path}}', '*** Update File: {{path}}'"
-			),
-			Some(index + 1),
-		));
 	}
-	Ok(output)
+	Ok(out)
 }
 
 /// Parse a complete Codex `apply_patch` envelope.
@@ -247,52 +199,16 @@ pub fn format_apply_codex_patch_summary(
 	modified: &[String],
 	deleted: &[String],
 ) -> String {
-	let mut lines = vec!["Success. Updated the following files:".to_owned()];
-	lines.extend(added.iter().map(|path| format!("A {path}")));
-	lines.extend(modified.iter().map(|path| format!("M {path}")));
-	lines.extend(deleted.iter().map(|path| format!("D {path}")));
-	lines.join("\n")
+	std::iter::once("Success. Updated the following files:".to_owned())
+		.chain(added.iter().map(|p| format!("A {p}")))
+		.chain(modified.iter().map(|p| format!("M {p}")))
+		.chain(deleted.iter().map(|p| format!("D {p}")))
+		.collect::<Vec<_>>()
+		.join("\n")
 }
 
-fn as_patch_input(entry: &ApplyPatchEntry) -> PatchInput<'_> {
-	PatchInput {
-		path:        &entry.path,
-		op:          entry.op,
-		rename:      entry.rename.as_deref(),
-		diff:        entry.diff.as_deref(),
-		first_match: true,
-	}
-}
-
-fn as_edit_entry(entry: &ApplyPatchEntry) -> EditEntry {
-	EditEntry {
-		op: Some(
-			match entry.op {
-				Operation::Create => "create",
-				Operation::Delete => "delete",
-				Operation::Update => "update",
-			}
-			.to_owned(),
-		),
-		rename: entry.rename.clone(),
-		diff: entry.diff.clone(),
-		closed: true,
-		..EditEntry::default()
-	}
-}
-
-fn distinct_paths(entries: &[ApplyPatchEntry]) -> usize {
-	entries
-		.iter()
-		.map(|entry| entry.path.as_str())
-		.collect::<HashSet<_>>()
-		.len()
-}
-
-/// Prefix a multi-file failure with its path. An unresolved internal URL
-/// stays typed so the host can resolve it and retry.
-fn wrap_file_error(path: &str, error: EditError, multiple_files: bool) -> EditError {
-	if multiple_files && !matches!(error, EditError::UnresolvedUrl(_)) {
+fn wrap_file_error(path: &str, error: EditError, multiple: bool) -> EditError {
+	if multiple && !matches!(error, EditError::UnresolvedUrl(_)) {
 		EditError::InFile { path: path.to_owned(), source: Box::new(error) }
 	} else {
 		error
@@ -304,9 +220,8 @@ enum VirtualFile {
 	Read(Arc<FileRead>),
 }
 
-/// The ordered envelope's read-through namespace. Disk remains untouched until
-/// every section has staged; tombstones prevent suffix recovery from reviving
-/// a path that an earlier section deleted or moved.
+/// Read-through namespace keeping disk untouched until every section stages;
+/// tombstones prevent suffix recovery from reviving deleted/moved paths.
 struct VirtualFiles<'a> {
 	source: &'a mut dyn FileSource,
 	state:  HashMap<Location, Option<VirtualFile>>,
@@ -336,7 +251,7 @@ impl FileSource for VirtualFiles<'_> {
 
 	fn resolve(&mut self, authored: &str, must_exist: bool) -> Result<Resolved, EditError> {
 		let resolved = self.source.resolve(authored, false)?;
-		if self.state.contains_key(&resolved.location.canonical_key()) || !must_exist {
+		if !must_exist || self.state.contains_key(&resolved.location.canonical_key()) {
 			return Ok(resolved);
 		}
 		self.source.resolve(authored, true)
@@ -371,11 +286,11 @@ impl FileSource for VirtualFiles<'_> {
 			},
 			Some(VirtualFile::Read(read)) => read,
 			Some(VirtualFile::Raw(raw)) => {
-				if let Some(message) = self
+				if let Some(msg) = self
 					.policy()
 					.auto_generated_message(&resolved.display, &raw.as_bytes()[..raw.len().min(1024)])
 				{
-					return Err(EditError::apply(message));
+					return Err(EditError::apply(msg));
 				}
 				let is_notebook = resolved.location.is_notebook();
 				let (bom, body) = strip_bom(&raw);
@@ -385,9 +300,14 @@ impl FileSource for VirtualFiles<'_> {
 					detect_line_ending(body)
 				};
 				let (bom, text) = if is_notebook {
-					let text = notebook_to_editable_text(&raw, &resolved.display)
-						.map_err(|error| EditError::apply(error.to_string()))?;
-					("", normalize_to_lf(&text).into_owned())
+					(
+						"",
+						normalize_to_lf(
+							&notebook_to_editable_text(&raw, &resolved.display)
+								.map_err(|e| EditError::apply(e.to_string()))?,
+						)
+						.into_owned(),
+					)
 				} else {
 					(bom, normalize_to_lf(body).into_owned())
 				};
@@ -423,56 +343,64 @@ fn stage_entries(
 	if entries.is_empty() {
 		return Err(EditError::apply("No files were modified."));
 	}
-	let multiple_files = distinct_paths(entries) > 1;
+	let multiple = entries
+		.iter()
+		.map(|e| e.path.as_str())
+		.collect::<HashSet<_>>()
+		.len()
+		> 1;
 	let mut files = VirtualFiles { source: files, state: HashMap::new() };
 	let engine = PatchEngine { allow_fuzzy, fuzzy_threshold: threshold, first_match: true };
-	let mut staged = Vec::with_capacity(entries.len());
-	let mut index = 0;
-	while index < entries.len() {
-		let start = index;
-		let path = &entries[start].path;
-		index += 1;
-		// Only adjacent, non-moving sections may coalesce. A move must publish
-		// its source and destination state before any later section is read.
+	let (mut staged, mut i) = (Vec::with_capacity(entries.len()), 0);
+	while i < entries.len() {
+		let (start, path) = (i, &entries[i].path);
+		i += 1;
+		// Coalesce only adjacent non-moving sections so moves publish state
+		// first.
 		if entries[start].rename.is_none() {
-			while index < entries.len()
-				&& entries[index].path == *path
-				&& entries[index].rename.is_none()
-			{
-				index += 1;
+			while i < entries.len() && entries[i].path == *path && entries[i].rename.is_none() {
+				i += 1;
 			}
 		}
-		let group = &entries[start..index];
+		let group = &entries[start..i];
 		let result = if group.len() == 1 {
-			stage_patch(as_patch_input(&group[0]), &mut files, allow_fuzzy, threshold, false)
-				.map(|file| vec![file])
+			let e = &group[0];
+			let input = PatchInput {
+				path:        &e.path,
+				op:          e.op,
+				rename:      e.rename.as_deref(),
+				diff:        e.diff.as_deref(),
+				first_match: true,
+			};
+			stage_patch(input, &mut files, allow_fuzzy, threshold, false).map(|f| vec![f])
 		} else {
-			// Validate the strict Add File contract against the running state. A
-			// preceding delete permits a later add of the same path.
 			let resolved = files
 				.resolve(path, group[0].op != Operation::Create)
-				.map_err(|error| wrap_file_error(path, error, multiple_files))?;
+				.map_err(|e| wrap_file_error(path, e, multiple))?;
 			let mut exists = files.exists(&resolved.location);
-			for entry in group {
-				match entry.op {
+			for e in group {
+				match e.op {
 					Operation::Create if exists => {
-						return Err(wrap_file_error(
-							path,
-							EditError::apply(format!(
-								"Cannot create {path}: file already exists. Use *** Update File to modify \
-								 it in place."
-							)),
-							multiple_files,
-						));
+						return Err(wrap_file_error(path, create_exists_error(path), multiple));
 					},
 					Operation::Create => exists = true,
 					Operation::Delete => exists = false,
 					Operation::Update => {},
 				}
 			}
+			let edits = group
+				.iter()
+				.map(|e| EditEntry {
+					op: Some(e.op.as_str().to_owned()),
+					rename: e.rename.clone(),
+					diff: e.diff.clone(),
+					closed: true,
+					..EditEntry::default()
+				})
+				.collect();
 			let args = ArgSnapshot {
 				path: Some(path.clone()),
-				edits: group.iter().map(as_edit_entry).collect(),
+				edits,
 				has_edits: true,
 				complete: true,
 				..ArgSnapshot::default()
@@ -481,48 +409,41 @@ fn stage_entries(
 		};
 		match result {
 			Ok(mut next) => {
-				if index < entries.len() {
-					for file in &next {
-						files.record(file);
+				if i < entries.len() {
+					for f in &next {
+						files.record(f);
 					}
 				}
 				staged.append(&mut next);
 			},
-			Err(error) => return Err(wrap_file_error(path, error, multiple_files)),
+			Err(e) => return Err(wrap_file_error(path, e, multiple)),
 		}
 	}
 	Ok(staged)
 }
 
 fn natural_order_previews(input: &str) -> Vec<PreviewFile> {
-	// Same `\r\n` payloads the parser normalizes: a body row would otherwise
-	// preview an addition with a trailing `\r` that the applied file lacks.
 	let normalized = normalize_to_lf(input);
-	let mut order = Vec::<String>::new();
-	let mut groups = HashMap::<String, Vec<String>>::new();
-	let mut current = None::<String>;
+	let (mut order, mut groups, mut current) =
+		(Vec::new(), HashMap::<String, Vec<String>>::new(), None);
 	for raw in normalized.split('\n') {
 		let trimmed = raw.trim_end();
-		if matches!(trimmed, BEGIN_PATCH_MARKER | END_PATCH_MARKER | "*** Abort Patch") {
+		if matches!(trimmed, BEGIN_PATCH | END_PATCH | "*** Abort Patch")
+			|| trimmed.starts_with("*** Move to:")
+			|| trimmed.starts_with("*** End of File")
+		{
 			continue;
 		}
-		let header = trimmed
-			.strip_prefix(ADD_FILE_MARKER)
-			.or_else(|| trimmed.strip_prefix(DELETE_FILE_MARKER))
-			.or_else(|| trimmed.strip_prefix(UPDATE_FILE_MARKER));
-		if let Some(path) = header {
-			let path = path.to_owned();
-			if !groups.contains_key(&path) {
-				order.push(path.clone());
+		if let Some(path) = [ADD_FILE, DELETE_FILE, UPDATE_FILE]
+			.into_iter()
+			.find_map(|m| trimmed.strip_prefix(m))
+		{
+			if let Entry::Vacant(v) = groups.entry(path.to_owned()) {
+				order.push(path.to_owned());
+				v.insert(Vec::new());
 			}
-			groups.entry(path.clone()).or_default();
-			current = Some(path);
-			continue;
-		}
-		if trimmed.starts_with("*** Move to:") || trimmed.starts_with("*** End of File") {
-			continue;
-		}
-		if let Some(path) = &current
+			current = Some(path.to_owned());
+		} else if let Some(path) = &current
 			&& (matches!(raw.as_bytes().first(), Some(b'+' | b'-' | b' ')) || raw.starts_with("@@"))
 		{
 			groups.get_mut(path).unwrap().push(raw.to_owned());
@@ -542,27 +463,26 @@ fn natural_order_previews(input: &str) -> Vec<PreviewFile> {
 }
 
 fn inspect_entries(input: &str) -> (Vec<String>, Vec<(String, String)>, Vec<FileOpIntent>) {
-	let paths = envelope_paths(input).map(str::to_owned).collect::<Vec<_>>();
+	let paths = envelope_paths(input).map(str::to_owned).collect();
 	let entries = parse_apply_patch(input)
 		.or_else(|_| parse_apply_patch_streaming(input))
 		.unwrap_or_default();
-	let mut order = Vec::new();
-	let mut digests = HashMap::<String, String>::new();
-	let mut file_ops = Vec::new();
+	let (mut order, mut digests, mut file_ops) =
+		(Vec::new(), HashMap::<String, String>::new(), Vec::new());
 	for entry in entries {
-		if let Some(diff) = &entry.diff {
-			let added = super::added_lines(diff.split('\n')).unwrap_or_default();
-			if !added.is_empty() {
-				if !digests.contains_key(&entry.path) {
+		if let Some(diff) = &entry.diff
+			&& let Some(added) = super::added_lines(diff.split('\n'))
+			&& !added.is_empty()
+		{
+			match digests.entry(entry.path.clone()) {
+				Entry::Vacant(v) => {
 					order.push(entry.path.clone());
-				}
-				digests
-					.entry(entry.path.clone())
-					.and_modify(|current| {
-						current.push('\n');
-						current.push_str(&added);
-					})
-					.or_insert(added);
+					v.insert(added);
+				},
+				Entry::Occupied(mut o) => {
+					o.get_mut().push('\n');
+					o.get_mut().push_str(&added);
+				},
 			}
 		}
 		if entry.op == Operation::Delete {
@@ -574,16 +494,17 @@ fn inspect_entries(input: &str) -> (Vec<String>, Vec<(String, String)>, Vec<File
 	}
 	let matcher_entries = order
 		.into_iter()
-		.map(|path| (path.clone(), digests.remove(&path).unwrap()))
+		.map(|p| {
+			let d = digests.remove(&p).unwrap();
+			(p, d)
+		})
 		.collect();
 	(paths, matcher_entries, file_ops)
 }
 
 /// Codex envelope mode engine.
 pub struct ApplyPatchEngine {
-	/// Whether inexact hunk placement is allowed.
 	pub allow_fuzzy:     bool,
-	/// Minimum confidence for character-level fallback matching.
 	pub fuzzy_threshold: f64,
 }
 
@@ -599,45 +520,38 @@ impl ModeEngine for ApplyPatchEngine {
 		files: &mut dyn FileSource,
 		_store: &EditStore,
 	) -> Vec<PreviewFile> {
-		let Some(input) = args.input.as_deref().filter(|input| !input.is_empty()) else {
+		let Some(input) = args.input.as_deref().filter(|s| !s.is_empty()) else {
 			return Vec::new();
 		};
 		if streaming {
-			let Some(last_newline) = input.rfind('\n') else {
-				return Vec::new();
-			};
-			return natural_order_previews(&input[..=last_newline]);
+			return input
+				.rfind('\n')
+				.map_or_else(Vec::new, |at| natural_order_previews(&input[..=at]));
 		}
-		let entries = match parse_apply_patch(input) {
-			Ok(entries) if !entries.is_empty() => entries,
-			Ok(_) | Err(_) => match parse_apply_patch_streaming(input) {
-				Ok(entries) => entries,
-				Err(error) => {
-					return vec![PreviewFile {
-						error: Some(error.to_string()),
-						..PreviewFile::default()
-					}];
-				},
+		let entries = match parse_apply_patch(input)
+			.ok()
+			.filter(|e| !e.is_empty())
+			.map_or_else(|| parse_apply_patch_streaming(input), Ok)
+		{
+			Ok(e) if !e.is_empty() => e,
+			Ok(_) => return Vec::new(),
+			Err(e) => {
+				return vec![PreviewFile { error: Some(e.to_string()), ..PreviewFile::default() }];
 			},
 		};
-		if entries.is_empty() {
-			return Vec::new();
-		}
 		match stage_entries(&entries, files, self.allow_fuzzy, self.fuzzy_threshold) {
 			Ok(staged) => staged
 				.into_iter()
-				.map(|file| PreviewFile {
-					display:            file.display,
-					diff:               file.preview_diff.or(Some(file.diff)),
-					first_changed_line: file.first_changed_line,
+				.map(|f| PreviewFile {
+					display:            f.display,
+					diff:               f.preview_diff.or(Some(f.diff)),
+					first_changed_line: f.first_changed_line,
 					error:              None,
-					op:                 Some(file.op),
-					rename:             file.move_to.map(|destination| destination.display),
+					op:                 Some(f.op),
+					rename:             f.move_to.map(|d| d.display),
 				})
 				.collect(),
-			Err(error) => {
-				vec![PreviewFile { error: Some(error.to_string()), ..PreviewFile::default() }]
-			},
+			Err(e) => vec![PreviewFile { error: Some(e.to_string()), ..PreviewFile::default() }],
 		}
 	}
 
@@ -650,8 +564,7 @@ impl ModeEngine for ApplyPatchEngine {
 		let input = args.input.as_deref().ok_or_else(|| {
 			EditError::parse("The first line of the patch must be '*** Begin Patch'")
 		})?;
-		let entries = parse_apply_patch(input)?;
-		stage_entries(&entries, files, self.allow_fuzzy, self.fuzzy_threshold)
+		stage_entries(&parse_apply_patch(input)?, files, self.allow_fuzzy, self.fuzzy_threshold)
 	}
 
 	fn inspect(&self, args: &ArgSnapshot) -> Inspection {

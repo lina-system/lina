@@ -14,61 +14,13 @@
 //! [`stop`](IsolationBackend::stop) dispatches to the correct teardown path
 //! (`umount2` vs `fusermount[3] -u`).
 
-use std::path::Path;
-
-use async_trait::async_trait;
-
-#[cfg(not(target_os = "linux"))]
-use crate::IsoError;
-use crate::{BackendKind, IsoResult, IsolationBackend, ProbeResult};
-
-pub struct OverlayfsBackend;
-
-pub fn backend() -> &'static dyn IsolationBackend {
-	&OverlayfsBackend
-}
-
-#[async_trait]
-impl IsolationBackend for OverlayfsBackend {
-	fn kind(&self) -> BackendKind {
-		BackendKind::Overlayfs
-	}
-
-	fn probe(&self) -> ProbeResult {
-		#[cfg(target_os = "linux")]
-		{
-			imp::probe()
-		}
-		#[cfg(not(target_os = "linux"))]
-		{
-			ProbeResult::unavailable("overlayfs isolation is only available on Linux")
-		}
-	}
-
-	fn start(&self, lower: &Path, merged: &Path) -> IsoResult<()> {
-		#[cfg(target_os = "linux")]
-		{
-			imp::start(lower, merged)
-		}
-		#[cfg(not(target_os = "linux"))]
-		{
-			let _ = (lower, merged);
-			Err(IsoError::unavailable("overlayfs isolation is only available on Linux"))
-		}
-	}
-
-	fn stop(&self, merged: &Path) -> IsoResult<()> {
-		#[cfg(target_os = "linux")]
-		{
-			imp::stop(merged)
-		}
-		#[cfg(not(target_os = "linux"))]
-		{
-			let _ = merged;
-			Ok(())
-		}
-	}
-}
+iso_backend!(
+	OverlayfsBackend, Overlayfs, #[cfg(target_os = "linux")],
+	"overlayfs isolation is only available on Linux",
+	probe: imp::probe(),
+	start: |lower, merged| imp::start(lower, merged),
+	stop: |merged| imp::stop(merged),
+);
 
 #[cfg(target_os = "linux")]
 mod imp {
@@ -87,7 +39,7 @@ mod imp {
 
 	use parking_lot::Mutex;
 
-	use crate::{IsoError, IsoResult, ProbeResult, command_failed, tree};
+	use crate::{IsoError, IsoResult, ProbeResult, command_failed, remove_dir_if_exists, tree};
 
 	#[derive(Clone, Copy)]
 	enum MountFlavor {
@@ -328,20 +280,11 @@ mod imp {
 	}
 
 	fn kernel_overlay_supported() -> bool {
-		let Ok(text) = fs::read_to_string("/proc/filesystems") else {
-			return false;
-		};
-		text
-			.lines()
-			.any(|line| line.split_whitespace().any(|word| word == "overlay"))
-	}
-
-	fn remove_dir_if_exists(path: &Path, label: &str) -> IsoResult<()> {
-		match fs::remove_dir_all(path) {
-			Ok(()) => Ok(()),
-			Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-			Err(err) => Err(IsoError::other(format!("remove {label} {}: {err}", path.display()))),
-		}
+		fs::read_to_string("/proc/filesystems").is_ok_and(|text| {
+			text
+				.lines()
+				.any(|l| l.split_whitespace().any(|w| w == "overlay"))
+		})
 	}
 
 	fn to_cstring(bytes: &[u8], label: &str) -> IsoResult<CString> {

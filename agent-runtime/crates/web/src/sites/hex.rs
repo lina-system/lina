@@ -1,163 +1,106 @@
 //! Hex.pm (`hex.pm/packages/<name>`): package metadata, download counts and
 //! links from the Hex API, then the latest release's requirements.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
 use super::{
-	Action, Context, Done, Fetch, Fetched, Site, arr_of, fetch, format_number, iso_date, segment,
-	str_of, strs_of, u64_of,
+	Action, Context, Fetch, Site, arr_of, decode_segment, fetch, format_number,
+	helpers::{Md, fetch_json, flag, host_segs},
+	iso_date, segment, str_of, strs_of, u64_of,
 };
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "hex", open };
 
-const METHOD: &str = "hex";
 const NOTE: &str = "Fetched via Hex.pm API";
-/// Releases listed.
-const RELEASES: usize = 10;
 
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	if !matches!(url.host_str()?, "hex.pm" | "www.hex.pm") {
+	let segs = host_segs(url, &["hex.pm", "www.hex.pm"])?;
+	let ["packages", raw, ..] = segs.as_slice() else {
 		return None;
-	}
-	let name = package_name(url.path())?;
-	let packages = format!("https://hex.pm/api/packages/{}", segment(&name));
-	fetch(Fetch::get(packages).accept_json(), move |reply, _| {
-		let data = reply.json_value()?;
-		let version = str_of(&data, "latest_stable_version")
+	};
+	let name = decode_segment(raw)?.into_owned();
+	fetch_json(format!("https://hex.pm/api/packages/{}", segment(&name)), move |data, _| {
+		let ver = str_of(&data, "latest_stable_version")
 			.or_else(|| str_of(&data, "latest_version"))
 			.unwrap_or("unknown")
 			.to_owned();
-		let head = summary(&name, &data, &version);
+		let mut md = summary(&name, &data, &ver);
 		let releases = arr_of(&data, "releases").to_vec();
 		if releases.is_empty() {
-			return Done::new(head, METHOD).title(name).note(NOTE).finish();
+			return md.done("hex", name, NOTE);
 		}
 		let latest =
-			format!("https://hex.pm/api/packages/{}/releases/{}", segment(&name), segment(&version));
+			format!("https://hex.pm/api/packages/{}/releases/{}", segment(&name), segment(&ver));
 		fetch(Fetch::get(latest).accept_json(), move |reply, _| {
-			let mut md = head;
-			if let Some(dependencies) = dependencies(&reply, &version) {
-				md.push_str(&dependencies);
+			if let Some(reqs) = reply
+				.json_value()
+				.and_then(|d| d.get("requirements")?.as_object().cloned())
+				.filter(|r| !r.is_empty())
+			{
+				md.h2(format_args!("Dependencies ({ver})"));
+				for (k, v) in reqs {
+					let opt = if flag(&v, "optional") {
+						" (optional)"
+					} else {
+						""
+					};
+					md.fmt(format_args!(
+						"- {k}: {}{opt}\n",
+						v["requirement"].as_str().unwrap_or_default()
+					));
+				}
 			}
-			md.push_str(&recent(&releases));
-			Done::new(md, METHOD).title(name).note(NOTE).finish()
+			let recent: Vec<_> = releases
+				.iter()
+				.take(10)
+				.map(|r| {
+					format!(
+						"**{}** ({})",
+						str_of(r, "version").unwrap_or_default(),
+						str_of(r, "inserted_at")
+							.and_then(iso_date)
+							.unwrap_or_default()
+					)
+				})
+				.collect();
+			md.bullets("Recent Releases", &recent)
+				.done("hex", name, NOTE)
 		})
 	})
 }
 
-/// Package name of `/packages/<name>`, percent-decoded.
-fn package_name(path: &str) -> Option<String> {
-	let rest = path.strip_prefix("/packages/")?;
-	let name = rest.split('/').next()?;
-	if name.is_empty() {
-		return None;
-	}
-	decode_component(name)
-}
-
-/// Percent-decode a path segment, as `decodeURIComponent` does (`None` on a
-/// malformed escape, which the TS handler treated as an unusable URL).
-fn decode_component(text: &str) -> Option<String> {
-	let bytes = text.as_bytes();
-	let mut out = Vec::with_capacity(bytes.len());
-	let mut index = 0;
-	while index < bytes.len() {
-		if bytes[index] == b'%' {
-			let hex = std::str::from_utf8(bytes.get(index + 1..index + 3)?).ok()?;
-			out.push(u8::from_str_radix(hex, 16).ok()?);
-			index += 3;
-		} else {
-			out.push(bytes[index]);
-			index += 1;
-		}
-	}
-	String::from_utf8(out).ok()
-}
-
-/// Header Markdown of the package record.
-fn summary(fallback: &str, data: &Value, version: &str) -> String {
-	let mut md = format!("# {}\n\n", str_of(data, "name").unwrap_or(fallback));
+fn summary(fallback: &str, data: &Value, ver: &str) -> Md {
 	let meta = data.get("meta");
-	if let Some(description) = meta.and_then(|meta| str_of(meta, "description")) {
-		let _ = write!(md, "{description}\n\n");
-	}
-
-	let _ = write!(md, "**Latest:** {version}");
-	let licenses = meta.map_or_else(Vec::new, |meta| strs_of(meta, "licenses"));
-	if !licenses.is_empty() {
-		let _ = write!(md, " · **License:** {}", licenses.join(", "));
-	}
-	md.push('\n');
-
-	let downloads = data.get("downloads");
-	if let Some(all) = downloads
-		.and_then(|downloads| u64_of(downloads, "all"))
-		.filter(|all| *all > 0)
+	let mut md = Md::new(str_of(data, "name").unwrap_or(fallback));
+	md.desc(meta.and_then(|m| str_of(m, "description")));
+	let lic = meta.map_or_default(|m| strs_of(m, "licenses")).join(", ");
+	md.row(&[("Latest", Some(ver)), ("License", (!lic.is_empty()).then_some(lic.as_str()))]);
+	if let Some(all) = data
+		.get("downloads")
+		.and_then(|d| u64_of(d, "all"))
+		.filter(|n| *n > 0)
 	{
-		let _ = write!(md, "**Total Downloads:** {}", format_number(all as f64));
-		if let Some(week) = downloads
-			.and_then(|downloads| u64_of(downloads, "week"))
-			.filter(|week| *week > 0)
+		md.fmt(format_args!("**Total Downloads:** {}", format_number(all as f64)));
+		if let Some(w) = data
+			.get("downloads")
+			.and_then(|d| u64_of(d, "week"))
+			.filter(|n| *n > 0)
 		{
-			let _ = write!(md, " · **This Week:** {}", format_number(week as f64));
+			md.fmt(format_args!(" · **This Week:** {}", format_number(w as f64)));
 		}
-		md.push('\n');
+		md.nl();
 	}
-	md.push('\n');
-
-	let links = meta
-		.and_then(|meta| meta.get("links"))
-		.and_then(Value::as_object);
-	if let Some(links) = links.filter(|links| !links.is_empty()) {
-		md.push_str("## Links\n\n");
-		for (key, value) in links {
-			let _ = writeln!(md, "- **{key}:** {}", value.as_str().unwrap_or_default());
+	md.nl();
+	if let Some(links) = meta
+		.and_then(|m| m.get("links"))
+		.and_then(Value::as_object)
+		.filter(|l| !l.is_empty())
+	{
+		md.h2("Links");
+		for (k, v) in links {
+			md.fmt(format_args!("- **{k}:** {}\n", v.as_str().unwrap_or_default()));
 		}
-		md.push('\n');
-	}
-	md
-}
-
-/// Requirements section of the latest release, when the API returns them.
-fn dependencies(reply: &Fetched, version: &str) -> Option<String> {
-	let data = reply.json_value()?;
-	let requirements = data.get("requirements")?.as_object()?;
-	if requirements.is_empty() {
-		return None;
-	}
-	let mut md = format!("## Dependencies ({version})\n\n");
-	for (name, info) in requirements {
-		let requirement = info
-			.get("requirement")
-			.and_then(Value::as_str)
-			.unwrap_or_default();
-		let optional = if info
-			.get("optional")
-			.and_then(Value::as_bool)
-			.unwrap_or(false)
-		{
-			" (optional)"
-		} else {
-			""
-		};
-		let _ = writeln!(md, "- {name}: {requirement}{optional}");
-	}
-	md.push('\n');
-	Some(md)
-}
-
-/// Recent releases of the package record.
-fn recent(releases: &[Value]) -> String {
-	let mut md = String::from("## Recent Releases\n\n");
-	for release in releases.iter().take(RELEASES) {
-		let date = str_of(release, "inserted_at")
-			.and_then(iso_date)
-			.unwrap_or_default();
-		let _ = writeln!(md, "- **{}** ({date})", str_of(release, "version").unwrap_or_default());
 	}
 	md
 }
@@ -166,7 +109,10 @@ fn recent(releases: &[Value]) -> String {
 mod tests {
 	use serde_json::json;
 
-	use super::{super::testing::run, *};
+	use super::{
+		super::{Fetched, testing::run},
+		*,
+	};
 
 	fn package() -> Value {
 		json!({

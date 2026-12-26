@@ -1,13 +1,15 @@
 //! `YouTube` videos: Parallel excerpts when selected, otherwise player metadata
 //! and English captions from `YouTube` itself.
 
-use std::{borrow::Cow, fmt::Write as _};
+use std::borrow::Cow;
 
 use serde_json::{Value, json};
 use url::{Url, form_urlencoded};
 
 use super::{
-	Action, Context, Done, Fetch, Fetched, Site, arr_of, fetch, format_number, iso_date, u64_of,
+	Action, Context, Done, Fetch, Fetched, Site, arr_of, fetch, format_number,
+	helpers::{Md, fmt_duration, query_param},
+	iso_date, u64_of,
 };
 use crate::{reader::Response, remote};
 
@@ -16,25 +18,21 @@ pub const SITE: Site = Site { name: "youtube", open };
 
 const PLAYER: &str = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false";
 const WATCH: &str = "https://www.youtube.com/watch";
-const METHOD: &str = "youtube";
-const DESCRIPTION_LIMIT: usize = 1000;
 
 const fn id_byte(byte: u8) -> bool {
 	byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
 }
 
 fn video_id(url: &Url) -> Option<Cow<'_, str>> {
-	let host = url.host_str()?;
-	let host = host.strip_prefix("www.").unwrap_or(host);
+	let host = url
+		.host_str()?
+		.strip_prefix("www.")
+		.unwrap_or(url.host_str()?);
 	let mut path = url.path_segments()?;
 	let first = path.next()?;
 	if matches!(host, "youtube.com" | "m.youtube.com") {
 		if url.path() == "/watch" {
-			return url
-				.query_pairs()
-				.find(|(key, _)| key == "v")
-				.map(|(_, id)| id)
-				.filter(|id| !id.is_empty());
+			return query_param(url, "v").filter(|id| !id.is_empty());
 		}
 		if matches!(first, "v" | "embed") {
 			let id = path.next()?.get(..11)?;
@@ -55,28 +53,28 @@ fn open(url: &Url, context: &Context) -> Option<Action> {
 	canonical.query_pairs_mut().append_pair("v", &id);
 	if matches!(context.setting("providers.fetch").unwrap_or("auto"), "auto" | "parallel")
 		&& let Some(backend) = context.remote(remote::Kind::Parallel)
-		&& let Some(request) = remote::parallel_request(
+		&& let Some(req) = remote::parallel_request(
 			backend,
 			&canonical,
 			"Extract the main content of this YouTube video page",
 		) {
-		let request = Fetch {
-			url:       request.url,
+		let req = Fetch {
+			url:       req.url,
 			method:    "POST",
-			headers:   request.headers,
-			body:      request.body,
-			max_bytes: request.max_bytes,
+			headers:   req.headers,
+			body:      req.body,
+			max_bytes: req.max_bytes,
 		};
-		return fetch(request, move |reply, _| {
-			let response = Response {
-				status:    reply.status,
-				url:       reply.url,
-				headers:   reply.headers,
-				body:      reply.body,
-				truncated: reply.truncated,
+		return fetch(req, move |r, _| {
+			let resp = Response {
+				status:    r.status,
+				url:       r.url,
+				headers:   r.headers,
+				body:      r.body,
+				truncated: r.truncated,
 				error:     None,
 			};
-			if let Some(content) = remote::parse(remote::Kind::Parallel, &response) {
+			if let Some(content) = remote::parse(remote::Kind::Parallel, &resp) {
 				return Done::new(content, "parallel")
 					.url(canonical)
 					.note("Used Parallel extract for YouTube")
@@ -91,10 +89,7 @@ fn open(url: &Url, context: &Context) -> Option<Action> {
 fn player(id: &str, name: &str, version: &str, agent: &str) -> Fetch {
 	Fetch::post_json(
 		PLAYER,
-		&json!({
-			"context": { "client": { "clientName": name, "clientVersion": version, "hl": "en" } },
-			"videoId": id,
-		}),
+		&json!({ "context": { "client": { "clientName": name, "clientVersion": version, "hl": "en" } }, "videoId": id }),
 	)
 	.header("User-Agent", agent)
 }
@@ -108,30 +103,29 @@ fn json_reply(reply: &Fetched) -> Value {
 }
 
 fn players(id: String, canonical: Url) -> Option<Action> {
-	// The web client supplies the upload date, Android has usable timed-text
-	// URLs.
+	// WEB supplies uploadDate; ANDROID returns usable timed-text URLs.
 	fetch(player(&id, "WEB", "2.20251120.01.00", "Mozilla/5.0"), move |reply, _| {
 		let mut web = json_reply(&reply);
+		let uploaded = web
+			.pointer_mut("/microformat/playerMicroformatRenderer/uploadDate")
+			.map_or(Value::Null, Value::take);
+		let web_details = web.get_mut("videoDetails").map_or(Value::Null, Value::take);
 		let android = player(
 			&id,
 			"ANDROID",
 			"20.10.38",
 			"com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
 		);
-		let uploaded = web
-			.pointer_mut("/microformat/playerMicroformatRenderer/uploadDate")
-			.map_or(Value::Null, Value::take);
-		let web_details = web.get_mut("videoDetails").map_or(Value::Null, Value::take);
 		fetch(android, move |reply, _| {
 			let mut android = json_reply(&reply);
 			let details = android
 				.get("videoDetails")
-				.filter(|details| !details.is_null())
+				.filter(|d| !d.is_null())
 				.unwrap_or(&web_details);
 			let done = summary(&id, canonical, details, uploaded.as_str().and_then(iso_date))?;
 			let tracks = android
 				.pointer_mut("/captions/playerCaptionsTracklistRenderer/captionTracks")
-				.and_then(|tracks| tracks.as_array_mut().map(std::mem::take))
+				.and_then(|t| t.as_array_mut().map(std::mem::take))
 				.unwrap_or_default();
 			captions(done, tracks, false, 0)
 		})
@@ -139,9 +133,9 @@ fn players(id: String, canonical: Url) -> Option<Action> {
 }
 
 fn caption_url(track: &Value, automatic: bool) -> Option<Url> {
-	let is_automatic = track.get("kind").and_then(Value::as_str) == Some("asr");
-	let language = track.get("languageCode")?.as_str()?.split('-').next()?;
-	if is_automatic != automatic || !language.eq_ignore_ascii_case("en") {
+	let is_auto = track.get("kind").and_then(Value::as_str) == Some("asr");
+	let lang = track.get("languageCode")?.as_str()?.split('-').next()?;
+	if is_auto != automatic || !lang.eq_ignore_ascii_case("en") {
 		return None;
 	}
 	let mut url = Url::parse(track.get("baseUrl")?.as_str()?).ok()?;
@@ -154,73 +148,67 @@ fn caption_url(track: &Value, automatic: bool) -> Option<Url> {
 	{
 		return None;
 	}
-	// URLSearchParams.set: keep the argument order and remove duplicate fmt
-	// values.
-	let mut query = form_urlencoded::Serializer::new(String::new());
+	// URLSearchParams.set semantics: keep order and deduplicate fmt.
+	let mut qs = form_urlencoded::Serializer::new(String::new());
 	let mut found = false;
-	for (key, value) in url.query_pairs() {
-		if key == "fmt" {
+	for (k, v) in url.query_pairs() {
+		if k == "fmt" {
 			if !found {
-				query.append_pair("fmt", "json3");
+				qs.append_pair("fmt", "json3");
 				found = true;
 			}
 		} else {
-			query.append_pair(&key, &value);
+			qs.append_pair(&k, &v);
 		}
 	}
 	if !found {
-		query.append_pair("fmt", "json3");
+		qs.append_pair("fmt", "json3");
 	}
-	url.set_query(Some(&query.finish()));
+	url.set_query(Some(&qs.finish()));
 	Some(url)
 }
 
 fn summary(id: &str, canonical: Url, details: &Value, uploaded: Option<&str>) -> Option<Done> {
-	let text = |key| details.get(key)?.as_str().filter(|value| !value.is_empty());
+	let text = |k| details.get(k)?.as_str().filter(|v| !v.is_empty());
 	let title = text("title")?;
-	let mut md = format!("# {title}\n\n");
-	if let Some(channel) = text("author") {
-		let _ = writeln!(md, "**Channel:** {channel}");
-	}
-	if let Some(date) = uploaded {
-		let _ = writeln!(md, "**Uploaded:** {date}");
-	}
-	if let Some(total) = u64_of(details, "lengthSeconds").filter(|seconds| *seconds > 0) {
-		let (hours, minutes, seconds) = (total / 3600, total % 3600 / 60, total % 60);
-		if hours > 0 {
-			let _ = writeln!(md, "**Duration:** {hours}:{minutes:02}:{seconds:02}");
+	let mut md = Md::new(title);
+	md.kv("Channel", text("author"))
+		.kv("Uploaded", uploaded)
+		.kv(
+			"Duration",
+			u64_of(details, "lengthSeconds")
+				.filter(|&s| s > 0)
+				.map(fmt_duration),
+		)
+		.kv(
+			"Views",
+			u64_of(details, "viewCount")
+				.filter(|&v| v > 0)
+				.map(|v| format_number(v as f64)),
+		)
+		.kv_req("Video ID", id)
+		.nl();
+	if let Some(desc) = text("shortDescription") {
+		let end = if desc.len() > 1000 {
+			let mut units = 0;
+			desc
+				.char_indices()
+				.find_map(|(i, ch)| {
+					units += ch.len_utf16();
+					(units > 1000).then_some(i)
+				})
+				.unwrap_or(desc.len())
 		} else {
-			let _ = writeln!(md, "**Duration:** {minutes}:{seconds:02}");
-		}
+			desc.len()
+		};
+		let ell = if end < desc.len() { "…" } else { "" };
+		md.fmt(format_args!("---\n\n## Description\n\n{}{ell}\n\n", &desc[..end]));
 	}
-	if let Some(views) = u64_of(details, "viewCount").filter(|views| *views > 0) {
-		let _ = writeln!(md, "**Views:** {}", format_number(views as f64));
-	}
-	let _ = write!(md, "**Video ID:** {id}\n\n");
-	if let Some(description) = text("shortDescription") {
-		md.push_str("---\n\n## Description\n\n");
-		let end = description_cut(description);
-		md.push_str(&description[..end]);
-		if end < description.len() {
-			md.push('…');
-		}
-		md.push_str("\n\n");
-	}
-	Some(Done::new(md, METHOD).title(title).url(canonical))
-}
-
-/// Match the TS UTF-16 limit without splitting a Unicode scalar value.
-fn description_cut(text: &str) -> usize {
-	if text.len() > DESCRIPTION_LIMIT {
-		let mut units = 0;
-		for (index, ch) in text.char_indices() {
-			units += ch.len_utf16();
-			if units > DESCRIPTION_LIMIT {
-				return index;
-			}
-		}
-	}
-	text.len()
+	Some(
+		Done::new(md.finish(), "youtube")
+			.title(title)
+			.url(canonical),
+	)
 }
 
 fn captions(
@@ -229,12 +217,12 @@ fn captions(
 	mut automatic: bool,
 	mut next: usize,
 ) -> Option<Action> {
-	// Try manually authored English tracks in order before automatic ones.
+	// Prefer manual English tracks over auto-generated ones.
 	let url = 'find: loop {
 		for track in &tracks[next..] {
 			next += 1;
-			if let Some(url) = caption_url(track, automatic) {
-				break 'find url;
+			if let Some(u) = caption_url(track, automatic) {
+				break 'find u;
 			}
 		}
 		if automatic {
@@ -247,33 +235,35 @@ fn captions(
 		next = 0;
 	};
 	fetch(Fetch::get(url).accept_json(), move |reply, _| {
-		let data = json_reply(&reply);
-		let text = transcript(&data);
+		let text = transcript(&json_reply(&reply));
 		if text.is_empty() {
 			return captions(done, tracks, automatic, next);
 		}
-		let (source, note) = if automatic {
+		let (src, note) = if automatic {
 			("auto-generated", "Using auto-generated captions")
 		} else {
 			("manual", "Using manual subtitles")
 		};
-		let _ = writeln!(done.markdown, "---\n\n## Transcript ({source})\n\n{text}");
+		done.markdown.push_str("---\n\n## Transcript (");
+		done.markdown.push_str(src);
+		done.markdown.push_str(")\n\n");
+		done.markdown.push_str(&text);
+		done.markdown.push('\n');
 		done.note(note).finish()
 	})
 }
 
 fn transcript(data: &Value) -> String {
-	let mut out = String::new();
-	let mut previous = String::new();
-	let mut line = String::new();
+	let (mut out, mut prev, mut line) = (String::new(), String::new(), String::new());
 	for event in arr_of(data, "events") {
 		line.clear();
 		let mut space = false;
-		let segments = arr_of(event, "segs")
+		for ch in arr_of(event, "segs")
 			.iter()
-			.filter_map(|seg| seg.get("utf8")?.as_str());
-		for ch in segments.flat_map(str::chars) {
-			// ECMAScript `\s` includes BOM but not NEL.
+			.filter_map(|s| s.get("utf8")?.as_str())
+			.flat_map(str::chars)
+		{
+			// ECMAScript `\s` includes BOM and excludes NEL.
 			if (ch.is_whitespace() && ch != '\u{85}') || ch == '\u{feff}' {
 				space = !line.is_empty();
 			} else {
@@ -284,12 +274,12 @@ fn transcript(data: &Value) -> String {
 				line.push(ch);
 			}
 		}
-		if !line.is_empty() && line != previous {
+		if !line.is_empty() && line != prev {
 			if !out.is_empty() {
 				out.push(' ');
 			}
 			out.push_str(&line);
-			std::mem::swap(&mut line, &mut previous);
+			std::mem::swap(&mut line, &mut prev);
 		}
 	}
 	out

@@ -1,233 +1,143 @@
 //! Snapcraft (`snapcraft.io/<snap>`, `/install/<snap>`). One request to the
 //! Snap Store API carries the snap, its publisher and its channel map.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, arr_of, fetch, format_number, segment, str_of};
+use super::{
+	Action, Context, Fetch, Site, arr_of, decode_segment, fetch, format_number,
+	helpers::{Md, host_is, push_unique},
+	segment, str_of,
+};
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "snapcraft", open };
 
-const METHOD: &str = "snapcraft";
-
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	if !matches!(url.host_str()?, "snapcraft.io" | "www.snapcraft.io") {
+	if !host_is(url, &["snapcraft.io", "www.snapcraft.io"]) {
 		return None;
 	}
-	let mut segments: Vec<&str> = url.path_segments()?.collect();
-	if segments.last() == Some(&"") {
-		segments.pop();
+	let mut segs: Vec<_> = url.path_segments()?.collect();
+	if segs.last() == Some(&"") {
+		segs.pop();
 	}
-	let encoded = match segments.as_slice() {
-		[only] => *only,
-		["install", name] => *name,
+	let encoded = match segs.as_slice() {
+		[only] | ["install", only] if !only.is_empty() => *only,
 		_ => return None,
 	};
-	if encoded.is_empty() {
-		return None;
-	}
-	let name = percent_decode(encoded)?;
-	let api = format!("https://api.snapcraft.io/v2/snaps/info/{}", segment(&name));
-	fetch(
-		Fetch::get(api)
-			.accept_json()
-			.header("Snap-Device-Series", "16"),
-		move |reply, _| {
-			let data = reply.json_value()?;
-			let snap = data
-				.get("snap")
-				.filter(|snap| !snap.is_null())
-				.unwrap_or(&data);
-			let title = opt_str(snap, "title")
-				.or_else(|| opt_str(snap, "name"))
-				.or_else(|| opt_str(&data, "name"))
-				.unwrap_or(&name)
-				.to_owned();
-			let summary = opt_str(snap, "summary").or_else(|| opt_str(&data, "summary"));
-			let description = opt_str(snap, "description").or_else(|| opt_str(&data, "description"));
-			let publisher = snap
-				.get("publisher")
-				.filter(|publisher| !publisher.is_null())
-				.or_else(|| {
-					data
-						.get("publisher")
-						.filter(|publisher| !publisher.is_null())
-				})
-				.and_then(format_publisher);
-			let channels_map = arr_of(&data, "channel-map");
-			let mut version = opt_str(snap, "version")
-				.or_else(|| opt_str(&data, "version"))
-				.map(str::to_owned);
-			if version.as_deref().unwrap_or_default().is_empty() {
-				version = pick_version(channels_map).map(str::to_owned);
-			}
-			let downloads = downloads(snap).or_else(|| downloads(&data));
-
-			let mut md = format!("# {title}\n\n");
-			if let Some(summary) = summary {
-				let _ = writeln!(md, "{summary}\n");
-			}
-			let mut info = format!(
-				"**Version:** {}",
-				version
-					.as_deref()
-					.filter(|version| !version.is_empty())
-					.unwrap_or("unknown")
-			);
-			if let Some(confinement) =
-				opt_str(snap, "confinement").or_else(|| opt_str(&data, "confinement"))
-			{
-				let _ = write!(info, " · **Confinement:** {confinement}");
-			}
-			if let Some(base) = opt_str(snap, "base").or_else(|| opt_str(&data, "base")) {
-				let _ = write!(info, " · **Base:** {base}");
-			}
-			let _ = writeln!(md, "{info}");
-			if let Some(publisher) = publisher {
-				let _ = writeln!(md, "**Publisher:** {publisher}");
-			}
-			if let Some(downloads) = downloads {
-				let _ = writeln!(md, "**Downloads:** {}", format_number(downloads));
-			}
-			md.push('\n');
-
-			let channels = channel_summaries(channels_map);
-			if !channels.is_empty() {
-				md.push_str("## Channels\n\n");
-				for (name, summary) in &channels {
-					let _ = write!(md, "- {name}");
-					if let Some(version) = &summary.version {
-						let _ = write!(md, ": {version}");
-					}
-					if !summary.architectures.is_empty() {
-						let _ = write!(md, " ({})", summary.architectures.join(", "));
-					}
-					md.push('\n');
-				}
-				md.push('\n');
-			}
-
-			let text = description.or(summary);
-			if let Some(text) = text {
-				let _ = writeln!(md, "## Description\n\n{text}");
-			}
-			Done::new(md, METHOD)
-				.title(title)
-				.note("Fetched via Snapcraft API")
-				.finish()
-		},
-	)
-}
-
-/// A string at `key`, with `null` the only missing value (`??`).
-fn opt_str<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-	value.get(key)?.as_str()
-}
-
-fn format_publisher(publisher: &Value) -> Option<String> {
-	let display_name = opt_str(publisher, "display-name")
-		.or_else(|| opt_str(publisher, "username"))
-		.or_else(|| opt_str(publisher, "id"))
-		.filter(|name| !name.is_empty())?;
-	match opt_str(publisher, "username") {
-		Some(username) if username != display_name => Some(format!("{display_name} (@{username})")),
-		_ => Some(display_name.to_owned()),
-	}
-}
-
-/// The channel of one channel-map entry: its `name` when it is a full channel
-/// name, otherwise `track/risk` (plus `/branch`).
-fn channel_name(channel: &Value) -> Option<String> {
-	if let Some(name) = opt_str(channel, "name").filter(|name| name.contains('/')) {
-		return Some(name.to_owned());
-	}
-	if let (Some(track), Some(risk)) = (str_of(channel, "track"), str_of(channel, "risk")) {
-		let branch =
-			str_of(channel, "branch").map_or_else(String::new, |branch| format!("/{branch}"));
-		return Some(format!("{track}/{risk}{branch}"));
-	}
-	opt_str(channel, "name").map(str::to_owned)
-}
-
-/// The first stable version, else the first version of the channel map.
-fn pick_version(entries: &[Value]) -> Option<&str> {
-	let stable = entries
-		.iter()
-		.find(|entry| {
-			entry
-				.get("channel")
-				.and_then(|channel| str_of(channel, "risk"))
-				== Some("stable")
-		})
-		.and_then(|entry| str_of(entry, "version"));
-	stable.or_else(|| entries.iter().find_map(|entry| str_of(entry, "version")))
-}
-
-fn downloads(value: &Value) -> Option<f64> {
-	["downloads", "download"]
-		.iter()
-		.find_map(|key| value.get(key).and_then(Value::as_f64))
-}
-
-/// The channels of a channel map, sorted by name, each with the first version
-/// and every architecture seen.
-#[derive(Default)]
-struct ChannelSummary {
-	version:       Option<String>,
-	architectures: Vec<String>,
-}
-
-fn channel_summaries(entries: &[Value]) -> Vec<(String, ChannelSummary)> {
-	let mut channels: Vec<(String, ChannelSummary)> = Vec::new();
-	for entry in entries {
-		let Some(name) = entry.get("channel").and_then(channel_name) else {
-			continue;
+	let name = decode_segment(encoded)?.into_owned();
+	let req = Fetch::get(format!("https://api.snapcraft.io/v2/snaps/info/{}", segment(&name)))
+		.accept_json()
+		.header("Snap-Device-Series", "16");
+	fetch(req, move |reply, _| {
+		let data = reply.json_value()?;
+		let snap = data.get("snap").filter(|v| !v.is_null()).unwrap_or(&data);
+		let get = |k| {
+			snap
+				.get(k)
+				.and_then(Value::as_str)
+				.or_else(|| data.get(k).and_then(Value::as_str))
 		};
-		let index = if let Some(index) = channels.iter().position(|(existing, _)| *existing == name) {
-			index
-		} else {
-			channels.push((name, ChannelSummary::default()));
-			channels.len() - 1
+		let title = get("title").or_else(|| get("name")).unwrap_or(&name);
+		let summary = get("summary");
+		let cmap = arr_of(&data, "channel-map");
+		let version = get("version")
+			.filter(|v| !v.is_empty())
+			.or_else(|| {
+				cmap
+					.iter()
+					.find(|e| e.pointer("/channel/risk").and_then(Value::as_str) == Some("stable"))
+					.or_else(|| cmap.first())
+					.and_then(|e| str_of(e, "version"))
+			})
+			.unwrap_or("unknown");
+		let publisher = snap
+			.get("publisher")
+			.filter(|v| !v.is_null())
+			.or_else(|| data.get("publisher").filter(|v| !v.is_null()))
+			.and_then(|p| {
+				let d = p["display-name"]
+					.as_str()
+					.or_else(|| p["username"].as_str())
+					.or_else(|| p["id"].as_str())
+					.filter(|s| !s.is_empty())?;
+				Some(
+					p["username"]
+						.as_str()
+						.filter(|u| *u != d)
+						.map_or_else(|| d.to_owned(), |u| format!("{d} (@{u})")),
+				)
+			});
+		let downloads = |v: &Value| {
+			["downloads", "download"]
+				.into_iter()
+				.find_map(|k| v.get(k).and_then(Value::as_f64))
 		};
-		let summary = &mut channels[index].1;
-		if summary.version.is_none() {
-			summary.version = str_of(entry, "version").map(str::to_owned);
-		}
-		if let Some(architecture) = entry
-			.get("channel")
-			.and_then(|channel| str_of(channel, "architecture"))
-			&& !summary
-				.architectures
+		let mut md = Md::new(title);
+		md.desc(summary)
+			.row(&[
+				("Version", Some(version)),
+				("Confinement", get("confinement")),
+				("Base", get("base")),
+			])
+			.kv("Publisher", publisher)
+			.kv(
+				"Downloads",
+				downloads(snap)
+					.or_else(|| downloads(&data))
+					.map(format_number),
+			)
+			.nl();
+		let mut channels: Vec<(String, Option<&str>, Vec<&str>)> = Vec::new();
+		for e in cmap {
+			let Some(ch) = e.get("channel") else { continue };
+			let cname = if let Some(n) = ch["name"].as_str().filter(|n| n.contains('/')) {
+				n.to_owned()
+			} else if let (Some(t), Some(r)) = (str_of(ch, "track"), str_of(ch, "risk")) {
+				let br = str_of(ch, "branch").map_or_else(String::new, |b| format!("/{b}"));
+				format!("{t}/{r}{br}")
+			} else if let Some(n) = ch["name"].as_str() {
+				n.to_owned()
+			} else {
+				continue;
+			};
+			let idx = channels
 				.iter()
-				.any(|seen| seen == architecture)
-		{
-			summary.architectures.push(architecture.to_owned());
+				.position(|(n, ..)| *n == cname)
+				.unwrap_or_else(|| {
+					channels.push((cname, None, Vec::new()));
+					channels.len() - 1
+				});
+			channels[idx].1 = channels[idx].1.or_else(|| str_of(e, "version"));
+			if let Some(a) = str_of(ch, "architecture") {
+				push_unique(&mut channels[idx].2, a);
+			}
 		}
-	}
-	channels.sort_by(|(left, _), (right, _)| left.cmp(right));
-	channels
-}
-
-/// Percent-decode a path segment (`decodeURIComponent`); `None` on a malformed
-/// escape.
-fn percent_decode(text: &str) -> Option<String> {
-	let bytes = text.as_bytes();
-	let mut out = Vec::with_capacity(bytes.len());
-	let mut index = 0;
-	while index < bytes.len() {
-		if bytes[index] == b'%' {
-			let hex = bytes.get(index + 1..index + 3)?;
-			out.push(u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?);
-			index += 3;
-		} else {
-			out.push(bytes[index]);
-			index += 1;
+		channels.sort_by(|a, b| a.0.cmp(&b.0));
+		let lines: Vec<_> = channels
+			.into_iter()
+			.map(|(n, v, archs)| {
+				let mut s = n;
+				if let Some(v) = v {
+					s.push_str(": ");
+					s.push_str(v);
+				}
+				if !archs.is_empty() {
+					s.push_str(" (");
+					s.push_str(&archs.join(", "));
+					s.push(')');
+				}
+				s
+			})
+			.collect();
+		md.bullets("Channels", &lines);
+		if !lines.is_empty() {
+			md.nl();
 		}
-	}
-	Some(String::from_utf8_lossy(&out).into_owned())
+		if let Some(desc) = get("description").or(summary) {
+			md.fmt(format_args!("## Description\n\n{desc}\n"));
+		}
+		md.done("snapcraft", title, "Fetched via Snapcraft API")
+	})
 }
 
 #[cfg(test)]

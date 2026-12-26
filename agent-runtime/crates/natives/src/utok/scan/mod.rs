@@ -114,6 +114,7 @@ pub(crate) fn decode_at<U: Unit>(units: &[U], i: usize) -> Option<(char, usize)>
 /// absent (the alternate is used both standalone and as an optional
 /// suffix). Case-insensitivity is simple case folding, so `'s` also
 /// matches U+017F ſ — matching the reference regex engines.
+#[inline]
 pub(crate) fn contraction_end<U: Unit>(units: &[U], pos: usize) -> usize {
 	let Some(('\'', n0)) = decode_at(units, pos) else {
 		return pos;
@@ -131,6 +132,7 @@ pub(crate) fn contraction_end<U: Unit>(units: &[U], pos: usize) -> usize {
 }
 
 /// `\p{N}{1,max}` at `pos`.
+#[inline]
 pub(crate) fn digits_end<U: Unit>(units: &[U], pos: usize, max: usize) -> Option<usize> {
 	let mut i = pos;
 	for _ in 0..max {
@@ -142,31 +144,101 @@ pub(crate) fn digits_end<U: Unit>(units: &[U], pos: usize, max: usize) -> Option
 	(i > pos).then_some(i)
 }
 
-/// ` ?[^\s\p{L}\p{N}]+[\r\n]*` at `pos`; `trailing_slash` adds o200k's `/`
-/// to the tail class (`[\r\n/]*`).
-pub(crate) fn punct_end<U: Unit>(units: &[U], pos: usize, trailing_slash: bool) -> Option<usize> {
-	let mut i = pos;
-	if let Some((' ', n)) = decode_at(units, pos) {
-		i += n;
-	}
-	let start = i;
+/// Run end while `pred(c)` holds, starting at `pos`.
+#[inline]
+pub(crate) fn take_while<U: Unit>(units: &[U], mut i: usize, pred: impl Fn(char) -> bool) -> usize {
 	while let Some((c, n)) = decode_at(units, i) {
-		if cls::is_ws(c) || cls::is_letter(c) || cls::is_number(c) {
+		if !pred(c) {
 			break;
 		}
 		i += n;
 	}
-	if i == start {
+	i
+}
+
+/// Optional `[^\r\n\p{L}\p{N}]` word prefix: returns `Some(pos + n)` when
+/// matched.
+#[inline]
+pub(crate) fn word_prefix_end<U: Unit>(units: &[U], pos: usize) -> Option<usize> {
+	let (c, n) = decode_at(units, pos)?;
+	(c != '\r' && c != '\n' && !cls::is_letter(c) && !cls::is_number(c)).then_some(pos + n)
+}
+
+/// `upper* lower+` / `upper+ lower*` word cores parameterized by class
+/// predicates.
+#[inline]
+pub(crate) fn case_word_end<U: Unit>(
+	units: &[U],
+	pos: usize,
+	in_upper: impl Fn(char) -> bool + Copy,
+	in_lower: impl Fn(char) -> bool + Copy,
+) -> Option<usize> {
+	let prefix = word_prefix_end(units, pos);
+	let lower_core = |start: usize| {
+		let mut i = start;
+		let mut last_shared = None;
+		while let Some((c, n)) = decode_at(units, i) {
+			if !in_upper(c) {
+				break;
+			}
+			i += n;
+			if in_lower(c) {
+				last_shared = Some(i);
+			}
+		}
+		let e = take_while(units, i, in_lower);
+		if e > i { Some(e) } else { last_shared }
+	};
+	let upper_core = |start: usize| {
+		let i = take_while(units, start, in_upper);
+		(i > start).then(|| take_while(units, i, in_lower))
+	};
+	if let Some(p) = prefix
+		&& let Some(e) = lower_core(p)
+	{
+		return Some(e);
+	}
+	if let Some(e) = lower_core(pos) {
+		return Some(e);
+	}
+	if let Some(p) = prefix
+		&& let Some(e) = upper_core(p)
+	{
+		return Some(e);
+	}
+	upper_core(pos)
+}
+
+/// ` ?<body>+[\r\n(/)]*` punctuation run parameterized by body predicate and
+/// trailing `/`.
+#[inline]
+pub(crate) fn punct_run_end<U: Unit>(
+	units: &[U],
+	pos: usize,
+	in_body: impl Fn(char) -> bool,
+	trailing_slash: bool,
+) -> Option<usize> {
+	let start = match decode_at(units, pos) {
+		Some((' ', n)) => pos + n,
+		_ => pos,
+	};
+	let body_end = take_while(units, start, in_body);
+	if body_end == start {
 		return None;
 	}
-	while let Some((c, n)) = decode_at(units, i) {
-		if c == '\r' || c == '\n' || (trailing_slash && c == '/') {
-			i += n;
-		} else {
-			break;
-		}
-	}
-	Some(i)
+	Some(take_while(units, body_end, |c| c == '\r' || c == '\n' || (trailing_slash && c == '/')))
+}
+
+/// ` ?[^\s\p{L}\p{N}]+[\r\n]*` at `pos`; `trailing_slash` adds o200k's `/`
+/// to the tail class (`[\r\n/]*`).
+#[inline]
+pub(crate) fn punct_end<U: Unit>(units: &[U], pos: usize, trailing_slash: bool) -> Option<usize> {
+	punct_run_end(
+		units,
+		pos,
+		|c| !cls::is_ws(c) && !cls::is_letter(c) && !cls::is_number(c),
+		trailing_slash,
+	)
 }
 
 /// The tiktoken whitespace trio `\s*[\r\n]+|\s+(?!\S)|\s+`, in that
@@ -176,6 +248,7 @@ pub(crate) fn punct_end<U: Unit>(units: &[U], pos: usize, trailing_slash: bool) 
 /// - otherwise a run at end of input matches whole,
 /// - otherwise the run gives back one codepoint for the `(?!\S)` lookahead
 ///   (unless it is a single codepoint, which `\s+` takes whole).
+#[inline]
 pub(crate) fn ws_end<U: Unit>(units: &[U], pos: usize) -> Option<usize> {
 	let mut i = pos;
 	let mut last_nl_end = None;

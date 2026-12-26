@@ -809,6 +809,103 @@ async fn unreadable_directories_are_reported() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
+async fn unreadable_directories_are_sorted_in_walk_order() {
+	use std::os::unix::fs::PermissionsExt;
+
+	struct RestorePerms(Vec<PathBuf>);
+	impl Drop for RestorePerms {
+		fn drop(&mut self) {
+			for path in &self.0 {
+				let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755));
+			}
+		}
+	}
+
+	let tmp = make_tree("unreadable-order", &[
+		"a/sub/x",
+		"a-b/x",
+		"a.b/x",
+		"a_b/x",
+		"b/nested/deep/x",
+		"z/x",
+		"ok/file",
+	]);
+	let rels = ["a/sub", "a-b", "a.b", "a_b", "b/nested/deep", "z"];
+	let mut locked = Vec::with_capacity(rels.len());
+	for rel in rels {
+		let path = tmp.path().join(rel);
+		if !unreadable_dir(&path) {
+			let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+			return;
+		}
+		locked.push(path);
+	}
+	let _restore = RestorePerms(locked);
+
+	for sorted in [false, true] {
+		for run in 0..20 {
+			let got = collect(&Fs::native(), tmp.path(), &Options::default(), sorted, |_, _| {
+				Action::Continue
+			})
+			.await
+			.expect("collect");
+			let got_rels: Vec<String> = got
+				.errors()
+				.iter()
+				.map(|error| {
+					error
+						.path
+						.strip_prefix(tmp.path())
+						.unwrap()
+						.to_string_lossy()
+						.replace('\\', "/")
+				})
+				.collect();
+			assert_eq!(got_rels, rels, "sorted={sorted} run={run}");
+		}
+	}
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn collect_sorted_with_stop_matches_ordered() {
+	let tmp = make_tree("sorted-stop", &["a-b", "a/c", "a_b", "b/d", "e"]);
+	let opts = Options { workers: Some(1), ..Default::default() };
+
+	let seen_collect = Arc::new(AtomicUsize::new(0));
+	let seen_c = Arc::clone(&seen_collect);
+	let collected = collect(&Fs::native(), tmp.path(), &opts, true, move |_, entry| {
+		if entry.file_type == FileType::File && seen_c.fetch_add(1, Ordering::AcqRel) == 2 {
+			Action::Stop
+		} else {
+			Action::Continue
+		}
+	})
+	.await
+	.expect("collect");
+	let collected_paths: Vec<String> = collected.iter().map(|entry| lossy(&entry)).collect();
+	assert!(collected_paths.windows(2).all(|w| w[0] < w[1]), "{collected_paths:?}");
+
+	let seen_ordered = Arc::new(AtomicUsize::new(0));
+	let seen_o = Arc::clone(&seen_ordered);
+	let mut stream = ordered(&Fs::native(), tmp.path(), &opts, move |_, entry| {
+		if entry.file_type == FileType::File && seen_o.fetch_add(1, Ordering::AcqRel) == 2 {
+			Action::Stop
+		} else {
+			Action::Continue
+		}
+	})
+	.await
+	.expect("ordered");
+	let mut ordered_paths = Vec::new();
+	while let Some(entry) = stream.next().await {
+		ordered_paths.push(lossy(&entry));
+	}
+	assert!(ordered_paths.windows(2).all(|w| w[0] < w[1]), "{ordered_paths:?}");
+	assert_eq!(collected_paths, ordered_paths);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
 async fn symlinks_are_reported_not_followed() {
 	let tmp = make_tree("links", &["real/f"]);
 	symlink("real", &tmp.path().join("link"));
