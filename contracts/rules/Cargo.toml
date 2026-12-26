@@ -1,0 +1,15 @@
+[package]
+name = "psyche-rules"
+description = "The rules of a core and the form of a product's contract. Unstable."
+version.workspace = true
+edition = "2024"
+publish = false
+
+[dependencies]
+semver = { version = "1.0.28", features = ["serde"] }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_norway = "0.9.42"
+thiserror = "2.0.18"
+
+[dev-dependencies]
+tokio = { version = "1.49.0", features = ["macros", "rt", "sync"] }

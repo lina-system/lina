@@ -1,0 +1,9 @@
+name: Mara
+specialty: Keeps the berths and the tide table.
+voice: Short and calm.
+color: "#1a6b8c"
+domains:
+  - area: berths
+    label: Berths
+    keywords: [mooring, tide]
+    default: true
