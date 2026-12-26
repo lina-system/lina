@@ -531,7 +531,7 @@ impl Batch {
         out
     }
 
-    /// The record a label stands for, if any, with the kind and label as World keeps them. A taste on record is the same
+    /// The record a label stands for, if any, with the kind and label as they are kept. A taste on record is the same
     /// subject whatever kind the model gives it, so its repetition cannot grow a second one: a record the agent spoke
     /// from comes first, then one of the same kind. Where the agent was is never what it likes.
     fn named(&self, kind: TasteKind, raw: &str) -> Option<(Option<i64>, TasteKind, String)> {

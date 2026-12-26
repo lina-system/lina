@@ -113,7 +113,7 @@ async fn an_ended_quarrel_is_one_line_of_the_pairs_memory_and_none_of_world() {
     let kept: Vec<String> = rows! { o, "SELECT l.text FROM memory.lines AS l JOIN memory.pages AS p ON p.slug = l.page_slug
     WHERE p.person = 'owner' AND p.agent_id = 'a' AND l.state = 'current'" };
     assert_eq!(kept, [QUARREL]);
-    // The hurt names the message it came from. World keeps its two short phrases and none of what the message said.
+    // The hurt names the message it came from. Memory keeps its two short phrases and none of what the message said.
     let said: (i64, String) = o
         .query_one(
             "SELECT message_id, message_id::text || ':' || xmin::text FROM talk.messages WHERE uid = 'quarrel-0'",

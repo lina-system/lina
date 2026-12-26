@@ -129,7 +129,7 @@ pub async fn record(tx: &Transaction<'_>, seen: &Evidence<'_>) -> Result<Recorde
     })
 }
 
-/// Records a whereabouts place stated directly by the owner (kept as given until forgotten).
+/// Records a whereabouts place stated directly by the owner (kept as given).
 pub async fn state_whereabouts(
     tx: &Transaction<'_>,
     input: &StatedWhereaboutsInput,

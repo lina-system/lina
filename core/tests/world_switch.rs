@@ -1042,7 +1042,7 @@ impl World {
         released
     }
 
-    /// Rows World writes. None may appear while it is off.
+    /// Rows that World brings about. None may appear while it is off.
     async fn rows(&self) -> [i64; 6] {
         let mut out = [0; 6];
         for (n, table) in [
