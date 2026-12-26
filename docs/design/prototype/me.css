@@ -201,22 +201,22 @@ main:has(> .me) {
 }
 /* A picture of each scheme, so its colours stay the same in both. */
 .scheme-mini {
-  --mini-ground: #f1f5f2;
+  --mini-ground: #f4f4f5;
   --mini-panel: #ffffff;
-  --mini-line: #d6e0da;
-  --mini-ink: #1b3a35;
-  --mini-rail: #e4ece7;
+  --mini-line: #dfdfe1;
+  --mini-ink: #202124;
+  --mini-rail: #ededee;
   display: flex;
   flex: 1;
   min-width: 0;
   background: var(--mini-ground);
 }
 .scheme-mini[data-kind='dark'] {
-  --mini-ground: #14201d;
-  --mini-panel: #1f2d29;
-  --mini-line: #33443f;
-  --mini-ink: #cfe2d9;
-  --mini-rail: #0f1916;
+  --mini-ground: #19191b;
+  --mini-panel: #272729;
+  --mini-line: #3b3b3f;
+  --mini-ink: #eeeef0;
+  --mini-rail: #0e0e0f;
 }
 .scheme-mini i {
   display: block;
@@ -268,7 +268,7 @@ main:has(> .me) {
   height: 8px;
   margin-top: auto;
   border-radius: 3px;
-  background: #2e7a6a;
+  background: #405ab7;
 }
 
 /* The profile menu drops over the lower edge of the owner's card. A phone opens the same rows as a pushed page. */
