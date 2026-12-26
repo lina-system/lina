@@ -31,6 +31,33 @@ impl SmallCore {
             Ok(())
         }
     }
+
+    /// Ends a call with its run. The stop is asked again after the reply, so one that came while the call was open wins.
+    async fn unless_stopped<T>(
+        &self,
+        run: &Run,
+        call: impl Future<Output = T>,
+    ) -> Result<T, Refusal> {
+        self.going(run)?;
+        let reply = tokio::select! {
+            biased;
+            () = self.stopped(run) => return Err(Refusal::Stopped),
+            reply = call => reply,
+        };
+        self.going(run)?;
+        Ok(reply)
+    }
+
+    /// The model's reply. To "slow" it never comes, and to "late" it comes right behind a stop of the run.
+    async fn reply(&self, run: &Run, text: &str) -> String {
+        self.asked.notify_one();
+        match text {
+            "slow" => std::future::pending().await,
+            "late" => self.stop(run).await.unwrap(),
+            _ => {}
+        }
+        format!("Noted: {text}")
+    }
 }
 
 impl Define for SmallCore {
@@ -75,20 +102,20 @@ impl Provide for SmallCore {
         Ok([note].into_iter().take(ask.at_most).collect())
     }
 
-    /// The answer to "slow" never comes, so only a stop ends that call.
     async fn answer(&self, run: &Run, call: &ModelCall) -> Result<String, Refusal> {
-        self.going(run)?;
-        self.asked.notify_one();
-        if call.input == "slow" {
-            self.stopped(run).await;
-            return Err(Refusal::Stopped);
-        }
-        Ok(format!("Noted: {}", call.input))
+        self.unless_stopped(run, self.reply(run, &call.input)).await
     }
 
     async fn embed(&self, run: &Run, texts: &[String]) -> Result<Vec<Vec<f32>>, Refusal> {
-        self.going(run)?;
-        Ok(texts.iter().map(|_| vec![1.0]).collect())
+        let vectors = async {
+            let mut vectors = vec![];
+            for text in texts {
+                self.reply(run, text).await;
+                vectors.push(vec![1.0]);
+            }
+            vectors
+        };
+        self.unless_stopped(run, vectors).await
     }
 }
 
@@ -229,4 +256,18 @@ async fn a_stop_ends_a_model_call_and_nothing_begins_after_it() {
     assert!(matches!(core.permit(&slow, &act).await, Verdict::Refuse(_)));
     assert!(core.kept.lock().unwrap().is_empty());
     note(&core, &other, "ferry").await.unwrap();
+}
+
+#[tokio::test]
+async fn a_stop_wins_over_a_reply_that_comes_right_behind_it() {
+    let core = SmallCore::default();
+    let call = ModelCall {
+        instructions: String::new(),
+        input: "late".into(),
+        max_output: None,
+        time_limit: None,
+    };
+    assert_eq!(core.answer(&run("a"), &call).await, Err(Refusal::Stopped));
+    let texts = ["late".into()];
+    assert_eq!(core.embed(&run("b"), &texts).await, Err(Refusal::Stopped));
 }

@@ -31,7 +31,7 @@ A folder. [`example/`](example/) is a complete one to copy.
 
 | File | Holds |
 | --- | --- |
-| `product.yaml` | `format`, `name`, `former_names`, `made_for` and `features` (`feelings`, `world`). The only file that must exist |
+| `product.yaml` | `format`, `name`, `made_for` and `features` (`feelings`, `world`). The only file that must exist |
 | `agents/<id>.yaml` | One agent: `name`, `specialty`, `voice`, `model`, `effort`, `timezone`, `color`, `domains` |
 | `world.yaml` | `setting` and `places` |
 | `texts/every-agent.md` | Instructions for every agent of the product |

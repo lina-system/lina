@@ -45,8 +45,6 @@ impl fmt::Display for Refused {
 struct Product {
     format: String,
     name: String,
-    #[serde(default)]
-    former_names: Vec<String>,
     made_for: Version,
     #[serde(default)]
     features: BTreeSet<Feature>,
@@ -101,7 +99,6 @@ impl Reader<'_> {
         let product = product?;
         Some(Contract {
             name: product.name,
-            former_names: product.former_names,
             made_for: product.made_for,
             features: product.features,
             agents,
@@ -123,9 +120,6 @@ impl Reader<'_> {
             );
         }
         self.line(PRODUCT, "name", &product.name);
-        for name in &product.former_names {
-            self.line(PRODUCT, "former_names", name);
-        }
         if let Some(remedy) = misfit(&product.made_for, running) {
             self.fault(
                 PRODUCT,
@@ -395,11 +389,14 @@ fn duty_named(value: &Value) -> Option<String> {
 /// the same and it is not older. What stands after a `+` names a build and does not count.
 fn misfit(made_for: &Version, running: &Version) -> Option<String> {
     if running.cmp_precedence(made_for).is_lt() {
-        Some(format!("raise the running version to {made_for} or later"))
+        let Version { major, minor, .. } = made_for;
+        Some(format!(
+            "raise the running version to {made_for} or a later one of {major}.{minor}"
+        ))
     } else if (made_for.major, made_for.minor) != (running.major, running.minor) {
         let Version { major, minor, .. } = running;
         Some(format!(
-            "check the contract against {major}.{minor}, then raise made_for to a version of {major}.{minor}"
+            "check the contract against {major}.{minor}, then raise made_for to {running} or an earlier one of {major}.{minor}"
         ))
     } else {
         None
