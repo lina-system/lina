@@ -75,18 +75,19 @@ def test_only_the_initial_trunk_failure_can_request_a_retry(change, starts, defa
 
 @pytest.mark.parametrize(("result", "event", "branch", "sweeps"), [
     ("success", "push", "main", True), ("failure", "push", "main", True),
-    ("skipped", "push", "main", False), ("success", "schedule", "main", False),
+    ("cancelled", "push", "main", True), ("skipped", "push", "main", False), ("success", "schedule", "main", False),
     ("success", "push", "dev", False),
 ])
 def test_sweep_after_main_retry_even_if_reporting_failed(result, event, branch, sweeps):
     workflow = YAML(typ="safe").load((WORKFLOWS / "auto-revert.yml").read_text())
     sweep = workflow["jobs"]["sweep"]
-    ctx = {"github": {"event": {"workflow_run": {"event": event, "head_branch": branch, "head_sha": "untrusted"},
+    ctx = {"github": {"event": {"workflow_run": {"id": 42, "event": event, "head_branch": branch, "head_sha": "untrusted"},
                                 "repository": {"default_branch": "main"}}},
            "needs": {"investigate": {"result": result}}, "__status__": {"always": True, "success": result == "success"}}
     assert sweep["needs"] == "investigate"
     assert condition(sweep["if"], ctx) is sweeps
     assert evaluate(sweep["steps"][0]["with"]["ref"], ctx) == "main"
+    assert evaluate(sweep["steps"][-1]["env"]["INVESTIGATED_RUN_ID"], ctx) == 42
 
 
 def test_sweep_propagates_gate_failure(tmp_path):

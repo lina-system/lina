@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
 import time
 from collections import namedtuple
+from datetime import datetime
 from typing import Any
 
 CODEX_BOT = "chatgpt-codex-connector[bot]"
@@ -24,6 +26,7 @@ TRUNK_CONTEXTS = ("dev green", "main green")
 # The trunk's name before the switch to main. Its push runs keep that name after the rename.
 FORMER_TRUNK = "dev"
 CI_WORKFLOW = ".github/workflows/ci.yml"
+RETRY_GRACE_SECONDS = 10 * 60
 QUICK_PR_CHECKS = {
     "Quick lint": "Lint",
     "Quick app types": "App (build, test and capture)",
@@ -246,12 +249,20 @@ def former_trunk_run(repo: str) -> dict[str, Any] | None:
         return None
     return max(same, key=lambda run: int(run.get("run_number") or 0))
 
+def _retry_overdue(run: dict[str, Any]) -> bool:
+    if os.environ.get("INVESTIGATED_RUN_ID") == str(run["id"]):
+        return True
+    ended = datetime.fromisoformat(run["updated_at"].replace("Z", "+00:00"))
+    return time.time() - ended.timestamp() >= RETRY_GRACE_SECONDS
+
+
 def _main_verdict(repo: str, workflow: str, pushes: dict[str, Any]) -> dict[str, Any] | None:
     """Walk push order, not completion order. A first failure awaits its failed-job retry."""
     page = 1
     while True:
         runs = pushes["workflow_runs"]
-        for run in runs:
+        for current in runs:
+            run = current
             attempt = int(run.get("run_attempt") or 1)
             path = f"repos/{repo}/actions/runs/{run['id']}/attempts"
             while attempt:
@@ -260,7 +271,7 @@ def _main_verdict(repo: str, workflow: str, pushes: dict[str, Any]) -> dict[str,
                     if end == "success" or end == "startup_failure":
                         return run
                     if end == "failure":
-                        if attempt >= 2:
+                        if attempt >= 2 or (run is current and _retry_overdue(run)):
                             return run
                     elif gh_json(f"{path}/{attempt}/jobs?per_page=1")["total_count"]:
                         # A superseded waiting push has no jobs. An interrupted job blocks immediately.

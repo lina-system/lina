@@ -93,6 +93,7 @@ jobs:
       - name: Refresh main gates after retry
         env:
           GH_TOKEN: ${{ github.token }}
+          INVESTIGATED_RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
           python3 scripts/ci/codex_review_gate.py --repo "$GITHUB_REPOSITORY" --trunk main --all \
             --target-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
