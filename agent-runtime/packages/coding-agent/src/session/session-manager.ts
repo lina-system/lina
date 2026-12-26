@@ -574,14 +574,11 @@ class SessionEntryIndex {
 
 	/**
 	 * Single-pass rebuild with exact eager insertion semantics (duplicate IDs,
-	 * `#children` insertion order, insertion-time AIU & `#withUserTurn`), plus an
-	 * O(1) `#branchCache` seed for linear unbranched journals without duplicate IDs.
+	 * `#children` insertion order, insertion-time AIU & `#withUserTurn`).
 	 */
 	rebuild(entries: readonly SessionEntry[], normalizeUsage = false): number {
 		this.clear();
 		let repairedUsage = 0;
-		let linear = true;
-		let prevId: string | null = null;
 		for (let i = 0; i < entries.length; i++) {
 			const entry = entries[i];
 			if (
@@ -592,19 +589,11 @@ class SessionEntryIndex {
 			) {
 				repairedUsage++;
 			}
-			if (linear) {
-				const isNew = !this.#entriesById.has(entry.id);
-				const nextLeaf = sessionEntryLeafId(entry);
-				if (!isNew || nextLeaf !== entry.id || entry.parentId !== prevId) linear = false;
-				else prevId = entry.id;
-			}
 			this.insert(entry);
 		}
 		// A captured late-usage leaf can dangle after its target was rolled back or rewritten away.
 		if (this.#leaf !== null && !this.#entriesById.has(this.#leaf)) {
 			this.setLeaf(lastSelfSelectedLeafId(entries));
-		} else if (linear && entries.length > 0) {
-			this.#branchCache = { leaf: this.#leaf, generation: this.#generation, branch: entries.slice() };
 		}
 		return repairedUsage;
 	}
