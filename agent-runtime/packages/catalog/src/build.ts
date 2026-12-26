@@ -38,11 +38,6 @@ function isInputModalities(value: unknown): value is ("text" | "image")[] {
 	return Array.isArray(value) && value.every(entry => entry === "text" || entry === "image");
 }
 
-function setOptionalFlag(model: Model<Api>, catalog: Record<string, unknown>, key: string): void {
-	if (catalog[key] === true) Reflect.set(model, key, true);
-	else Reflect.deleteProperty(model, key);
-}
-
 function copyCostLegs(cost: ModelCost, source: object): void {
 	for (const key of ["input", "output", "cacheRead", "cacheWrite"] as const) {
 		const value = numberField(source, key);
@@ -67,15 +62,16 @@ const PRICING_STATUSES = new Set(["free", "included", "variable", "unknown"]);
 function applyCatalogAssignments<TApi extends Api>(model: Model<TApi>, catalog: Record<string, unknown>): void {
 	const kind = MODEL_KINDS.find(value => value === catalog.kind);
 	if (kind !== undefined) model.kind = kind;
-	for (const key of [
-		"contextWindowAuthoritative",
-		"longContextWindowUncapped",
-		"requiresCursorToolSchemaProjection",
-		"requiresToolResultImageHoisting",
-		"supportsAssistantPrefill",
-	] as const) {
-		setOptionalFlag(model, catalog, key);
-	}
+	if (catalog.contextWindowAuthoritative === true) model.contextWindowAuthoritative = true;
+	else delete model.contextWindowAuthoritative;
+	if (catalog.longContextWindowUncapped === true) model.longContextWindowUncapped = true;
+	else delete model.longContextWindowUncapped;
+	if (catalog.requiresCursorToolSchemaProjection === true) model.requiresCursorToolSchemaProjection = true;
+	else delete model.requiresCursorToolSchemaProjection;
+	if (catalog.requiresToolResultImageHoisting === true) model.requiresToolResultImageHoisting = true;
+	else delete model.requiresToolResultImageHoisting;
+	if (catalog.supportsAssistantPrefill === true) model.supportsAssistantPrefill = true;
+	else delete model.supportsAssistantPrefill;
 	if (typeof catalog.webSearch === "string" && WEB_SEARCH_PROVIDERS.has(catalog.webSearch)) {
 		model.webSearch = catalog.webSearch as Model<TApi>["webSearch"];
 	}
