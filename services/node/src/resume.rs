@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::os::unix::fs::MetadataExt;
@@ -286,7 +287,110 @@ pub(super) async fn snapshot(
     before: &BTreeSet<String>,
 ) -> Result<Save, Failure> {
     let work = folder.opened_work().map_err(|_| Failure::Workspace)?;
-    save(folder, &work, given, account_tmp, before).await
+    save(folder, &work, given, account_tmp, before, Dir::stat).await
+}
+
+/// `path` for the task log, without the handed secrets and the claim, which is the run's key to the model in any letter
+/// case. All are found in the original path and overlapping ones are joined, so no part of one is left over.
+fn hidden(given: &Given, path: &str) -> String {
+    let bytes = path.as_bytes();
+    let mut found = Vec::new();
+    let mut find = |value: &[u8], same: fn(&[u8], &[u8]) -> bool| {
+        if !value.is_empty() {
+            let at = bytes.windows(value.len()).enumerate();
+            let at = at.filter(|(_, part)| same(part, value));
+            found.extend(at.map(|(start, _)| (start, start + value.len())));
+        }
+    };
+    find(
+        given.claim.to_string().as_bytes(),
+        <[u8]>::eq_ignore_ascii_case,
+    );
+    for secret in &given.secrets {
+        for value in crate::secrets::spellings(&secret.value) {
+            find(&value, |a, b| a == b);
+        }
+    }
+    found.sort_unstable();
+    let (mut shown, mut end) = (Vec::new(), 0);
+    for (start, stop) in found {
+        if start >= end {
+            shown.extend_from_slice(&bytes[end..start]);
+            shown.extend_from_slice(psyche_masking::SECRET.as_bytes());
+        }
+        end = end.max(stop);
+    }
+    shown.extend_from_slice(&bytes[end..]);
+    String::from_utf8_lossy(&shown).into_owned()
+}
+
+/// Nothing also for a name longer than this disk allows: it was never written here, so it shares no entry.
+fn written<T>(found: std::io::Result<T>) -> std::io::Result<Option<T>> {
+    match found {
+        Err(e) if e.kind() == ErrorKind::InvalidFilename => Ok(None),
+        found => disk::present(found),
+    }
+}
+
+/// `ls-tree -r` lists each subtree together. Compare siblings at each level, keeping a full
+/// committed path for the diagnostic even when the shared entry is a folder.
+fn collision<'a>(
+    work: &Dir,
+    paths: &[&'a str],
+    stat: impl Fn(&Dir, &OsStr) -> std::io::Result<rustix::fs::Stat>,
+) -> std::io::Result<Option<(&'a str, &'a str)>> {
+    let mut pending = vec![("", paths)];
+    while let Some((prefix, paths)) = pending.pop() {
+        if paths.len() < 2 {
+            continue;
+        }
+        let child = |path: &'a str| {
+            let rest = &path[prefix.len()..];
+            rest.split_once('/').map_or(rest, |(name, _)| name)
+        };
+        let mut siblings = Vec::new();
+        for group in paths.chunk_by(|a, b| child(a) == child(b)) {
+            let path = group[0];
+            let name = child(path);
+            siblings.push((OsStr::new(name), path));
+            if group.len() > 1 {
+                let end = prefix.len() + name.len();
+                if group.iter().any(|p| p.len() == end) {
+                    return Err(ErrorKind::InvalidData.into());
+                }
+                pending.push((&path[..=end], group));
+            }
+        }
+        if siblings.len() < 2 {
+            continue;
+        }
+        let Some(dir) = written(work.below(prefix))?.flatten() else {
+            continue;
+        };
+        let listed: HashSet<_> = dir.names()?.into_iter().collect();
+        // Two listed names are distinct entries even for hard links. Only an unlisted
+        // spelling that still resolves can be an alias, possibly of another unlisted name.
+        let mut aliases = HashMap::new();
+        for &(name, path) in &siblings {
+            if !listed.contains(name)
+                && let Some(found) = written(stat(&dir, name))?
+                && let Some(other) = aliases.insert((found.st_dev, found.st_ino), path)
+            {
+                return Ok(Some((other, path)));
+            }
+        }
+        if !aliases.is_empty() {
+            for (name, path) in siblings {
+                if listed.contains(name) {
+                    let found = stat(&dir, name)?;
+                    if let Some(&other) = aliases.get(&(found.st_dev, found.st_ino)) {
+                        return Ok(Some((other, path)));
+                    }
+                }
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Saves what the opened folder `work` holds. Its commit, that commit's list and the files come only from there and never by its path, where
@@ -297,6 +401,7 @@ async fn save(
     given: &Given,
     account_tmp: Option<&Path>,
     before: &BTreeSet<String>,
+    stat: impl Fn(&Dir, &OsStr) -> std::io::Result<rustix::fs::Stat>,
 ) -> Result<Save, Failure> {
     let assignment = given.checkpoint.as_ref().ok_or(Failure::Snapshot)?;
     let mut known = before.clone();
@@ -307,6 +412,7 @@ async fn save(
         let most = MAX_UNENCODED_BYTES as u64;
         let tracked = folder.tracked(work, &head, most).await;
         let tracked = tracked.map_err(|_| Failure::Snapshot)?;
+        let mut paths = Vec::new();
         for entry in tracked.split(|b| *b == 0).filter(|e| !e.is_empty()) {
             let entry = str::from_utf8(entry).ok().and_then(|e| e.split_once('\t'));
             let (kind, name) = entry.ok_or(Failure::Snapshot)?;
@@ -314,8 +420,22 @@ async fn save(
             if link || !allowed(name) {
                 return Err(Failure::Snapshot);
             }
-            known.insert(name.to_owned());
+            paths.push(name);
         }
+        if let Some((first, second)) =
+            collision(work, &paths, stat).map_err(|_| Failure::Snapshot)?
+        {
+            let quoted = |path| serde_json::Value::String(hidden(given, path));
+            let (first, second) = (quoted(first), quoted(second));
+            note(
+                &folder.log,
+                format_args!(
+                    "cannot save: committed paths {first} and {second} share one entry on this disk"
+                ),
+            );
+            return Err(Failure::Snapshot);
+        }
+        known.extend(paths.into_iter().map(str::to_owned));
         Some(head)
     } else {
         None
@@ -722,6 +842,179 @@ mod tests {
             .await;
             assert!(matches!(end, Err(Failure::Confirmation)), "{end:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_save_names_both_committed_paths_that_share_one_disk_entry() {
+        for (first, second) in [
+            ("README", "readme"),
+            ("src/Docs/a", "src/docs/b"),
+            ("café", "cafe\u{301}"),
+            ("CLAIM-A", "CLAIM-a"),
+            ("CLAIM", "UPPER"),
+        ] {
+            let claims = Claims::new("save_alias");
+            let node = claims.node("node");
+            let mut given = claims.given(1, None);
+            let claim = given.claim.to_string();
+            let names = [first, second].map(|name| {
+                let name = name.replace("CLAIM", &claim);
+                name.replace("UPPER", &claim.to_uppercase())
+            });
+            let [first, second] = [&*names[0], &*names[1]];
+            claims.take(&node, &mut given).await.unwrap();
+            claims.session(&node);
+            // Build the commit in the index so it can hold both names on any disk.
+            let blob = git(&node.work, &["rev-parse", "HEAD:tracked"]);
+            git(&node.work, &["config", "core.ignorecase", "false"]);
+            git(&node.work, &["config", "core.precomposeunicode", "false"]);
+            for name in [first, second] {
+                let entry = format!("100644,{blob},{name}");
+                git(
+                    &node.work,
+                    &["update-index", "--add", "--cacheinfo", &entry],
+                );
+            }
+            git(&node.work, &["commit", "-qm", "two names"]);
+            crate::test_support::write(&node.work.join(first), "edited");
+            if first == "src/Docs/a" {
+                fs::write(node.work.join("src/Docs/b"), "b").unwrap();
+            }
+            fs::write(node.work.join("untracked"), "new").unwrap();
+            let work = node.opened_work().unwrap();
+            let mut before = BTreeSet::new();
+            inventory(&work, Path::new(""), &mut before).unwrap();
+            if !node.work.join(second).exists() {
+                let saved = snapshot(&node, &given, None, &before).await.unwrap();
+                assert_eq!(saved.pair.deleted, [second]);
+            }
+            // On Linux only the lookup of the unlisted spelling needs to change.
+            let (listed, alias) = first
+                .split('/')
+                .zip(second.split('/'))
+                .find(|(a, b)| a != b)
+                .unwrap();
+            let lookup = |dir: &Dir, name: &OsStr| match dir.stat(name) {
+                Err(e) if e.kind() == ErrorKind::NotFound && name == alias => {
+                    dir.stat(listed.as_ref())
+                }
+                result => result,
+            };
+            let saved = save(&node, &work, &given, None, &before, lookup).await;
+            assert!(matches!(saved, Err(Failure::Snapshot)), "{first}, {second}");
+            let log = fs::read_to_string(node.root.join(crate::folder::LOG)).unwrap();
+            for name in [first, second] {
+                assert!(log.contains(&hidden(&given, name)), "{log}");
+            }
+            assert!(!log.to_lowercase().contains(&claim), "{log}");
+            assert_eq!(fs::read(node.work.join(first)).unwrap(), b"edited");
+            assert_eq!(fs::read(node.work.join("untracked")).unwrap(), b"new");
+        }
+    }
+
+    #[test]
+    fn a_logged_path_shows_no_part_of_the_claim_or_of_a_secret() {
+        use crate::protocol::Handed;
+
+        let mut given = Claims::new("hidden").given(1, None);
+        given.claim = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d".parse().unwrap();
+        let claim = given.claim.to_string();
+        let mixed: String = (claim.chars().enumerate())
+            .map(|(i, c)| {
+                if i % 2 == 0 {
+                    c.to_ascii_uppercase()
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let (start, end) = (
+            format!("key-{}", &claim[..9]),
+            format!("{}-key", &claim[28..]),
+        );
+        let mut wrong = Vec::new();
+        for (secret, path, shown) in [
+            ("", format!("a/{claim}/b"), "a/[secret]/b"),
+            ("", format!("a/{}/b", claim.to_uppercase()), "a/[secret]/b"),
+            ("", format!("é/{mixed}/{claim}"), "é/[secret]/[secret]"),
+            (&start, format!("a/key-{claim}/b"), "a/[secret]/b"),
+            (&end, format!("a/{claim}-key/b"), "a/[secret]/b"),
+            (&claim[10..20], format!("a/{claim}/b"), "a/[secret]/b"),
+            (&start, format!("{start}/README"), "[secret]/README"),
+            (&start, "docs/README".to_owned(), "docs/README"),
+        ] {
+            given.secrets = vec![Handed {
+                item: "key".to_owned(),
+                env: "KEY".to_owned(),
+                file: false,
+                value: secret.into(),
+            }];
+            let was = hidden(&given, &path);
+            if was != shown.replace("[secret]", psyche_masking::SECRET) {
+                wrong.push((path, was));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[tokio::test]
+    async fn a_committed_name_too_long_for_the_disk_is_saved_as_deleted() {
+        let claims = Claims::new("save_long");
+        let node = claims.node("node");
+        let mut given = claims.given(1, None);
+        claims.take(&node, &mut given).await.unwrap();
+        claims.session(&node);
+        let blob = git(&node.work, &["rev-parse", "HEAD:tracked"]);
+        let long = "long name ".repeat(26);
+        let gone = [
+            format!("{long}a"),
+            format!("{long}b/a"),
+            format!("{long}b/b"),
+        ];
+        for name in &gone {
+            let entry = format!("100644,{blob},{name}");
+            git(
+                &node.work,
+                &["update-index", "--add", "--cacheinfo", &entry],
+            );
+        }
+        git(&node.work, &["commit", "-qm", "long names"]);
+        let saved = snapshot(&node, &given, None, &BTreeSet::new())
+            .await
+            .unwrap();
+        assert_eq!(saved.pair.deleted, gone);
+    }
+
+    #[tokio::test]
+    async fn an_uncommitted_case_only_rename_survives_a_fresh_clone() {
+        let mut claims = Claims::new("save_rename");
+        // A second committed name, so the names of the folder are compared.
+        fs::write(claims.origin.join("other"), "other").unwrap();
+        git(&claims.origin, &["add", "other"]);
+        git(&claims.origin, &["commit", "-qm", "two"]);
+        claims.head = git(&claims.origin, &["rev-parse", "HEAD"]);
+        let node = claims.node("node");
+        let mut given = claims.given(1, None);
+        claims.take(&node, &mut given).await.unwrap();
+        let mut before = BTreeSet::new();
+        prepare(&claims.core, &node, &given, false, None, 0, &mut before)
+            .await
+            .unwrap();
+        claims.session(&node);
+        // In two steps: Linux does nothing for a change of case alone on a disk that ignores case.
+        for (from, to) in [("tracked", "aside"), ("aside", "Tracked")] {
+            fs::rename(node.work.join(from), node.work.join(to)).unwrap();
+        }
+        fs::write(node.work.join("Tracked"), "edited").unwrap();
+        let save = snapshot(&node, &given, None, &before).await.unwrap();
+        let empty = claims.node("empty");
+        claims
+            .restored(&empty, 2, &serde_json::to_value(save).unwrap())
+            .await;
+        let names = empty.opened_work().unwrap().names().unwrap();
+        assert!(names.iter().any(|n| n == "Tracked"));
+        assert!(!names.iter().any(|n| n == "tracked"));
+        assert_eq!(fs::read(empty.work.join("Tracked")).unwrap(), b"edited");
     }
 
     #[tokio::test]
@@ -1291,7 +1584,7 @@ mod tests {
         let work = folder.opened_work().unwrap();
         fs::rename(&folder.work, temp.path().join("aside")).unwrap();
         fs::rename(&other, &folder.work).unwrap();
-        let pair = save(&folder, &work, &given, None, &BTreeSet::new())
+        let pair = save(&folder, &work, &given, None, &BTreeSet::new(), Dir::stat)
             .await
             .unwrap()
             .pair;
