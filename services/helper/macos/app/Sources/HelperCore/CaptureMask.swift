@@ -73,6 +73,8 @@ enum CaptureMask {
         Rule(#"(?:(?<![A-Za-z])|(?<=[a-z])(?=(?-i:[A-Z])))"# + secretName + link + value),
         Rule(koreanSecretName + link + value),
         Rule(koreanSecretName + #"(?:은|는|이|가)?\s+([^\s\p{Hangul},;&|"']+)"#),
+        // A field called token hides any value. In a sentence (`Invalid token: expected string`) it is only a hint.
+        Rule(#"(?:(?<![A-Za-z])|(?<=[a-z])(?=(?-i:[A-Z])))token["']?(?:=|:[ \t]*)(?:"([^"\n]+)|'([^'\n]+)|([^\s"',;&]*[^\s"',;&.!?])(?=[.!?]?[ \t]*(?:[\n"',;&}\])]|$)))"#, accepts: isTokenValue),
         Rule(#"(?<![A-Za-z])"# + hintName + link + value, accepts: looksRandom),
         Rule(codeName + #"["']?(?:은|는|이|가)?(?:\s*[:=：]\s*|\s+(?:is\s+)?)["']?([A-Za-z0-9-]{3,})"#, accepts: hasDigit),
         Rule(accountName + #"["']?(?:은|는|이|가)?(?:\s*[:=：#]\s*|\s+(?:is\s+)?)(?:[\p{Hangul}]{1,8}\s+)?["']?([A-Z]{0,3}[0-9](?:[ -]?[0-9]){3,33})"#),
@@ -122,6 +124,12 @@ enum CaptureMask {
         text.unicodeScalars.compactMap { (48...57).contains($0.value) ? Int($0.value) - 48 : nil }
     }
     @Sendable private static func hasDigit(_ text: Substring) -> Bool { !digits(text).isEmpty }
+
+    /// Not a reference, a path or a time of day.
+    @Sendable private static func isTokenValue(_ text: Substring) -> Bool {
+        !"$/~".contains(text.first ?? "$")
+            && text.range(of: #"^[0-9]{1,2}(?::[0-9]{2}){1,2}$"#, options: .regularExpression) == nil
+    }
 
     @Sendable private static func looksRandom(_ text: Substring) -> Bool {
         let letters = text.contains(where: \.isLetter), digit = text.contains(where: \.isNumber)

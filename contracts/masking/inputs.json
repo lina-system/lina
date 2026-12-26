@@ -134,6 +134,23 @@
     {"name": "stays: -----BEGIN CERTIFICATE-----", "text": ["-----BEGIN CERTIFICATE-----"]},
     {"name": "stays: SKU sk-12", "text": ["SKU sk-12"]},
     {"name": "stays: The bearer of this letter", "text": ["The bearer of this letter"]},
-    {"name": "stays: basic tokens of design", "text": ["basic tokens of design"]}
+    {"name": "stays: basic tokens of design", "text": ["basic tokens of design"]},
+    {"name": "a word under the name token", "text": ["token: ", {"secret": ["ena", "bled"]}]},
+    {"name": "a word under token in capitals with an equals sign", "text": ["TOKEN=", {"secret": ["ena", "bled"]}]},
+    {"name": "JSON field token", "text": ["{\"token\": \"", {"secret": ["ena", "bled"]}, "\", \"id\": 7}"]},
+    {"name": "a word under a name that ends in token", "text": ["bot-token: ", {"secret": ["ena", "bled"]}]},
+    {"name": "a word under a joined name that ends in token", "text": ["botToken: ", {"secret": ["ena", "bled"]}]},
+    {"name": "a word under token before a comma", "text": ["token: ", {"secret": ["ena", "bled"]}, ", retry: 3"]},
+    {"name": "a word under token at the end of a sentence", "text": ["session token: ", {"secret": ["ena", "bled"]}, "."]},
+    {"name": "token in a web address", "text": ["https://a.example/x?token=", {"secret": ["ena", "bled"]}, "&b=1"]},
+    {"name": "stays: tokens: 5", "text": ["tokens: 5"]},
+    {"name": "stays: token_count: 5", "text": ["token_count: 5"]},
+    {"name": "stays: tokenizer: fast", "text": ["tokenizer: fast"]},
+    {"name": "stays: the token is invalid", "text": ["the token is invalid"]},
+    {"name": "stays: Invalid token: expected string", "text": ["Invalid token: expected string"]},
+    {"name": "stays: token: ${TOKEN}", "text": ["token: ${TOKEN}"]},
+    {"name": "stays: token: /run/secrets/a", "text": ["token: /run/secrets/a"]},
+    {"name": "stays: token: 09:30", "text": ["token: 09:30"]},
+    {"name": "stays: 토큰: enabled", "text": ["토큰: enabled"]}
   ]
 }
