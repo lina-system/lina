@@ -24,6 +24,9 @@ updates:
 
   - package-ecosystem: cargo
     directory: /
+    # The root workspace cannot build yet, so no check can prove an update (docs/development/not-running-yet.md).
+    # Zero stops version updates only. Security updates still open.
+    open-pull-requests-limit: 0
     labels: [dependencies, rust, no-issue]
     schedule:
       interval: weekly
