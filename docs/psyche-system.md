@@ -115,7 +115,7 @@ The place where the Muses were born. Pieria gives an agent the frame for how it 
 
 The three Fates, who spin, measure and cut the thread of a life. Moirai remembers what happened, weighs how far to trust it, and works out what it means. Feelings and relationships belong here too, because they are what events mean to an agent.
 
-**Today:** [`cognition-engine/`](../cognition-engine/README.md) holds the trust ranking, the ontology rules and the packing of recalled memories. The parts that write to the database are in the core. Affection, friendships and tastes are still in the world code and [will move here](https://github.com/lina-system/lina/issues/3069).
+**Today:** [`cognition-engine/`](../cognition-engine/README.md) holds the trust ranking, the ontology rules and the packing of recalled memories. The parts that write to the database are still in the core, and so are affection, friendships and tastes.
 
 <br clear="left">
 
