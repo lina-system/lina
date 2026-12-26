@@ -23,14 +23,14 @@ Every Monday at 03:43 UTC, `queue-trend.yml` checks completed, non-cancelled `me
 
 | Issue | Opened by | Milestone at open |
 | --- | --- | --- |
-| A test or check that is flaky twice in a week | `flaky_checks.py` | `Upkeep (rolling)` |
-| The merge queue is over its time budget | `queue_trend.py` | `Upkeep (rolling)`, with the `Upkeep` label |
-| A nightly run is red | `nightly_issue.py` | `Upkeep (rolling)` |
-| A push to the default branch failed CI | `revert_run.py` | `Upkeep (rolling)` |
+| A test or check that is flaky twice in a week | `flaky_checks.py` | `Rolling` |
+| The merge queue is over its time budget | `queue_trend.py` | `Rolling`, with the `Upkeep` label |
+| A nightly run is red | `nightly_issue.py` | `Rolling` |
+| A push to the default branch failed CI | `revert_run.py` | `Rolling` |
 | The ledger of checks that failed and then passed | `flaky_checks.py` | none |
 | A dependency advisory | `cargo-deny.yml` | none |
 
-The first four find `Upkeep (rolling)` by its exact title among the open milestones, and open the issue without a milestone when it is not there. None sets a milestone again later. They find their issue again by its title, so a person can move it to a [topic](delivery.md#issues-without-a-target-version) and the comments still arrive there.
+The first four find `Rolling` by its exact title among the open milestones, and open the issue without a milestone when it is not there. None sets a milestone again later. They find their issue again by its title, so a person can move it to a [topic](delivery.md#issues-without-a-target-version) and the comments still arrive there.
 
 Renaming one of those four, or taking the `ci` label off the nightly or the push one, hides it from its script, which then opens a second issue the next time it reports the same failure. The push issue names one commit, so a failed push of another commit always opens its own. A queue or nightly issue can reopen as a new issue while the failure persists. A flaky test whose issue was closed gets only new ledger comments, so close it on its `## Done when` alone.
 

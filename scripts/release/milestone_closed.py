@@ -11,7 +11,7 @@ each epic the notes name, as one JSON list, and --declared `.github/release-mile
 of all its milestones, in order. --epics-of prints the epic numbers the notes name, for the workflow to read.
 
 A version's milestones are either one titled exactly with it (`0.1.1`) or topics titled `<Topic> (<version>)`, each
-declared once. A milestone of any other title (`Upkeep (rolling)`, `<Topic> (later)`) is no version's.
+declared once. A milestone of any other title (`Rolling`, `<Topic> (later)`) is no version's.
 
 - `0.1.0-alpha.N` (N >= 1) is tagged on the trunk after `v0.1.0-alpha.(N-1)`. Its notes' `## Epics` table names at least
   one epic issue of a milestone of `0.1.0`, each closed, with a `Done: <evidence>` row, and named by no earlier alpha's

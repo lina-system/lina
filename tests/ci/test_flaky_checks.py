@@ -84,7 +84,7 @@ class Repo:
         if route.endswith("/annotations"):
             return [{"message": self.annotations[int(parts[-2])]}] if int(parts[-2]) in self.annotations else []
         if route.endswith("/milestones"):
-            return [{"title": "Upkeep (rolling)", "number": 9}]
+            return [{"title": "Rolling", "number": 9}]
         if route.endswith("/issues"):
             return sorted((i for i in self.issues if (params.get("state") == "all" or i["state"] == "open")
                            and i["number"] not in self.unlisted),

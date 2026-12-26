@@ -24,7 +24,7 @@ from datetime import datetime, timedelta, timezone
 Api = Callable[..., object]
 
 LEDGER_TITLE = "CI: checks that failed and then passed on the same tree"
-UPKEEP_MILESTONE = "Upkeep (rolling)"
+ROLLING_MILESTONE = "Rolling"
 LOOKBACK, REPEAT = timedelta(days=7), 2
 # Record failures of the jobs that did the work once, even when their result also fails both gates.
 GATES = frozenset({"App (build, test and capture)", "PR OK"})
@@ -193,7 +193,7 @@ def timed_out(api: Api, repo: str, job: dict) -> bool:
 
 def milestone_number(api: Api, repo: str) -> int | None:
     for milestone in _paged(api, f"repos/{repo}/milestones?state=open"):
-        if milestone["title"] == UPKEEP_MILESTONE:
+        if milestone["title"] == ROLLING_MILESTONE:
             return milestone["number"]
     return None
 

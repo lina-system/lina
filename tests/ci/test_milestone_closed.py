@@ -38,7 +38,7 @@ EPICS = [issue(2070), issue(2071), issue(2072, "open")]
 TOPICS = ["Icarus | Sessions (0.1.0)", "Moirai | Memory (0.1.0)", "LINA | Acceptance (0.1.0)"]
 # What GitHub lists beside the topics of 0.1.0: the closed milestone they replaced, upkeep, work without a target
 # version and another version's topic.
-BESIDE = [milestone("0.1.0"), milestone("Upkeep (rolling)", 11, "open"), milestone("Feed | Sources (later)", 14, "open"),
+BESIDE = [milestone("0.1.0"), milestone("Rolling", 11, "open"), milestone("Feed | Sources (later)", 14, "open"),
           milestone("World | Timeline (0.2.0)", 3, "open")]
 
 
@@ -122,7 +122,7 @@ def test_the_declared_topics_are_the_complete_set_each_once() -> None:
     done = [milestone(title) for title in TOPICS] + BESIDE
     first, second, third = TOPICS
     assert f"declares {first!r} twice" in topic_release(done, titles=[first, second, first, third])
-    for titles in ([*TOPICS, "Upkeep (rolling)"], [*TOPICS, "Feed | Sources (later)"], [*TOPICS, "World (0.2.0)"],
+    for titles in ([*TOPICS, "Rolling"], [*TOPICS, "Feed | Sources (later)"], [*TOPICS, "World (0.2.0)"],
                    ["0.1.0", *TOPICS], ["0.1.0", "0.1.0"], ["(0.1.0)"]):
         assert "not a topic of 0.1.0" in topic_release(done, titles=titles), titles
     # GitHub's own list shows a topic left out of the declaration.
@@ -149,7 +149,7 @@ def test_the_notes_hold_the_evidence_of_every_topic_in_order() -> None:
         assert f"no row for {title} whose" in topic_release(done, topic_rows(*TOPICS, title))
     assert f"no row for {first} whose" in topic_release(done, notes("Milestones", "0.1.0 | Done: run 9"))
     assert "not in the declared order" in topic_release(done, topic_rows(second, first, third))
-    for other in ("Upkeep (rolling)", "Feed | Sources (later)"):
+    for other in ("Rolling", "Feed | Sources (later)"):
         assert f"names {other!r}, which is no version's milestone" in topic_release(done, topic_rows(*TOPICS, other))
     assert "'World | Timeline (0.2.0)', which still has 3" in topic_release(
         done, topic_rows(*TOPICS, "World | Timeline (0.2.0)"))
@@ -163,8 +163,8 @@ def test_no_line_of_a_notes_table_is_skipped() -> None:
     for line in (f"| {TOPICS[0]} | Open: failed |", f"| {first} | Open: failed | note |", f"| {first} | Open: failed",
                  f"{first} | Open: failed |", "| Feed | Sources (later) | Open: x |"):
         assert f"{line!r}, which is not a row of two cells" in topic_release(done, with_line(topic_rows(*TOPICS), line))
-    assert "names 'Upkeep (rolling)', which is no version's" in topic_release(
-        done, with_line(topic_rows(*TOPICS), "| Upkeep (rolling) | |"))
+    assert "names 'Rolling', which is no version's" in topic_release(
+        done, with_line(topic_rows(*TOPICS), "| Rolling | |"))
     for line, reason in (("| #2070 Owed | |", "is not 'Done: <evidence>'"),
                          ("| #2072 Memory | Open: x | note |", "which is not a row of two cells")):
         assert reason in problem("0.1.0-alpha.1", [], with_line(ALPHA_1, line), ON_TRUNK, TAGS, EPICS)
@@ -178,9 +178,9 @@ def test_an_alpha_ships_an_epic_of_a_topic_declared_for_0_1_0() -> None:
     # The alphas released before the topics shipped epics of the milestone titled 0.1.0.
     for title in ("0.1.0", *TOPICS):
         assert alpha(title) is None
-    for title in ("Upkeep (rolling)", "Feed | Sources (later)", "World | Timeline (0.2.0)", "Nodes (0.1.0)"):
+    for title in ("Rolling", "Feed | Sources (later)", "World | Timeline (0.2.0)", "Nodes (0.1.0)"):
         assert "not an epic of milestone 0.1.0" in alpha(title)
-    assert "not a topic of 0.1.0" in alpha("Upkeep (rolling)", [*TOPICS, "Upkeep (rolling)"])
+    assert "not a topic of 0.1.0" in alpha("Rolling", [*TOPICS, "Rolling"])
 
 
 def test_the_repository_declares_well_formed_sets() -> None:
