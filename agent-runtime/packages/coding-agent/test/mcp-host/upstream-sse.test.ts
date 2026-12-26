@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { MCPTransportError } from "@lina-agent-runtime/coding-agent/mcp/errors";
 import type { McpRemoteSpec } from "@lina-agent-runtime/coding-agent/mcp/host/contract";
 import type { McpPeer } from "@lina-agent-runtime/coding-agent/mcp/host/peer";
@@ -7,7 +7,7 @@ import { SseUpstream } from "@lina-agent-runtime/coding-agent/mcp/host/sse-upstr
 import { MCP_LEGACY_TTL_MS } from "@lina-agent-runtime/coding-agent/mcp/host/store";
 import { requestMeta } from "@lina-agent-runtime/coding-agent/mcp/protocol";
 import { isRetriableConnectionError } from "@lina-agent-runtime/coding-agent/mcp/tool-bridge";
-import { withTimeout } from "@lina-agent-runtime/utils";
+import { logger, withTimeout } from "@lina-agent-runtime/utils";
 import { rejectionOf } from "../helpers/rejection";
 import { httpSpec, realDeps } from "./upstream-support";
 
@@ -241,6 +241,25 @@ describe("HTTP+SSE upstream (2024-11-05)", () => {
 		expect(isRetriableConnectionError(error)).toBe(false);
 		// The session lived on that stream: the unit must start a new peer.
 		expect(await withTimeout(peer.closed, SETTLE_MS, "the peer outlived its stream")).toEqual({ stderr: "" });
+	});
+
+	it("logs a broken stream without the credentials of its address or the text it carried", async () => {
+		const logged = Promise.withResolvers<unknown[]>();
+		const debug = spyOn(logger, "debug").mockImplementation((...entry: unknown[]) => {
+			if (String(entry[0]).includes("SSE stream error")) logged.resolve(entry);
+		});
+		try {
+			const url = serveStream(
+				() => new Response("event: endpoint\ndata: /mcp/messages\n\nevent: message\ndata: RAW-NOTE\n\n", SSE),
+			);
+			await upstreamOf(sseSpec(`${url}?token=RAW-TOKEN`)).connect();
+
+			const entry = JSON.stringify(await withTimeout(logged.promise, SETTLE_MS, "the broken stream was not logged"));
+			expect(entry).toContain("/mcp/sse");
+			expect(entry).not.toContain("RAW-");
+		} finally {
+			debug.mockRestore();
+		}
 	});
 
 	it("does not offer a request for replay when its POST connection closes after it was sent", async () => {

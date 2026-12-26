@@ -25,8 +25,8 @@ use lina_core::goals::contract::node_tools::{
 use lina_core::goals::contract::recovery::{Cause as Failure, classify};
 use lina_core::goals::contract::run_result::{Outcome, RunResult};
 use lina_core::large_files::Threshold;
-use lina_core::permissions::redact::Exact;
 use lina_core::wire::worker::placed;
+use psyche_masking::Exact;
 use regex::{Captures, Regex};
 use rustix::process::{self, Pid, Signal};
 use serde_json::{Value, json};

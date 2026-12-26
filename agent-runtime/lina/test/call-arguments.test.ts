@@ -85,3 +85,34 @@ test("a call's arguments are not kept when the core does not mask them", async (
 	expect(JSON.stringify(kept)).not.toContain("RAW-");
 	expect(JSON.stringify(h.recorder.chatBodies[1])).not.toContain("RAW-");
 }, 90_000);
+
+test.each([
+	["the wrong type", { query: "notes", limit: "RAW-LIMIT", scope: { folder: "RAW-FOLDER" } }],
+	["no required field", { after: "RAW-AFTER" }],
+])("a call refused for its arguments, with %s, is told so without their text as written", async (_name, written) => {
+	const engine = await h.open(await makeLayout(), { tools: [FIND] });
+	maskRaw(engine);
+	h.recorder.script({ toolCall: { name: "search", arguments: written } }, { text: "Done." });
+	engine.send(say("Find the notes."));
+	const { calls } = await engine.driveTurn({ onCall: (f: Frame) => toolResult(f.id, "Found it.") });
+
+	expect(calls).toEqual([]);
+	const next = JSON.stringify(h.recorder.chatBodies[1]);
+	expect(next).toContain("Validation failed");
+	expect(next).toContain("MASKED-");
+	expect(next).not.toContain("RAW-");
+	expect(coreLines(engine.seen).join("\n")).not.toContain("RAW-");
+}, 90_000);
+
+test("a call refused for its arguments keeps none of their text when the core does not mask them", async () => {
+	const engine = await h.open(await makeLayout(), { tools: [FIND] });
+	engine.masks = texts => (texts.some(t => t.includes("RAW-")) ? [] : texts);
+	h.recorder.script({ toolCall: { name: "search", arguments: { after: "RAW-AFTER" } } }, { text: "Done." });
+	engine.send(say("Find the notes."));
+	await engine.driveTurn({ onCall: (f: Frame) => toolResult(f.id, "Found it.") });
+
+	const next = JSON.stringify(h.recorder.chatBodies[1]);
+	expect(next).toContain("Validation failed");
+	expect(next).not.toContain("RAW-");
+	expect(coreLines(engine.seen).join("\n")).not.toContain("RAW-");
+}, 90_000);

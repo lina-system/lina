@@ -2608,6 +2608,27 @@ async function prepareToolCallDispatch(
 	return prepared;
 }
 
+/**
+ * What a refused `call` is told. Its message quotes the arguments, so where `redactToolCalls` may have rewritten those
+ * after the call was prepared, it is written again from what the message keeps.
+ */
+function keptValidationMessage(
+	prepared: Pick<PreparedToolCall, "tool" | "validationErrorMessage">,
+	call: AgentToolCall,
+	config: AgentLoopConfig,
+): string | undefined {
+	const { tool, validationErrorMessage } = prepared;
+	if (validationErrorMessage === undefined || !tool || !config.redactToolCalls) return validationErrorMessage;
+	try {
+		const ownsIntent = !config.intentTracing || cachedSchemaHasIntent(toolWireSchema(tool));
+		const args = call.arguments as Record<string, unknown>;
+		validateAgentToolArguments(tool, { ...call, arguments: ownsIntent ? args : extractIntent(args).strippedArgs });
+	} catch (error) {
+		return error instanceof Error ? error.message : String(error);
+	}
+	return `Validation failed for tool "${call.name}": the arguments do not fit its schema.`;
+}
+
 function speculativeFinalCalls(
 	assistantMessage: AssistantMessage,
 	preparedDispatch: ReadonlyMap<string, PreparedToolCall>,
@@ -2731,7 +2752,7 @@ async function executeToolCalls(
 			skipped: false,
 			toolResultMessage: undefined as ToolResultMessage | undefined,
 			resultEmitted: false,
-			validationErrorMessage: p.validationErrorMessage,
+			validationErrorMessage: keptValidationMessage(p, toolCall, config),
 			blocked: p.blocked === true,
 			blockReason: p.blockReason,
 			prepareError: p.prepareError,

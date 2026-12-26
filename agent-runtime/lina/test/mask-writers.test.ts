@@ -6,6 +6,7 @@ import * as path from "node:path";
 import type { ExtensionFactory } from "../../packages/coding-agent/src/extensibility/extensions/types";
 import type { EngineFrame, MaskedFrame } from "../frames";
 import { createMaskExtension, Replies } from "../host-tools";
+import type { SessionFolderGuard } from "../session-guard";
 
 type Handler = (event: Record<string, unknown>, ctx: Record<string, unknown>) => unknown;
 
@@ -28,20 +29,20 @@ afterEach(() => fs.rm(folder, { recursive: true, force: true }));
 /** The extension's events, as the engine sends them for a call of `agent`. */
 interface Events {
 	begin(agent: string, call: string, toolName?: string): Promise<unknown>;
-	result(agent: string, call: string): Promise<unknown>;
+	result(agent: string, call: string, more?: Record<string, unknown>): Promise<unknown>;
 	executionEnd(agent: string, call: string): Promise<unknown>;
 	agentEnd(agent: string): Promise<unknown>;
 }
 
-function extension(core: SlowCore): Events {
+function extension(core: SlowCore, guard?: SessionFolderGuard, resultWaitMs?: number): Events {
 	const handlers = new Map<string, Handler>();
-	const factory: ExtensionFactory = createMaskExtension(new Set(["search"]), core, new Map(), new Set());
+	const factory: ExtensionFactory = createMaskExtension(new Set(["search"]), core, new Map(), new Set(), guard, resultWaitMs);
 	factory({ on: (name: string, handler: Handler) => void handlers.set(name, handler) } as never);
 	const ctx = (agent: string) => ({ agent: { id: agent }, sessionManager: { getArtifactsDir: () => folder } });
 	const fire = (name: string, agent: string, event: Record<string, unknown>) => Promise.resolve(handlers.get(name)!(event, ctx(agent)));
 	return {
 		begin: (agent: string, call: string, toolName = "bash") => fire("tool_call", agent, { toolName, toolCallId: call }),
-		result: (agent: string, call: string) => fire("tool_result", agent, { toolName: "bash", toolCallId: call, content: [{ type: "text", text: "ok" }] }),
+		result: (agent: string, call: string, more = {}) => fire("tool_result", agent, { toolName: "bash", toolCallId: call, content: [{ type: "text", text: "ok" }], ...more }),
 		executionEnd: (agent: string, call: string) => fire("tool_execution_end", agent, { toolName: "bash", toolCallId: call }),
 		agentEnd: (agent: string) => fire("agent_end", agent, {}),
 	};
@@ -118,5 +119,43 @@ describe("a call that never gets a result", () => {
 		await write("sub.txt", "RAW sub");
 		await events.result("Sub", "call_0");
 		expect(await read("sub.txt")).toBe("MASKED sub");
+	});
+});
+
+describe("a result that holds an image and no text", () => {
+	const image = { type: "image", data: "AAAA", mimeType: "image/png" };
+
+	test("has its details masked, and keeps the image", async () => {
+		const events = extension(new SlowCore(0));
+		expect(await events.result("Main", "call_0", { content: [image], details: { path: "RAW.png" } })).toEqual({ content: [image], details: { path: "MASKED.png" } });
+	});
+
+	test("loses its details and the image when the core does not mask them", async () => {
+		const core = new SlowCore(0);
+		core.request = () => Promise.reject(new Error("no answer"));
+		const answer = await extension(core).result("Main", "call_0", { content: [image], details: { path: "RAW.png" } });
+		expect(answer).toMatchObject({ details: {}, isError: true });
+		expect(JSON.stringify(answer)).not.toContain("RAW");
+	});
+});
+
+describe("a result whose mask step does not end well", () => {
+	const RAW_RESULT = { content: [{ type: "text", text: "RAW text" }], details: { path: "RAW.txt" } };
+	const hidden = (answer: unknown) => {
+		expect(answer).toMatchObject({ details: {}, isError: true });
+		expect(JSON.stringify(answer)).not.toContain("RAW");
+	};
+
+	test("is not shown when the files the command wrote are not masked in time", async () => {
+		const guard = { withWrite: () => new Promise<never>(() => {}) } as unknown as SessionFolderGuard;
+		const events = extension(new SlowCore(0), guard, 50);
+		await events.begin("Main", "call_0");
+		await write("written.txt", "RAW from the command");
+		hidden(await events.result("Main", "call_0", RAW_RESULT));
+	}, 5_000);
+
+	test("is not shown when its details cannot be read", async () => {
+		const details = { get path(): string { throw new Error("RAW"); } };
+		hidden(await extension(new SlowCore(0)).result("Main", "call_0", { ...RAW_RESULT, details }));
 	});
 });

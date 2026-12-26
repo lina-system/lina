@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "bun:test";
 import type { FetchImpl } from "@lina-agent-runtime/ai";
 import { fetchExaTools } from "@lina-agent-runtime/coding-agent/exa/mcp-client";
 import { callMCP } from "@lina-agent-runtime/coding-agent/mcp/json-rpc";
+import { logger } from "@lina-agent-runtime/utils";
 import { asGlobalFetch } from "./helpers/fetch-mock";
 
 interface PostedJsonRpcRequest {
@@ -138,6 +139,16 @@ describe("callMCP", () => {
 				},
 			),
 		).rejects.toThrow("classified 429: rate limited");
+	});
+
+	it("logs a refused request without what it carried", async () => {
+		const logged = vi.spyOn(logger, "error").mockImplementation(() => {});
+		mockMcpFetch(() => new Response("no", { status: 500 }));
+
+		await expect(callMCP(url, "tools/call", { arguments: { note: "RAW-NOTE" } })).rejects.toThrow("500");
+		expect(logged).toHaveBeenCalledTimes(1);
+		expect(JSON.stringify(logged.mock.calls)).toContain("tools/call");
+		expect(JSON.stringify(logged.mock.calls)).not.toContain("RAW-NOTE");
 	});
 
 	it("lets callers classify malformed MCP responses", async () => {
