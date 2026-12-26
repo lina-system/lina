@@ -12,9 +12,7 @@ export const ANNOTATION_DRAFTS_DIR = "annotation-drafts";
 /** The change journal's blob folder; owned by `commit/selective/journal.ts`. */
 export const CHANGE_BLOBS_DIR = "blobs";
 /** The stem of the change journal file; owned by `commit/selective/journal.ts`. */
-export const CHANGE_JOURNAL_STEM = "changes";
-/** The change journal file; owned by `commit/selective/journal.ts`. */
-export const CHANGE_JOURNAL_FILE = `${CHANGE_JOURNAL_STEM}.jsonl`;
+const CHANGE_JOURNAL_STEM = "changes";
 /** The folder of media that MCP tools return; owned by `mcp/tool-bridge.ts`. */
 export const MCP_MEDIA_DIR = "mcp";
 /** The folder of URL bodies saved for tools that need a file; owned by `tools/fetch.ts`. */

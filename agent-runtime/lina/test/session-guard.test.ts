@@ -9,7 +9,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { ArtifactManager } from "../../packages/coding-agent/src/session/artifacts";
-import { isOsScratchConfined, SessionFolderGuard, unlockSessionTree } from "../session-guard";
+import { isOsScratchConfined, lockSessionTree, SessionFolderGuard, unlockSessionTree } from "../session-guard";
 
 const RAW = "RAW-SECRET-1144";
 const MASKED = "MASKED-SECRET-1144";
@@ -594,6 +594,287 @@ describe("external command writes without OS sandboxing", () => {
 		lease.release();
 		// Does not create or chmod the session folder when Landlock handles confinement.
 		expect(await fs.readdir(path.join(engineHome, "sessions"))).toEqual([]);
+		await guard.close();
+	});
+
+	test("falls back to lstat and descends into DT_UNKNOWN directories during lock and unlock", async () => {
+		const sessionFolder = path.join(engineHome, "sessions", "conversation-dt-unknown");
+		const dtDir = path.join(sessionFolder, "dt-dir");
+		const innerFile = path.join(dtDir, "inner.txt");
+		await fs.mkdir(dtDir, { recursive: true });
+		await Bun.write(innerFile, MASKED);
+		await fs.chmod(dtDir, 0o700);
+		await fs.chmod(innerFile, 0o600);
+
+		const realReaddir = nodeFs.promises.readdir.bind(nodeFs.promises);
+		const spy = spyOn(nodeFs.promises, "readdir").mockImplementation((async (
+			dir: nodeFs.PathLike,
+			opts?: { encoding?: BufferEncoding | "buffer" | null; withFileTypes?: boolean; recursive?: boolean },
+		) => {
+			if (opts?.withFileTypes) {
+				const result = await realReaddir(dir, { ...opts, withFileTypes: true });
+				if (path.resolve(String(dir)) !== path.resolve(sessionFolder)) return result;
+				return [
+					{
+						name: "dt-dir",
+						parentPath: String(dir),
+						path: String(dir),
+						isDirectory: () => false,
+						isFile: () => false,
+						isSymbolicLink: () => false,
+					} as unknown as nodeFs.Dirent,
+				];
+			}
+			return realReaddir(dir, opts as Parameters<typeof realReaddir>[1]);
+		}) as typeof nodeFs.promises.readdir);
+		try {
+			await lockSessionTree(sessionFolder);
+			expect((await fs.lstat(dtDir)).mode & 0o777).toBe(0o500);
+			expect((await fs.lstat(innerFile)).mode & 0o777).toBe(0o400);
+
+			await unlockSessionTree(sessionFolder);
+			expect((await fs.lstat(dtDir)).mode & 0o777).toBe(0o700);
+			expect((await fs.lstat(innerFile)).mode & 0o777).toBe(0o600);
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
+	test("re-locks the entire tree on a targeted write after a command made files writable and released", async () => {
+		const sessionFolder = path.join(engineHome, "sessions", "conversation-post-cmd-relock");
+		const localDir = path.join(sessionFolder, "local");
+		const nestedDir = path.join(sessionFolder, "nested");
+		const existingFile = path.join(nestedDir, "done.txt");
+		const guard = new SessionFolderGuard(sessionFolder, { osConfined: false });
+		const artifacts = new ArtifactManager(
+			localDir,
+			sessionFolder,
+			undefined,
+			async texts => [...texts],
+			fn => guard.withWrite(fn),
+		);
+
+		await guard.withWrite(async () => {
+			await fs.mkdir(localDir, { recursive: true });
+			await fs.mkdir(nestedDir, { recursive: true });
+			await Bun.write(existingFile, MASKED);
+		});
+
+		const lease = await guard.enterCommand();
+		try {
+			await fs.chmod(sessionFolder, 0o700);
+			await fs.chmod(nestedDir, 0o700);
+			await fs.chmod(existingFile, 0o600);
+		} finally {
+			lease.release();
+		}
+
+		await artifacts.save(`${MASKED} after-command\n`);
+		expect((await fs.lstat(sessionFolder)).mode & 0o777).toBe(0o500);
+		expect((await fs.lstat(nestedDir)).mode & 0o777).toBe(0o500);
+		expect((await fs.lstat(existingFile)).mode & 0o777).toBe(0o400);
+		await guard.close();
+	});
+
+	test("re-locks the entire tree on a targeted write after post-release loosening of permissions", async () => {
+		const sessionFolder = path.join(engineHome, "sessions", "conversation-post-release-loosen");
+		const localDir = path.join(sessionFolder, "local");
+		const nestedDir = path.join(sessionFolder, "nested");
+		const existingFile = path.join(nestedDir, "done.txt");
+		const guard = new SessionFolderGuard(sessionFolder, { osConfined: false });
+		const artifacts = new ArtifactManager(
+			localDir,
+			sessionFolder,
+			undefined,
+			async texts => [...texts],
+			fn => guard.withWrite(fn),
+		);
+
+		await guard.withWrite(async () => {
+			await fs.mkdir(localDir, { recursive: true });
+			await fs.mkdir(nestedDir, { recursive: true });
+			await Bun.write(existingFile, MASKED);
+		});
+
+		const lease = await guard.enterCommand();
+		lease.release();
+
+		// Simulate a lingering child or post-release action loosening permissions after the lease ends.
+		await fs.chmod(sessionFolder, 0o700);
+		await fs.chmod(nestedDir, 0o700);
+		await fs.chmod(existingFile, 0o600);
+
+		await artifacts.save(`${MASKED} after-loosen\n`);
+		expect((await fs.lstat(sessionFolder)).mode & 0o777).toBe(0o500);
+		expect((await fs.lstat(nestedDir)).mode & 0o777).toBe(0o500);
+		expect((await fs.lstat(existingFile)).mode & 0o777).toBe(0o400);
+		await guard.close();
+	});
+
+	test("locks the whole tree and wakes waiting enterCommand when an overlapping write unlock fails after the first write ends", async () => {
+		const sessionFolder = path.join(engineHome, "sessions", "conversation-overlap-unlock-fail");
+		const dirA = path.join(sessionFolder, "local-a");
+		const dirB = path.join(sessionFolder, "local-b");
+		const existingFile = path.join(dirA, "seed.txt");
+		const guard = new SessionFolderGuard(sessionFolder, { osConfined: false });
+		const artifactsA = new ArtifactManager(
+			dirA,
+			sessionFolder,
+			undefined,
+			async texts => [...texts],
+			fn => guard.withWrite(fn),
+		);
+		const artifactsB = new ArtifactManager(
+			dirB,
+			sessionFolder,
+			undefined,
+			async texts => [...texts],
+			fn => guard.withWrite(fn),
+		);
+
+		await guard.withWrite(async () => {
+			await fs.mkdir(dirA, { recursive: true });
+			await fs.mkdir(dirB, { recursive: true });
+			await Bun.write(existingFile, MASKED);
+			await fs.chmod(existingFile, 0o600);
+		});
+
+		const realChmod = fs.chmod.bind(fs);
+		let failDirBUnlock = false;
+		let chmodSawDirB = false;
+		const unlockStarted = Promise.withResolvers<void>();
+		const allowUnlockFail = Promise.withResolvers<void>();
+		const chmodSpy = spyOn(fs, "chmod").mockImplementation(async (target, mode) => {
+			if (failDirBUnlock && path.resolve(String(target)) === path.resolve(dirB) && Number(mode) === 0o700) {
+				failDirBUnlock = false;
+				chmodSawDirB = true;
+				unlockStarted.resolve();
+				await allowUnlockFail.promise;
+				throw new Error("injected-unlock-failure");
+			}
+			return realChmod(target, mode);
+		});
+
+		const realWithWrite = guard.withWrite.bind(guard);
+		const w1Entered = Promise.withResolvers<void>();
+		const allowW1End = Promise.withResolvers<void>();
+		const artifactsAHeld = new ArtifactManager(
+			dirA,
+			sessionFolder,
+			undefined,
+			async texts => [...texts],
+			fn =>
+				realWithWrite(async () => {
+					w1Entered.resolve();
+					await allowW1End.promise;
+					return fn();
+				}),
+		);
+
+		const w1 = artifactsAHeld.save(`${MASKED} from-a\n`);
+		await w1Entered.promise;
+
+		failDirBUnlock = true;
+		const w2 = artifactsB.save(`${MASKED} from-b\n`);
+		const w2Outcome = w2.then(
+			() => ({ ok: true as const }),
+			error => ({ ok: false as const, error }),
+		);
+
+		const startedOrSettled = await Promise.race([
+			unlockStarted.promise.then(() => "unlock-started" as const),
+			w2Outcome.then(() => "w2-settled" as const),
+		]);
+
+		let enteredDuringFail = false;
+		const pendingCmd = guard.enterCommand().then(async lease => {
+			const modes = {
+				root: (await fs.lstat(sessionFolder)).mode & 0o777,
+				dirA: (await fs.lstat(dirA)).mode & 0o777,
+				dirB: (await fs.lstat(dirB)).mode & 0o777,
+				existing: (await fs.lstat(existingFile)).mode & 0o777,
+			};
+			enteredDuringFail = true;
+			return { lease, modes };
+		});
+
+		// Let the first write end while the overlapping write's unlock is still pending (or after it settled).
+		allowW1End.resolve();
+		await w1;
+		if (startedOrSettled === "unlock-started") {
+			await Promise.resolve();
+			expect(enteredDuringFail).toBe(false);
+			allowUnlockFail.resolve();
+		}
+
+		const w2Res = await w2Outcome;
+		if (chmodSawDirB) expect(w2Res.ok).toBe(false);
+		// Right when the last write exits (even via unlock failure), the entire tree must already be locked.
+		expect((await fs.lstat(sessionFolder)).mode & 0o777).toBe(0o500);
+		expect((await fs.lstat(dirA)).mode & 0o777).toBe(0o500);
+		expect((await fs.lstat(dirB)).mode & 0o777).toBe(0o500);
+		expect((await fs.lstat(existingFile)).mode & 0o777).toBe(0o400);
+
+		const { lease, modes } = await pendingCmd;
+		try {
+			expect(enteredDuringFail).toBe(true);
+			expect(modes).toEqual({ root: 0o500, dirA: 0o500, dirB: 0o500, existing: 0o400 });
+		} finally {
+			lease.release();
+		}
+		chmodSpy.mockRestore();
+		await guard.close();
+	});
+
+	test("re-locks the whole tree before waking enterCommand when the first write fails mid-unlock", async () => {
+		const sessionFolder = path.join(engineHome, "sessions", "conversation-first-unlock-fail");
+		const localDir = path.join(sessionFolder, "local");
+		const subDir = path.join(localDir, "sub");
+		const existingFile = path.join(subDir, "seed.txt");
+		const guard = new SessionFolderGuard(sessionFolder, { osConfined: false });
+		const artifacts = new ArtifactManager(
+			subDir,
+			sessionFolder,
+			undefined,
+			async texts => [...texts],
+			fn => guard.withWrite(fn),
+		);
+
+		await guard.withWrite(async () => {
+			await fs.mkdir(subDir, { recursive: true });
+			await Bun.write(existingFile, MASKED);
+			await fs.chmod(existingFile, 0o600);
+		});
+
+		const realChmod = fs.chmod.bind(fs);
+		let failSubUnlock = true;
+		const chmodSpy = spyOn(fs, "chmod").mockImplementation(async (target, mode) => {
+			if (failSubUnlock && path.resolve(String(target)) === path.resolve(subDir) && Number(mode) === 0o700) {
+				failSubUnlock = false;
+				throw new Error("injected-partial-unlock-failure");
+			}
+			return realChmod(target, mode);
+		});
+
+		// Unhinted write unlocks sessionFolder and localDir before throwing on subDir.
+		await expect(guard.withWrite(async () => {})).rejects.toThrow("injected-partial-unlock-failure");
+		expect((await fs.lstat(sessionFolder)).mode & 0o777).toBe(0o500);
+		expect((await fs.lstat(localDir)).mode & 0o777).toBe(0o500);
+		expect((await fs.lstat(subDir)).mode & 0o777).toBe(0o500);
+		expect((await fs.lstat(existingFile)).mode & 0o777).toBe(0o400);
+
+		const lease = await guard.enterCommand();
+		try {
+			expect((await fs.lstat(sessionFolder)).mode & 0o777).toBe(0o500);
+			expect((await fs.lstat(localDir)).mode & 0o777).toBe(0o500);
+			expect((await fs.lstat(subDir)).mode & 0o777).toBe(0o500);
+			expect((await fs.lstat(existingFile)).mode & 0o777).toBe(0o400);
+		} finally {
+			lease.release();
+		}
+		// Keep artifacts exercised only as a clean targeted save after recovery.
+		await artifacts.save(`${MASKED} after-recovery\n`);
+		chmodSpy.mockRestore();
 		await guard.close();
 	});
 });

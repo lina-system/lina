@@ -41,6 +41,10 @@ export type AgentReviver = (expected: AgentRef) => Promise<AgentSessionHandle>;
 
 const AGENT_RELEASE_GRACE_MS = 5000;
 
+const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+const matchesRef = (ref: AgentRef, expected?: AgentRefExpectation): boolean =>
+	expected === undefined || ref === expected || ref.session === expected;
+
 async function persistAgentTombstone(sessionFile: string): Promise<void> {
 	try {
 		await fs.writeFile(getAgentTombstonePath(sessionFile), "", { encoding: "utf8", flag: "wx", mode: 0o600 });
@@ -284,7 +288,7 @@ export class AgentLifecycleManager implements AgentLifecycleApi {
 			return;
 		}
 		const ref = this.#registry.get(id);
-		if (!ref || (expected !== undefined && ref !== expected && ref.session !== expected)) {
+		if (!ref || !matchesRef(ref, expected)) {
 			logger.warn("AgentLifecycleManager.adopt: unknown or replaced agent id", { id });
 			opts.onReviverDropped?.();
 			return;
@@ -323,9 +327,7 @@ export class AgentLifecycleManager implements AgentLifecycleApi {
 	/** True if the id is adopted (parked or live) — and, when `expected` is given, still bound to that ref. */
 	has(id: string, expected?: AgentRefExpectation): boolean {
 		const adopted = this.#adopted.get(id);
-		return Boolean(
-			adopted && (expected === undefined || adopted.ref === expected || adopted.ref.session === expected),
-		);
+		return Boolean(adopted && matchesRef(adopted.ref, expected));
 	}
 
 	/**
@@ -350,7 +352,7 @@ export class AgentLifecycleManager implements AgentLifecycleApi {
 			} catch (error) {
 				logger.warn("AgentLifecycleManager.reclaimDeadCorpse: persisted reviver probe failed", {
 					id,
-					error: error instanceof Error ? error.message : String(error),
+					error: errorMessage(error),
 				});
 				return false;
 			}
@@ -380,9 +382,7 @@ export class AgentLifecycleManager implements AgentLifecycleApi {
 	 */
 	isParking(id: string, expected?: AgentRefExpectation): boolean {
 		const park = this.#parks.get(id);
-		return Boolean(
-			park && !park.cancelled && (expected === undefined || park.ref === expected || park.ref.session === expected),
-		);
+		return Boolean(park && !park.cancelled && matchesRef(park.ref, expected));
 	}
 
 	/**
@@ -692,10 +692,8 @@ export class AgentLifecycleManager implements AgentLifecycleApi {
 	async release(id: string, expected?: AgentRefExpectation, options?: AgentReleaseOptions): Promise<boolean> {
 		const adopted = this.#adopted.get(id);
 		const current = this.#registry.get(id);
-		const currentMatches =
-			current && (expected === undefined || current === expected || current.session === expected);
-		const adoptedMatches =
-			adopted && (expected === undefined || adopted.ref === expected || adopted.ref.session === expected);
+		const currentMatches = current && matchesRef(current, expected);
+		const adoptedMatches = adopted && matchesRef(adopted.ref, expected);
 		const ref = currentMatches ? current : adoptedMatches ? adopted.ref : undefined;
 		if (!ref) return false;
 
@@ -799,10 +797,7 @@ export class AgentLifecycleManager implements AgentLifecycleApi {
 					if (Date.now() >= deadlineAt) {
 						trackLateCleanup(release, { id, resource: "adopted-agent" });
 					}
-					logger.warn("Agent cleanup exceeded its deadline", {
-						id,
-						error: error instanceof Error ? error.message : String(error),
-					});
+					logger.warn("Agent cleanup exceeded its deadline", { id, error: errorMessage(error) });
 				}
 			}),
 		);

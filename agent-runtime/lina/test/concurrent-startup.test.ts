@@ -1,6 +1,5 @@
-/** Concurrent startup initialization, cancellation, crash recovery, and broken-home checks for `agent.db`. */
+/** Concurrent startup, cancellation, crash recovery, and broken-home checks for headless engine startup. */
 import { describe, expect, test } from "bun:test";
-import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { stopStartupQueue } from "../entry";
 import {
@@ -19,61 +18,50 @@ import {
 
 const h = useHarness();
 
-const PRELOAD_SOURCE = `
-import { Database } from "bun:sqlite";
+async function writePreload(layout: Layout): Promise<string> {
+	const authStoragePath = path.resolve(import.meta.dir, "../../packages/ai/src/auth-storage.ts");
+	const hostPath = path.resolve(import.meta.dir, "../host.ts");
+	const preload = path.join(layout.tmp, "hold-engine-start.ts");
+	// PR #3033 opens headless AuthStorage with ":memory:" (file-backed agent.db init locking stays
+	// covered by packages/utils/test/sqlite.test.ts), so pause AuthStorage.create here to hold Engine.start.
+	const source = `
 import * as fs from "node:fs";
+import { scheduler } from "node:timers/promises";
+import { AuthStorage } from ${JSON.stringify(authStoragePath)};
+import { Engine } from ${JSON.stringify(hostPath)};
 
-const readyPath = process.env.LINA_TEST_HOLD_DB_READY;
-const releasePath = process.env.LINA_TEST_HOLD_DB_RELEASE;
-const origRun = Database.prototype.run;
+const readyPath = process.env.LINA_TEST_HOLD_START_READY;
+const releasePath = process.env.LINA_TEST_HOLD_START_RELEASE;
+const origCreate = AuthStorage.create;
 let held = false;
 
 if (readyPath && releasePath) {
-	Database.prototype.run = function (sql: string, ...args: unknown[]) {
-		const result = origRun.apply(this, [sql, ...args] as Parameters<typeof origRun>);
-		if (
-			!held &&
-			this.filename.endsWith("agent.db") &&
-			typeof sql === "string" &&
-			sql.includes("CREATE TABLE IF NOT EXISTS auth_schema_version")
-		) {
+	AuthStorage.create = async function (dbPath: string, options?: { signal?: AbortSignal }) {
+		if (!held) {
 			held = true;
-			fs.writeFileSync(readyPath, "ready");
+			await Bun.write(readyPath, "ready");
 			const deadline = Date.now() + 30_000;
-			while (!fs.existsSync(releasePath)) {
+			while (!(await Bun.file(releasePath).exists())) {
+				options?.signal?.throwIfAborted();
 				if (Date.now() >= deadline) throw new Error("timed out waiting for release signal");
-				Bun.sleepSync(25);
+				await scheduler.wait(25, { signal: options?.signal });
 			}
 		}
-		return result;
+		return origCreate.call(this, dbPath, options);
 	};
 }
-`;
-
-async function writePreload(layout: Layout): Promise<string> {
-	const preload = path.join(layout.tmp, "hold-agent-db.ts");
-	await Bun.write(preload, PRELOAD_SOURCE);
-	return preload;
-}
-
-async function writeHandleSpyPreload(layout: Layout): Promise<string> {
-	const hostPath = path.resolve(import.meta.dir, "../host.ts");
-	const preload = path.join(layout.tmp, "spy-engine-handle.ts");
-	const source = `
-import * as fs from "node:fs";
-import { Engine } from ${JSON.stringify(hostPath)};
 
 const logPath = process.env.LINA_TEST_HANDLED_LOG;
 const origHandle = Engine.prototype.handle;
-Engine.prototype.handle = function (frame: { type: string; id?: string; text?: string }) {
-	if (logPath) {
+if (logPath) {
+	Engine.prototype.handle = function (frame: { type: string; id?: string; text?: string }) {
 		const entry: Record<string, string> = { type: frame.type };
 		if (frame.id !== undefined) entry.id = frame.id;
 		if (frame.text !== undefined) entry.text = frame.text;
 		fs.appendFileSync(logPath, JSON.stringify(entry) + "\\n");
-	}
-	return origHandle.call(this, frame);
-};
+		return origHandle.call(this, frame);
+	};
+}
 `;
 	await Bun.write(preload, source);
 	return preload;
@@ -86,7 +74,9 @@ async function waitForFile(filePath: string, owner?: EngineProcess, timeoutMs = 
 		if (owner) {
 			const exited = await Promise.race([owner.exited, Bun.sleep(20).then(() => undefined)]);
 			if (exited !== undefined) {
-				throw new Error(`process exited (${exited}) before creating ${filePath}; seen=${JSON.stringify(owner.seen)}\nstderr=${owner.stderr}`);
+				throw new Error(
+					`process exited (${exited}) before creating ${filePath}; seen=${JSON.stringify(owner.seen)}\nstderr=${owner.stderr}`,
+				);
 			}
 		} else {
 			await Bun.sleep(20);
@@ -95,32 +85,17 @@ async function waitForFile(filePath: string, owner?: EngineProcess, timeoutMs = 
 	}
 }
 
-async function waitForInitLock(engineHome: string, timeoutMs = 15_000): Promise<void> {
-	const deadline = Date.now() + timeoutMs;
-	const lockPath = path.join(engineHome, "agent.db.init.lock");
-	while (Date.now() < deadline) {
-		if (await Bun.file(lockPath).exists()) return;
-		await Bun.sleep(20);
-	}
-	throw new Error(`timed out waiting for ${lockPath}`);
-}
-
 describe("concurrent engine startup in a new home", () => {
-	test("four sessions all open when creating agent.db takes more than 5 seconds", async () => {
+	test("four sessions all open when startup takes more than 5 seconds", async () => {
 		const layout = await makeLayout();
 		const preload = await writePreload(layout);
 		const ready = path.join(layout.tmp, "creator-ready");
 		const release = path.join(layout.tmp, "creator-release");
-		h.recorder.script(
-			{ text: "one" },
-			{ text: "two" },
-			{ text: "three" },
-			{ text: "four" },
-		);
+		h.recorder.script({ text: "one" }, { text: "two" }, { text: "three" }, { text: "four" });
 
 		const creator = await h.start(
 			layout,
-			{ LINA_TEST_HOLD_DB_READY: ready, LINA_TEST_HOLD_DB_RELEASE: release },
+			{ LINA_TEST_HOLD_START_READY: ready, LINA_TEST_HOLD_START_RELEASE: release },
 			{ preload },
 		);
 		creator.send(openFrame(h.recorder, { session: "concurrent-1" }));
@@ -136,7 +111,6 @@ describe("concurrent engine startup in a new home", () => {
 			}),
 		);
 
-		// Keep the write lock held past the legacy ~4.7s busy-retry budget.
 		await Bun.sleep(5_500);
 		await Bun.write(release, "go");
 
@@ -148,30 +122,33 @@ describe("concurrent engine startup in a new home", () => {
 	test("sessions ended by EOF, EOF after stop, malformed frame, or SIGTERM while waiting end at once", async () => {
 		const layout = await makeLayout();
 		const preload = await writePreload(layout);
-		const ready = path.join(layout.tmp, "cancel-ready");
 		const release = path.join(layout.tmp, "cancel-release");
-		h.recorder.script({ text: "creator-ok" });
+		const closedReady = path.join(layout.tmp, "cancel-eof-ready");
+		const stopEofReady = path.join(layout.tmp, "cancel-stop-eof-ready");
+		const termReady = path.join(layout.tmp, "cancel-term-ready");
+		const malformedReady = path.join(layout.tmp, "cancel-malformed-ready");
 
-		const creator = await h.start(
-			layout,
-			{ LINA_TEST_HOLD_DB_READY: ready, LINA_TEST_HOLD_DB_RELEASE: release },
-			{ preload },
-		);
-		creator.send(openFrame(h.recorder, { session: "cancel-creator" }));
-		creator.send(say("hold"));
-		await waitForFile(ready, creator);
-		await waitForInitLock(layout.engineHome);
-
-		const closed = await h.start(layout);
-		const stoppedThenClosed = await h.start(layout);
-		const termed = await h.start(layout);
-		const malformed = await h.start(layout);
+		const [closed, stoppedThenClosed, termed, malformed] = await Promise.all([
+			h.start(layout, { LINA_TEST_HOLD_START_READY: closedReady, LINA_TEST_HOLD_START_RELEASE: release }, { preload }),
+			h.start(layout, { LINA_TEST_HOLD_START_READY: stopEofReady, LINA_TEST_HOLD_START_RELEASE: release }, { preload }),
+			h.start(layout, { LINA_TEST_HOLD_START_READY: termReady, LINA_TEST_HOLD_START_RELEASE: release }, { preload }),
+			h.start(
+				layout,
+				{ LINA_TEST_HOLD_START_READY: malformedReady, LINA_TEST_HOLD_START_RELEASE: release },
+				{ preload },
+			),
+		]);
 		closed.send(openFrame(h.recorder, { session: "cancel-eof" }));
 		stoppedThenClosed.send(openFrame(h.recorder, { session: "cancel-stop-eof" }));
 		stoppedThenClosed.send(say("drop"));
 		termed.send(openFrame(h.recorder, { session: "cancel-term" }));
 		malformed.send(openFrame(h.recorder, { session: "cancel-malformed" }));
-		await Bun.sleep(250);
+		await Promise.all([
+			waitForFile(closedReady, closed),
+			waitForFile(stopEofReady, stoppedThenClosed),
+			waitForFile(termReady, termed),
+			waitForFile(malformedReady, malformed),
+		]);
 
 		const t0 = Date.now();
 		closed.endInput();
@@ -197,40 +174,30 @@ describe("concurrent engine startup in a new home", () => {
 		expect(malformedError).toMatchObject({ type: "error", name: "malformed" });
 		expect(malformedExit).not.toBe(0);
 		expect(elapsed).toBeLessThan(1_500);
-
-		await Bun.write(release, "go");
-		expect(await creator.untilSettled(30_000)).toMatchObject({ type: "settled", outcome: "completed" });
 	}, 60_000);
 
 	test("stop during startup settles prior says at once and keeps the session open for later says", async () => {
 		const layout = await makeLayout();
 		const preload = await writePreload(layout);
-		const ready = path.join(layout.tmp, "resume-ready");
 		const release = path.join(layout.tmp, "resume-release");
-		h.recorder.script(
-			{ text: "reply-1" },
-			{ text: "reply-2" },
-			{ text: "reply-3" },
-			{ text: "reply-4" },
-		);
+		const resumedReady = path.join(layout.tmp, "resume-one-ready");
+		const multiReady = path.join(layout.tmp, "resume-multi-ready");
+		const idleReady = path.join(layout.tmp, "resume-idle-ready");
+		h.recorder.script({ text: "reply-1" }, { text: "reply-2" }, { text: "reply-3" });
 
-		const creator = await h.start(
-			layout,
-			{ LINA_TEST_HOLD_DB_READY: ready, LINA_TEST_HOLD_DB_RELEASE: release },
-			{ preload },
-		);
-		creator.send(openFrame(h.recorder, { session: "resume-creator" }));
-		creator.send(say("hold"));
-		await waitForFile(ready, creator);
-		await waitForInitLock(layout.engineHome);
-
-		const resumed = await h.start(layout);
-		const multi = await h.start(layout);
-		const idleStop = await h.start(layout);
+		const [resumed, multi, idleStop] = await Promise.all([
+			h.start(layout, { LINA_TEST_HOLD_START_READY: resumedReady, LINA_TEST_HOLD_START_RELEASE: release }, { preload }),
+			h.start(layout, { LINA_TEST_HOLD_START_READY: multiReady, LINA_TEST_HOLD_START_RELEASE: release }, { preload }),
+			h.start(layout, { LINA_TEST_HOLD_START_READY: idleReady, LINA_TEST_HOLD_START_RELEASE: release }, { preload }),
+		]);
 		resumed.send(openFrame(h.recorder, { session: "resume-one-stop-two" }));
 		multi.send(openFrame(h.recorder, { session: "resume-multi" }));
 		idleStop.send(openFrame(h.recorder, { session: "resume-idle-stop" }));
-		await Bun.sleep(250);
+		await Promise.all([
+			waitForFile(resumedReady, resumed),
+			waitForFile(multiReady, multi),
+			waitForFile(idleReady, idleStop),
+		]);
 
 		resumed.send(say("one"));
 		resumed.send({ type: "stop" });
@@ -247,11 +214,9 @@ describe("concurrent engine startup in a new home", () => {
 		idleStop.send({ type: "stop" });
 		idleStop.send(say("after-idle-stop"));
 
-		// Prior says settle stopped immediately while agent.db is still held.
 		expect(await resumed.untilSettled(2_000)).toEqual({ type: "settled", says: 1, outcome: "stopped" });
 		expect(await multi.untilSettled(2_000)).toEqual({ type: "settled", says: 2, outcome: "stopped" });
 		expect(await multi.untilSettled(2_000)).toEqual({ type: "settled", says: 1, outcome: "stopped" });
-		await Bun.sleep(150);
 		expect(resumed.framesOf("settled")).toEqual([{ type: "settled", says: 1, outcome: "stopped" }]);
 		expect(multi.framesOf("settled")).toEqual([
 			{ type: "settled", says: 2, outcome: "stopped" },
@@ -259,21 +224,18 @@ describe("concurrent engine startup in a new home", () => {
 		]);
 		expect(idleStop.framesOf("settled")).toEqual([]);
 
-		// Release agent.db; every session finishes starting on the same process and answers its queued say.
 		await Bun.write(release, "go");
 
-		const [creatorSettled, resumedSettled, multiSettled, idleSettled] = await Promise.all([
-			creator.untilSettled(30_000),
+		const [resumedSettled, multiSettled, idleSettled] = await Promise.all([
 			resumed.untilSettled(30_000),
 			multi.untilSettled(30_000),
 			idleStop.untilSettled(30_000),
 		]);
-		expect(creatorSettled).toMatchObject({ type: "settled", outcome: "completed" });
 		expect(resumedSettled).toEqual({ type: "settled", says: 1, outcome: "completed" });
 		expect(multiSettled).toEqual({ type: "settled", says: 1, outcome: "completed" });
 		expect(idleSettled).toEqual({ type: "settled", says: 1, outcome: "completed" });
 
-		for (const engine of [creator, resumed, multi, idleStop]) expect(engine.framesOf("error")).toEqual([]);
+		for (const engine of [resumed, multi, idleStop]) expect(engine.framesOf("error")).toEqual([]);
 		expect(resumed.framesOf("settled")).toHaveLength(2);
 		expect(multi.framesOf("settled")).toHaveLength(3);
 		expect(idleStop.framesOf("settled")).toHaveLength(1);
@@ -295,20 +257,15 @@ describe("concurrent engine startup in a new home", () => {
 		const preload = await writePreload(layout);
 		const ready = path.join(layout.tmp, "note-ready");
 		const release = path.join(layout.tmp, "note-release");
-		h.recorder.script({ text: "creator-reply" }, { text: "note-reply" });
+		h.recorder.script({ text: "note-reply" });
 
-		const creator = await h.start(
+		const noteOnly = await h.start(
 			layout,
-			{ LINA_TEST_HOLD_DB_READY: ready, LINA_TEST_HOLD_DB_RELEASE: release },
+			{ LINA_TEST_HOLD_START_READY: ready, LINA_TEST_HOLD_START_RELEASE: release },
 			{ preload },
 		);
-		creator.send(openFrame(h.recorder, { session: "note-creator" }));
-		creator.send(say("hold"));
-		await waitForFile(ready, creator);
-		await waitForInitLock(layout.engineHome);
-
-		const noteOnly = await h.start(layout);
 		noteOnly.send(openFrame(h.recorder, { session: "resume-note", worker_activity: true }));
+		await waitForFile(ready, noteOnly);
 
 		const droppedNoteId = crypto.randomUUID();
 		const keptNoteId = crypto.randomUUID();
@@ -322,11 +279,7 @@ describe("concurrent engine startup in a new home", () => {
 		await Bun.write(release, "go");
 
 		const noted = await noteOnly.nextOfType("noted", 30_000);
-		const [creatorSettled, noteSettled] = await Promise.all([
-			creator.untilSettled(30_000),
-			noteOnly.untilSettled(30_000),
-		]);
-		expect(creatorSettled).toMatchObject({ type: "settled", outcome: "completed" });
+		const noteSettled = await noteOnly.untilSettled(30_000);
 		expect(noted).toEqual({ type: "noted", note_id: keptNoteId, outcome: "queued" });
 		expect(noteSettled).toEqual({ type: "settled", says: 1, outcome: "completed" });
 		expect(noteOnly.framesOf("noted")).toEqual([{ type: "noted", note_id: keptNoteId, outcome: "queued" }]);
@@ -344,16 +297,11 @@ describe("concurrent engine startup in a new home", () => {
 		const release = path.join(layout.tmp, "mixed-release");
 		h.recorder.script(call("search", { query: "status" }), { text: "mixed-ok" });
 
-		const creator = await h.start(
+		const mixed = await h.start(
 			layout,
-			{ LINA_TEST_HOLD_DB_READY: ready, LINA_TEST_HOLD_DB_RELEASE: release },
+			{ LINA_TEST_HOLD_START_READY: ready, LINA_TEST_HOLD_START_RELEASE: release },
 			{ preload },
 		);
-		creator.send(openFrame(h.recorder, { session: "mixed-creator" }));
-		await waitForFile(ready, creator);
-		await waitForInitLock(layout.engineHome);
-
-		const mixed = await h.start(layout);
 		mixed.send(
 			openFrame(h.recorder, {
 				session: "resume-mixed",
@@ -362,6 +310,7 @@ describe("concurrent engine startup in a new home", () => {
 				tools: [HOST_SEARCH],
 			}),
 		);
+		await waitForFile(ready, mixed);
 
 		const now = Date.now();
 		const droppedNoteId = crypto.randomUUID();
@@ -425,23 +374,23 @@ describe("concurrent engine startup in a new home", () => {
 	test("stop during startup preserves queued answer frames in order and delivers them before later says", async () => {
 		const layout = await makeLayout();
 		const preload = await writePreload(layout);
-		const handleSpyPreload = await writeHandleSpyPreload(layout);
 		const ready = path.join(layout.tmp, "answer-ready");
 		const release = path.join(layout.tmp, "answer-release");
 		const handledLog = path.join(layout.tmp, "handled.jsonl");
 		h.recorder.script({ text: "after-stop-reply" });
 
-		const creator = await h.start(
+		const peer = await h.start(
 			layout,
-			{ LINA_TEST_HOLD_DB_READY: ready, LINA_TEST_HOLD_DB_RELEASE: release },
+			{
+				LINA_TEST_HOLD_START_READY: ready,
+				LINA_TEST_HOLD_START_RELEASE: release,
+				LINA_TEST_HANDLED_LOG: handledLog,
+			},
 			{ preload },
 		);
-		creator.send(openFrame(h.recorder, { session: "answer-creator" }));
-		await waitForFile(ready, creator);
-		await waitForInitLock(layout.engineHome);
-
-		const peer = await h.start(layout, { LINA_TEST_HANDLED_LOG: handledLog }, { preload: handleSpyPreload });
 		peer.send(openFrame(h.recorder, { session: "resume-answer-order" }));
+		await waitForFile(ready, peer);
+
 		peer.send({ type: "masked", id: "m1", texts: ["clean"] });
 		peer.send(say("one"));
 		peer.send({ type: "verdict", id: "a1", verdict: "allow" });
@@ -526,7 +475,7 @@ describe("concurrent engine startup in a new home", () => {
 		});
 	});
 
-	test("SIGKILL of the creating session lets waiting sessions open cleanly", async () => {
+	test("SIGKILL of a starting session lets peer sessions open cleanly", async () => {
 		const layout = await makeLayout();
 		const preload = await writePreload(layout);
 		const ready = path.join(layout.tmp, "crash-ready");
@@ -535,7 +484,7 @@ describe("concurrent engine startup in a new home", () => {
 
 		const creator = await h.start(
 			layout,
-			{ LINA_TEST_HOLD_DB_READY: ready, LINA_TEST_HOLD_DB_RELEASE: release },
+			{ LINA_TEST_HOLD_START_READY: ready, LINA_TEST_HOLD_START_RELEASE: release },
 			{ preload },
 		);
 		creator.send(openFrame(h.recorder, { session: "crash-1" }));
@@ -550,7 +499,6 @@ describe("concurrent engine startup in a new home", () => {
 				return engine;
 			}),
 		);
-		await Bun.sleep(250);
 
 		process.kill(creator.pid, "SIGKILL");
 		await creator.exited;
@@ -560,20 +508,19 @@ describe("concurrent engine startup in a new home", () => {
 		for (const engine of peers) expect(engine.framesOf("error")).toEqual([]);
 	}, 60_000);
 
-	test("a broken engine home fails promptly with an error naming agent.db", async () => {
+	test("a broken engine home fails promptly with an error", async () => {
 		const layout = await makeLayout();
-		await fs.mkdir(path.join(layout.engineHome, "agent.db"));
-		const engine = await h.start(layout);
+		await Bun.write(path.join(layout.engineHome, "state"), "not a directory");
 		const t0 = Date.now();
-		engine.send(openFrame(h.recorder, { session: "broken-home" }));
+		const engine = await h.start(layout);
 		const error = await engine.nextOfType("error", 10_000);
 		const elapsed = Date.now() - t0;
-		expect(String(error.message)).toContain("agent.db");
+		expect(String(error.message)).toContain("state");
 		expect(elapsed).toBeLessThan(10_000);
 		expect(await engine.exited).not.toBe(0);
 	}, 30_000);
 
-	test("four sessions open cleanly in a home that already has agent.db", async () => {
+	test("four sessions open cleanly in a home that already ran a session", async () => {
 		const layout = await makeLayout();
 		h.recorder.script({ text: "seed" }, { text: "one" }, { text: "two" }, { text: "three" }, { text: "four" });
 		const seed = await h.open(layout, { session: "seed" });

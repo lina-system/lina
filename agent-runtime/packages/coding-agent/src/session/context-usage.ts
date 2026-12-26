@@ -52,42 +52,6 @@ export interface ContextBreakdown {
 	thresholdTokens?: number;
 }
 
-/** Percent positions (0–100 of the context window) for the auto-compaction boundaries. */
-export interface CompactionBoundaries {
-	/** Where auto-compaction fires. */
-	thresholdPercent: number;
-	/**
-	 * Where the background speculative summarizer starts (threshold − lead), or
-	 * `null` when no speculation will run (async compaction disabled, or the
-	 * first available method is local shake and thus instant).
-	 */
-	speculationPercent: number | null;
-}
-
-/**
- * Boundary positions for the status line's annotated context gauge. `null`
- * when compaction is disabled/off or the window is unknown — the gauge then
- * renders without markers. The host supplies a lead only when its configured
- * method and async policy allow speculative compaction.
- */
-export function computeCompactionBoundaries(
-	compactionSettings: CompactionSettings,
-	contextWindow: number,
-	speculationLeadTokens?: number,
-): CompactionBoundaries | null {
-	if (!(contextWindow > 0)) return null;
-	if (!compactionSettings.enabled || compactionSettings.strategy === "off") return null;
-	const thresholdTokens = resolveThresholdTokens(contextWindow, compactionSettings);
-	if (!(thresholdTokens > 0) || thresholdTokens > contextWindow) return null;
-	return {
-		thresholdPercent: (thresholdTokens / contextWindow) * 100,
-		speculationPercent:
-			speculationLeadTokens === undefined
-				? null
-				: (Math.max(0, thresholdTokens - speculationLeadTokens) / contextWindow) * 100,
-	};
-}
-
 /** Stable inputs used to cache non-message token estimates. */
 export interface NonMessageTokenSource {
 	readonly model?: Model;

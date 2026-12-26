@@ -4,122 +4,98 @@ const MAX_TOKENS = 2;
 const MAX_TOKEN_CHARS = 14;
 const MAX_UNWRAP_DEPTH = 2;
 
-const SHELL_PREAMBLE: Record<string, true> = {
-	cd: true,
-	pushd: true,
-	popd: true,
-	export: true,
-	unset: true,
-	set: true,
-	shopt: true,
-	ulimit: true,
-	umask: true,
-	source: true,
-	".": true,
-	true: true,
-	":": true,
-};
-
-const SHELL_KEYWORDS: Record<string, true> = {
-	for: true,
-	while: true,
-	until: true,
-	if: true,
-	case: true,
-	select: true,
-	function: true,
-	"{": true,
-	"[": true,
-	"[[": true,
-};
-
-const SHELL_INTERPRETERS: Record<string, true> = {
-	sh: true,
-	bash: true,
-	zsh: true,
-	dash: true,
-	ksh: true,
-};
-
-const RUN_SUBCOMMAND_SKIP: Record<string, true> = {
-	bun: true,
-	npm: true,
-	pnpm: true,
-	yarn: true,
-	uv: true,
-	deno: true,
-	just: true,
-	mise: true,
-	pixi: true,
-	poetry: true,
-	pdm: true,
-	rye: true,
-};
+const SHELL_PREAMBLE = new Set([
+	"cd",
+	"pushd",
+	"popd",
+	"export",
+	"unset",
+	"set",
+	"shopt",
+	"ulimit",
+	"umask",
+	"source",
+	".",
+	"true",
+	":",
+]);
+const SHELL_KEYWORDS = new Set(["for", "while", "until", "if", "case", "select", "function", "{", "[", "[["]);
+const SHELL_INTERPRETERS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
+const RUN_SUBCOMMAND_SKIP = new Set([
+	"bun",
+	"npm",
+	"pnpm",
+	"yarn",
+	"uv",
+	"deno",
+	"just",
+	"mise",
+	"pixi",
+	"poetry",
+	"pdm",
+	"rye",
+]);
+const TRANSPARENT_WRAPPERS = new Set(["nohup", "time", "command", "exec", "unbuffer", "caffeinate"]);
 
 /** Common pre-subcommand flags whose next token is a flag value, not the subcommand. */
-const VALUE_FLAGS: Record<string, true> = {
-	"-C": true,
-	"-f": true,
-	"-F": true,
-	"-p": true,
-	"-P": true,
-	"-d": true,
-	"-c": true,
-	"-H": true,
-	"-n": true,
-	"-w": true,
-	"-r": true,
-	"-o": true,
-	"-i": true,
-	"-e": true,
-	"--cwd": true,
-	"--dir": true,
-	"--directory": true,
-	"--prefix": true,
-	"--manifest-path": true,
-	"--project": true,
-	"--file": true,
-	"--config": true,
-	"--namespace": true,
-	"--context": true,
-	"--profile": true,
-	"--package": true,
-	"--filter": true,
-	"--workspace-dir": true,
+const VALUE_FLAGS = new Set([
+	"-C",
+	"-f",
+	"-F",
+	"-p",
+	"-P",
+	"-d",
+	"-c",
+	"-H",
+	"-n",
+	"-w",
+	"-r",
+	"-o",
+	"-i",
+	"-e",
+	"--cwd",
+	"--dir",
+	"--directory",
+	"--prefix",
+	"--manifest-path",
+	"--project",
+	"--file",
+	"--config",
+	"--namespace",
+	"--context",
+	"--profile",
+	"--package",
+	"--filter",
+	"--workspace-dir",
+]);
+
+const WRAPPER_VALUE_FLAGS: Record<string, ReadonlySet<string>> = {
+	env: new Set(["-u", "-C", "-S"]),
+	timeout: new Set(["-k", "-s"]),
+	nice: new Set(["-n"]),
+	ionice: new Set(["-c", "-n"]),
+	stdbuf: new Set(["-i", "-o", "-e"]),
+	sudo: new Set(["-u", "-g", "-C", "-p", "-h", "-r", "-t"]),
 };
 
-const ENV_VALUE_FLAGS: Record<string, true> = { "-u": true, "-C": true, "-S": true };
-const SUDO_VALUE_FLAGS: Record<string, true> = {
-	"-u": true,
-	"-g": true,
-	"-C": true,
-	"-p": true,
-	"-h": true,
-	"-r": true,
-	"-t": true,
-};
-const TIMEOUT_VALUE_FLAGS: Record<string, true> = { "-k": true, "-s": true };
-const IONICE_VALUE_FLAGS: Record<string, true> = { "-c": true, "-n": true };
-const STDBUF_VALUE_FLAGS: Record<string, true> = { "-i": true, "-o": true, "-e": true };
-
-const TITLE_STOP_WORDS: Record<string, true> = {
-	a: true,
-	an: true,
-	the: true,
-	of: true,
-	in: true,
-	on: true,
-	to: true,
-	for: true,
-	and: true,
-	or: true,
-	with: true,
-	from: true,
-	by: true,
-	at: true,
-	is: true,
-	be: true,
-};
+const TITLE_STOP_WORDS = new Set([
+	"a",
+	"an",
+	"the",
+	"of",
+	"in",
+	"on",
+	"to",
+	"for",
+	"and",
+	"or",
+	"with",
+	"from",
+	"by",
+	"at",
+	"is",
+	"be",
+]);
 
 const SCRIPT_EXTENSIONS =
 	/\.(?:(?:test|spec)\.(?:[cm]?[jt]sx?)|[cm]?[jt]sx?|py|rs|go|sh|bash|zsh|rb|pl|exe|cmd|bat|c|cc|cpp|h|json|ya?ml|toml|md|txt|log|sql|html|css)$/i;
@@ -150,7 +126,6 @@ function splitShellSegments(command: string): ShellToken[][] {
 		hasToken = false;
 		quoted = false;
 	};
-
 	const flushSegment = () => {
 		flushToken();
 		if (current.length > 0) {
@@ -162,69 +137,47 @@ function splitShellSegments(command: string): ShellToken[][] {
 	for (let i = 0; i < command.length; i++) {
 		const ch = command[i]!;
 		const next = command[i + 1];
-
 		if (quote === "'") {
 			if (ch === "'") quote = null;
 			else buf += ch;
-			continue;
-		}
-		if (quote === '"') {
+		} else if (quote === '"') {
 			if (ch === "\\" && next !== undefined) {
 				buf += next;
-				i += 1;
-			} else if (ch === '"') {
-				quote = null;
-			} else {
-				buf += ch;
-			}
-			continue;
-		}
-
-		if (ch === "\\" && next === "\n") {
-			i += 1;
+				i++;
+			} else if (ch === '"') quote = null;
+			else buf += ch;
+		} else if (ch === "\\" && next === "\n") {
+			i++;
 			flushToken();
-			continue;
-		}
-		if (ch === "\\" && next !== undefined) {
+		} else if (ch === "\\" && next !== undefined) {
 			buf += next;
 			hasToken = true;
-			i += 1;
-			continue;
-		}
-		if (ch === "'" || ch === '"') {
+			i++;
+		} else if (ch === "'" || ch === '"') {
 			quote = ch;
 			hasToken = true;
 			quoted = true;
-			continue;
-		}
-		if (ch === "#" && !hasToken) {
-			while (i < command.length && command[i] !== "\n") i += 1;
+		} else if (ch === "#" && !hasToken) {
+			while (i < command.length && command[i] !== "\n") i++;
 			flushSegment();
-			continue;
-		}
-		if (ch === "\n" || ch === ";") {
+		} else if (ch === "\n" || ch === ";") {
 			flushSegment();
-			continue;
-		}
-		if (ch === "&" || ch === "|") {
+		} else if (ch === "&" || ch === "|") {
 			if (ch === "&" && (buf.endsWith(">") || buf.endsWith("<") || next === ">")) {
 				buf += ch;
 				hasToken = true;
-				continue;
+			} else {
+				flushSegment();
+				if (next === ch) i++;
 			}
-			flushSegment();
-			if (next === ch) i += 1;
+		} else if ((ch === "(" || ch === ")") && !hasToken) {
 			continue;
-		}
-		if ((ch === "(" || ch === ")") && !hasToken) {
-			continue;
-		}
-		if (/\s/.test(ch)) {
+		} else if (/\s/.test(ch)) {
 			flushToken();
-			continue;
+		} else {
+			buf += ch;
+			hasToken = true;
 		}
-		buf += ch;
-		hasToken = true;
 	}
 	flushSegment();
 	return segments;
@@ -236,18 +189,15 @@ function stripRedirections(tokens: readonly ShellToken[]): ShellToken[] {
 	for (let i = 0; i < tokens.length; i++) {
 		const token = tokens[i]!;
 		if (!token.quoted && REDIR_OPERATOR.test(token.value)) {
-			i += 1;
+			i++;
 			continue;
 		}
-		if (!token.quoted && INLINE_REDIR.test(token.value)) {
-			continue;
-		}
+		if (!token.quoted && INLINE_REDIR.test(token.value)) continue;
 		result.push(token);
 	}
 	return result;
 }
 
-/** Split an arbitrary word into bounded lowercase ASCII alphanumeric slug tokens. */
 function splitSlugTokens(text: string): string[] {
 	return text
 		.toLowerCase()
@@ -259,15 +209,30 @@ function splitSlugTokens(text: string): string[] {
 function basenameStem(raw: string): string {
 	const trimmed = raw.replace(/\/+$/, "");
 	const slash = trimmed.lastIndexOf("/");
-	const base = slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
-	return base.replace(SCRIPT_EXTENSIONS, "");
+	return (slash >= 0 ? trimmed.slice(slash + 1) : trimmed).replace(SCRIPT_EXTENSIONS, "");
 }
 
 function isSimplePreamble(tokens: readonly ShellToken[]): boolean {
 	let i = 0;
-	while (i < tokens.length && !tokens[i]!.quoted && ENV_ASSIGNMENT.test(tokens[i]!.value)) i += 1;
-	if (i >= tokens.length) return true;
-	return Object.hasOwn(SHELL_PREAMBLE, tokens[i]!.value);
+	while (i < tokens.length && !tokens[i]!.quoted && ENV_ASSIGNMENT.test(tokens[i]!.value)) i++;
+	return i >= tokens.length || SHELL_PREAMBLE.has(tokens[i]!.value);
+}
+
+function skipWrapperFlags(
+	tokens: readonly ShellToken[],
+	start: number,
+	valueFlags?: ReadonlySet<string>,
+	skipEnv = false,
+): number {
+	let i = start;
+	while (i < tokens.length) {
+		const arg = tokens[i]!;
+		if (skipEnv && !arg.quoted && ENV_ASSIGNMENT.test(arg.value)) i++;
+		else if (valueFlags?.has(arg.value)) i += 2;
+		else if (arg.value.startsWith("-")) i++;
+		else break;
+	}
+	return i;
 }
 
 /** Unwrap leading env assignments and transparent command wrappers (`env`, `timeout`, `sudo`, `bash -c`, ...). */
@@ -276,115 +241,42 @@ function unwrapCommand(tokens: readonly ShellToken[], depth: number): ShellToken
 	while (i < tokens.length) {
 		const tok = tokens[i]!;
 		if (!tok.quoted && (ENV_ASSIGNMENT.test(tok.value) || tok.value === "!")) {
-			i += 1;
+			i++;
 			continue;
 		}
 		const name = basenameStem(tok.value);
-
-		if (name === "env") {
-			i += 1;
-			while (i < tokens.length) {
-				const arg = tokens[i]!;
-				if (!arg.quoted && ENV_ASSIGNMENT.test(arg.value)) {
-					i += 1;
-				} else if (Object.hasOwn(ENV_VALUE_FLAGS, arg.value)) {
-					i += 2;
-				} else if (arg.value.startsWith("-")) {
-					i += 1;
-				} else {
-					break;
-				}
-			}
+		if (Object.hasOwn(WRAPPER_VALUE_FLAGS, name)) {
+			i = skipWrapperFlags(tokens, i + 1, WRAPPER_VALUE_FLAGS[name], name === "env");
+			if (name === "timeout" && i < tokens.length) i++;
 			continue;
 		}
-
-		if (name === "timeout") {
-			i += 1;
-			while (i < tokens.length && tokens[i]!.value.startsWith("-")) {
-				if (Object.hasOwn(TIMEOUT_VALUE_FLAGS, tokens[i]!.value)) i += 2;
-				else i += 1;
-			}
-			if (i < tokens.length) i += 1;
+		if (TRANSPARENT_WRAPPERS.has(name)) {
+			i = skipWrapperFlags(tokens, i + 1);
 			continue;
 		}
-
-		if (name === "nice") {
-			i += 1;
-			while (i < tokens.length && tokens[i]!.value.startsWith("-")) {
-				if (tokens[i]!.value === "-n") i += 2;
-				else i += 1;
-			}
-			continue;
-		}
-
-		if (name === "ionice") {
-			i += 1;
-			while (i < tokens.length && tokens[i]!.value.startsWith("-")) {
-				if (Object.hasOwn(IONICE_VALUE_FLAGS, tokens[i]!.value)) i += 2;
-				else i += 1;
-			}
-			continue;
-		}
-
-		if (name === "stdbuf") {
-			i += 1;
-			while (i < tokens.length && tokens[i]!.value.startsWith("-")) {
-				if (Object.hasOwn(STDBUF_VALUE_FLAGS, tokens[i]!.value)) i += 2;
-				else i += 1;
-			}
-			continue;
-		}
-
-		if (name === "sudo") {
-			i += 1;
-			while (i < tokens.length && tokens[i]!.value.startsWith("-")) {
-				if (Object.hasOwn(SUDO_VALUE_FLAGS, tokens[i]!.value)) i += 2;
-				else i += 1;
-			}
-			continue;
-		}
-
-		if (
-			name === "nohup" ||
-			name === "time" ||
-			name === "command" ||
-			name === "exec" ||
-			name === "unbuffer" ||
-			name === "caffeinate"
-		) {
-			i += 1;
-			while (i < tokens.length && tokens[i]!.value.startsWith("-")) i += 1;
-			continue;
-		}
-
-		if (depth < MAX_UNWRAP_DEPTH && Object.hasOwn(SHELL_INTERPRETERS, name)) {
+		if (depth < MAX_UNWRAP_DEPTH && SHELL_INTERPRETERS.has(name)) {
 			let j = i + 1;
 			let inlineScript: string | undefined;
 			while (j < tokens.length && tokens[j]!.value.startsWith("-")) {
-				const flag = tokens[j]!.value;
-				if (/^-[a-zA-Z]*c$/.test(flag)) {
+				if (/^-[a-zA-Z]*c$/.test(tokens[j]!.value)) {
 					inlineScript = tokens[j + 1]?.value;
 					break;
 				}
-				j += 1;
+				j++;
 			}
 			if (inlineScript !== undefined) {
 				const inner = firstCommandTokens(inlineScript, depth + 1);
 				if (inner.length > 0) return inner;
 			}
 		}
-
 		break;
 	}
 	return tokens.slice(i);
 }
 
 function firstCommandTokens(command: string, depth: number): ShellToken[] {
-	const segments = splitShellSegments(command)
-		.map(stripRedirections)
-		.filter(seg => seg.length > 0);
-	for (const segment of segments) {
-		if (isSimplePreamble(segment)) continue;
+	for (const segment of splitShellSegments(command).map(stripRedirections)) {
+		if (segment.length === 0 || isSimplePreamble(segment)) continue;
 		const unwrapped = unwrapCommand(segment, depth);
 		if (unwrapped.length > 0) return unwrapped;
 	}
@@ -392,28 +284,17 @@ function firstCommandTokens(command: string, depth: number): ShellToken[] {
 }
 
 function extractSecondaryToken(cmd: string, args: readonly ShellToken[], primary: string): string | undefined {
-	let i = 0;
 	let skippedRun = false;
-
-	while (i < args.length) {
+	for (let i = 0; i < args.length; i++) {
 		const token = args[i]!;
 		const raw = token.value;
-		if (raw === "--") {
-			i += 1;
-			continue;
-		}
-		if (!token.quoted && raw.startsWith("+") && raw.length > 1) {
-			i += 1;
-			continue;
-		}
+		if (raw === "--" || (!token.quoted && raw.startsWith("+") && raw.length > 1)) continue;
 		if (raw.startsWith("-")) {
-			if (Object.hasOwn(VALUE_FLAGS, raw)) i += 2;
-			else i += 1;
+			if (VALUE_FLAGS.has(raw)) i++;
 			continue;
 		}
-		if (!skippedRun && raw === "run" && Object.hasOwn(RUN_SUBCOMMAND_SKIP, cmd) && i + 1 < args.length) {
+		if (!skippedRun && raw === "run" && RUN_SUBCOMMAND_SKIP.has(cmd) && i + 1 < args.length) {
 			skippedRun = true;
-			i += 1;
 			continue;
 		}
 		if (
@@ -428,10 +309,7 @@ function extractSecondaryToken(cmd: string, args: readonly ShellToken[], primary
 		}
 		const source = raw.includes("/") || SCRIPT_EXTENSIONS.test(raw) ? basenameStem(raw) : raw;
 		const candidate = splitSlugTokens(source)[0];
-		if (!candidate || PURE_NUMBER_OR_DURATION.test(candidate) || candidate === primary) {
-			return undefined;
-		}
-		return candidate;
+		return !candidate || PURE_NUMBER_OR_DURATION.test(candidate) || candidate === primary ? undefined : candidate;
 	}
 	return undefined;
 }
@@ -443,15 +321,11 @@ function extractSecondaryToken(cmd: string, args: readonly ShellToken[], primary
 export function deriveBashJobSlug(command: string): string {
 	const tokens = firstCommandTokens(command, 0);
 	if (tokens.length === 0) return "bash";
-
 	const rawCmd = tokens[0]!.value;
-	if (!tokens[0]!.quoted && Object.hasOwn(SHELL_KEYWORDS, rawCmd)) return "sh";
-
-	const cmdStem = basenameStem(rawCmd);
-	const primaryParts = splitSlugTokens(cmdStem);
+	if (!tokens[0]!.quoted && SHELL_KEYWORDS.has(rawCmd)) return "sh";
+	const primaryParts = splitSlugTokens(basenameStem(rawCmd));
 	if (primaryParts.length === 0) return "sh";
 	if (primaryParts.length >= MAX_TOKENS) return primaryParts.slice(0, MAX_TOKENS).join("-");
-
 	const primary = primaryParts[0]!;
 	const secondary = extractSecondaryToken(primary, tokens.slice(1), primary);
 	return secondary ? `${primary}-${secondary}` : primary;
@@ -460,12 +334,10 @@ export function deriveBashJobSlug(command: string): string {
 /** Derive a 1-to-2 token lowercase kebab slug from a short human title or label. */
 export function deriveTextSlug(text: string): string {
 	const raw = splitSlugTokens(text);
-	const filtered = raw.filter(word => !Object.hasOwn(TITLE_STOP_WORDS, word));
-	const words = filtered.length > 0 ? filtered : raw;
+	const filtered = raw.filter(word => !TITLE_STOP_WORDS.has(word));
 	const chosen: string[] = [];
-	for (const word of words) {
-		if (chosen.includes(word)) continue;
-		chosen.push(word);
+	for (const word of filtered.length > 0 ? filtered : raw) {
+		if (!chosen.includes(word)) chosen.push(word);
 		if (chosen.length === MAX_TOKENS) break;
 	}
 	return chosen.join("-");
@@ -481,6 +353,5 @@ export function sanitizeJobSlug(slug: string | undefined): string | undefined {
 /** Derive the default base slug for an auto-named managed job. */
 export function deriveJobSlug(type: AsyncJobType, label: string, command?: string): string {
 	if (type === "bash") return deriveBashJobSlug(command ?? label);
-	if (type === "eval") return deriveTextSlug(label) || "eval";
-	return deriveTextSlug(label) || "task";
+	return deriveTextSlug(label) || (type === "eval" ? "eval" : "task");
 }

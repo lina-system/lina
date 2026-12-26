@@ -99,7 +99,9 @@ const PAIRS: [string, string[], number][] = [
   ["accent", ["bg", "bg-2", "soft", "raised"], 4.5],
   ["flat-ink", ["flat-select"], 4.5],
   ["on-accent", ["accent-fill"], 4.5],
-  ["on-fill", ["accent-fill"], 3], // White check on a completed item
+  ["on-fill", ["done-fill"], 3], // White check on finished work
+  ["done-fill", ["bg", "bg-2", "raised", "card-raised", "talk-ground"], 3],
+  ["done", ["bg", "bg-2", "raised", "card-raised", "talk-ground"], 3],
   ["accent-fill", ["bg", "bg-2", "raised"], 3],
   ["on-fill", ["red-fill", "agent-0", "agent-1", "agent-2", "agent-3", "agent-4", "agent-5"], 4.5],
   ["error-text", ["bg", "bg-2"], 4.5],
@@ -135,10 +137,10 @@ describe("contrast of the token pairs in light and dark", () => {
   test("lightening the placeholder or the field edge fails the check", () => {
     const lighter = css.replace(`--placeholder: ${tokens.light.placeholder};`, "--placeholder: #7f8b87;").replace(`--field-line: ${tokens.light["field-line"]};`, "--field-line: #d1dad6;");
     expect(failing(lighter)).toEqual([
-      "light --placeholder on --bg: 3.47:1, needs 4.5:1",
+      "light --placeholder on --bg: 3.53:1, needs 4.5:1",
       "light --placeholder on --raised: 3.53:1, needs 4.5:1",
-      "light --field-line on --bg: 1.40:1, needs 3:1",
-      "light --field-line on --bg-2: 1.26:1, needs 3:1",
+      "light --field-line on --bg: 1.43:1, needs 3:1",
+      "light --field-line on --bg-2: 1.30:1, needs 3:1",
     ]);
   });
 });

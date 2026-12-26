@@ -6,8 +6,7 @@ import { sanitizeDisplayLines, sanitizeDisplayWarnings, shortenPath } from "../u
 import { $which, logger } from "@lina-agent-runtime/utils";
 import type { SettingValueOf } from "../config/registry";
 import type { Settings } from "../config/settings";
-import { cfgWorktreeCleanSource, type cfgWorktreeOnExit } from "../task/settings";
-import { formatIsolationBackend } from "../task/worktree";
+import { type cfgWorktreeOnExit } from "../task/settings";
 import type { SessionWorktree } from "../worktree/backend";
 import { creationBackend, worktreeBackend, worktreeOrigin } from "../worktree/worktrees";
 import type { AgentSession } from "./agent-session";
@@ -45,54 +44,6 @@ export async function canAutoCreateWorktree(cwd: string, settings?: Settings): P
 	const repository = vcs.git(cwd);
 	if (!repository || (await worktreeOrigin(cwd, settings))) return false;
 	return Boolean(await repository.headSha());
-}
-
-/** Default `/wt` branch name: `wt/<yyyymmdd-hhmmss>`. */
-export function defaultSessionWorktreeBranch(now = new Date()): string {
-	const pad = (n: number) => String(n).padStart(2, "0");
-	return `wt/${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-}
-
-/** One-line confirmation shown after the session moved into `worktree`. */
-export function formatSessionWorktreeSummary(worktree: SessionWorktree, sourceCleaned = false): string {
-	const changeStatus = !worktree.keptChanges
-		? "started from clean HEAD"
-		: sourceCleaned
-			? "uncommitted changes moved, source checkout cleaned"
-			: "uncommitted changes carried over";
-	const on = `${worktree.path} on branch ${worktree.branch}`;
-	if (worktree.ovnfs) {
-		const { checkout } = worktree.ovnfs;
-		return `Moved to ovnfs checkout ${checkout} at ${on} (${changeStatus}; \`ovnfs land ${checkout}\` lands its commits).`;
-	}
-	const how =
-		worktree.clonedWith === undefined ? "checked out" : `cloned via ${formatIsolationBackend(worktree.clonedWith)}`;
-	return `Moved to worktree ${on} (${how}, ${changeStatus}).`;
-}
-
-/**
- * If `worktree.cleanSource` is enabled, resets and cleans the source checkout.
- * Catches git errors and returns `{ cleaned: true }` on success, or `{ cleaned: false, errorMessage }` on failure.
- */
-export async function cleanSourceCheckoutIfConfigured(
-	sourceCwd: string,
-	settings: Settings,
-): Promise<{ cleaned: boolean; errorMessage?: string }> {
-	if (!cfgWorktreeCleanSource.get(settings)) {
-		return { cleaned: false };
-	}
-	try {
-		const repository = vcs.requireGit(sourceCwd);
-		await repository.reset("hard", "HEAD");
-		await repository.clean({});
-		return { cleaned: true };
-	} catch (error) {
-		logger.warn("failed to clean source checkout after /wt", { cwd: sourceCwd, error });
-		return {
-			cleaned: false,
-			errorMessage: error instanceof Error ? error.message : String(error),
-		};
-	}
 }
 
 /** Bytes at the end of a failed hook's output that are searched for its last line. */

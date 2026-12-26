@@ -1,61 +1,4 @@
-/**
- * Custom message types and transformers for the coding agent.
- *
- * Extends the base AgentMessage type with coding-agent specific message types,
- * and provides a transformer to convert them to LLM-compatible messages.
- */
 import { type AgentMessage, toProviderReplayMessage } from "@lina-agent-runtime/agent-core";
-import {
-	isUserInterruptAbort,
-	isCustomMessageContent,
-	type BashExecutionMessage,
-	type PythonExecutionMessage,
-	type CustomMessage,
-	LIVE_DELEGATION_MESSAGE_TYPE,
-	LIVE_ENDED_MESSAGE_TYPE,
-	type HookMessage,
-	type FileMentionMessage,
-	isUserInvokedSkillPrompt,
-	isUserTurnInitiator,
-	type SkillPromptDetails,
-} from "./transcript/messages";
-export {
-	SKILL_PROMPT_MESSAGE_TYPE,
-	LSP_LATE_DIAGNOSTIC_MESSAGE_TYPE,
-	BACKGROUND_TAN_DISPATCH_MESSAGE_TYPE,
-	TAN_RESULT_MESSAGE_TYPE,
-	PREWALK_PLAN_MESSAGE_TYPE,
-	VIBE_MODE_CONTEXT_MESSAGE_TYPE,
-	PLAN_MODE_CONTEXT_MESSAGE_TYPE,
-	DEFAULT_CUSTOM_MESSAGE_TYPE,
-	LIVE_DELEGATION_MESSAGE_TYPE,
-	LIVE_ENDED_MESSAGE_TYPE,
-	type CustomMessageContent,
-	type CustomMessagePayload,
-	type NormalizedCustomMessagePayload,
-	type BackgroundTanDispatchDetails,
-	type TanResultDetails,
-	type SkillPromptDetails,
-	SILENT_ABORT_MARKER,
-	isSilentAbort,
-	USER_INTERRUPT_LABEL,
-	isUserInterruptAbort,
-	AGENT_KILL_LABEL,
-	type InterruptReason,
-	isInterruptReason,
-	shouldRenderAbortReason,
-	GENERIC_ABORT_SENTINEL,
-	resolveAbortLabel,
-	isCustomMessageContent,
-	normalizeCustomMessagePayload,
-	type BashExecutionMessage,
-	type PythonExecutionMessage,
-	type CustomMessage,
-	type HookMessage,
-	type FileMentionMessage,
-	isUserInvokedSkillPrompt,
-	isUserTurnInitiator,
-} from "./transcript/messages";
 import { calculateContextTokens } from "@lina-agent-runtime/agent-core/compaction";
 import {
 	invalidateMessageCache,
@@ -69,14 +12,28 @@ import { resolveCatalogPolicy } from "@lina-agent-runtime/catalog/compat/catalog
 import { isRecord, logger, prompt } from "@lina-agent-runtime/utils";
 import { COLLAB_PROMPT_MESSAGE_TYPE, type RichText } from "@lina-agent-runtime/wire";
 import { richTextToLlmText } from "../atoms/format";
-import type { SecretObfuscator } from "../secrets/obfuscator";
 import userInterjectionTemplate from "../prompts/steering/user-interjection.md" with { type: "text" };
+import type { SecretObfuscator } from "../secrets/obfuscator";
 import { cleanTinyMessage, formatTitleConversationContext, type TitleConversationTurn } from "../tiny/message-preproc";
+import { formatExitCodeNotice } from "../tools/details/bash";
+import { formatOutputNotice } from "../tools/output-meta-format";
+import {
+	type BashExecutionMessage,
+	type CustomMessage,
+	type FileMentionMessage,
+	type HookMessage,
+	isCustomMessageContent,
+	isUserInterruptAbort,
+	isUserInvokedSkillPrompt,
+	isUserTurnInitiator,
+	LIVE_DELEGATION_MESSAGE_TYPE,
+	LIVE_ENDED_MESSAGE_TYPE,
+	type PythonExecutionMessage,
+	type SkillPromptDetails,
+} from "./transcript/messages";
+import { titleTextFromSkillPrompt } from "./transcript/skill-title-input";
 
-export function readerIncludesThinking(model: Parameters<typeof resolveCatalogPolicy>[0]): boolean {
-	return resolveCatalogPolicy(model).classifierCotExtraction !== true;
-}
-
+export * from "./transcript/messages";
 export {
 	type BranchSummaryMessage,
 	type CompactionSummaryMessage,
@@ -85,14 +42,23 @@ export {
 	createCustomMessage,
 } from "@lina-agent-runtime/agent-core/compaction/messages";
 
-import { formatExitCodeNotice } from "../tools/details/bash";
-import { formatOutputNotice } from "../tools/output-meta-format";
-import { titleTextFromSkillPrompt } from "./transcript/skill-title-input";
+export const INTERRUPTED_THINKING_MESSAGE_TYPE = "interrupted-thinking";
+export const RESTORED_SUBAGENTS_MESSAGE_TYPE = "restored-subagents";
+export const CHECKPOINT_ACTIVE_REMINDER_TYPE = "checkpoint-active-reminder";
+export const REWIND_REPORT_MESSAGE_TYPE = "rewind-report";
+export const INTERNAL_DETAILS_FIELDS = ["__queueChipText"] as const;
 
-/**
- * Logs provider-error turns so their actual cause is available outside the
- * session transcript. No-op for non-error stop reasons.
- */
+const EPHEMERAL_REPLY_MAX_BYTES = 4096;
+const REPLAN_TITLE_CONTEXT_TURN_LIMIT = 6;
+const REPLAN_TITLE_ANCHOR_CHARS = 400;
+const TITLE_DRIFT_CONTEXT_CHARS = 3000;
+const TITLE_DRIFT_TURN_CHARS = 1000;
+const NO_LLM_MESSAGES: readonly Message[] = [];
+
+export function readerIncludesThinking(model: Parameters<typeof resolveCatalogPolicy>[0]): boolean {
+	return resolveCatalogPolicy(model).classifierCotExtraction !== true;
+}
+
 export function logProviderTurnError(msg: AssistantMessage): void {
 	if (msg.stopReason !== "error") return;
 	logger.warn("agent turn ended with provider error", {
@@ -105,25 +71,12 @@ export function logProviderTurnError(msg: AssistantMessage): void {
 	});
 }
 
-const EPHEMERAL_REPLY_MAX_BYTES = 4096;
-const REPLAN_TITLE_CONTEXT_TURN_LIMIT = 6;
-/** Max chars kept from each anchored user request in the replan title context. */
-const REPLAN_TITLE_ANCHOR_CHARS = 400;
-/** Chars of recent conversation the title-drift judge reads; see {@link buildTitleDriftTurns}. */
-const TITLE_DRIFT_CONTEXT_CHARS = 3000;
-/** Max chars kept from one turn, so one long reply cannot fill the drift window alone. */
-const TITLE_DRIFT_TURN_CHARS = 1000;
-
-/**
- * Removes replay-bound provider state before reparenting an assistant message
- * under a different user turn.
- */
+/** Drop replay-bound provider state before reparenting an assistant turn. */
 export function sanitizeAssistantForReparentedHistory(message: AssistantMessage): AssistantMessage {
 	const content: AssistantMessage["content"] = [];
 	for (const block of message.content) {
 		if (block.type === "redactedThinking" || block.type === "anthropicServerTool") continue;
 		if (block.type === "thinking") {
-			// Signatures are replay-bound and go; summary and narration state are provenance and stay.
 			content.push({
 				type: "thinking",
 				thinking: block.thinking,
@@ -137,79 +90,48 @@ export function sanitizeAssistantForReparentedHistory(message: AssistantMessage)
 	return { ...message, content, providerPayload: undefined };
 }
 
-/**
- * Collapses degenerate repeated lines and bounds an ephemeral side-channel
- * reply to `maxBytes` (4 KiB unless the caller reads replies in full).
- */
 export function dedupeEphemeralReply(text: string, maxBytes = EPHEMERAL_REPLY_MAX_BYTES): string {
 	if (!text) return text;
 	const lines = text.split("\n");
 	const out: string[] = [];
-	let i = 0;
-	while (i < lines.length) {
+	for (let i = 0; i < lines.length;) {
 		let j = i + 1;
 		while (j < lines.length && lines[j] === lines[i]) j++;
-		const runLen = j - i;
-		if (runLen > 3) {
-			out.push(lines[i], `[…${runLen}×]`);
-		} else {
-			for (let k = 0; k < runLen; k++) out.push(lines[i]);
-		}
+		if (j - i > 3) out.push(lines[i], `[…${j - i}×]`);
+		else for (let k = i; k < j; k++) out.push(lines[k]);
 		i = j;
 	}
 	const result = out.join("\n");
 	if (Buffer.byteLength(result, "utf8") <= maxBytes) return result;
 	const bytes = Buffer.from(result, "utf8");
 	const suffix = "\n[…truncated]";
-	// Cut on a UTF-8 character boundary: back off continuation bytes (10xxxxxx)
-	// so a multi-byte character straddling the budget is dropped whole.
 	let cut = Math.max(0, maxBytes - Buffer.byteLength(suffix, "utf8"));
 	while (cut > 0 && (bytes[cut] & 0xc0) === 0x80) cut--;
 	return bytes.toString("utf8", 0, cut) + suffix;
 }
 
-/**
- * Builds the recent user/assistant context supplied to title regeneration.
- * The session's opening request and the latest user request always lead the
- * context: in a long tool loop the recent window is all assistant notes, and
- * follow-ups ("fix all") rarely restate the goal, so without them title models
- * name the current micro-step (a file or symbol) instead of the session goal.
- */
-export function buildReplanTitleContext(messages: AgentMessage[]): string {
-	const recent: TitleConversationTurn[] = [];
-	let i = messages.length - 1;
-	for (; i >= 0 && recent.length < REPLAN_TITLE_CONTEXT_TURN_LIMIT; i--) {
-		const message = messages[i];
-		if (!message) continue;
-		const turn = titleConversationTurnFromMessage(message);
-		if (turn) recent.push(turn);
+function contentBlockText(content: unknown, type: "text" | "thinking"): string {
+	if (type === "text" && typeof content === "string") return content.trim();
+	if (!Array.isArray(content)) return "";
+	const parts: string[] = [];
+	for (const block of content) {
+		if (!isRecord(block) || block.type !== type || typeof block[type] !== "string") continue;
+		const trimmed = (block[type] as string).trim();
+		if (trimmed) parts.push(trimmed);
 	}
-	recent.reverse();
-	// Earlier user turns outside the window, oldest first.
-	const earlierUsers: TitleConversationTurn[] = [];
-	for (let j = 0; j <= i; j++) {
-		const message = messages[j];
-		const turn = message && titleConversationTurnFromMessage(message);
-		if (turn?.role === "user") earlierUsers.push(turn);
-	}
-	const anchors: TitleConversationTurn[] = [];
-	const opening = earlierUsers[0];
-	if (opening) anchors.push(opening);
-	const latest = earlierUsers.at(-1);
-	if (latest && latest !== opening && !recent.some(turn => turn.role === "user")) anchors.push(latest);
-	// Bound anchors so a long pasted request cannot crowd the recent turns out
-	// of the shared truncation budget.
-	const bounded = anchors.map(turn => ({ ...turn, text: turn.text?.slice(0, REPLAN_TITLE_ANCHOR_CHARS) }));
-	return formatTitleConversationContext([...bounded, ...recent]);
+	return parts.join("\n\n");
 }
 
-/**
- * Title text of a message the operator wrote: a typed prompt, a writable-collab
- * peer's prompt (a web client's first instruction included), or a `/skill:`
- * invocation as its chip (never the expanded skill body). Images never count.
- * `undefined` for agent-attributed, text-less, and non-user messages, which
- * automatic titles never name.
- */
+function arrayContentParts(content: (TextContent | ImageContent)[]): { text: string; images: ImageContent[] } {
+	const texts: string[] = [];
+	const images: ImageContent[] = [];
+	for (const part of content) {
+		if (part.type === "text") texts.push(part.text);
+		else if (part.type === "image") images.push(part);
+	}
+	return { text: texts.join("\n"), images };
+}
+
 export function operatorTitleText(message: AgentMessage): string | undefined {
 	if (message.role === "custom") {
 		if (message.customType !== COLLAB_PROMPT_MESSAGE_TYPE) return titleTextFromSkillPrompt(message);
@@ -217,20 +139,64 @@ export function operatorTitleText(message: AgentMessage): string | undefined {
 		return undefined;
 	}
 	if (message.attribution !== "user") return undefined;
-	return textFromContent(message.content) || undefined;
+	return contentBlockText(message.content, "text") || undefined;
 }
 
-/** One turn of the recent conversation the title-drift judge compares with the session title. */
-export type TitleDriftTurn = { role: "user" | "assistant"; text: string };
+function titleConversationTurnFromMessage(message: AgentMessage): TitleConversationTurn | undefined {
+	if (message.role === "custom") {
+		const text = operatorTitleText(message);
+		return text ? { role: "user", text } : undefined;
+	}
+	if (message.role !== "user" && message.role !== "assistant") return undefined;
+	const text = contentBlockText(message.content, "text");
+	const thinking = message.role === "assistant" ? contentBlockText(message.content, "thinking") : "";
+	if (!text && !thinking) return undefined;
+	return { role: message.role, ...(text ? { text } : {}), ...(thinking ? { thinking } : {}) };
+}
 
-/**
- * The latest conversation, oldest first, that the title-drift judge compares
- * with the session title: operator prompts and assistant reply text (never
- * thinking), newest turns kept until {@link TITLE_DRIFT_CONTEXT_CHARS}. The
- * latest operator prompt leads when the window holds none, since the notes of a
- * long tool loop rarely say what was asked; it displaces the oldest turns it
- * would push past the window.
- */
+export function buildReplanTitleContext(messages: AgentMessage[]): string {
+	const recent: TitleConversationTurn[] = [];
+	let i = messages.length - 1;
+	for (; i >= 0 && recent.length < REPLAN_TITLE_CONTEXT_TURN_LIMIT; i--) {
+		const turn = messages[i] && titleConversationTurnFromMessage(messages[i]);
+		if (turn) recent.push(turn);
+	}
+	recent.reverse();
+	let opening: TitleConversationTurn | undefined;
+	let latest: TitleConversationTurn | undefined;
+	for (let j = 0; j <= i; j++) {
+		const turn = messages[j] && titleConversationTurnFromMessage(messages[j]);
+		if (turn?.role === "user") {
+			opening ??= turn;
+			latest = turn;
+		}
+	}
+	const anchors: TitleConversationTurn[] = [];
+	if (opening) anchors.push({ ...opening, text: opening.text?.slice(0, REPLAN_TITLE_ANCHOR_CHARS) });
+	if (latest && latest !== opening && !recent.some(t => t.role === "user")) {
+		anchors.push({ ...latest, text: latest.text?.slice(0, REPLAN_TITLE_ANCHOR_CHARS) });
+	}
+	return formatTitleConversationContext([...anchors, ...recent]);
+}
+
+type TitleDriftTurn = { role: "user" | "assistant"; text: string };
+
+function titleDriftTurn(message: AgentMessage | undefined): TitleDriftTurn | undefined {
+	if (!message) return undefined;
+	let role: TitleDriftTurn["role"];
+	let raw: string | undefined;
+	if (message.role === "assistant") {
+		if (message.stopReason === "aborted" || message.stopReason === "error") return undefined;
+		role = "assistant";
+		raw = contentBlockText(message.content, "text");
+	} else {
+		role = "user";
+		raw = operatorTitleText(message);
+	}
+	const text = raw ? cleanTinyMessage(raw).slice(0, TITLE_DRIFT_TURN_CHARS) : "";
+	return text ? { role, text } : undefined;
+}
+
 export function buildTitleDriftTurns(messages: readonly AgentMessage[]): TitleDriftTurn[] {
 	const turns: TitleDriftTurn[] = [];
 	let chars = 0;
@@ -243,7 +209,7 @@ export function buildTitleDriftTurns(messages: readonly AgentMessage[]): TitleDr
 		chars += turn.text.length;
 	}
 	turns.reverse();
-	if (turns.some(turn => turn.role === "user")) return turns;
+	if (turns.some(t => t.role === "user")) return turns;
 	for (; i >= 0; i--) {
 		const anchor = titleDriftTurn(messages[i]);
 		if (anchor?.role !== "user") continue;
@@ -256,154 +222,50 @@ export function buildTitleDriftTurns(messages: readonly AgentMessage[]): TitleDr
 	return turns;
 }
 
-function titleDriftTurn(message: AgentMessage | undefined): TitleDriftTurn | undefined {
-	if (!message) return undefined;
-	let role: TitleDriftTurn["role"];
-	let raw: string | undefined;
-	if (message.role === "assistant") {
-		if (message.stopReason === "aborted" || message.stopReason === "error") return undefined;
-		role = "assistant";
-		raw = textFromContent(message.content);
-	} else {
-		role = "user";
-		raw = operatorTitleText(message);
-	}
-	const text = raw ? cleanTinyMessage(raw).slice(0, TITLE_DRIFT_TURN_CHARS) : "";
-	return text ? { role, text } : undefined;
-}
-
-/**
- * Words of thinking plus reply text a settled assistant message contributes to
- * {@link buildReplanTitleContext}. Deferred auto-titling accumulates these and
- * retitles once the assistant has said enough to reveal the task; aborted and
- * errored turns count zero.
- */
 export function titleContextWordCount(message: AssistantMessage): number {
 	if (message.stopReason === "aborted" || message.stopReason === "error") return 0;
-	const text = `${thinkingFromContent(message.content)} ${textFromContent(message.content)}`;
+	const text = `${contentBlockText(message.content, "thinking")} ${contentBlockText(message.content, "text")}`;
 	return text.match(/\S+/g)?.length ?? 0;
 }
 
-/**
- * Compares session messages by provider-replay semantics, ignoring runtime-only
- * fields that do not change a restored request.
- */
-export function didSessionMessagesChange(previousMessages: AgentMessage[], nextMessages: AgentMessage[]): boolean {
-	if (previousMessages.length !== nextMessages.length) return true;
-	return previousMessages.some(
-		(message, i) =>
-			!Bun.deepEquals(
-				normalizeSessionMessageForProviderReplay(message),
-				normalizeSessionMessageForProviderReplay(nextMessages[i]),
-			),
-	);
-}
-
-function textFromContent(content: unknown): string {
-	if (typeof content === "string") return content.trim();
-	if (!Array.isArray(content)) return "";
-	const parts: string[] = [];
-	for (const block of content) {
-		if (!isRecord(block) || block.type !== "text" || typeof block.text !== "string") continue;
-		const text = block.text.trim();
-		if (text) parts.push(text);
-	}
-	return parts.join("\n\n");
-}
-
-function thinkingFromContent(content: unknown): string {
-	if (!Array.isArray(content)) return "";
-	const parts: string[] = [];
-	for (const block of content) {
-		if (!isRecord(block) || block.type !== "thinking" || typeof block.thinking !== "string") continue;
-		const thinking = block.thinking.trim();
-		if (thinking) parts.push(thinking);
-	}
-	return parts.join("\n\n");
-}
-
-function titleConversationTurnFromMessage(message: AgentMessage): TitleConversationTurn | undefined {
-	if (message.role === "custom") {
-		const text = operatorTitleText(message);
-		if (!text) return undefined;
-		return { role: "user", text };
-	}
-	if (message.role !== "user" && message.role !== "assistant") return undefined;
-	const text = textFromContent(message.content);
-	const thinking = message.role === "assistant" ? thinkingFromContent(message.content) : undefined;
-	if (!text && !thinking) return undefined;
-	return { role: message.role, ...(text ? { text } : {}), ...(thinking ? { thinking } : {}) };
-}
-
-function normalizeProviderReplayValue(value: unknown): unknown {
-	if (Array.isArray(value)) {
-		return value.map(normalizeProviderReplayValue);
-	}
+function normalizeReplayValue(value: unknown): unknown {
+	if (Array.isArray(value)) return value.map(normalizeReplayValue);
 	if (value && typeof value === "object") {
-		return Object.fromEntries(
-			Object.entries(value).map(([key, entryValue]) => [key, normalizeProviderReplayValue(entryValue)]),
-		);
+		return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, normalizeReplayValue(v)]));
 	}
 	return value;
 }
 
-/** Provider-replay form of a bash or python execution's output meta. */
-function normalizeExecutionMetaForProviderReplay(
-	meta: BashExecutionMessage["meta"] | PythonExecutionMessage["meta"],
-): unknown {
-	if (!meta) return undefined;
-	return {
-		truncation: normalizeProviderReplayValue(meta.truncation),
-		artifactError: meta.artifactError,
-		limits: normalizeProviderReplayValue(meta.limits),
-		diagnostics: meta.diagnostics
-			? normalizeProviderReplayValue({ summary: meta.diagnostics.summary, messages: meta.diagnostics.messages })
-			: undefined,
-	};
-}
-
-function normalizeSessionMessageForProviderReplay(message: AgentMessage): unknown {
+function normalizeReplayMessage(message: AgentMessage): unknown {
 	switch (message.role) {
 		case "user":
 		case "developer":
 			return {
 				role: message.role,
-				content: normalizeProviderReplayValue(message.content),
+				content: normalizeReplayValue(message.content),
 				providerPayload: message.providerPayload,
 			};
 		case "assistant": {
-			const isResponsesFamilyMessage =
-				message.api === "openai-responses" || message.api === "openai-codex-responses";
+			const isResponses = message.api === "openai-responses" || message.api === "openai-codex-responses";
+			const content =
+				isResponses && Array.isArray(message.content)
+					? message.content.flatMap(b => {
+							if (b.type === "thinking") return [];
+							if (b.type === "toolCall")
+								return [{ type: b.type, id: b.id, name: b.name, arguments: b.arguments }];
+							if (b.type === "text") return [{ type: b.type, text: b.text, textSignature: b.textSignature }];
+							return [normalizeReplayValue(b)];
+						})
+					: normalizeReplayValue(message.content);
 			return {
 				role: message.role,
-				content:
-					isResponsesFamilyMessage && Array.isArray(message.content)
-						? message.content.flatMap(block => {
-								if (block.type === "thinking") {
-									return [];
-								}
-								if (block.type === "toolCall") {
-									return [
-										{
-											type: block.type,
-											id: block.id,
-											name: block.name,
-											arguments: block.arguments,
-										},
-									];
-								}
-								if (block.type === "text") {
-									return [{ type: block.type, text: block.text, textSignature: block.textSignature }];
-								}
-								return [normalizeProviderReplayValue(block)];
-							})
-						: normalizeProviderReplayValue(message.content),
+				content,
 				api: message.api,
 				provider: message.provider,
 				model: message.model,
 				stopReason: message.stopReason,
 				errorMessage: message.errorMessage,
-				providerPayload: isResponsesFamilyMessage ? undefined : message.providerPayload,
+				providerPayload: isResponses ? undefined : message.providerPayload,
 			};
 		}
 		case "toolResult":
@@ -412,72 +274,69 @@ function normalizeSessionMessageForProviderReplay(message: AgentMessage): unknow
 				toolName: message.toolName,
 				toolCallId: message.toolCallId,
 				isError: message.isError,
-				content: normalizeProviderReplayValue(message.content),
+				content: normalizeReplayValue(message.content),
 			};
 		case "bashExecution":
-			return {
-				role: message.role,
-				command: message.command,
-				output: message.output,
-				exitCode: message.exitCode,
-				cancelled: message.cancelled,
-				images: message.images ? normalizeProviderReplayValue(message.images) : undefined,
-				meta: normalizeExecutionMetaForProviderReplay(message.meta),
-				excludeFromContext: message.excludeFromContext,
+		case "pythonExecution": {
+			const meta = message.meta && {
+				truncation: normalizeReplayValue(message.meta.truncation),
+				artifactError: message.meta.artifactError,
+				limits: normalizeReplayValue(message.meta.limits),
+				diagnostics: message.meta.diagnostics
+					? normalizeReplayValue({
+							summary: message.meta.diagnostics.summary,
+							messages: message.meta.diagnostics.messages,
+						})
+					: undefined,
 			};
-		case "pythonExecution":
-			return {
-				role: message.role,
-				code: message.code,
-				output: message.output,
-				exitCode: message.exitCode,
-				cancelled: message.cancelled,
-				meta: normalizeExecutionMetaForProviderReplay(message.meta),
-				excludeFromContext: message.excludeFromContext,
-			};
+			return message.role === "bashExecution"
+				? {
+						role: message.role,
+						command: message.command,
+						output: message.output,
+						exitCode: message.exitCode,
+						cancelled: message.cancelled,
+						images: message.images ? normalizeReplayValue(message.images) : undefined,
+						meta,
+						excludeFromContext: message.excludeFromContext,
+					}
+				: {
+						role: message.role,
+						code: message.code,
+						output: message.output,
+						exitCode: message.exitCode,
+						cancelled: message.cancelled,
+						meta,
+						excludeFromContext: message.excludeFromContext,
+					};
+		}
 		case "custom":
 		case "hookMessage":
 			return {
 				role: message.role,
 				customType: message.customType,
-				content: normalizeProviderReplayValue(message.content),
+				content: normalizeReplayValue(message.content),
 				excludeFromContext: message.role === "custom" ? message.excludeFromContext : undefined,
 			};
 		case "branchSummary":
 			return { role: message.role, summary: message.summary };
 		case "compactionSummary":
-			return {
-				role: message.role,
-				summary: message.summary,
-				providerPayload: message.providerPayload,
-			};
+			return { role: message.role, summary: message.summary, providerPayload: message.providerPayload };
 		case "fileMention":
 			return {
 				role: message.role,
-				files: message.files.map(file => ({
-					path: file.path,
-					content: file.content,
-					image: file.image,
-				})),
+				files: message.files.map(f => ({ path: f.path, content: f.content, image: f.image })),
 			};
 		default:
-			return normalizeProviderReplayValue(message);
+			return normalizeReplayValue(message);
 	}
 }
 
-/** Custom message type for hidden interrupted-thinking continuity context. */
-export const INTERRUPTED_THINKING_MESSAGE_TYPE = "interrupted-thinking";
+export function didSessionMessagesChange(prev: AgentMessage[], next: AgentMessage[]): boolean {
+	if (prev.length !== next.length) return true;
+	return prev.some((m, i) => !Bun.deepEquals(normalizeReplayMessage(m), normalizeReplayMessage(next[i])));
+}
 
-/** Custom message type naming the subagents a restored turn must not spawn again (`omp --restore`). */
-export const RESTORED_SUBAGENTS_MESSAGE_TYPE = "restored-subagents";
-
-/** Custom message type for the transient checkpoint-active reminder. */
-export const CHECKPOINT_ACTIVE_REMINDER_TYPE = "checkpoint-active-reminder";
-
-/** Custom message type carrying a completed rewind's report into model context. */
-export const REWIND_REPORT_MESSAGE_TYPE = "rewind-report";
-
-/** Metadata persisted with a hidden interrupted-thinking continuity message. */
 export interface InterruptedThinkingDetails {
 	interruptedAt: number;
 	provider: AssistantMessage["provider"];
@@ -485,264 +344,140 @@ export interface InterruptedThinkingDetails {
 	blockCount: number;
 }
 
-/** Pure helper result for persisting interrupted thinking outside the assistant turn. */
-export interface DemotedInterruptedThinking {
-	reasoning: string;
-	strippedContent: AssistantMessage["content"];
-	blockCount: number;
-}
-
-/**
- * Demote a trailing run of *incomplete* interrupted-thinking from an assistant
- * message — reasoning that was still streaming when the user aborted.
- *
- * A block joins the run only when it is a non-empty `thinking` block with no
- * `thinkingSignature`. A signed/complete thinking block (Anthropic signature,
- * OpenAI reasoning item id) is safely replayable, so it ends the run and stays
- * in place — as do `redactedThinking` encrypted blobs, text, tool calls,
- * empty-thinking blocks, and trailing empty text placeholders.
- */
+/** Demote trailing unsigned non-empty thinking blocks from an aborted turn. */
 export function demoteInterruptedThinking(
 	message: Pick<AssistantMessage, "content">,
-): DemotedInterruptedThinking | undefined {
-	const content = message.content;
+): { reasoning: string; strippedContent: AssistantMessage["content"]; blockCount: number } | undefined {
+	const { content } = message;
 	let scanEnd = content.length;
 	while (scanEnd > 0) {
-		const block = content[scanEnd - 1]!;
-		if (block.type !== "text" || block.text.trim().length > 0) {
-			break;
-		}
+		const tail = content[scanEnd - 1]!;
+		if (tail.type !== "text" || tail.text.trim().length > 0) break;
 		scanEnd--;
 	}
-
 	let runStart = scanEnd;
 	while (runStart > 0) {
-		const block = content[runStart - 1]!;
-		if (block.type !== "thinking" || block.thinking.trim().length === 0 || block.thinkingSignature) {
-			break;
-		}
+		const b = content[runStart - 1]!;
+		if (b.type !== "thinking" || b.thinking.trim().length === 0 || b.thinkingSignature) break;
 		runStart--;
 	}
-
 	const blockCount = scanEnd - runStart;
-	if (blockCount === 0) {
-		return undefined;
+	if (blockCount === 0) return undefined;
+	const parts: string[] = [];
+	for (let i = runStart; i < scanEnd; i++) {
+		const b = content[i]!;
+		if (b.type === "thinking") parts.push(b.thinking.trim());
 	}
-
-	const reasoningBlocks: string[] = [];
-	for (let index = runStart; index < scanEnd; index++) {
-		const block = content[index]!;
-		if (block.type === "thinking") {
-			reasoningBlocks.push(block.thinking.trim());
-		}
-	}
-
-	return {
-		reasoning: reasoningBlocks.join("\n\n"),
-		strippedContent: content.slice(0, runStart),
-		blockCount,
-	};
+	return { reasoning: parts.join("\n\n"), strippedContent: content.slice(0, runStart), blockCount };
 }
 
-/** Drop an incomplete trailing thinking run from an interrupted assistant in the LLM view. */
-function stripDemotedThinkingForLlm(message: AssistantMessage): AssistantMessage {
-	const demoted = demoteInterruptedThinking(message);
-	return demoted ? { ...message, content: demoted.strippedContent } : message;
+function hasText(block: { text?: unknown }): boolean {
+	return typeof block.text === "string" && block.text.trim().length > 0;
 }
 
-/** A provider-rejection turn carrying nothing but the error flag: stopReason
- *  "error" with no text, thinking, or tool calls — e.g. a request the provider
- *  rejected before any output (an oversized 413 payload). Persisting it writes an
- *  empty assistant turn that replays on reload and re-sends the rejected context;
- *  the error is surfaced live (pinned) instead. A turn that streamed partial text,
- *  reasoning, or tool calls is NOT empty and stays in history. */
-export function isEmptyErrorTurn(message: Pick<AssistantMessage, "stopReason" | "content">): boolean {
-	if (message.stopReason !== "error") return false;
-	return !message.content.some(block => {
-		switch (block.type) {
-			case "text":
-				return block.text.trim().length > 0;
-			case "thinking":
-				return block.thinking.trim().length > 0 || (block.thinkingSignature?.trim().length ?? 0) > 0;
-			case "redactedThinking":
-				return block.data.trim().length > 0;
-			case "toolCall":
-				return true;
-			case "fallback":
-				return false;
-			// Unknown/new block kinds count as content: never silently discard a turn.
-			default:
-				return true;
-		}
-	});
-}
-
-/** Non-whitespace text. Tolerates malformed blocks: transcripts replayed off
- *  disk predate current shapes, and a missing field must not throw. */
-function hasText(content: { text?: unknown }): boolean {
-	return typeof content.text === "string" && content.text.trim().length > 0;
-}
-
-/**
- * A block that is real output from the model.
- *
- * Everything the assistant can emit counts except two: unsigned thinking, which
- * is not provider-authenticated and not actionable, and Anthropic's `fallback`
- * marker, which records that the request was routed elsewhere rather than
- * carrying any output. A native image response often arrives with no text and
- * no tool call at all, so recognising only those would call it nothing.
- */
-function isActionableContent(content: AssistantMessage["content"][number] | undefined): boolean {
-	switch (content?.type) {
+function isActionableContent(block: AssistantMessage["content"][number] | undefined): boolean {
+	switch (block?.type) {
 		case "toolCall":
 		case "image":
 		case "redactedThinking":
 		case "anthropicServerTool":
 			return true;
 		case "text":
-			return hasText(content);
+			return hasText(block);
 		case "thinking":
-			return typeof content.thinkingSignature === "string" && content.thinkingSignature.trim().length > 0;
+			return typeof block.thinkingSignature === "string" && block.thinkingSignature.trim().length > 0;
 		default:
 			return false;
 	}
 }
 
-/** Output the user or the agent loop can act on: reasoning alone does not count. */
-function isDeliverableContent(content: AssistantMessage["content"][number] | undefined): boolean {
-	return content?.type === "toolCall" || content?.type === "image" || (content?.type === "text" && hasText(content));
+export function isEmptyErrorTurn(message: Pick<AssistantMessage, "stopReason" | "content">): boolean {
+	if (message.stopReason !== "error") return false;
+	return !message.content.some(b => {
+		switch (b.type) {
+			case "text":
+				return b.text.trim().length > 0;
+			case "thinking":
+				return b.thinking.trim().length > 0 || (b.thinkingSignature?.trim().length ?? 0) > 0;
+			case "redactedThinking":
+				return b.data.trim().length > 0;
+			case "fallback":
+				return false;
+			default:
+				return true;
+		}
+	});
 }
 
-/** A `stop`/`toolUse` turn that produced nothing actionable. Any other stop
- *  reason is not an "empty stop": an `error`/`aborted` turn is a failure rather
- *  than an empty completion, and a `length` stop was cut off mid-output. */
 export function isEmptyAssistantStop(message: Pick<AssistantMessage, "stopReason" | "content">): boolean {
-	switch (message.stopReason) {
-		case "stop":
-			return !message.content.some(isActionableContent);
-		case "toolUse":
-			// An orphaned toolUse stop (no tool_use block) corrupts Anthropic history:
-			// a later tool_result has nothing to anchor to. Thinking alone cannot anchor
-			// a tool_result, so it does not rescue a toolUse stop here.
-			return !message.content.some(
-				content => content?.type === "toolCall" || (content?.type === "text" && hasText(content)),
-			);
-		default:
-			return false;
+	if (message.stopReason === "stop") return !message.content.some(isActionableContent);
+	if (message.stopReason === "toolUse") {
+		return !message.content.some(b => b?.type === "toolCall" || (b?.type === "text" && hasText(b)));
 	}
+	return false;
 }
 
-/**
- * True when this assistant turn actually produced output, making its model the
- * one that served the run.
- *
- * Attribution asks this from two places that MUST reach the same verdict: the
- * live session, which flips a fallback to "served", and the offline walk
- * replaying a transcript. `error` and `aborted` are both failures — a stalled or
- * dropped stream is finalized as `aborted` with its partial block still
- * attached, so a stop reason alone is not proof.
- *
- * Actionable content is required on top of the empty-stop rule, which only
- * inspects `stop`/`toolUse`. A `length` stop burns the whole output budget
- * without necessarily emitting anything usable, and every other stop reason
- * bypasses that rule entirely.
- */
 export function assistantTurnProducedOutput(message: Pick<AssistantMessage, "stopReason" | "content">): boolean {
-	if (message.stopReason === "error" || message.stopReason === "aborted") return false;
-	return !isEmptyAssistantStop(message) && message.content.some(isActionableContent);
+	return (
+		message.stopReason !== "error" &&
+		message.stopReason !== "aborted" &&
+		!isEmptyAssistantStop(message) &&
+		message.content.some(isActionableContent)
+	);
 }
 
-/**
- * True when the turn emitted text, a tool call, or an image. Stricter than
- * {@link assistantTurnProducedOutput}: signed reasoning is replay-worthy but
- * delivers nothing, so length-stop recovery in `checkCompaction` treats a
- * reasoning-only truncation as budget burned (retry) rather than a truncated
- * deliverable (keep), and only a delivered turn resets its retry cap.
- */
 export function assistantTurnDelivered(message: Pick<AssistantMessage, "content">): boolean {
-	return message.content.some(isDeliverableContent);
+	return message.content.some(
+		b => b?.type === "toolCall" || b?.type === "image" || (b?.type === "text" && hasText(b)),
+	);
 }
 
-/**
- * Occupied context tokens carried by a usage record, using the same accounting
- * as session compaction ({@link calculateContextTokens}): a provider-reported
- * `contextTokens` wins; otherwise the billable `totalTokens` (or the bucket
- * sum when no total is reported) minus provider-side orchestration tokens.
- * Live `message.usage` payloads and persisted transcript records are loosely
- * typed, so numeric fields are validated here. Returns 0 when the record
- * carries no usage signal.
- */
 export function usageContextTokens(raw: unknown): number {
 	if (!isRecord(raw)) return 0;
-	const field = (record: Record<string, unknown>, key: string): number => {
-		const value = record[key];
-		return typeof value === "number" && Number.isFinite(value) ? value : 0;
+	const num = (rec: Record<string, unknown>, key: string): number => {
+		const v = rec[key];
+		return typeof v === "number" && Number.isFinite(v) ? v : 0;
 	};
-	const contextTokens = raw.contextTokens;
-	const orchestration = isRecord(raw.orchestration) ? raw.orchestration : undefined;
+	const orch = isRecord(raw.orchestration) ? raw.orchestration : undefined;
 	return calculateContextTokens({
-		input: field(raw, "input"),
-		output: field(raw, "output"),
-		cacheRead: field(raw, "cacheRead"),
-		cacheWrite: field(raw, "cacheWrite"),
-		totalTokens: field(raw, "totalTokens"),
-		...(typeof contextTokens === "number" && Number.isFinite(contextTokens) ? { contextTokens } : {}),
-		...(orchestration
+		input: num(raw, "input"),
+		output: num(raw, "output"),
+		cacheRead: num(raw, "cacheRead"),
+		cacheWrite: num(raw, "cacheWrite"),
+		totalTokens: num(raw, "totalTokens"),
+		...(typeof raw.contextTokens === "number" && Number.isFinite(raw.contextTokens)
+			? { contextTokens: raw.contextTokens }
+			: {}),
+		...(orch
 			? {
 					orchestration: {
-						input: field(orchestration, "input"),
-						cacheRead: field(orchestration, "cacheRead"),
-						output: field(orchestration, "output"),
+						input: num(orch, "input"),
+						cacheRead: num(orch, "cacheRead"),
+						output: num(orch, "output"),
 					},
 				}
 			: {}),
 	});
 }
 
-/** Extract the optional `__queueChipText` field from a CustomMessage's
- *  `details` blob. Safe over `unknown`; returns undefined when the field is
- *  absent or non-string. */
 export function readQueueChipText(details: unknown): string | undefined {
 	if (typeof details !== "object" || details === null) return undefined;
-	const candidate = (details as { __queueChipText?: unknown }).__queueChipText;
-	return typeof candidate === "string" ? candidate : undefined;
+	const v = (details as { __queueChipText?: unknown }).__queueChipText;
+	return typeof v === "string" ? v : undefined;
 }
 
-/** Explicit allowlist of `details` field names that are AgentSession-internal
- *  transient bookkeeping and MUST be removed before SessionManager persists
- *  the CustomMessageEntry to disk. Scoped intentionally narrow: only fields
- *  declared here are stripped. Adding a new entry is a deliberate, reviewed
- *  change — unrelated future payload fields are never silently dropped. */
-export const INTERNAL_DETAILS_FIELDS = ["__queueChipText"] as const;
-
-/** Return a `details` copy with every key in `INTERNAL_DETAILS_FIELDS`
- *  removed. Returns the input unchanged when there is nothing to strip
- *  (null/non-object, or no listed fields present) so callers don't pay a
- *  clone cost on the common path. */
 export function stripInternalDetailsFields<T>(details: T | undefined): T | undefined {
 	if (details == null || typeof details !== "object") return details;
 	const obj = details as Record<string, unknown>;
-	let hit = false;
-	for (const key of INTERNAL_DETAILS_FIELDS) {
-		if (key in obj) {
-			hit = true;
-			break;
-		}
-	}
-	if (!hit) return details;
-	const cleaned: Record<string, unknown> = { ...obj };
-	for (const key of INTERNAL_DETAILS_FIELDS) {
-		delete cleaned[key];
-	}
+	if (!INTERNAL_DETAILS_FIELDS.some(k => k in obj)) return details;
+	const cleaned = { ...obj };
+	for (const k of INTERNAL_DETAILS_FIELDS) delete cleaned[k];
 	return cleaned as T;
 }
 
 type SteeringUserMessage =
 	| (UserMessage & { steering: true })
-	| (CustomMessage & {
-			customType: typeof COLLAB_PROMPT_MESSAGE_TYPE;
-			attribution: "user";
-	  });
+	| (CustomMessage & { customType: typeof COLLAB_PROMPT_MESSAGE_TYPE; attribution: "user" });
 
 function isSteeringUserMessage(message: AgentMessage | undefined): message is SteeringUserMessage {
 	if (message?.role === "user") return message.steering === true;
@@ -751,58 +486,29 @@ function isSteeringUserMessage(message: AgentMessage | undefined): message is St
 	);
 }
 
-function userMessageWithoutSteering(message: UserMessage): UserMessage {
-	const { steering, ...rest } = message;
-	void steering;
-	return rest;
-}
-
 function renderSteeringEnvelope(message: string): string {
 	return prompt.render(userInterjectionTemplate, { message });
 }
 
-function getArrayContentText(content: (TextContent | ImageContent)[]): string {
-	let firstText: string | undefined;
-	let textParts: string[] | undefined;
-	for (const part of content) {
-		if (part.type !== "text") continue;
-		if (firstText === undefined) {
-			firstText = part.text;
-			continue;
-		}
-		if (textParts === undefined) {
-			textParts = [firstText];
-		}
-		textParts.push(part.text);
-	}
-	return textParts === undefined ? (firstText ?? "") : textParts.join("\n");
-}
-
-function getArrayContentImages(content: (TextContent | ImageContent)[]): ImageContent[] {
-	let images: ImageContent[] | undefined;
-	for (const part of content) {
-		if (part.type !== "image") continue;
-		if (images === undefined) images = [];
-		images.push(part);
-	}
-	return images ?? [];
-}
-
 const richSteeringEnvelopes = new WeakSet<UserMessage>();
+const steeringWrapperCache = new WeakMap<AgentMessage, UserMessage>();
 
 function wrapSteeringUserMessage(message: SteeringUserMessage): UserMessage {
-	const userMessage: UserMessage =
-		message.role === "user"
-			? userMessageWithoutSteering(message)
-			: {
-					role: "user",
-					content: message.content,
-					...(isRecord(message.details) && message.details.duringLiveCall === true
-						? { duringLiveCall: true as const }
-						: {}),
-					attribution: "user",
-					timestamp: message.timestamp,
-				};
+	let userMessage: UserMessage;
+	if (message.role === "user") {
+		const { steering: _s, ...rest } = message;
+		userMessage = rest;
+	} else {
+		userMessage = {
+			role: "user",
+			content: message.content,
+			...(isRecord(message.details) && message.details.duringLiveCall === true
+				? { duringLiveCall: true as const }
+				: {}),
+			attribution: "user",
+			timestamp: message.timestamp,
+		};
+	}
 	copyPerCallContextMessage(userMessage, message);
 	if (userMessage.richText) {
 		richSteeringEnvelopes.add(userMessage);
@@ -812,172 +518,103 @@ function wrapSteeringUserMessage(message: SteeringUserMessage): UserMessage {
 		if (message.content.length === 0) return message.role === "user" ? message : userMessage;
 		return { ...userMessage, content: renderSteeringEnvelope(message.content) };
 	}
-
-	const text = getArrayContentText(message.content);
+	const { text, images } = arrayContentParts(message.content);
 	if (text.length === 0) return message.role === "user" ? message : userMessage;
-	const content: (TextContent | ImageContent)[] = [{ type: "text", text: renderSteeringEnvelope(text) }];
-	content.push(...getArrayContentImages(message.content));
-	return { ...userMessage, content };
+	return { ...userMessage, content: [{ type: "text", text: renderSteeringEnvelope(text) }, ...images] };
 }
 
-// One wrapper per steering message. Per-request transforms key on identity (the
-// date/cwd reminder treats an unseen user turn as new), so a fresh wrapper each
-// request would read as a never-sent turn. Owner edits evict it below.
-const steeringWrapperCache = new WeakMap<AgentMessage, UserMessage>();
-
+/** Wrap every steering message consistently so later turns never rewrite cached prefix bytes. */
 export function wrapSteeringForModel(messages: AgentMessage[]): AgentMessage[] {
-	// Wrap EVERY steering message, not just a trailing run. The wire bytes of a
-	// steering message must be a pure function of the message itself, independent
-	// of its position in the array. When only the trailing steer was wrapped, the
-	// same persisted message was sent enveloped while it was the tail and raw once
-	// the assistant's reply buried it — rewriting already-cached prefix bytes and
-	// busting the provider prompt cache from that message onward on the next turn.
-	let wrappedMessages: AgentMessage[] | undefined;
+	let wrapped: AgentMessage[] | undefined;
 	for (let i = 0; i < messages.length; i++) {
 		const message = messages[i];
 		if (!isSteeringUserMessage(message)) continue;
-		let wrappedMessage = steeringWrapperCache.get(message);
-		if (wrappedMessage === undefined) {
-			wrappedMessage = wrapSteeringUserMessage(message);
-			steeringWrapperCache.set(message, wrappedMessage);
+		let cached = steeringWrapperCache.get(message);
+		if (cached === undefined) {
+			cached = wrapSteeringUserMessage(message);
+			steeringWrapperCache.set(message, cached);
 		}
-		if (wrappedMessage === message) continue;
-		if (wrappedMessages === undefined) {
-			wrappedMessages = messages.slice();
-		}
-		wrappedMessages[i] = wrappedMessage;
+		if (cached === message) continue;
+		wrapped ??= messages.slice();
+		wrapped[i] = cached;
 	}
-	return wrappedMessages ?? messages;
+	return wrapped ?? messages;
 }
 
-/** Result of filtering image blocks out of a `(TextContent | ImageContent)[]` array. */
-interface StripContentResult {
+function stripImagesFromArray(content: (TextContent | ImageContent)[]): {
 	content: (TextContent | ImageContent)[];
 	removed: number;
-}
-
-function stripImagesFromArrayContent(content: (TextContent | ImageContent)[]): StripContentResult {
+} {
 	let removed = 0;
 	const kept: (TextContent | ImageContent)[] = [];
 	for (const part of content) {
-		if (part.type === "image") {
-			removed++;
-		} else {
-			kept.push(part);
-		}
+		if (part.type === "image") removed++;
+		else kept.push(part);
 	}
-	if (removed === 0) {
-		return { content, removed };
-	}
-	// Avoid emitting an empty `content` array — providers reject zero-block user/tool
-	// messages and the LLM still needs to see *something* where the image used to be.
-	if (kept.length === 0) {
-		kept.push({ type: "text", text: "[image removed]" });
-	}
+	if (removed === 0) return { content, removed };
+	if (kept.length === 0) kept.push({ type: "text", text: "[image removed]" });
 	return { content: kept, removed };
 }
 
-/**
- * Strip image content blocks from `message` in place. Returns the count of
- * images removed across `content` (every role that carries `ImageContent`),
- * manual Bash `images`, and any tool-result `details.images` payload. Callers MUST rewrite session
- * entries (`SessionManager.rewriteEntries`) and replay them through
- * `Agent.replaceMessages` afterwards so persisted state and provider-side
- * caches stay aligned with the mutated tree — `stripImagesFromMessage` is a
- * pure local mutation and intentionally does neither.
- */
 export function stripImagesFromMessage(message: AgentMessage): number {
-	const removed = stripImagesFromMessageContent(message);
-	// The mutated message keeps its identity across context rebuilds, so drop its
-	// cached estimate/convert before the next pass counts/converts the new shape.
-	if (removed > 0) invalidateMessageCache(message);
-	return removed;
-}
-
-function stripImagesFromMessageContent(message: AgentMessage): number {
+	let removed = 0;
 	switch (message.role) {
-		case "bashExecution": {
-			const removed = message.images?.length ?? 0;
+		case "bashExecution":
+			removed = message.images?.length ?? 0;
 			if (removed > 0) message.images = undefined;
-			return removed;
-		}
+			break;
 		case "user":
 		case "developer":
 		case "custom":
-		case "hookMessage": {
-			if (typeof message.content === "string") return 0;
-			const { content, removed } = stripImagesFromArrayContent(message.content);
-			if (removed > 0) {
-				// All four roles type `content` as `string | (TextContent | ImageContent)[]`;
-				// TypeScript can't narrow the assignment across the union, so cast once.
-				(message as { content: typeof content }).content = content;
+		case "hookMessage":
+			if (typeof message.content !== "string") {
+				const res = stripImagesFromArray(message.content);
+				removed = res.removed;
+				if (removed > 0) (message as { content: typeof res.content }).content = res.content;
 			}
-			return removed;
-		}
+			break;
 		case "toolResult": {
-			let removed = 0;
-			const { content, removed: contentRemoved } = stripImagesFromArrayContent(message.content);
-			if (contentRemoved > 0) {
-				message.content = content;
-				removed += contentRemoved;
-			}
+			const res = stripImagesFromArray(message.content);
+			removed = res.removed;
+			if (removed > 0) message.content = res.content;
 			const details = message.details as { images?: unknown } | null | undefined;
 			if (details && Array.isArray(details.images)) {
-				const original = details.images as unknown[];
-				const kept: unknown[] = [];
-				for (const candidate of original) {
-					const looksLikeImageBlock =
-						!!candidate && typeof candidate === "object" && (candidate as { type?: unknown }).type === "image";
-					if (looksLikeImageBlock) {
-						removed++;
-					} else {
-						kept.push(candidate);
-					}
-				}
-				if (kept.length !== original.length) {
+				const kept = (details.images as unknown[]).filter(
+					c => !(c && typeof c === "object" && (c as { type?: unknown }).type === "image"),
+				);
+				if (kept.length !== details.images.length) {
+					removed += details.images.length - kept.length;
 					details.images = kept;
 				}
 			}
-			return removed;
+			break;
 		}
-		case "fileMention": {
-			let removed = 0;
+		case "fileMention":
 			for (const file of message.files) {
 				if (file.image) {
 					file.image = undefined;
 					removed++;
 				}
 			}
-			return removed;
-		}
-		default:
-			return 0;
+			break;
 	}
+	if (removed > 0) invalidateMessageCache(message);
+	return removed;
 }
 
-/**
- * Replace every `ImageContent` block in already-converted LLM {@link Message}s
- * with a text placeholder, returning a new array only when something changed.
- *
- * Unlike {@link stripImagesFromMessage} (which mutates persisted `AgentMessage`s
- * in place), this operates on the ephemeral provider-request view produced by
- * {@link convertToLlm}, so history on disk keeps its images while the outbound
- * request is scrubbed. Used to keep image blocks off the wire when the active
- * model has no vision support (or `images.blockImages` is set) — e.g. after
- * switching from a vision model to a text-only one mid-session (#5400).
- *
- * Consecutive placeholder texts collapse into one so a message that was nothing
- * but images does not balloon into a run of identical notes.
- */
 export function replaceLlmImagesWithText(messages: Message[], placeholder: string): Message[] {
 	let out: Message[] | undefined;
 	for (let i = 0; i < messages.length; i++) {
 		const msg = messages[i];
-		if (msg.role !== "user" && msg.role !== "developer" && msg.role !== "toolResult") continue;
-		const content = msg.content;
-		if (!Array.isArray(content) || !content.some(part => part.type === "image")) continue;
+		if (
+			(msg.role !== "user" && msg.role !== "developer" && msg.role !== "toolResult") ||
+			!Array.isArray(msg.content)
+		) {
+			continue;
+		}
+		if (!msg.content.some(p => p.type === "image")) continue;
 		const replaced: (TextContent | ImageContent)[] = [];
-		for (const part of content) {
+		for (const part of msg.content) {
 			if (part.type !== "image") {
 				replaced.push(part);
 				continue;
@@ -986,92 +623,42 @@ export function replaceLlmImagesWithText(messages: Message[], placeholder: strin
 			if (prev?.type === "text" && prev.text === placeholder) continue;
 			replaced.push({ type: "text", text: placeholder });
 		}
-		if (out === undefined) out = messages.slice();
+		out ??= messages.slice();
 		out[i] = { ...msg, content: replaced } as Message;
 	}
 	return out ?? messages;
 }
 
-/**
- * Convert a BashExecutionMessage to user message text for LLM context.
- */
-export function bashExecutionToText(msg: BashExecutionMessage): string {
-	let text = `Ran \`${msg.command}\`\n`;
-	if (msg.output) {
-		text += `\`\`\`\n${msg.output}\n\`\`\``;
-	} else {
-		text += "(no output)";
-	}
-	if (msg.cancelled) {
-		text += "\n\n(command cancelled)";
-	} else if (msg.exitCode !== null && msg.exitCode !== undefined && msg.exitCode !== 0) {
+function bashExecutionToText(msg: BashExecutionMessage): string {
+	let text = `Ran \`${msg.command}\`\n${msg.output ? `\`\`\`\n${msg.output}\n\`\`\`` : "(no output)"}`;
+	if (msg.cancelled) text += "\n\n(command cancelled)";
+	else if (msg.exitCode !== null && msg.exitCode !== undefined && msg.exitCode !== 0)
 		text += `\n\n${formatExitCodeNotice(msg.exitCode)}`;
-	}
-	text += formatOutputNotice(msg.meta);
-	return text;
+	return text + formatOutputNotice(msg.meta);
 }
 
-/**
- * Convert a PythonExecutionMessage to user message text for LLM context.
- */
-export function pythonExecutionToText(msg: PythonExecutionMessage): string {
-	let text = `Ran Python:\n\`\`\`python\n${msg.code}\n\`\`\`\n`;
-	if (msg.output) {
-		text += `Output:\n\`\`\`\n${msg.output}\n\`\`\``;
-	} else {
-		text += "(no output)";
-	}
-	if (msg.cancelled) {
-		text += "\n\n(execution cancelled)";
-	} else if (msg.exitCode !== null && msg.exitCode !== undefined && msg.exitCode !== 0) {
+function pythonExecutionToText(msg: PythonExecutionMessage): string {
+	let text = `Ran Python:\n\`\`\`python\n${msg.code}\n\`\`\`\n${msg.output ? `Output:\n\`\`\`\n${msg.output}\n\`\`\`` : "(no output)"}`;
+	if (msg.cancelled) text += "\n\n(execution cancelled)";
+	else if (msg.exitCode !== null && msg.exitCode !== undefined && msg.exitCode !== 0)
 		text += `\n\nExecution failed with code ${msg.exitCode}`;
-	}
-	text += formatOutputNotice(msg.meta);
-	return text;
+	return text + formatOutputNotice(msg.meta);
 }
 
 export function sanitizeRehydratedOpenAIResponsesAssistantMessage(message: AssistantMessage): AssistantMessage {
-	if (message.providerPayload?.type !== "openaiResponsesHistory") {
+	// Only GitHub Copilot rejects replayed assistant-side native history on resume with HTTP 401.
+	if (message.providerPayload?.type !== "openaiResponsesHistory" || message.provider !== "github-copilot") {
 		return message;
 	}
-	// Only GitHub Copilot rejects replayed assistant-side native history on a
-	// warmed (resumed) session with HTTP 401 — that is the sole reason this strip
-	// exists. For every other Responses-family provider (OpenAI, OpenAI-Codex,
-	// Azure) the encrypted reasoning and native response items are self-contained
-	// and MUST survive rehydration: remote compaction replays them to rebuild
-	// faithful native history (user + assistant turns + encrypted reasoning), and
-	// same-model live turns reuse them for prompt-cache continuity. Stripping them
-	// for all providers is what left resumed sessions compacting tool-call-only
-	// history with no reasoning and no assistant prose.
-	if (message.provider !== "github-copilot") {
-		return message;
-	}
-
-	let didSanitizeContent = false;
-	const sanitizedContent = message.content.map(block => {
-		if (block.type !== "thinking" || block.thinkingSignature === undefined) {
-			return block;
-		}
-		didSanitizeContent = true;
-		return { ...block, thinkingSignature: undefined };
+	let changed = false;
+	const content = message.content.map(b => {
+		if (b.type !== "thinking" || b.thinkingSignature === undefined) return b;
+		changed = true;
+		return { ...b, thinkingSignature: undefined };
 	});
-
-	// Strip the assistant-side native replay payload entirely. After rehydration
-	// it belongs to a previous live Copilot connection and replaying it on a
-	// warmed session causes 401 rejections. User/developer payloads are preserved
-	// separately by the caller.
-	return {
-		...message,
-		...(didSanitizeContent ? { content: sanitizedContent } : {}),
-		providerPayload: undefined,
-	};
+	return { ...message, ...(changed ? { content } : {}), providerPayload: undefined };
 }
 
-function customMessageContentToLlmContent(content: CustomMessage["content"]): (TextContent | ImageContent)[] {
-	return typeof content === "string" ? [{ type: "text", text: content }] : content;
-}
-
-/** Read only the optional presentation and projection fields from a saved skill. */
 export function readSkillPromptDetails(details: unknown): Partial<SkillPromptDetails> | undefined {
 	if (!isRecord(details)) return undefined;
 	return {
@@ -1083,34 +670,23 @@ export function readSkillPromptDetails(details: unknown): Partial<SkillPromptDet
 	};
 }
 
-/** Recompose the expanded skill without exposing any model-only strings to the transcript. */
-export function skillPromptModelRichText(
-	contentText: string,
-	details?: Partial<SkillPromptDetails>,
-): RichText | undefined {
-	const body = details?.bodyRichText;
-	const args = details?.argsRichText;
-	return args === undefined ? body : [body ?? contentText, args];
-}
-
-/** Provider/notice text for a skill; never use as a draft or write it to the transcript. */
 export function projectSkillPromptText(
 	content: CustomMessage["content"],
 	details?: Partial<SkillPromptDetails>,
 	obfuscator?: SecretObfuscator,
 ): string {
-	const text = typeof content === "string" ? content : getArrayContentText(content);
-	const model = skillPromptModelRichText(text, details);
+	const text = typeof content === "string" ? content : arrayContentParts(content).text;
+	const body = details?.bodyRichText;
+	const model: RichText | undefined =
+		details?.argsRichText === undefined ? body : [body ?? text, details.argsRichText];
 	return model === undefined ? text : richTextToLlmText(model, { obfuscator });
 }
 
 function convertImageBearingCustomMessage(message: CustomMessage | HookMessage): Message[] | undefined {
-	if (!isCustomMessageContent(message.content)) return undefined;
-	if (typeof message.content === "string") return undefined;
-	const textBlocks = message.content.filter((content): content is TextContent => content.type === "text");
-	const imageBlocks = message.content.filter((content): content is ImageContent => content.type === "image");
+	if (!isCustomMessageContent(message.content) || typeof message.content === "string") return undefined;
+	const textBlocks = message.content.filter((c): c is TextContent => c.type === "text");
+	const imageBlocks = message.content.filter((c): c is ImageContent => c.type === "image");
 	if (imageBlocks.length === 0) return undefined;
-
 	const converted: Message[] = [];
 	if (textBlocks.length > 0) {
 		converted.push({
@@ -1129,40 +705,13 @@ function convertImageBearingCustomMessage(message: CustomMessage | HookMessage):
 	return converted;
 }
 
-/**
- * Per-message conversion result, keyed by message identity. `interruptedNext`
- * records the neighbor state the fragment was built against so an assistant
- * whose following {@link INTERRUPTED_THINKING_MESSAGE_TYPE} marker appears or
- * disappears is recomputed (its LLM view strips the trailing thinking run only
- * while that marker follows).
- *
- * WeakMap (not a symbol tag) is deliberate: `wrapSteeringForModel` and
- * `deobfuscateAgentMessages` spread messages into fresh variants with different
- * content; a symbol-keyed fragment would ride that spread and mis-convert the
- * copy. Identity keying keeps the cache off spread copies.
- */
+// Per-message cache keyed on identity and neighbor `interruptedNext` state; owner
+// mutations (prune/shake/strip-images) invalidate via the shared registry.
 interface ConvertMemoEntry {
 	interruptedNext: boolean;
 	projection?: object;
 	fragment: Message[];
 }
-const convertCache = new WeakMap<AgentMessage, ConvertMemoEntry>();
-
-// Array-level shortcuts over the per-message memo. The live agent mutates one
-// `AgentMessage[]` identity across a turn: appending new messages and swapping
-// the streaming tail (`context.messages[len-1] = partial → trailing`). Between
-// owner invalidations (prune/shake/strip bump `convertGeneration`) and for a
-// given array identity, only the last index is ever swapped and the array only
-// grows — interior prefix messages are immutable. While the reader's policy is
-// unchanged, that invariant lets two shortcuts skip the O(N) re-walk:
-//   - exact-repeat: same array, same length, same generation, same tail identity
-//     → hand back the same outer array.
-//   - slice-on-growth: same array, same generation, length grew → copy the
-//     unchanged prefix output and reconvert only the neighbor-sensitive boundary
-//     message plus the appended suffix.
-// The tail-identity guard on exact-repeat catches the streaming snapshot swap
-// (partial → trailing is a fresh identity), so a settled tail is never served
-// from a stale mid-stream fragment.
 interface ConvertArrayMemo {
 	generation: number;
 	projection?: object;
@@ -1171,26 +720,16 @@ interface ConvertArrayMemo {
 	output: Message[];
 	tail: AgentMessage | undefined;
 	prefixOutputLen: number;
-	/** {@link VoiceScope} state before the tail, so growth resumes the scan at the old tail. */
 	prefixVoiceOpen: boolean;
 }
 
+const convertCache = new WeakMap<AgentMessage, ConvertMemoEntry>();
 let convertGeneration = 0;
 const convertArrayCache = new WeakMap<AgentMessage[], ConvertArrayMemo>();
 
-/** Drop the outer-array shortcut when an owner replaces a live history in place. */
-export function invalidateConvertToLlmArrayCache(messages: AgentMessage[]): void {
-	convertArrayCache.delete(messages);
-}
-
-/**
- * Swap a running loop's live history for `replacement` in place. The loop reads
- * this array (not `Agent.state.messages`) before its next model call, so a
- * mid-run rewrite of the agent state alone would still send the old history.
- */
 export function replaceLiveMessages(live: AgentMessage[], replacement: AgentMessage[]): void {
 	live.splice(0, live.length, ...replacement);
-	invalidateConvertToLlmArrayCache(live);
+	convertArrayCache.delete(live);
 }
 
 registerMessageCacheInvalidator(message => {
@@ -1199,81 +738,57 @@ registerMessageCacheInvalidator(message => {
 	convertGeneration++;
 });
 
-/** Convert one message to its LLM fragment. `interruptedNext` is true only for an
- *  assistant turn immediately followed by its interrupted-thinking marker. */
 function convertOne(m: AgentMessage, interruptedNext: boolean, obfuscator?: SecretObfuscator): Message[] {
 	switch (m.role) {
 		case "bashExecution":
-			if (m.excludeFromContext) {
-				return [];
-			}
-			return [
-				{
-					role: "user",
-					content: [{ type: "text", text: bashExecutionToText(m) }, ...(m.images ?? [])],
-					attribution: "user",
-					timestamp: m.timestamp,
-				},
-			];
+			return m.excludeFromContext
+				? []
+				: [
+						{
+							role: "user",
+							content: [{ type: "text", text: bashExecutionToText(m) }, ...(m.images ?? [])],
+							attribution: "user",
+							timestamp: m.timestamp,
+						},
+					];
 		case "pythonExecution":
-			if (m.excludeFromContext) {
-				return [];
-			}
-			return [
-				{
-					role: "user",
-					content: [{ type: "text", text: pythonExecutionToText(m) }],
-					attribution: "user",
-					timestamp: m.timestamp,
-				},
-			];
+			return m.excludeFromContext
+				? []
+				: [
+						{
+							role: "user",
+							content: [{ type: "text", text: pythonExecutionToText(m) }],
+							attribution: "user",
+							timestamp: m.timestamp,
+						},
+					];
 		case "fileMention": {
-			// One `fileMention` can mix `@notes.md` (text) and `@screenshot.png` (image)
-			// in the same turn (`generateFileMentionMessages` packs every `@…` into a
-			// single message). Splitting by image presence keeps text-only mentions on
-			// the higher-priority `developer` slot while routing image attachments
-			// through `user`, the only Responses content slot that legitimately accepts
-			// `input_image` (Codex chatgpt.com /codex/responses rejects everything else
-			// with `Invalid value: 'input_image'`, #3443).
-			const wrap = (file: FileMentionMessage["files"][number]): string => {
-				const inner = file.content ? `\n${file.content}\n` : "\n";
-				return `<file path="${file.path}">${inner}</file>`;
-			};
-			const textFiles = m.files.filter(file => !file.image);
-			const imageFiles = m.files.filter(file => file.image);
+			const wrap = (f: FileMentionMessage["files"][number]) =>
+				`<file path="${f.path}">${f.content ? `\n${f.content}\n` : "\n"}</file>`;
+			const textFiles = m.files.filter(f => !f.image);
+			const imageFiles = m.files.filter(f => f.image);
 			const out: Message[] = [];
 			if (textFiles.length > 0) {
 				out.push({
 					role: "developer",
-					content: [{ type: "text" as const, text: textFiles.map(wrap).join("\n") }],
+					content: [{ type: "text", text: textFiles.map(wrap).join("\n") }],
 					attribution: "user",
 					timestamp: m.timestamp,
 				});
 			}
 			if (imageFiles.length > 0) {
-				const content: (TextContent | ImageContent)[] = [
-					{ type: "text" as const, text: imageFiles.map(wrap).join("\n") },
-				];
-				for (const file of imageFiles) {
-					if (file.image) content.push(file.image);
-				}
-				out.push({
-					role: "user",
-					content,
-					attribution: "user",
-					timestamp: m.timestamp,
-				});
+				const content: (TextContent | ImageContent)[] = [{ type: "text", text: imageFiles.map(wrap).join("\n") }];
+				for (const f of imageFiles) if (f.image) content.push(f.image);
+				out.push({ role: "user", content, attribution: "user", timestamp: m.timestamp });
 			}
 			return out;
 		}
 		case "custom": {
 			if (m.excludeFromContext || !isCustomMessageContent(m.content)) return [];
 			if (isSteeringUserMessage(m)) {
-				const converted = convertMessageToLlm(wrapSteeringUserMessage(m));
-				return converted ? [converted] : [];
+				const c = convertMessageToLlm(wrapSteeringUserMessage(m));
+				return c ? [c] : [];
 			}
-			// A user-invoked skill is the user's own turn. An agent message is a user turn
-			// authored by that agent: never tool output, never developer or system authority.
 			const ircIncoming = m.customType === "irc:incoming";
 			if (ircIncoming || isUserInvokedSkillPrompt(m)) {
 				const details = ircIncoming ? undefined : (m as CustomMessage<SkillPromptDetails>).details;
@@ -1283,76 +798,61 @@ function convertOne(m: AgentMessage, interruptedNext: boolean, obfuscator?: Secr
 					(details.argsRichText !== undefined || details.bodyRichText !== undefined || details.steering)
 				) {
 					const projected = projectSkillPromptText(m.content, details, obfuscator);
-					// Queue identity and original draft stay intact until after atom projection.
-					const text = details.steering && projected ? renderSteeringEnvelope(projected) : projected;
-					content = [{ type: "text", text }];
-					if (typeof m.content !== "string") content.push(...getArrayContentImages(m.content));
+					content = [
+						{ type: "text", text: details.steering && projected ? renderSteeringEnvelope(projected) : projected },
+					];
+					if (typeof m.content !== "string") content.push(...arrayContentParts(m.content).images);
 				} else {
-					content = customMessageContentToLlmContent(m.content);
+					content = typeof m.content === "string" ? [{ type: "text", text: m.content }] : m.content;
 				}
-				return [
-					{
-						role: "user",
-						content,
-						attribution: ircIncoming ? "agent" : "user",
-						timestamp: m.timestamp,
-					},
-				];
+				return [{ role: "user", content, attribution: ircIncoming ? "agent" : "user", timestamp: m.timestamp }];
 			}
 			if (m.customType === LIVE_DELEGATION_MESSAGE_TYPE && typeof m.content === "string") {
-				const converted = convertMessageToLlm(m);
-				return converted ? [converted] : [];
+				const c = convertMessageToLlm(m);
+				return c ? [c] : [];
 			}
 			const split = convertImageBearingCustomMessage(m);
 			if (split) return split;
-			const converted = convertMessageToLlm(m);
-			return converted ? [converted] : [];
+			const c = convertMessageToLlm(m);
+			return c ? [c] : [];
 		}
 		case "hookMessage": {
 			if (!isCustomMessageContent(m.content)) return [];
 			const split = convertImageBearingCustomMessage(m);
 			if (split) return split;
-			const converted = convertMessageToLlm(m);
-			return converted ? [converted] : [];
+			const c = convertMessageToLlm(m);
+			return c ? [c] : [];
 		}
 		case "assistant": {
-			// Persisted/displayed messages retain interrupted thinking. Signed or
-			// encrypted blocks replay natively; incomplete unsigned runs are
-			// stripped whether or not they were long enough for a continuity note.
 			const userInterrupted = m.stopReason === "aborted" && isUserInterruptAbort(m);
-			const source = interruptedNext || userInterrupted ? stripDemotedThinkingForLlm(m) : m;
-			// An empty interrupted response still carries the controls its request
-			// sent (e.g. an Anthropic `tool_removal`); later requests replay them from it.
-			if (userInterrupted && !interruptedNext && source.content.length === 0 && m.requestControls === undefined) {
+			const demoted = interruptedNext || userInterrupted ? demoteInterruptedThinking(m) : undefined;
+			const source = demoted ? { ...m, content: demoted.strippedContent } : m;
+			if (userInterrupted && !interruptedNext && source.content.length === 0 && m.requestControls === undefined)
 				return [];
-			}
-			const converted = convertMessageToLlm(source);
-			return converted ? [converted] : [];
+			const c = convertMessageToLlm(source);
+			return c ? [c] : [];
 		}
 		case "user": {
 			if (!m.richText) {
-				const converted = convertMessageToLlm(m);
-				return converted ? [converted] : [];
+				const c = convertMessageToLlm(m);
+				return c ? [c] : [];
 			}
-			const { richText, steering: _steering, ...user } = m;
+			const { richText, steering: _s, ...user } = m;
 			const projected = richTextToLlmText(richText, { obfuscator });
 			const text = richSteeringEnvelopes.has(m) && projected ? renderSteeringEnvelope(projected) : projected;
 			const content =
 				typeof user.content === "string"
 					? text
-					: [{ type: "text" as const, text }, ...getArrayContentImages(user.content)];
-			const converted = convertMessageToLlm({ ...user, content });
-			return converted ? [converted] : [];
+					: [{ type: "text" as const, text }, ...arrayContentParts(user.content).images];
+			const c = convertMessageToLlm({ ...user, content });
+			return c ? [c] : [];
 		}
 		case "branchSummary":
 		case "compactionSummary":
 		case "developer":
 		case "toolResult": {
-			// Core roles share one transformer with agent-core —
-			// duplicating them here is how snapcompact frames once
-			// silently fell off the provider request.
-			const converted = convertMessageToLlm(m);
-			return converted ? [converted] : [];
+			const c = convertMessageToLlm(m);
+			return c ? [c] : [];
 		}
 		default:
 			m satisfies never;
@@ -1360,28 +860,22 @@ function convertOne(m: AgentMessage, interruptedNext: boolean, obfuscator?: Secr
 	}
 }
 
-const NO_LLM_MESSAGES: readonly Message[] = [];
-
-/** Spoken-request state carried through one history conversion by {@link convertMessageAt}. */
 interface VoiceScope {
-	/** A converted spoken request (`live-delegation`) no live-ended notice has closed yet. */
 	open: boolean;
 }
 
-/** A prompt the user wrote: typed, a `/skill:` invocation, or a collab peer's prompt; never agent-sent or synthetic. */
-export function isUserWrittenPrompt(m: AgentMessage): boolean {
-	if (m.role === "user") return m.attribution !== "agent" && m.synthetic !== true;
-	return m.role === "custom" && !m.excludeFromContext && isUserTurnInitiator(m);
+function isUserWrittenPrompt(m: AgentMessage): boolean {
+	return m.role === "user"
+		? m.attribution !== "agent" && m.synthetic !== true
+		: m.role === "custom" && !m.excludeFromContext && isUserTurnInitiator(m);
 }
 
-/** Stamp new written input at admission, not during conversion: replay cannot consult a live controller. */
 export function markDuringLiveCall(m: AgentMessage): void {
 	if (!isUserWrittenPrompt(m)) return;
 	if (m.role === "user") m.duringLiveCall = true;
 	else if (m.role === "custom") m.details = { ...(isRecord(m.details) ? m.details : {}), duringLiveCall: true };
 }
 
-/** Change to the spoken-answer scope; `undefined` leaves the preceding scope intact. */
 export function liveVoiceScopeChange(m: AgentMessage): boolean | undefined {
 	if (m.role === "compactionSummary") return m.liveVoiceOpen;
 	if (m.role === "custom" && !m.excludeFromContext) {
@@ -1396,17 +890,8 @@ export function liveVoiceScopeChange(m: AgentMessage): boolean | undefined {
 	return inCall ? undefined : false;
 }
 
-function liveEndedNotice(_next: AgentMessage): Message | undefined {
-	return undefined;
-}
-
-/**
- * Converts `messages[index]` with its neighbor-sensitive state.
- * {@link convertToLlm} and {@link convertMessagesForContextView} both go
- * through here so the viewer cannot drift from the per-message conversion that
- * gets sent; a filter or reorder added outside this helper must be mirrored in
- * both.
- */
+// Keep `convertMessageAt` shared between `convertToLlm` and `convertMessagesForContextView`
+// so `/context` never drifts from what gets sent to the provider.
 function convertMessageAt(
 	messages: AgentMessage[],
 	index: number,
@@ -1415,8 +900,6 @@ function convertMessageAt(
 	convert: (m: AgentMessage, interruptedNext: boolean) => Message[],
 ): readonly Message[] {
 	const m = messages[index];
-	// Check the assistant's original neighbor even when the reader cannot see
-	// the quote: that marker still requires stripping the incomplete run.
 	if (m.role === "assistant") {
 		const next = messages[index + 1];
 		return convert(m, next?.role === "custom" && next.customType === INTERRUPTED_THINKING_MESSAGE_TYPE);
@@ -1428,60 +911,31 @@ function convertMessageAt(
 	if (change !== undefined) {
 		const wasOpen = voice.open;
 		voice.open = change;
-		if (m.role === "custom" && m.customType === LIVE_ENDED_MESSAGE_TYPE) {
-			// A saved notice with no open scope would repeat one already sent.
-			if (!wasOpen) return NO_LLM_MESSAGES;
-		} else if (wasOpen && !change) {
-			const notice = liveEndedNotice(m);
-			if (notice) return [notice, ...convert(m, false)];
-		}
+		if (m.role === "custom" && m.customType === LIVE_ENDED_MESSAGE_TYPE && !wasOpen) return NO_LLM_MESSAGES;
 	}
 	return convert(m, false);
 }
 
-/** A converted viewer message and its position in the source and converted histories. */
 export interface ContextViewMessage {
 	message: Message;
 	sourceIndex: number;
 	convertedIndex: number;
 }
 
-/**
- * Convert history for inspection without reading or populating the per-message
- * and array conversion caches. Steering messages show the envelope
- * {@link wrapSteeringForModel} sends (sharing its wrapper cache); it maps
- * one-to-one, so source indices hold. Mirrors the {@link convertToLlm} loop
- * through {@link convertMessageAt}, then applies the send path's replay policy
- * (`toProviderReplayMessage`): provider refusals are dropped and provider-error
- * tool placeholders lose the provider's error text.
- *
- * Kept separate from `convertToLlm` because the viewer needs source indices:
- * reporting them from `convertToLlm` would add a per-message callback and
- * disable its cache shortcuts, a cost every request would pay even when
- * `/context` is never opened.
- */
 export function convertMessagesForContextView(messages: AgentMessage[], model?: Model): ContextViewMessage[] {
 	const modelMessages = wrapSteeringForModel(messages);
 	const includeInterruptedThinking = model !== undefined && readerIncludesThinking(model);
 	const result: ContextViewMessage[] = [];
 	const voice: VoiceScope = { open: false };
-	for (let sourceIndex = 0; sourceIndex < modelMessages.length; sourceIndex++) {
-		for (const message of convertMessageAt(
-			modelMessages,
-			sourceIndex,
-			includeInterruptedThinking,
-			voice,
-			convertOne,
-		)) {
+	for (let i = 0; i < modelMessages.length; i++) {
+		for (const message of convertMessageAt(modelMessages, i, includeInterruptedThinking, voice, convertOne)) {
 			const replay = toProviderReplayMessage(message);
-			if (replay) result.push({ message: replay, sourceIndex, convertedIndex: result.length });
+			if (replay) result.push({ message: replay, sourceIndex: i, convertedIndex: result.length });
 		}
 	}
 	return result;
 }
 
-/** Cached per-message conversion. Reuses the stored fragment while identity and
- *  `interruptedNext` neighbor state hold; recomputes on a neighbor flip. */
 function convertOneCached(
 	m: AgentMessage,
 	interruptedNext: boolean,
@@ -1490,47 +944,24 @@ function convertOneCached(
 ): Message[] {
 	let key: object | undefined;
 	if (projection) {
-		if (m.role === "user" && m.richText) {
-			key = projection;
-		} else if (m.role === "custom" && isUserInvokedSkillPrompt(m)) {
-			const details = (m as CustomMessage<SkillPromptDetails>).details;
-			if (details?.bodyRichText !== undefined || details?.argsRichText !== undefined) key = projection;
+		if (m.role === "user" && m.richText) key = projection;
+		else if (m.role === "custom" && isUserInvokedSkillPrompt(m)) {
+			const d = (m as CustomMessage<SkillPromptDetails>).details;
+			if (d?.bodyRichText !== undefined || d?.argsRichText !== undefined) key = projection;
 		}
 	}
 	const cached = convertCache.get(m);
-	if (cached !== undefined && cached.interruptedNext === interruptedNext && cached.projection === key) {
-		return cached.fragment;
-	}
+	if (cached && cached.interruptedNext === interruptedNext && cached.projection === key) return cached.fragment;
 	const fragment = convertOne(m, interruptedNext, obfuscator);
 	for (const message of fragment) copyPerCallContextMessage(message, m);
 	convertCache.set(m, { interruptedNext, projection: key, fragment });
 	return fragment;
 }
 
-/** A turn the user wrote: a user message, or a user-initiated custom prompt (`/skill:`, collab). */
 export function isUserAuthoredMessage(message: AgentMessage): boolean {
 	return message.role === "user" || (message.role === "custom" && isUserTurnInitiator(message));
 }
 
-/**
- * Transform AgentMessages (including custom types) to LLM-compatible Messages.
- * A saved interrupted-thinking quote replays only for a known, eligible reader.
- *
- * This is used by:
- * - Agent's transormToLlm option (for prompt calls and queued messages)
- * - Compaction's generateSummary (for summarization)
- * - Custom extensions and tools
- *
- * Settled history converts once and is reused per message identity: an
- * append-only turn on the same array re-pays only the new suffix, and an
- * unchanged re-convert of the same array hands back the same outer `Message[]`.
- * Owner mutations (prune/shake/strip-images) invalidate the affected message
- * through the shared registry before the next pass.
- *
- * {@link convertMessagesForContextView} mirrors this loop through
- * {@link convertMessageAt}; it stays separate so the index mapping `/context`
- * needs adds no cost here.
- */
 export function convertToLlm(messages: AgentMessage[], model?: Model, obfuscator?: SecretObfuscator): Message[] {
 	const projection = obfuscator?.projectionKey;
 	const len = messages.length;
@@ -1542,22 +973,11 @@ export function convertToLlm(messages: AgentMessage[], model?: Model, obfuscator
 		memo.projection === projection &&
 		memo.includeInterruptedThinking === includeInterruptedThinking;
 	const tail = len > 0 ? messages[len - 1] : undefined;
+	// Tail identity rejects streaming snapshot swaps (same array/length, fresh settled tail).
+	if (reusable && memo.length === len && tail === memo.tail) return memo.output;
 
-	// Exact-repeat: same array, same length, same trailing identity → reuse the
-	// outer array. The tail-identity check rejects the streaming snapshot swap
-	// (partial → settled trailing keeps array identity/length but mints a fresh
-	// tail), so a settled tail never reads a stale mid-stream fragment.
-	if (reusable && memo.length === len && tail === memo.tail) {
-		return memo.output;
-	}
-
-	// Slice-on-growth: same array grew by append. Every interior message is
-	// immutable under one array identity, so copy the unchanged prefix output
-	// (messages[0 .. lastLen-1)) and reconvert only the old boundary message
-	// (neighbor-sensitive: a following interrupted-thinking marker may now exist)
-	// plus the appended suffix. The boundary-identity check (old tail still sits
-	// at its old index) rejects an in-place interior splice-replace that grew the
-	// array while swapping earlier identities, forcing a full rebuild.
+	// Append-only growth reuses the unchanged interior prefix and reconverts only the old
+	// boundary (neighbor-sensitive for interrupted-thinking markers) plus appended suffix.
 	let out: Message[];
 	let start: number;
 	const voice: VoiceScope = { open: false };
@@ -1576,8 +996,6 @@ export function convertToLlm(messages: AgentMessage[], model?: Model, obfuscator
 		start = 0;
 	}
 
-	// Output length contributed by messages[0 .. len-1), captured when the loop
-	// reaches the final index so the next growth can reuse this prefix.
 	let prefixOutputLen = 0;
 	let prefixVoiceOpen = false;
 	const convert = (m: AgentMessage, interruptedNext: boolean) =>
@@ -1587,13 +1005,9 @@ export function convertToLlm(messages: AgentMessage[], model?: Model, obfuscator
 			prefixOutputLen = out.length;
 			prefixVoiceOpen = voice.open;
 		}
-		const fragment = convertMessageAt(messages, i, includeInterruptedThinking, voice, convert);
-		for (const msg of fragment) out.push(msg);
+		for (const msg of convertMessageAt(messages, i, includeInterruptedThinking, voice, convert)) out.push(msg);
 	}
-	if (len === 0) prefixOutputLen = 0;
-
-	// Record for the next call's shortcuts. `out` is a fresh array (slice or new),
-	// so a prior caller holding the previous memo output never sees it grow.
+	// `out` is always a fresh array so earlier callers holding memo output never see it grow.
 	convertArrayCache.set(messages, {
 		generation: convertGeneration,
 		projection,

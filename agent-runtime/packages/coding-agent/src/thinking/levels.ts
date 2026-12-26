@@ -1,14 +1,10 @@
-import type { ResolvedThinkingLevel } from "@lina-agent-runtime/agent-core/thinking";
-import type { ConfiguredThinkingLevel } from "../utils/render-utils";
-import { ThinkingLevel } from "@lina-agent-runtime/agent-core/thinking";
+import { type ResolvedThinkingLevel, ThinkingLevel } from "@lina-agent-runtime/agent-core/thinking";
 import { Effort, THINKING_EFFORTS } from "@lina-agent-runtime/catalog/effort";
 import { clampThinkingLevelForModel, getSupportedEfforts } from "@lina-agent-runtime/catalog/model-thinking";
 import { routedModelsAreEqual } from "@lina-agent-runtime/catalog/models";
 import type { Model } from "@lina-agent-runtime/catalog/types";
+import type { ConfiguredThinkingLevel } from "../utils/render-utils";
 
-/**
- * Metadata used to render thinking selector values in the coding-agent UI.
- */
 export interface ThinkingLevelMetadata {
 	value: ThinkingLevel;
 	label: string;
@@ -16,11 +12,7 @@ export interface ThinkingLevelMetadata {
 }
 
 const THINKING_LEVEL_METADATA: Record<ThinkingLevel, ThinkingLevelMetadata> = {
-	[ThinkingLevel.Inherit]: {
-		value: ThinkingLevel.Inherit,
-		label: "inherit",
-		description: "Inherit session default",
-	},
+	[ThinkingLevel.Inherit]: { value: ThinkingLevel.Inherit, label: "inherit", description: "Inherit session default" },
 	[ThinkingLevel.Off]: { value: ThinkingLevel.Off, label: "off", description: "No reasoning" },
 	[ThinkingLevel.Minimal]: {
 		value: ThinkingLevel.Minimal,
@@ -46,80 +38,39 @@ const THINKING_LEVEL_METADATA: Record<ThinkingLevel, ThinkingLevelMetadata> = {
 	},
 };
 
-const EFFORT_BY_SELECTOR: Readonly<Record<string, Effort>> = {
-	[Effort.Minimal]: Effort.Minimal,
-	[Effort.Low]: Effort.Low,
-	[Effort.Medium]: Effort.Medium,
-	[Effort.High]: Effort.High,
-	[Effort.XHigh]: Effort.XHigh,
-	[Effort.Max]: Effort.Max,
-};
+const effortRank = (level: Effort | ThinkingLevel): number => THINKING_EFFORTS.indexOf(level as Effort);
 
-const THINKING_LEVEL_BY_SELECTOR: Readonly<Record<string, ThinkingLevel>> = {
-	[ThinkingLevel.Inherit]: ThinkingLevel.Inherit,
-	[ThinkingLevel.Off]: ThinkingLevel.Off,
-	[ThinkingLevel.Minimal]: ThinkingLevel.Minimal,
-	[ThinkingLevel.Low]: ThinkingLevel.Low,
-	[ThinkingLevel.Medium]: ThinkingLevel.Medium,
-	[ThinkingLevel.High]: ThinkingLevel.High,
-	[ThinkingLevel.XHigh]: ThinkingLevel.XHigh,
-	[ThinkingLevel.Max]: ThinkingLevel.Max,
-};
-
-function getOwnSelector<T>(selectors: Readonly<Record<string, T>>, value: string | null | undefined): T | undefined {
-	if (value === undefined || value === null) return undefined;
-	if (Object.hasOwn(selectors, value)) return selectors[value];
-	// Accept unambiguous abbreviations (`xhi` → xhigh, `med` → medium) so every
-	// selector surface (`--thinking`, `:suffix`, role values) parses alike.
-	// Two-character minimum keeps single letters (`m`) from guessing.
+function matchSelector<T extends string>(selectors: readonly T[], value: string | null | undefined): T | undefined {
+	if (value == null) return undefined;
+	if ((selectors as readonly string[]).includes(value)) return value as T;
+	// Accept unambiguous abbreviations (`xhi`, `med`); 2-char minimum prevents single letters from guessing.
 	if (value.length < 2) return undefined;
-	const matches = Object.keys(selectors).filter(selector => selector.startsWith(value));
-	return matches.length === 1 ? selectors[matches[0]] : undefined;
+	const matches = selectors.filter(selector => selector.startsWith(value));
+	return matches.length === 1 ? matches[0] : undefined;
 }
 
-/**
- * Parses a provider-facing effort value. Accepts unambiguous abbreviations.
- */
-export function parseEffort(value: string | null | undefined): Effort | undefined {
-	return getOwnSelector(EFFORT_BY_SELECTOR, value);
-}
+const THINKING_LEVELS: readonly ThinkingLevel[] = Object.values(ThinkingLevel);
 
-/**
- * Parses an agent-local thinking selector. Accepts unambiguous abbreviations.
- */
-export function parseThinkingLevel(value: string | null | undefined): ThinkingLevel | undefined {
-	return getOwnSelector(THINKING_LEVEL_BY_SELECTOR, value);
-}
+/** Parses a provider-facing effort value. Accepts unambiguous abbreviations. */
+export const parseEffort = (value: string | null | undefined): Effort | undefined =>
+	matchSelector(THINKING_EFFORTS, value);
 
-/**
- * Returns display metadata for a thinking selector.
- */
-export function getThinkingLevelMetadata(level: ThinkingLevel): ThinkingLevelMetadata {
-	return THINKING_LEVEL_METADATA[level];
-}
+/** Parses an agent-local thinking selector. Accepts unambiguous abbreviations. */
+export const parseThinkingLevel = (value: string | null | undefined): ThinkingLevel | undefined =>
+	matchSelector(THINKING_LEVELS, value);
 
-/**
- * Converts an agent-local selector into the effort sent to providers.
- */
+/** Returns display metadata for a thinking selector. */
+export const getThinkingLevelMetadata = (level: ThinkingLevel): ThinkingLevelMetadata => THINKING_LEVEL_METADATA[level];
+
+/** Converts an agent-local selector into the effort sent to providers. */
 export function toReasoningEffort(level: ThinkingLevel | undefined): Effort | undefined {
-	if (level === undefined || level === ThinkingLevel.Off || level === ThinkingLevel.Inherit) {
-		return undefined;
-	}
-	return level;
+	return level === undefined || level === ThinkingLevel.Off || level === ThinkingLevel.Inherit ? undefined : level;
 }
 
-/**
- * True when a selector explicitly requests provider-side reasoning disablement.
- */
-export function shouldDisableReasoning(level: ThinkingLevel | undefined): boolean {
-	return level === ThinkingLevel.Off;
-}
+/** True when a selector explicitly requests provider-side reasoning disablement. */
+export const shouldDisableReasoning = (level: ThinkingLevel | undefined): boolean => level === ThinkingLevel.Off;
 
-/**
- * Whether `model` takes effort per message, so changing it mid-conversation keeps the cached prefix:
- * Anthropic per-message `output_config`, or OpenAI `configuration_update` items (standard reasoning mode only).
- * Only these models honor a request's `minimizeEffort`.
- */
+/** Whether `model` takes effort per message, keeping the cached prefix intact on mid-conversation changes. */
 export function takesPerMessageEffort(model: Model): boolean {
 	const { compat } = model;
 	if (compat === undefined) return false;
@@ -131,49 +82,27 @@ export function takesPerMessageEffort(model: Model): boolean {
 	);
 }
 
-/**
- * Resolves a selector against the current model while preserving explicit "off".
- */
+/** Resolves a selector against the current model while preserving explicit "off". */
 export function resolveThinkingLevelForModel(
 	model: Model | undefined,
 	level: ThinkingLevel | undefined,
 ): ResolvedThinkingLevel | undefined {
-	if (level === undefined || level === ThinkingLevel.Inherit) {
-		return undefined;
-	}
-	if (level === ThinkingLevel.Off) {
-		return ThinkingLevel.Off;
-	}
+	if (level === undefined || level === ThinkingLevel.Inherit) return undefined;
+	if (level === ThinkingLevel.Off) return ThinkingLevel.Off;
 	return clampThinkingLevelForModel(model, level);
 }
 
-/**
- * Level applied to `model` when the user has not picked one for it (carried,
- * global default, auto), including models awaiting capability discovery.
- */
+/** Level applied to `model` when the user has not picked one for it. */
 export function automaticThinkingLevel<T>(_model: Model | undefined, fallback: T): T {
 	return fallback;
 }
 
-/**
- * Sentinel selector for the coding-agent "auto" thinking mode. Kept entirely
- * inside the coding-agent layer: it is never an {@link Effort} or
- * {@link ThinkingLevel}, so provider mapping/clamping keeps seeing concrete
- * efforts. The session resolves `auto` to a concrete effort each turn.
- */
+/** Coding-agent sentinel for per-turn automatic thinking selection; never sent directly to providers. */
 export const AUTO_THINKING = "auto" as const;
 
-/** Maps the session-level `auto` sentinel to `undefined`; concrete levels pass through. */
-export function concreteThinkingLevel(level: ConfiguredThinkingLevel | undefined): ThinkingLevel | undefined {
-	return level === AUTO_THINKING ? undefined : level;
-}
+export const concreteThinkingLevel = (level: ConfiguredThinkingLevel | undefined): ThinkingLevel | undefined =>
+	level === AUTO_THINKING ? undefined : level;
 
-/**
- * Selector a new session on `model` starts with when neither the launch nor a
- * restored session pins one: the default role's explicit selector, then the
- * model's own default level (unless the configured default is `auto`), then the
- * configured default. Shared by session startup and the next launch's prepaint.
- */
 export function newSessionThinkingLevel(
 	model: Model | undefined,
 	roleLevel: ConfiguredThinkingLevel | undefined,
@@ -186,10 +115,6 @@ export function newSessionThinkingLevel(
 	return automaticThinkingLevel(model, configuredDefault);
 }
 
-/**
- * Concrete level `selector` runs at on `model`: clamped to its ladder, or the
- * provisional effort while `auto` awaits its first per-turn classification.
- */
 export function resolveConfiguredThinkingLevel(
 	model: Model | undefined,
 	selector: ConfiguredThinkingLevel | undefined,
@@ -200,27 +125,8 @@ export function resolveConfiguredThinkingLevel(
 }
 
 /**
- * True when a prewalk hand-off from `current`/`currentLevel` to
- * `target`/`targetLevel` would change nothing observable: same model and
- * upstream route, same auto/fixed mode, and the same model-clamped effort.
- * Prewalk arms and switches only when this is false.
- *
- * An effort-only delta on the same routed model is a legitimate cheapening hand-off
- * — on a reasoning model the effort is the bulk of the cost — so it is NOT a
- * no-op and must still switch. A `targetLevel` of `undefined` means the prewalk
- * pattern carried no explicit `:level` suffix (no effort change requested),
- * which on the same model is a no-op.
- *
- * `auto` mode is compared before efforts: `auto` and a fixed selector that both
- * resolve to `undefined` effort (e.g. `:inherit`) are NOT interchangeable —
- * applying the fixed selector clears per-turn classification, so switching
- * auto↔fixed is always a real change even when the clamped efforts match.
- *
- * Efforts are otherwise compared AFTER model clamping, so a target the model
- * cannot honor (e.g. `:xhigh` on a model capped at `high`) — which
- * `setThinkingLevel` would clamp straight back to the active effort — is
- * recognized as a no-op instead of triggering an ephemeral reset and the
- * plan/checklist nudges for nothing.
+ * True when switching to `target`/`targetLevel` changes nothing observable:
+ * same routed model, same auto-vs-fixed mode, and same model-clamped effort.
  */
 export function prewalkWouldBeNoop(
 	current: Model | undefined,
@@ -237,7 +143,6 @@ export function prewalkWouldBeNoop(
 	);
 }
 
-/** Metadata used to render the `auto` selector value alongside concrete levels. */
 export interface ConfiguredThinkingLevelMetadata {
 	value: ConfiguredThinkingLevel;
 	label: string;
@@ -250,53 +155,24 @@ const AUTO_THINKING_METADATA: ConfiguredThinkingLevelMetadata = {
 	description: "Auto-detect per prompt",
 };
 
-/**
- * Parses a configured thinking selector, accepting `auto` in addition to every
- * value {@link parseThinkingLevel} accepts. {@link parseThinkingLevel} itself
- * stays strict so model-suffix parsing (`model:high`) keeps rejecting `auto`.
- */
-export function parseConfiguredThinkingLevel(value: string | null | undefined): ConfiguredThinkingLevel | undefined {
-	if (value === AUTO_THINKING) return AUTO_THINKING;
-	return parseThinkingLevel(value);
-}
+/** Parses a configured thinking selector, accepting `auto` alongside concrete levels. */
+export const parseConfiguredThinkingLevel = (value: string | null | undefined): ConfiguredThinkingLevel | undefined =>
+	value === AUTO_THINKING ? AUTO_THINKING : parseThinkingLevel(value);
 
 /** Returns display metadata for a configured selector, including `auto`. */
-export function getConfiguredThinkingLevelMetadata(level: ConfiguredThinkingLevel): ConfiguredThinkingLevelMetadata {
-	return level === AUTO_THINKING ? AUTO_THINKING_METADATA : getThinkingLevelMetadata(level);
-}
+export const getConfiguredThinkingLevelMetadata = (level: ConfiguredThinkingLevel): ConfiguredThinkingLevelMetadata =>
+	level === AUTO_THINKING ? AUTO_THINKING_METADATA : getThinkingLevelMetadata(level);
 
-/**
- * Parses a `--thinking` CLI value. Accepts every {@link parseConfiguredThinkingLevel}
- * selector (`off`, `auto`, `minimal`..`max`) but rejects
- * `inherit`: an explicit `inherit` on the command line would suppress the
- * settings/scoped-model fallback during startup resolution only to resolve back
- * to the provider default, which is never what the user means.
- */
+/** Parses `--thinking`, rejecting `inherit` so CLI flags cannot silently suppress fallback resolution. */
 export function parseCliThinkingLevel(value: string | null | undefined): ConfiguredThinkingLevel | undefined {
 	const level = parseConfiguredThinkingLevel(value);
 	return level === ThinkingLevel.Inherit ? undefined : level;
 }
 
 /**
- * Resolves an auto-classified effort against the active model's supported
- * range. Unlike {@link clampThinkingLevelForModel}, `auto` never resolves below
- * {@link Effort.Low}: the eligible pool is the model's supported efforts at or
- * above Low (falling back to the full supported set only when the model maxes
- * out below Low). Within that pool the request snaps to the highest level not
- * exceeding it, or the pool minimum when the request is below the pool.
- * `ceiling` bounds the pool from above, so a policy ceiling survives the model
- * clamp: a sparse ladder such as `["max"]` must not snap an `xhigh` request up
- * to `max`. The Low floor is resolved against the model's own ladder *before*
- * the ceiling applies — a ceiling that hides every tier at or above Low means
- * there is nothing legal to pick (`undefined`), not a licence to fall through
- * to a sub-Low tier the model happens to expose.
- *
- * Returns `undefined` for reasoning-capable models without a controllable
- * effort surface (`thinking.efforts` empty — e.g. devin-agent models, where
- * Cascade selects effort by routing to sibling model ids). Matches
- * {@link clampThinkingLevelForModel}: with no effort to pick, `auto` must not
- * forward a concrete effort that would then trip {@link requireSupportedEffort}
- * downstream.
+ * Resolves an auto-classified effort within the model's supported pool at or
+ * above Low (unless the model maxes out below Low), capped by `ceiling` after
+ * the floor applies so sparse ladders such as `["max"]` never snap upward.
  */
 export function clampAutoThinkingEffort(
 	model: Model | undefined,
@@ -305,36 +181,24 @@ export function clampAutoThinkingEffort(
 ): Effort | undefined {
 	const supported = model ? getSupportedEfforts(model) : THINKING_EFFORTS;
 	if (supported.length === 0) return undefined;
-	const lowIndex = THINKING_EFFORTS.indexOf(Effort.Low);
-	const ceilingIndex = THINKING_EFFORTS.indexOf(ceiling);
-	const atOrAboveLow = supported.filter(level => THINKING_EFFORTS.indexOf(level) >= lowIndex);
-	const floored = atOrAboveLow.length > 0 ? atOrAboveLow : supported;
-	const pool = floored.filter(level => THINKING_EFFORTS.indexOf(level) <= ceilingIndex);
+	const lowIndex = effortRank(Effort.Low);
+	const ceilingIndex = effortRank(ceiling);
+	const atOrAboveLow = supported.filter(level => effortRank(level) >= lowIndex);
+	const pool = (atOrAboveLow.length > 0 ? atOrAboveLow : supported).filter(level => effortRank(level) <= ceilingIndex);
 	if (pool.length === 0) return undefined;
-	const requestedIndex = THINKING_EFFORTS.indexOf(effort);
+	const requestedIndex = effortRank(effort);
 	let chosen = pool[0];
 	for (const candidate of pool) {
-		if (THINKING_EFFORTS.indexOf(candidate) > requestedIndex) break;
+		if (effortRank(candidate) > requestedIndex) break;
 		chosen = candidate;
 	}
 	return chosen;
 }
 
-/** Coarse per-spawn effort selectors accepted by the task tool. */
 export const TASK_EFFORTS = ["lo", "med", "hi"] as const;
-
-/** Coarse task-spawn effort: the lowest, middle, or highest thinking level the target model supports. */
 export type TaskEffort = (typeof TASK_EFFORTS)[number];
 
-/**
- * Maps a coarse task effort onto the model's supported thinking range:
- * `lo` = lowest supported level, `hi` = highest (whatever the model tops out
- * at — high, xhigh, or max), `med` = the middle (lower of the two middles for
- * an even-sized range). Without a model, maps over the full canonical range.
- * Returns `undefined` when the model has no controllable effort surface, so
- * callers fall back to their default selector (e.g. `auto`). Throws when the
- * configured ceiling is below the model's lowest supported effort.
- */
+/** Maps `lo`/`med`/`hi` onto the model's supported range, capped by `maxEffort`. */
 export function resolveTaskEffortLevel(
 	model: Model | undefined,
 	effort: TaskEffort,
@@ -342,62 +206,36 @@ export function resolveTaskEffortLevel(
 ): Effort | undefined {
 	const supported = model ? getSupportedEfforts(model) : THINKING_EFFORTS;
 	if (supported.length === 0) return undefined;
-	let resolved: Effort;
-	switch (effort) {
-		case "lo":
-			resolved = supported[0];
-			break;
-		case "med":
-			resolved = supported[(supported.length - 1) >> 1];
-			break;
-		case "hi":
-			resolved = supported[supported.length - 1];
-			break;
-	}
+	const resolved =
+		effort === "lo"
+			? supported[0]
+			: effort === "hi"
+				? supported[supported.length - 1]
+				: supported[(supported.length - 1) >> 1];
 	if (maxEffort === undefined) return resolved;
 	if (model) assertModelSupportsEffortCeiling(model, maxEffort);
-	const maxIndex = THINKING_EFFORTS.indexOf(maxEffort);
-	// Without a model the full canonical range always holds `maxEffort` itself.
-	const ceiling = supported.findLast(candidate => THINKING_EFFORTS.indexOf(candidate) <= maxIndex) ?? maxEffort;
-	return THINKING_EFFORTS.indexOf(resolved) > THINKING_EFFORTS.indexOf(ceiling) ? ceiling : resolved;
+	const maxIndex = effortRank(maxEffort);
+	const ceiling = supported.findLast(candidate => effortRank(candidate) <= maxIndex) ?? maxEffort;
+	return effortRank(resolved) > effortRank(ceiling) ? ceiling : resolved;
 }
 
-/**
- * Per-session effort ceiling: one level for every model, or a resolver giving
- * each model its own (e.g. `task.maxEffort` lowered by `task.maxEffortByModel`),
- * so model swaps and retry fallbacks re-clamp to the ceiling of the model they land on.
- */
 export type ThinkingLevelCeiling = Effort | ((model: Model | undefined) => Effort | undefined);
 
-/** The effort ceiling `ceiling` imposes on `model`. */
-export function effortCeilingFor(
+export const effortCeilingFor = (
 	ceiling: ThinkingLevelCeiling | undefined,
 	model: Model | undefined,
-): Effort | undefined {
-	return typeof ceiling === "function" ? ceiling(model) : ceiling;
-}
+): Effort | undefined => (typeof ceiling === "function" ? ceiling(model) : ceiling);
 
-/**
- * Clamps a concrete thinking selector to a per-session effort ceiling (e.g. a
- * task spawn's `task.maxEffort`). Unset/`inherit`/`off` retain their existing
- * meaning, as do levels already at or below the ceiling. Levels above it snap
- * to the highest model-supported effort at or below the ceiling. A model whose
- * floor exceeds the ceiling has nothing valid to snap to; the requested level
- * is returned unchanged and the caller must reject or skip such models (see
- * {@link modelSupportsEffortCeiling}).
- */
 export function clampThinkingLevelToCeiling(
 	model: Model | undefined,
 	level: Effort | undefined,
 	ceiling: Effort | undefined,
 ): Effort | undefined;
-
 export function clampThinkingLevelToCeiling(
 	model: Model | undefined,
 	level: ThinkingLevel | undefined,
 	ceiling: Effort | undefined,
 ): ThinkingLevel | undefined;
-
 export function clampThinkingLevelToCeiling(
 	model: Model | undefined,
 	level: ThinkingLevel | undefined,
@@ -406,26 +244,17 @@ export function clampThinkingLevelToCeiling(
 	if (ceiling === undefined || level === undefined || level === ThinkingLevel.Off || level === ThinkingLevel.Inherit) {
 		return level;
 	}
-	const maxIndex = THINKING_EFFORTS.indexOf(ceiling);
-	if (THINKING_EFFORTS.indexOf(level) <= maxIndex) return level;
+	const maxIndex = effortRank(ceiling);
+	if (effortRank(level) <= maxIndex) return level;
 	const supported = model ? getSupportedEfforts(model) : THINKING_EFFORTS;
-	return supported.findLast(candidate => THINKING_EFFORTS.indexOf(candidate) <= maxIndex) ?? level;
+	return supported.findLast(candidate => effortRank(candidate) <= maxIndex) ?? level;
 }
 
-/**
- * True when `model` can honor a thinking-effort ceiling: it either has no
- * controllable effort surface (nothing to cap) or supports at least one effort
- * at or below the ceiling. Retry-fallback candidate filtering uses this to
- * skip models whose floor would force the session above the ceiling.
- */
 export function modelSupportsEffortCeiling(model: Model, ceiling: Effort): boolean {
 	const supported = getSupportedEfforts(model);
-	if (supported.length === 0) return true;
-	const maxIndex = THINKING_EFFORTS.indexOf(ceiling);
-	return supported.some(candidate => THINKING_EFFORTS.indexOf(candidate) <= maxIndex);
+	return supported.length === 0 || supported.some(candidate => effortRank(candidate) <= effortRank(ceiling));
 }
 
-/** Throws when `model` has no supported effort at or below `task.maxEffort`, so a capped spawn fails instead of running at its floor. */
 export function assertModelSupportsEffortCeiling(
 	model: Model,
 	maxEffort: Effort,
@@ -437,10 +266,6 @@ export function assertModelSupportsEffortCeiling(
 	);
 }
 
-/**
- * {@link assertModelSupportsEffortCeiling} for a task ceiling resolved per model; the error names
- * `task.maxEffortByModel` when a per-model entry, not the global `task.maxEffort`, set the cap.
- */
 export function assertModelFitsTaskEffortCeiling(model: Model, ceiling: ThinkingLevelCeiling | undefined): void {
 	const maxEffort = effortCeilingFor(ceiling, model);
 	if (!maxEffort) return;
@@ -448,20 +273,7 @@ export function assertModelFitsTaskEffortCeiling(model: Model, ceiling: Thinking
 	assertModelSupportsEffortCeiling(model, maxEffort, setting);
 }
 
-/**
- * The provisional concrete level shown while `auto` is configured but before a
- * turn has been classified, and the fallback when classification fails. Prefers
- * the model's `defaultLevel`, otherwise High, clamped into the auto range.
- *
- * Deliberately stays below {@link Effort.Max}: the placeholder must not bill the
- * top tier for a turn nobody classified, so XHigh is passed as a hard ceiling
- * rather than only capping the preferred level — otherwise a sparse `["max"]`
- * ladder would snap straight back up. A model whose ladder offers nothing at or
- * below XHigh therefore has no provisional level, and `auto` leaves the current
- * one in place. Classification itself may still resolve Max on models that
- * expose the tier when the user opts in. Returns `undefined` for non-reasoning
- * models.
- */
+/** Provisional level while `auto` awaits classification; capped at XHigh so Max is never billed unclassified. */
 export function resolveProvisionalAutoLevel(model: Model | undefined): Effort | undefined {
 	if (!model?.reasoning) return undefined;
 	const preferred = model.thinking?.defaultLevel ?? Effort.High;

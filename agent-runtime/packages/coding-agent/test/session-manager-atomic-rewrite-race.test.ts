@@ -716,6 +716,98 @@ describe("SessionManager atomic entry batches", () => {
 		expect(await storage.readText(sessionFile)).not.toContain(custom("possibly-durable-terminal"));
 		await manager.close();
 	});
+
+	it("notifies entries appended while atomic rollback repair waits (both succeeding and failing repair)", async () => {
+		class GatedRepairStorage extends MemorySessionStorage {
+			readonly queue: Array<{
+				started: PromiseWithResolvers<void>;
+				release: PromiseWithResolvers<void>;
+				commit: boolean;
+				error?: Error;
+			}> = [];
+			stickyError: Error | undefined;
+
+			override async writeTextAtomic(filePath: string, content: string, options?: WriteTextAtomicOptions) {
+				const behavior = this.queue.shift();
+				if (behavior) {
+					if (behavior.commit) await super.writeTextAtomic(filePath, content, options);
+					behavior.started.resolve();
+					await behavior.release.promise;
+					if (behavior.error) throw behavior.error;
+					return;
+				}
+				if (this.stickyError) throw this.stickyError;
+				return super.writeTextAtomic(filePath, content, options);
+			}
+		}
+
+		// Case 1: repair succeeds — entry appended during repair wait is notified once after repair finishes.
+		const s1 = new GatedRepairStorage();
+		const m1 = SessionManager.create("/cwd", "/sessions", s1);
+		m1.appendCustomEntry("root");
+		await m1.ensureOnDisk();
+		const seen1: string[] = [];
+		m1.onEntryAppended = entry => {
+			if (entry.type === "custom") seen1.push(entry.customType);
+		};
+		const batchFail1 = Promise.withResolvers<void>();
+		batchFail1.resolve();
+		const repair1 = { started: Promise.withResolvers<void>(), release: Promise.withResolvers<void>(), commit: true };
+		s1.queue.push(
+			{
+				started: Promise.withResolvers<void>(),
+				release: batchFail1,
+				commit: false,
+				error: new Error("batch failed"),
+			},
+			repair1,
+		);
+		const p1 = m1.appendEntriesAtomically(() => m1.appendCustomEntry("staged-1"));
+		await repair1.started.promise;
+		m1.appendCustomEntry("during-repair-ok");
+		repair1.release.resolve();
+		await expect(p1).rejects.toThrow("batch failed");
+		expect(seen1).toEqual(["during-repair-ok"]);
+		await m1.close();
+
+		// Case 2: repair fails — entry appended during repair wait stays pending until later recovery, then notifies once.
+		const s2 = new GatedRepairStorage();
+		const m2 = SessionManager.create("/cwd", "/sessions", s2);
+		m2.appendCustomEntry("root");
+		await m2.ensureOnDisk();
+		const seen2: string[] = [];
+		m2.onEntryAppended = entry => {
+			if (entry.type === "custom") seen2.push(entry.customType);
+		};
+		const batchFail2 = Promise.withResolvers<void>();
+		batchFail2.resolve();
+		const repair2 = {
+			started: Promise.withResolvers<void>(),
+			release: Promise.withResolvers<void>(),
+			commit: false,
+			error: new Error("repair failed"),
+		};
+		s2.queue.push(
+			{
+				started: Promise.withResolvers<void>(),
+				release: batchFail2,
+				commit: false,
+				error: new Error("batch failed"),
+			},
+			repair2,
+		);
+		s2.stickyError = new Error("repair still failing");
+		const p2 = m2.appendEntriesAtomically(() => m2.appendCustomEntry("staged-2"));
+		await repair2.started.promise;
+		m2.appendCustomEntry("during-repair-fail");
+		repair2.release.resolve();
+		await expect(p2).rejects.toBeInstanceOf(SessionPersistenceIndeterminateError);
+		expect(seen2).toEqual([]);
+		s2.stickyError = undefined;
+		await m2.recoverPersistenceFromCurrentState();
+		expect(seen2).toEqual(["during-repair-fail"]);
+		await m2.close();
+	});
 });
 
 /** Second writeFull commits then throws; readback of that failure waits until the third (newer) write lands. */
