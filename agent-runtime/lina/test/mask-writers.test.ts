@@ -6,6 +6,7 @@ import * as path from "node:path";
 import type { ExtensionFactory } from "../../packages/coding-agent/src/extensibility/extensions/types";
 import type { EngineFrame, MaskedFrame } from "../frames";
 import { createMaskExtension, Replies } from "../host-tools";
+import type { SessionFolderGuard } from "../session-guard";
 
 type Handler = (event: Record<string, unknown>, ctx: Record<string, unknown>) => unknown;
 
@@ -33,9 +34,9 @@ interface Events {
 	agentEnd(agent: string): Promise<unknown>;
 }
 
-function extension(core: SlowCore): Events {
+function extension(core: SlowCore, guard?: SessionFolderGuard, resultWaitMs?: number): Events {
 	const handlers = new Map<string, Handler>();
-	const factory: ExtensionFactory = createMaskExtension(new Set(["search"]), core, new Map(), new Set());
+	const factory: ExtensionFactory = createMaskExtension(new Set(["search"]), core, new Map(), new Set(), guard, resultWaitMs);
 	factory({ on: (name: string, handler: Handler) => void handlers.set(name, handler) } as never);
 	const ctx = (agent: string) => ({ agent: { id: agent }, sessionManager: { getArtifactsDir: () => folder } });
 	const fire = (name: string, agent: string, event: Record<string, unknown>) => Promise.resolve(handlers.get(name)!(event, ctx(agent)));
@@ -135,5 +136,26 @@ describe("a result that holds an image and no text", () => {
 		const answer = await extension(core).result("Main", "call_0", { content: [image], details: { path: "RAW.png" } });
 		expect(answer).toMatchObject({ details: {}, isError: true });
 		expect(JSON.stringify(answer)).not.toContain("RAW");
+	});
+});
+
+describe("a result whose mask step does not end well", () => {
+	const RAW_RESULT = { content: [{ type: "text", text: "RAW text" }], details: { path: "RAW.txt" } };
+	const hidden = (answer: unknown) => {
+		expect(answer).toMatchObject({ details: {}, isError: true });
+		expect(JSON.stringify(answer)).not.toContain("RAW");
+	};
+
+	test("is not shown when the files the command wrote are not masked in time", async () => {
+		const guard = { withWrite: () => new Promise<never>(() => {}) } as unknown as SessionFolderGuard;
+		const events = extension(new SlowCore(0), guard, 50);
+		await events.begin("Main", "call_0");
+		await write("written.txt", "RAW from the command");
+		hidden(await events.result("Main", "call_0", RAW_RESULT));
+	}, 5_000);
+
+	test("is not shown when its details cannot be read", async () => {
+		const details = { get path(): string { throw new Error("RAW"); } };
+		hidden(await extension(new SlowCore(0)).result("Main", "call_0", { ...RAW_RESULT, details }));
 	});
 });
