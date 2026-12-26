@@ -278,6 +278,17 @@ jobs:
       - name: Type check
         run: npm run check
 
+      # Ubuntu 24.04 lets a program make the user namespace of Chromium's sandbox only under a profile that allows it.
+      - name: Allow Chromium its sandbox
+        run: |
+          sudo apparmor_parser -r <<EOF
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile playwright-chromium $HOME/.cache/ms-playwright/chromium*/chrome-*/chrome{,-headless-shell} flags=(unconfined) {
+            userns,
+          }
+          EOF
+
       - name: Service tests
         run: npm test
 

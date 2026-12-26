@@ -65,15 +65,17 @@ describe("the browser kit's method", () => {
     const runDir = await fs.mkdtemp(path.join(os.tmpdir(), "kit-"));
     const { origin } = server;
     const gate = await startGate([origin]);
-    const browser = await launch(gate.url);
-    const run = await Run.create("kit", { url: origin, origins: { a: origin, b: origin }, control: origin, runDir }, browser);
+    let browser: Awaited<ReturnType<typeof launch>> | undefined;
+    let run: Run | undefined;
     try {
+      browser = await launch(gate.url);
+      run = await Run.create("kit", { url: origin, origins: { a: origin, b: origin }, control: origin, runDir }, browser);
       const s = new Script(run, runDir);
       await s.call({ action: "open", url: `${origin}/` });
       await script(s, origin);
     } finally {
-      await run.release();
-      await browser.close();
+      await run?.release();
+      await browser?.close();
       await gate.stop();
       await server.stop();
       await fs.rm(runDir, { recursive: true, force: true });

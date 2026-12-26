@@ -49,7 +49,7 @@ npm test
 npm run suite
 ```
 
-**No CI job runs these.** The `Browser task suite` job covers `tests/browser/` only, so run them yourself and give the result in the pull request.
+The `Browser service` job runs the first two. No CI job runs `npm run suite`, so run it yourself and give the result in the pull request.
 
 `npm run test:gate` checks the host behind the real node gate. It needs `LINA_NODE` set to a `lina-node` built with `--features test-tools`, and a hosts entry ([Run the host](../../docs/core/browser.md#run-the-host)).
 
