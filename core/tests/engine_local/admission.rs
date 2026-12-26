@@ -782,6 +782,23 @@ async fn a_failed_turn_and_two_forgets_all_finish_when_the_first_withdraws_a_res
                 scalar::<bool>(&owner, blocked, &[&pid]).await.then_some(())
             })
             .await;
+            // carry takes the forget lock in a separate transaction before fail. Let it finish,
+            // then hold the replacement session at uncarry, even when it updates no rows.
+            let gate = owner_client(&db).await;
+            gate.batch_execute("BEGIN; LOCK TABLE talk.request_parts IN SHARE MODE")
+                .await
+                .unwrap();
+            owner
+                .batch_execute("SELECT pg_advisory_unlock(2752)")
+                .await
+                .unwrap();
+            let uncarry = "SELECT pid FROM pg_locks WHERE locktype = 'relation' AND NOT granted
+                AND relation = 'talk.request_parts'::regclass AND mode = 'RowExclusiveLock'
+                AND pg_backend_pid() = ANY(pg_blocking_pids(pid))";
+            let failing: i32 = wait_until("the failed turn never reached uncarry", async || {
+                col(&gate, uncarry, &[]).await.into_iter().next()
+            })
+            .await;
             // The first forget holds the forget lock and stands ahead of the failing turn for the events lock.
             owner
                 .batch_execute(&format!("BEGIN; {EVENTS_LOCK}"))
@@ -789,18 +806,17 @@ async fn a_failed_turn_and_two_forgets_all_finish_when_the_first_withdraws_a_res
                 .unwrap();
             let forget_result = tokio::spawn(forget_result);
             waits_for_events(&owner, first).await;
-            owner
-                .batch_execute("SELECT pg_advisory_unlock(2752)")
-                .await
-                .unwrap();
-            // Not pg_stat_activity: this transaction would keep its first answer, without the turn's new session.
+            gate.batch_execute("COMMIT").await.unwrap();
+            // Before the repair fail queues for events. With the repair it queues for the forget lock.
             let behind = "SELECT pid FROM pg_locks
-                WHERE locktype = 'advisory' AND NOT granted AND $1 = ANY(pg_blocking_pids(pid))";
+                WHERE locktype = 'advisory' AND NOT granted AND $1 = ANY(pg_blocking_pids(pid))
+                AND ((classid::bigint << 32) | objid::bigint) IN
+                    (hashtextextended('talk.forget_quoted_results', 0), hashtextextended('public.events', 0))";
             wait_until(
                 "the failing turn never waited behind the forget",
                 async || {
                     let waiting: Vec<i32> = col(&owner, behind, &[&first]).await;
-                    waiting.iter().any(|waits| *waits != pid).then_some(())
+                    waiting.contains(&failing).then_some(())
                 },
             )
             .await;
