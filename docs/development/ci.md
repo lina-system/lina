@@ -23,6 +23,7 @@ Every Monday at 03:43 UTC, `queue-trend.yml` checks completed, non-cancelled `me
 
 | Issue | Opened by | Milestone at open |
 | --- | --- | --- |
+| A dependency advisory | `cargo-deny.yml` | none |
 | A test or check that is flaky twice in a week | `flaky_checks.py` | `Upkeep (rolling)` |
 | The merge queue is over its time budget | `queue_trend.py` | `Upkeep (rolling)`, with the `Upkeep` label |
 | A nightly run is red | `nightly_issue.py` | `Upkeep (rolling)` |
@@ -84,6 +85,7 @@ Every part builds the app. `App tests (unit)` runs `check:personal`, regenerates
 
 These workflows run outside `PR OK`.
 
+- `cargo-deny.yml` checks bans and sources when a manifest, lockfile, policy or workflow changes. It checks advisories daily and on root lockfile or policy changes. The three remaining workspace manifests resolve without compiling their sources.
 - `app-native.yml` builds, tests, runs Clippy and checks formatting for `apps/native/` on macOS when the workspace or its workflow changes, and on manual runs.
 - `codeql-swift.yml` analyzes `services/helper/macos/` on changes there and weekly.
 - `ui-qa.yml` runs the browser feature map in `apps/.agents/skills/verify-lina-app/` on `ui`-labelled pull requests.
