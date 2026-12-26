@@ -1,6 +1,6 @@
 # How LINA agents work together
 
-> Architecture: [Agents](ARCHITECTURE.md#agents)
+> Architecture: [Behavior engine (Pieria)](ARCHITECTURE.md#behavior-engine-pieria)
 
 [한국어](AGENT-ROLES.ko.md) · [Workflows](WORKFLOWS.md) · [Assignment examples](design/agent-roles-guide.md)
 
@@ -68,7 +68,7 @@ Every handoff record includes the following items. The user should never have to
 
 How a goal session reaches the user, and where consultations and handoffs between agents appear, follows the [app responsibilities in the architecture](ARCHITECTURE.md#apps).
 
-For consultations, conversation changes, handoffs, and worker runs, share only what the recipient needs and may see. A summary of a private conversation stays private. A worker is a persona-free execution role that a goal opens for a task, receiving only the material and completion criteria for that run. The rule that conversations cannot dispatch workers follows [Agents in the architecture](ARCHITECTURE.md#agents). An observer who spots a delay gains no authority to approve the result or change the original.
+For consultations, conversation changes, handoffs, and worker runs, share only what the recipient needs and may see. A summary of a private conversation stays private. A worker is a persona-free execution role that a goal opens for a task, receiving only the material and completion criteria for that run. The rule that conversations cannot dispatch workers follows [Behavior engine in the architecture](ARCHITECTURE.md#behavior-engine-pieria). An observer who spots a delay gains no authority to approve the result or change the original.
 
 ## Resolve the source of disagreement
 

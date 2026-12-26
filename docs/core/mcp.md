@@ -1,8 +1,8 @@
 # MCP servers
 
-> Architecture: [Library](../ARCHITECTURE.md#library)
+> Architecture: [Library](../ARCHITECTURE.md#library-larnax)
 
-MCP servers are optional external tool extensions ([ARCHITECTURE.md](../ARCHITECTURE.md#library)). Today, `core/src/adapters/wire/servers.rs` loads server definitions from `LINA_HOME/mcp.json` (`mcpServers` object) and passes only the servers listed on the agent (`lina-core agent set --mcp-servers <name,name>`) in the engine `open` frame. The agent's conversation and its [goal sessions](goals.md#goal-sessions-and-the-driver-loop) get them. A goal session may only read through them, like its other tools. A worker's run gets none. Malformed or missing entries are logged and omitted without aborting the turn.
+MCP servers are optional external tool extensions ([ARCHITECTURE.md](../ARCHITECTURE.md#library-larnax)). Today, `core/src/adapters/wire/servers.rs` loads server definitions from `LINA_HOME/mcp.json` (`mcpServers` object) and passes only the servers listed on the agent (`lina-core agent set --mcp-servers <name,name>`) in the engine `open` frame. The agent's conversation and its [goal sessions](goals.md#goal-sessions-and-the-driver-loop) get them. A goal session may only read through them, like its other tools. A worker's run gets none. Malformed or missing entries are logged and omitted without aborting the turn.
 
 ## Configuration fields (`LINA_HOME/mcp.json`)
 

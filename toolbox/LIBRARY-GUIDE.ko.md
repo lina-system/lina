@@ -1,6 +1,6 @@
 # 라르낙스 작성 기준
 
-[English](LIBRARY-GUIDE.md) · [LINA가 일을 끝내는 방식](../docs/WORKFLOWS.ko.md) · [내장 라이브러리](../docs/ARCHITECTURE.ko.md#라이브러리)
+[English](LIBRARY-GUIDE.md) · [LINA가 일을 끝내는 방식](../docs/WORKFLOWS.ko.md) · [내장 라이브러리](../docs/ARCHITECTURE.ko.md#라이브러리-라르낙스)
 
 라르낙스 항목을 만들거나 합칠 때 쓰는 설계 지침이다. 아래 분류와 예시는 설치된 기능 목록이나 고정된 화면 메뉴를 뜻하지 않는다. 현재 구성은 [라르낙스 개요](README.md)에서 확인한다.
 

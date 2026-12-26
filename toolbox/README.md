@@ -1,10 +1,10 @@
 # Larnax
 
-> Architecture: [Library](../docs/ARCHITECTURE.md#library)
+> Architecture: [Library](../docs/ARCHITECTURE.md#library-larnax)
 
 See the [Larnax guide](LIBRARY-GUIDE.md) ([한국어](LIBRARY-GUIDE.ko.md)) to decide what to add, combine, or test.
 
-The `toolbox/` directory holds LINA's certified built-in playbooks, work kits, skills, and official scenarios ([ARCHITECTURE.md](../docs/ARCHITECTURE.md#library)); base rules live in [`../agents/prompts/base/`](../agents/prompts/base/). Nothing in `toolbox/` is created or modified at runtime; owner settings, personal scenarios, and custom skills live in core storage.
+The `toolbox/` directory holds LINA's certified built-in playbooks, work kits, skills, and official scenarios ([ARCHITECTURE.md](../docs/ARCHITECTURE.md#library-larnax)); base rules live in [`../agents/prompts/base/`](../agents/prompts/base/). Nothing in `toolbox/` is created or modified at runtime; owner settings, personal scenarios, and custom skills live in core storage.
 
 ## Certified workflows
 

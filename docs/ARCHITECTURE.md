@@ -6,7 +6,7 @@ The [manifesto](MANIFESTO.md) describes the life LINA aims to support. This docu
 
 **Ground state and derived state.** Only the core commits ground state to storage: identities, grants, originals, goal and task state, and verification evidence. Summaries, Brain indexes, and interpretations from the cognition engine (Moirai), plus the app's unified board projection, are all derived state. So is the graph in Neo4j, which holds only links between records and can be rebuilt from PostgreSQL. Another way to find those links replaces it when measurements show that it works better. Stopping derived processing or the world engine (Cradle) preserves ground state, and withdrawing an original removes its derivatives.
 
-The four aliases (Icarus, Moirai, Cradle, and Mnemosyne) appear only in documentation.
+Six of these modules form the **Psyche System**: the agent runtime (Icarus), the behavior engine (Pieria), the cognition engine (Moirai), the world engine (Cradle), storage (Mnemosyne), and the library (Larnax). The behavior, cognition, and world engines are together called the agent engines, and all three run on Icarus. The core stands beside the Psyche System, not inside it. These names appear only in documentation, except for `psyche/`, the folder that holds the six modules.
 
 ```mermaid
 flowchart TB
@@ -16,13 +16,15 @@ flowchart TB
   end
   subgraph server["Server (trust center)"]
     core["Core"]
-    agents["Agents"]
-    moirai["Cognition engine · Moirai"]
-    cradle["World engine · Cradle"]
-    icarus["Agent runtime · Icarus"]
-    lib["Library"]
+    subgraph psyche["Psyche System"]
+      agents["Behavior engine · Pieria"]
+      moirai["Cognition engine · Moirai"]
+      cradle["World engine · Cradle"]
+      icarus["Agent runtime · Icarus"]
+      lib["Library · Larnax"]
+      storage[("Storage · Mnemosyne")]
+    end
     contracts["Shared contracts"]
-    storage[("Storage · Mnemosyne")]
   end
   node["Services · Worker node (outbound-only)"]
   gw["Model gateway (sole required external service)"]
@@ -43,7 +45,7 @@ flowchart TB
 | Product module | Main components | Decision |
 | --- | --- | --- |
 | Core | Identity, permissions, sessions, work records, verification | Which evidence can confirm a fact, grant, or completion? |
-| Agents | Conversations, goals, routines, workers, subagents | How should we respond and who owns the work? |
+| Behavior engine · Pieria | Voice, character, roles, how conversations and goals are handled, handing work to workers and subagents | How should we respond and who should be asked to take the work? |
 | Agent runtime · Icarus | Model calls, tools, input, cancellation | How does the next step run within scope? |
 | Cognition engine · Moirai | Memory, association, learning, reflection | What does an experience mean and what deserves another look? |
 | World engine · Cradle | Clock, events, encounters, observations | What happened, when, and who learned what? |
@@ -51,7 +53,7 @@ flowchart TB
 | Apps | Web, desktop, mobile, glasses | What should the owner see and where does input go? |
 | Services | Server, worker nodes, helpers, bridges | Which programs connect on each device? |
 | Shared contracts | Requests, events, data formats, versions | What crosses a module boundary and in what form? |
-| Library | Workflows (playbooks), work kits, skills, scenarios | How can a reviewed way of working be reused? |
+| Library · Larnax | Workflows (playbooks), work kits, skills, scenarios | How can a reviewed way of working be reused? |
 
 | Distinction | Boundary |
 | --- | --- |
@@ -75,16 +77,16 @@ The core owns standing duty records. The scheduler supplies only the times to ch
 
 > Detailed docs: [Core](README.md#core)
 
-### Agents
+### Behavior engine (Pieria)
 
-Agents own shared behavior instructions and worker role instructions, deciding whether a request stays in chat, delegates a subagent lookup, opens a goal, or sets a routine.
+Pieria owns shared behavior instructions and worker role instructions, and applies each agent's voice and character. It decides whether a request stays in chat, delegates a subagent lookup, opens a goal, or sets a routine. It can suggest who should take the work, and only the core records who accepted it.
 
 - **No direct worker dispatch from chat.** Simple lookups go to subagents. Work needing accountability, follow-up, a work kit, or a node gets a goal. Only goals dispatch verifiable tasks to workers, and conversations never dispatch workers directly.
 - **Single final accountability.** An agent may run several goals concurrently, consult peers, or delegate linked work, yet the goal owner stays accountable for verifying the final result. The core records routines, and the scheduler supplies only the times to check them.
 - **Proactive preparation boundary.** A recent, explicit interest justifies preparing a distinct result. An inferred interest allows only a light check and one suggestion without opening a goal or worker. Silence conveys no consent, and withdrawal stops work begun solely for that interest.
 - **To-do and question split.** Only actions for the owner become personal to-dos, and decisions alone stay questions. When records already answer a status check, agents do not ask for duplicate updates.
 
-> Detailed docs: [Agents](README.md#agents)
+> Detailed docs: [Behavior engine (Pieria)](README.md#behavior-engine-pieria)
 
 ### Agent runtime (Icarus)
 
@@ -154,11 +156,11 @@ Services connect the server, worker nodes, device helper, and messenger bridges 
 Shared contracts own the requests, events, data formats, and versions that cross module boundaries.
 
 - **Identity, revision, and duplicate guard.** Requests and results identify the run, attempt, sequence, and terminal state. Requests that alter external state, such as sends or submissions, also carry the target and revision fingerprint to distinguish separate acts across retries, restarts, and handoffs. Version mismatches stop communication at handshake, and late results from superseded attempts are rejected.
-- **Directed acyclic dependencies.** Shared contracts depend on no other module's implementation. Icarus depends only on shared contracts among product modules. Agents, Moirai, and Cradle never import one another's implementations. Modules use only the record owner's interface, prohibiting direct writes to another module's tables and cyclic imports.
+- **Directed acyclic dependencies.** Shared contracts depend on no other module's implementation. Icarus depends only on shared contracts among product modules. Pieria, Moirai, and Cradle never import one another's implementations. Modules use only the record owner's interface, prohibiting direct writes to another module's tables and cyclic imports.
 
 > Detailed docs: [Shared contracts](README.md#shared-contracts)
 
-### Library
+### Library (Larnax)
 
 The library versions reviewed workflows (playbooks), work kits, skills, and official scenarios.
 
@@ -166,7 +168,7 @@ The library versions reviewed workflows (playbooks), work kits, skills, and offi
 - **Owner extensions and plugin isolation.** Personal skills, scenarios, connectors, and plugins cannot alter official assets or expand permissions. Third-party plugins require owner approval and pinned versions, and they run only inside isolated container slots.
 - **External-agent worker contract.** LINA's own worker is the default. An agent may recommend an external agent, which runs only when explicitly selected and pinned by the owner for a task or for a named scope of work. They never become defaults or fallbacks, and nodes never install or update them automatically. They follow the full worker contract: goal-owned, evidence-verified, environment-only secrets, node outbound gate, and single gateway ledger.
 
-> Detailed docs: [Library](README.md#library)
+> Detailed docs: [Library (Larnax)](README.md#library-larnax)
 
 ## From request to verification
 

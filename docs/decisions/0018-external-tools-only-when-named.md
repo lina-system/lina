@@ -1,6 +1,6 @@
 # 0018. LINA's own worker is the default and other coding tools run only when named
 
-**Accepted** · [Decision index](README.md) · [External-agent contract](../ARCHITECTURE.md#library)
+**Accepted** · [Decision index](README.md) · [External-agent contract](../ARCHITECTURE.md#library-larnax)
 
 ## The choice
 
@@ -26,7 +26,7 @@ The current product differs in three ways:
 
 - Of the outside coding tools, only `omo` [runs as named](../core/nodes.md#current-worker-tools-confinement-leases-and-files), on nodes that enable it. If a new task names Claude Code, Codex or Antigravity, LINA's own worker runs instead. Grok is not listed.
 - The agent's goal session names `omo` on a task. The core does not check that the person asked for it.
-- A request covers one task at a time in the code. The [architecture](../ARCHITECTURE.md#library) also allows a wider scope.
+- A request covers one task at a time in the code. The [architecture](../ARCHITECTURE.md#library-larnax) also allows a wider scope.
 
 Continuing an open session is not built. Nobody has tested whether each tool lets LINA find a session, or see that the person is still typing. Supervising a named run is [open work](https://github.com/lina-system/lina/issues/1821).
 

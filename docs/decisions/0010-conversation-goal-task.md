@@ -1,6 +1,6 @@
 # 0010. Conversation, goal and task are three separate levels
 
-**Accepted** · [Decision index](README.md) · [Agents in the architecture](../ARCHITECTURE.md#agents)
+**Accepted** · [Decision index](README.md) · [Behavior engine in the architecture](../ARCHITECTURE.md#behavior-engine-pieria)
 
 ## The choice
 

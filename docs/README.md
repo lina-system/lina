@@ -15,12 +15,12 @@ If an example conflicts with the architecture, follow the architecture. Check th
 | --- | --- |
 | Understand why a design choice was made | [Design decision records](decisions/README.md) |
 | Find the responsible module | [Product modules](#product-modules) · [Module names](development/modules.md) · [Shared contracts](#shared-contracts) |
-| Follow a request | [Agents](#agents) · [Agent runtime](#agent-runtime-icarus) · [Verification](#from-request-to-verification) |
+| Follow a request | [Behavior engine](#behavior-engine-pieria) · [Agent runtime](#agent-runtime-icarus) · [Verification](#from-request-to-verification) |
 | Trace a memory or simulated event | [Cognition](#cognition-engine-moirai) · [World simulation](#world-engine-cradle) · [Access](#authority-and-recovery) |
 | Identify a program or store | [Apps](#apps) · [Services](#services) · [Storage](#storage-mnemosyne) |
 | Give an agent a specific assignment | [Assignment examples](design/agent-roles-guide.md) ([한국어](design/agent-roles-guide.ko.md)) |
 | Add a reusable method to Larnax | [Larnax guide](../toolbox/LIBRARY-GUIDE.md) ([한국어](../toolbox/LIBRARY-GUIDE.ko.md)) |
-| Design a screen or workflow | [Design guide](../DESIGN.md) · [UX laws](design/ux-laws.md) · [Design](design/README.md) · [Apps](#apps) · [Larnax](#library) |
+| Design a screen or workflow | [Design guide](../DESIGN.md) · [UX laws](design/ux-laws.md) · [Design](design/README.md) · [Apps](#apps) · [Larnax](#library-larnax) |
 | Submit or operate a change | [Development](development/README.md) · [Server operations](operations/README.md) · [Releases](releases/README.md) |
 
 ## Product modules
@@ -33,10 +33,10 @@ If an example conflicts with the architecture, follow the architecture. Check th
 - **Primary:** [Core module](../core/README.md) · [Conversation](core/talk.md) · [Goals and evidence](core/goals.md) · [Multi-step goals](design/multi-step-execution.md) · [External messages](core/channels.md) · [Capture](core/capture.md) · [Permissions](core/permissions.md) · [Views](core/views.md)
 - [Architecture](ARCHITECTURE.md#core) · [Goal API](../contracts/openapi/goals.yaml) · [Conversation API](../contracts/openapi/talk.yaml) · [Core data](store.md#schemas) · [Voice evaluation](core/voice.md)
 
-### Agents
+### Behavior engine (Pieria)
 
 - **Primary:** [Agent roles](AGENT-ROLES.md) · [에이전트 역할](AGENT-ROLES.ko.md) · [Agents module](../agents/README.md) · [Assignments](design/agent-roles-guide.md) · [역할 배정](design/agent-roles-guide.ko.md) · [Request routing](core/kinds.md) · [Multi-agent routing](design/multi-agent-routing.md) · [Routines](core/routines.md)
-- [Architecture](ARCHITECTURE.md#agents) · [Workflows](WORKFLOWS.md) · [워크플로](WORKFLOWS.ko.md)
+- [Architecture](ARCHITECTURE.md#behavior-engine-pieria) · [Workflows](WORKFLOWS.md) · [워크플로](WORKFLOWS.ko.md)
 
 ### Agent runtime (Icarus)
 
@@ -73,12 +73,12 @@ If an example conflicts with the architecture, follow the architecture. Check th
 - **Primary:** [Frame protocol](core/engine.md) · [Server API](core/README.md) · [Event stream](core/events.md) · [Contracts module](../contracts/README.md)
 - [Architecture](ARCHITECTURE.md#shared-contracts) · [Platform](../contracts/openapi/platform.yaml) · [Permissions](../contracts/openapi/permissions.yaml) · [Goals](../contracts/openapi/goals.yaml) · [Memory](../contracts/openapi/memory.yaml) · [Nodes](../contracts/openapi/platform-node.yaml)
 
-### Library
+### Library (Larnax)
 
 Larnax is the module for reusable methods. Its source directory is `toolbox/`.
 
 - **Primary:** [Built-in assets](../toolbox/README.md) · [External connectors](core/mcp.md)
-- [Architecture](ARCHITECTURE.md#library) · [Larnax guide](../toolbox/LIBRARY-GUIDE.md) · [라르낙스 작성 기준](../toolbox/LIBRARY-GUIDE.ko.md) · [Scenarios](../toolbox/README.md#scenario-review) · [Routing](core/talk.md#two-axis-request-routing-and-kind-labels)
+- [Architecture](ARCHITECTURE.md#library-larnax) · [Larnax guide](../toolbox/LIBRARY-GUIDE.md) · [라르낙스 작성 기준](../toolbox/LIBRARY-GUIDE.ko.md) · [Scenarios](../toolbox/README.md#scenario-review) · [Routing](core/talk.md#two-axis-request-routing-and-kind-labels)
 
 ## From request to verification
 

@@ -1,6 +1,6 @@
 # How to write entries for Larnax
 
-[한국어](LIBRARY-GUIDE.ko.md) · [How LINA gets work done](../docs/WORKFLOWS.md) · [Built-in library](../docs/ARCHITECTURE.md#library)
+[한국어](LIBRARY-GUIDE.ko.md) · [How LINA gets work done](../docs/WORKFLOWS.md) · [Built-in library](../docs/ARCHITECTURE.md#library-larnax)
 
 Use this design guide when you add or combine entries in Larnax. The categories and examples describe choices for authors. They imply no installed capability or fixed menu. See the [library overview](README.md) for the current layout.
 

@@ -1,6 +1,6 @@
 # Agents
 
-> Architecture: [Agents](../docs/ARCHITECTURE.md#agents)
+> Architecture: [Behavior engine (Pieria)](../docs/ARCHITECTURE.md#behavior-engine-pieria)
 
 Shared behavior rules and worker role prompts owned by the `agents` product module (#2187).
 

@@ -1,6 +1,6 @@
 # Work kits
 
-> Architecture: [Library](../../docs/ARCHITECTURE.md#library)
+> Architecture: [Library](../../docs/ARCHITECTURE.md#library-larnax)
 
 A work kit is what a LINA Worker run is given for its task's kind of work. Each kit is one folder, `toolbox/kits/<kind>/`, with four parts.
 

@@ -1,8 +1,8 @@
 # Request kinds
 
-> Architecture: [Agents](../ARCHITECTURE.md#agents)
+> Architecture: [Behavior engine (Pieria)](../ARCHITECTURE.md#behavior-engine-pieria)
 
-`talk` sorts a person's request by two independent parts ([ARCHITECTURE.md](../ARCHITECTURE.md#agents)):
+`talk` sorts a person's request by two independent parts ([ARCHITECTURE.md](../ARCHITECTURE.md#behavior-engine-pieria)):
 
 - `how`: the method, meaning what the person wants done.
 - `what`: the target the method applies to. Optional: left out when neither the message nor the conversation names a target. There is no "other" target.

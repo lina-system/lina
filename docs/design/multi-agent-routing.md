@@ -1,8 +1,8 @@
 # Multi-agent routing and independent replies
 
-> Architecture: [Agents](../ARCHITECTURE.md#agents)
+> Architecture: [Behavior engine (Pieria)](../ARCHITECTURE.md#behavior-engine-pieria)
 
-Aligns with [Agents](../ARCHITECTURE.md#agents), [Agent runtime (Icarus)](../ARCHITECTURE.md#agent-runtime-icarus), and [Core domains](../ARCHITECTURE.md#core).
+Aligns with [Behavior engine (Pieria)](../ARCHITECTURE.md#behavior-engine-pieria), [Agent runtime (Icarus)](../ARCHITECTURE.md#agent-runtime-icarus), and [Core domains](../ARCHITECTURE.md#core).
 
 [Design notes](README.md) · [Agent roles](../AGENT-ROLES.md) · [Conversation (`talk`)](../core/talk.md)
 

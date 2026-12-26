@@ -1,6 +1,6 @@
 # 0020. Official methods stay fixed at run time and each agent owns its skills
 
-**Accepted** · [Decision index](README.md) · [Library](../ARCHITECTURE.md#library)
+**Accepted** · [Decision index](README.md) · [Library](../ARCHITECTURE.md#library-larnax)
 
 ## The choice
 

@@ -2,7 +2,7 @@
 
 **A workflow library for goals and tasks**
 
-[한국어](WORKFLOWS.ko.md) · [Agent roles](AGENT-ROLES.md) · [Agent runtime (Icarus)](ARCHITECTURE.md#agent-runtime-icarus) · [Library](ARCHITECTURE.md#library)
+[한국어](WORKFLOWS.ko.md) · [Agent roles](AGENT-ROLES.md) · [Agent runtime (Icarus)](ARCHITECTURE.md#agent-runtime-icarus) · [Library](ARCHITECTURE.md#library-larnax)
 
 These design principles describe how LINA takes on work, hands it off, and verifies the result. The examples distinguish goals, tasks, and personal to-dos for this workflow. Check the [architecture](ARCHITECTURE.md#authority-and-recovery) and current service support for what can run. Examples confer no permissions.
 
@@ -14,7 +14,7 @@ LINA checks the timetable and replies with the trains that run on Friday. At tha
 
 Even for the same train, work remains after that answer. Two people need to travel together. LINA has to check whether a booking connection exists, whether adjacent seats are open, and how much is due and by when. If the service supports only opening the booking screen, the user takes over there. The booking is not confirmed yet.
 
-Contract definitions for goals, tasks, routines, to-dos, and questions follow [Agents in the architecture](ARCHITECTURE.md#agents). A responsibility with no end, such as a check every Monday, is a [routine](core/routines.md) rather than a goal. The agent responsible for it runs each check as defined until the routine's own stop condition, and a mood is no reason to skip one.
+Contract definitions for goals, tasks, routines, to-dos, and questions follow [Behavior engine in the architecture](ARCHITECTURE.md#behavior-engine-pieria). A responsibility with no end, such as a check every Monday, is a [routine](core/routines.md) rather than a goal. The agent responsible for it runs each check as defined until the routine's own stop condition, and a mood is no reason to skip one.
 
 ## When conversation becomes a goal, subagent, or routine
 
@@ -22,7 +22,7 @@ A conversation is enough on its own. A new goal should not appear every time the
 
 LINA first checks what it still needs to own after this reply.
 
-- Work that LINA must keep managing after the user steps away, wait on for a later check, or build from the results of several workers becomes a goal. Ongoing responsibility decides this, not how long the work takes. Work that requires a node or a work kit also goes into a goal, even when it has only one task. The rule that conversations never dispatch workers follows [Agents in the architecture](ARCHITECTURE.md#agents).
+- Work that LINA must keep managing after the user steps away, wait on for a later check, or build from the results of several workers becomes a goal. Ongoing responsibility decides this, not how long the work takes. Work that requires a node or a work kit also goes into a goal, even when it has only one task. The rule that conversations never dispatch workers follows [Behavior engine in the architecture](ARCHITECTURE.md#behavior-engine-pieria).
 - When LINA can compare materials and reach a judgment inside the conversation, LINA attaches only the workflow (playbook) needed for that turn. Many requests end once LINA gives the answer and its evidence.
 - When a short answer or a lookup is enough, LINA replies directly. A simple lookup or comparison stays a lookup even when it takes a while. The design runs it as a subagent in the background so the conversation can go on, and the agent brings the result into the conversation when it is ready. Today a subagent finishes within the reply that started it.
 
