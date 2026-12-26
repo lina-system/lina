@@ -5,7 +5,7 @@ from urllib.parse import parse_qs
 
 import pytest
 
-from scripts.ci.pr_trend import Budget, budget, decide, percentiles, report, revert_summary
+from scripts.ci.pr_trend import Budget, budget, decide, job_summary, percentiles, report, revert_summary
 
 NOW = datetime(2026, 12, 18, 17, 23, tzinfo=timezone.utc)
 
@@ -136,6 +136,19 @@ def test_small_week_reports_job_times_across_pages_without_touching_issues():
     assert "Failed runs: 1/1" in summary
     assert "[`Lint`](https://ci/jobs/1) 901s (1/101 over 900s)" in summary
     assert "p50=3s, p90=7s, max=19s" in summary
+
+
+def test_busy_week_reads_the_jobs_of_a_spread_sample():
+    read = []
+
+    def api(path):
+        read.append(int(path.split("/")[5]))
+        return {"jobs": []}
+
+    summary = job_summary(api, "o/r", [{"id": i} for i in range(736)])
+    assert len(read) == 100 and read == sorted(set(read))
+    assert read[0] < 8 and read[-1] >= 728
+    assert "100 of 736 runs" in summary
 
 
 @pytest.mark.parametrize(("quick", "ci", "expected"), [

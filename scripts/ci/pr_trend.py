@@ -18,6 +18,8 @@ from scripts.ci.nightly_issue import Api, _gh, _paged
 
 TITLE = "CI: pull requests over their time budget"
 MIN_RUNS = 20
+# Each run costs a request, and the hourly limit is shared with the merge gates.
+JOB_SAMPLE = 100
 JOB_LIMIT = 15 * 60
 FAILED = ("failure", "timed_out", "startup_failure")
 
@@ -81,8 +83,9 @@ def elapsed(start: str, end: str) -> int:
 
 
 def job_summary(api: Api, repo: str, runs: list[dict]) -> str:
+    size = min(len(runs), JOB_SAMPLE)
     waits, durations = [], []
-    for run in runs:
+    for run in (runs[i * len(runs) // size] for i in range(size)):
         path = f"repos/{repo}/actions/runs/{run['id']}/jobs?filter=all"
         for job in _paged(api, path, "jobs"):
             if job["conclusion"] == "skipped" or not job.get("started_at"):
@@ -100,7 +103,8 @@ def job_summary(api: Api, repo: str, runs: list[dict]) -> str:
         p50, p90 = percentiles(waits)
         wait = f"p50={p50}s, p90={p90}s, max={max(waits)}s"
     over = sum(seconds > JOB_LIMIT for seconds, _, _ in durations)
-    return (f"Longest job: {longest} ({over}/{len(durations)} over {JOB_LIMIT}s).\n\n"
+    return (f"Jobs read from {size} of {len(runs)} runs, spread over the week.\n\n"
+            f"Longest job: {longest} ({over}/{len(durations)} over {JOB_LIMIT}s).\n\n"
             f"Runner wait (job creation to start, n={len(waits)}): {wait}.")
 
 
