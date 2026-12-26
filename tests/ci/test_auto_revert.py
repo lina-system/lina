@@ -88,6 +88,7 @@ def test_sweep_after_main_retry_even_if_reporting_failed(result, event, branch, 
     assert condition(sweep["if"], ctx) is sweeps
     assert evaluate(sweep["steps"][0]["with"]["ref"], ctx) == "main"
     assert evaluate(sweep["steps"][-1]["env"]["INVESTIGATED_RUN_ID"], ctx) == 42
+    assert evaluate(sweep["steps"][-1]["env"]["INVESTIGATED_SHA"], ctx) == ctx["github"]["event"]["workflow_run"]["head_sha"]
 
 
 def test_sweep_propagates_gate_failure(tmp_path):
