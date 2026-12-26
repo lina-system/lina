@@ -1,4 +1,4 @@
-//! Runs the shared inputs of `contracts/masking/inputs.json` against [`redact::captured`]. The macOS helper runs its
+//! Runs the shared inputs of `inputs.json` against [`captured`]. The macOS helper runs its
 //! Swift copy of the rules against the same file (`MaskInputTests.swift`).
 
 use std::sync::LazyLock;
@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::Deserialize;
 
-use super::redact::{KEY_MASK, SECRET, captured};
+use psyche_masking::{KEY_MASK, SECRET, captured};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,7 +30,7 @@ enum Piece {
 }
 
 static INPUTS: LazyLock<Vec<Case>> = LazyLock::new(|| {
-    let file = include_str!("../../../contracts/masking/inputs.json");
+    let file = include_str!("../inputs.json");
     serde_json::from_str::<Inputs>(file).unwrap().cases
 });
 

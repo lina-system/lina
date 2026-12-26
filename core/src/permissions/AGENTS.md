@@ -1,6 +1,6 @@
 # Permissions
 
-Decides whether a call runs, runs on a kept copy, asks on a card, or is blocked. It also owns approvals, decision rows, secrets, redaction, passkeys, pairings and MCP sign-ins. Behavior is described in [permissions.md](../../../docs/core/permissions.md), [secrets.md](../../../docs/core/secrets.md), [mcp.md](../../../docs/core/mcp.md) and [spend.md](../../../docs/core/spend.md).
+Decides whether a call runs, runs on a kept copy, asks on a card, or is blocked. It also owns approvals, decision rows, secrets, redaction, passkeys, pairings and MCP sign-ins. The masking itself is the crate [contracts/masking](../../../contracts/masking/README.md), named `redact` here. Behavior is described in [permissions.md](../../../docs/core/permissions.md), [secrets.md](../../../docs/core/secrets.md), [mcp.md](../../../docs/core/mcp.md) and [spend.md](../../../docs/core/spend.md).
 
 ## STRUCTURE
 
@@ -11,7 +11,6 @@ Decides whether a call runs, runs on a kept copy, asks on a card, or is blocked.
 | `mcp_oauth/` | Grant store, loopback proxy, sign-in relay, renewal, sign-out and revocation |
 | `passkey/` | A stand-in passkey for tests |
 | `policy/` | Read and write rules; `policy/command/` reads shell text |
-| `redact/` | Card, account and ID numbers |
 | `secrets/` | The `op` backend, and the grounds for a task to use an item |
 
 ## WHERE TO LOOK

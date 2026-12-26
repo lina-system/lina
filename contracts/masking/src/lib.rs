@@ -10,7 +10,7 @@ use serde_json::Value;
 
 mod numbers;
 
-pub(crate) use numbers::luhn;
+pub use numbers::luhn;
 
 pub const SECRET: &str = "«redacted-secret»";
 
@@ -22,7 +22,7 @@ pub fn exact(values: &[String], text: &str) -> String {
 }
 
 /// Removes control characters other than line ends and tabs so dropped bytes cannot split a secret before masking.
-pub(crate) fn strip_dropped_controls(text: &str) -> String {
+pub fn strip_dropped_controls(text: &str) -> String {
     text.chars()
         .filter(|&c| !c.is_control() || matches!(c, '\r' | '\n' | '\t'))
         .collect()
@@ -103,7 +103,7 @@ fn masked(
 pub const KEY_MASK: &str = "[REDACTED PRIVATE KEY]";
 
 /// Bounded label (`ENCRYPTED`, etc.) so a marker straddling two reads fits in `MARKER_BYTES`.
-pub(crate) static KEY_MARKER: LazyLock<bytes::Regex> =
+pub static KEY_MARKER: LazyLock<bytes::Regex> =
     LazyLock::new(|| bytes::Regex::new("-----(BEGIN|END)[A-Z ]{0,48}PRIVATE KEY-----").unwrap());
 
 const MARKER_BYTES: usize = 10 + 48 + 16;
@@ -194,7 +194,7 @@ fn mask_key_blocks(text: &str, cut: bool) -> String {
 pub fn key_blocks(text: &str) -> String {
     mask_key_blocks(text, false)
 }
-pub(crate) fn cut_key_blocks(text: &str) -> String {
+pub fn cut_key_blocks(text: &str) -> String {
     mask_key_blocks(text, true)
 }
 
@@ -1190,19 +1190,19 @@ pub fn stored(text: &str) -> String {
 
 /// Masks what [`stored`] does and also card, bank account and national ID numbers, for text a device collected.
 /// Names and phone numbers stay. Other callers keep [`stored`]: some refuse a text that it changes.
-pub(crate) fn captured(text: &str) -> String {
+pub fn captured(text: &str) -> String {
     numbers::mask(&stored(text))
 }
 
 /// [`stored`] for every string of a JSON value. A field's name also judges every text and number inside a list or an
 /// object under it, by the same rules as a direct text.
-pub(crate) fn stored_json(content: &Value) -> Value {
+pub fn stored_json(content: &Value) -> Value {
     json(content, stored, |_, _| false)
 }
 
 /// [`captured`] for a JSON value, with the names of [`stored_json`]. A card, account or ID number written as a JSON
 /// number is masked too, and the name of an array labels each number in it.
-pub(crate) fn captured_json(content: &Value) -> Value {
+pub fn captured_json(content: &Value) -> Value {
     json(content, captured, |name, value| match value {
         Value::String(text) => numbers::named(name, &text.replace('\0', "")),
         Value::Number(n) => {

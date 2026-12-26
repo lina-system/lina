@@ -1,8 +1,8 @@
 import XCTest
 @testable import HelperCore
 
-/// Runs the shared inputs of `contracts/masking/inputs.json`. The core runs its own rules against the
-/// same file (`core/src/permissions/mask_inputs.rs`).
+/// Runs the shared inputs of `contracts/masking/inputs.json`. The Rust rules run against the
+/// same file (`contracts/masking/tests/inputs.rs`).
 final class MaskInputTests: XCTestCase {
     private struct Inputs: Decodable { let cases: [Case] }
 

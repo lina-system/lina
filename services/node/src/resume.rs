@@ -10,7 +10,6 @@ use lina_core::goals::contract::resume::{
     local_name,
 };
 use lina_core::large_files::{LARGEST, Pointer};
-use lina_core::permissions::redact;
 use lina_core::wire::worker::Journal;
 use rustix::fs::{FileType, Mode};
 
@@ -174,7 +173,7 @@ fn files(
         .map(|name| {
             let (bytes, executable) = read(work, &name, budget, given)?;
             if let Ok(s) = std::str::from_utf8(&bytes)
-                && redact::stored(s) != s
+                && psyche_masking::stored(s) != s
             {
                 return Err(Failure::Workspace);
             }

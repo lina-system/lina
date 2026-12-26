@@ -2,7 +2,7 @@ import Foundation
 
 /// Masks passwords, credentials, and card, account and national ID numbers on the device, before
 /// an event is handed over. Names and phone numbers stay. The core masks again when it keeps an
-/// original (`core/src/permissions/redact.rs`).
+/// original (`contracts/masking/src/lib.rs`).
 enum CaptureMask {
     static let mask = "«redacted-secret»"
 
@@ -134,7 +134,7 @@ enum CaptureMask {
 
     /// Whether the text from one of `namePrefix` on is a part of a name: words, numbers and times, and
     /// at most one short hash. A key has a long part that mixes digits and cases. As `reads_as_name` in
-    /// `core/src/permissions/redact.rs`.
+    /// `contracts/masking/src/lib.rs`.
     private static func readsAsName(_ text: Substring) -> Bool {
         let plain = #"^(?:[A-Za-z]{0,24}[0-9]{0,4}|[0-9]{1,14}[A-Za-z]{0,2}|[0-9]{8}T[0-9]{4,6}Z?)$"#
         let others = text.split(whereSeparator: { "_.=-".contains($0) }).filter { part in
