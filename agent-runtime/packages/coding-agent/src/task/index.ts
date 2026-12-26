@@ -1,4 +1,73 @@
 /**
+ * Task tool — delegates single or batched tasks to specialized subagents.
+ */
+import * as path from "node:path";
+import type {
+	AgentTool,
+	AgentToolResult,
+	AgentToolUpdateCallback,
+	ToolSpeculationPolicy,
+} from "@lina-agent-runtime/agent-core";
+import type { Usage } from "@lina-agent-runtime/ai";
+import { $env, isRecord, logger, prompt } from "@lina-agent-runtime/utils";
+import type { ToolSession } from "..";
+import { AsyncJobError, type AsyncJobManagerApi } from "../async";
+import { appendToolResult, createTaskWidgetInputs, type TextTap } from "../async/text-tap";
+import type { EffectiveExtensionRoots } from "../capability/types";
+import type { Settings } from "../config/settings";
+import type { Theme } from "../extensibility/extensions/render-types";
+import { hasResolvableTranscript } from "../internal-urls/registry-helpers";
+import { IrcBus } from "../irc/bus";
+import { isSessionIrcEnabled } from "../irc/messaging";
+import taskDescriptionTemplate from "../prompts/tools/task.md" with { type: "text" };
+import taskAsyncContractTemplate from "../prompts/tools/task-async-contract.md" with { type: "text" };
+import taskCoordinationAdvisoryTemplate from "../prompts/tools/task-coordination-advisory.md" with { type: "text" };
+import taskFollowUpTemplate from "../prompts/tools/task-follow-up.md" with { type: "text" };
+import taskSpawnFeedbackTemplate from "../prompts/tools/task-spawn-feedback.md" with { type: "text" };
+import taskSpecializationAdvisoryTemplate from "../prompts/tools/task-specialization-advisory.md" with { type: "text" };
+import { AgentRegistry, isResumable } from "../registry/agent-registry";
+import { TASK_EFFORTS, type TaskEffort } from "../thinking/levels";
+import { truncateForPrompt } from "../tools/approval";
+import { cfgAsyncEnabled } from "../tools/settings";
+import { hasWaitTool } from "../tools/wait";
+import { type DiscoveryResult, discoverAgents, getAgentDiscoverySources } from "./discovery";
+import type { SubagentToolResult, WakeJobUpdate } from "./executor";
+import { getPerCallModelAdvertisement, type PerCallModelAdvertisement } from "./model-approval";
+import { generateTaskName } from "./name-generator";
+import { AgentOutputManager } from "./output-manager";
+import { mapWithConcurrencyLimitAllSettled, Semaphore } from "./parallel";
+import { isReadOnlyAgent } from "./read-only-policy";
+import { repairTaskParams } from "./repair-args";
+import { formatTaskResultSummary } from "./result-summary";
+import {
+	cfgTaskBatch,
+	cfgTaskDisabledAgents,
+	cfgTaskEnableEffort,
+	cfgTaskIsolationApply,
+	cfgTaskIsolationEnabled,
+	cfgTaskMaxConcurrency,
+	cfgTaskMaxRecursionDepth,
+	cfgTaskMaxRuntimeMs,
+	cfgTaskSpeculativeLaunch,
+	cfgTaskSteps,
+	cfgTaskStructured,
+	perCallModelEnabled,
+} from "./settings";
+import { isScoutSpawnable, resolveSpawnPolicy } from "./spawn-policy";
+import { type SpawnPermit, SpawnRun } from "./spawn-run";
+import { type TaskLauncher, TaskLaunchSession } from "./speculative-launch";
+import { renderStepsBrief } from "./steps";
+import {
+	type EffectiveSubagentPolicy,
+	invalidModelSelectorReason,
+	normalizeModelSelector,
+	renderSubagentUserPrompt,
+	resolveEffectiveSubagentPolicy,
+	runStructuredSubagent,
+	StructuredSubagentError,
+	type StructuredSubagentRequest,
+} from "./structured-subagent";
+/**
  * Task tool - Delegate tasks to specialized agents.
  *
  * Discovers agent definitions from:
@@ -14,33 +83,14 @@
  *   - Session artifacts for debugging
  */
 import { subprocessToolRegistry } from "./subprocess-tool-registry";
-import { isTaskToolDetails } from "./task-details";
-import * as path from "node:path";
-import type {
-	AgentTool,
-	AgentToolResult,
-	AgentToolUpdateCallback,
-	ToolSpeculationPolicy,
-} from "@lina-agent-runtime/agent-core";
-import type { Usage } from "@lina-agent-runtime/ai";
-import { $env, isRecord, logger, prompt } from "@lina-agent-runtime/utils";
-import type { ToolSession } from "..";
-import type { EffectiveExtensionRoots } from "../capability/types";
-import type { Settings } from "../config/settings";
-import taskDescriptionTemplate from "../prompts/tools/task.md" with { type: "text" };
-import taskAsyncContractTemplate from "../prompts/tools/task-async-contract.md" with { type: "text" };
-import taskCoordinationAdvisoryTemplate from "../prompts/tools/task-coordination-advisory.md" with { type: "text" };
-import taskFollowUpTemplate from "../prompts/tools/task-follow-up.md" with { type: "text" };
-import taskSpawnFeedbackTemplate from "../prompts/tools/task-spawn-feedback.md" with { type: "text" };
-import taskSpecializationAdvisoryTemplate from "../prompts/tools/task-specialization-advisory.md" with { type: "text" };
-import { AgentRegistry, isResumable } from "../registry/agent-registry";
-import { truncateForPrompt } from "../tools/approval";
-import { hasWaitTool } from "../tools/wait";
-import { IrcBus } from "../irc/bus";
-import { isSessionIrcEnabled } from "../irc/messaging";
-import { isReadOnlyAgent } from "./read-only-policy";
-import { formatTaskResultSummary } from "./result-summary";
-import { isScoutSpawnable, resolveSpawnPolicy } from "./spawn-policy";
+import {
+	type AgentProgress,
+	isTaskToolDetails,
+	type SingleResult,
+	type TaskItem,
+	type TaskParams,
+	type TaskToolDetails,
+} from "./task-details";
 import {
 	type AgentDefinition,
 	canSpawnAtDepth,
@@ -51,46 +101,22 @@ import {
 	type PartSpot,
 	type TaskToolSchemaInstance,
 } from "./types";
-import type { AgentProgress, SingleResult, TaskItem, TaskParams, TaskToolDetails } from "./task-details";
-import { AsyncJobError, type AsyncJobManagerApi } from "../async";
-import { hasResolvableTranscript } from "../internal-urls/registry-helpers";
-import { type DiscoveryResult, discoverAgents, getAgentDiscoverySources } from "./discovery";
-import { getPerCallModelAdvertisement, type PerCallModelAdvertisement } from "./model-approval";
-import { generateTaskName } from "./name-generator";
-import { AgentOutputManager } from "./output-manager";
-import { mapWithConcurrencyLimitAllSettled, Semaphore } from "./parallel";
-import { renderStepsBrief } from "./steps";
-import { repairTaskParams } from "./repair-args";
-import {
-	invalidModelSelectorReason,
-	normalizeModelSelector,
-	renderSubagentUserPrompt,
-	resolveEffectiveSubagentPolicy,
-	runStructuredSubagent,
-	StructuredSubagentError,
-	type StructuredSubagentRequest,
-} from "./structured-subagent";
-import { type SpawnPermit, SpawnRun } from "./spawn-run";
-import { type TaskLauncher, TaskLaunchSession } from "./speculative-launch";
-import { appendToolResult, createTaskWidgetInputs, type TextTap } from "../async/text-tap";
-import type { SubagentToolResult, WakeJobUpdate } from "./executor";
-import { cfgAsyncEnabled } from "../tools/settings";
-import {
-	cfgTaskBatch,
-	cfgTaskDisabledAgents,
-	cfgTaskEnableEffort,
-	cfgTaskIsolationApply,
-	cfgTaskIsolationEnabled,
-	cfgTaskMaxConcurrency,
-	cfgTaskMaxRecursionDepth,
-	cfgTaskMaxRuntimeMs,
-	cfgTaskSpeculativeLaunch,
-	cfgTaskSteps,
-	cfgTaskStructured,
-	perCallModelEnabled,
-} from "./settings";
-import type { Theme } from "../extensibility/extensions/render-types";
-import { TASK_EFFORTS, type TaskEffort } from "../thinking/levels";
+
+// Re-export types and utilities
+export { loadBundledAgents as BUNDLED_AGENTS } from "./agents";
+export { discoverCommands, expandCommand, getCommand } from "./commands";
+export { discoverAgents, getAgent } from "./discovery";
+export { AgentOutputManager } from "./output-manager";
+export * from "./read-only-policy";
+export * from "./result-summary";
+export type { AgentProgress, SingleResult, TaskParams, TaskToolDetails } from "./task-details";
+export type { AgentDefinition, SubagentEventPayload, SubagentLifecyclePayload, SubagentProgressPayload } from "./types";
+export {
+	TASK_SUBAGENT_EVENT_CHANNEL,
+	TASK_SUBAGENT_LIFECYCLE_CHANNEL,
+	TASK_SUBAGENT_PROGRESS_CHANNEL,
+	taskSchema,
+} from "./types";
 
 function createUsageTotals(): Usage {
 	return {
@@ -108,44 +134,19 @@ function addUsageTotals(target: Usage, usage: Partial<Usage>): void {
 	const output = usage.output ?? 0;
 	const cacheRead = usage.cacheRead ?? 0;
 	const cacheWrite = usage.cacheWrite ?? 0;
-	const totalTokens = usage.totalTokens ?? input + output + cacheRead + cacheWrite;
-	const cost =
-		usage.cost ??
-		({
-			input: 0,
-			output: 0,
-			cacheRead: 0,
-			cacheWrite: 0,
-			total: 0,
-		} satisfies Usage["cost"]);
-
 	target.input += input;
 	target.output += output;
 	target.cacheRead += cacheRead;
 	target.cacheWrite += cacheWrite;
-	target.totalTokens += totalTokens;
-	target.cost.input += cost.input;
-	target.cost.output += cost.output;
-	target.cost.cacheRead += cost.cacheRead;
-	target.cost.cacheWrite += cost.cacheWrite;
-	target.cost.total += cost.total;
+	target.totalTokens += usage.totalTokens ?? input + output + cacheRead + cacheWrite;
+	if (usage.cost) {
+		target.cost.input += usage.cost.input;
+		target.cost.output += usage.cost.output;
+		target.cost.cacheRead += usage.cost.cacheRead;
+		target.cost.cacheWrite += usage.cost.cacheWrite;
+		target.cost.total += usage.cost.total;
+	}
 }
-
-// Re-export types and utilities
-export { loadBundledAgents as BUNDLED_AGENTS } from "./agents";
-export { discoverCommands, expandCommand, getCommand } from "./commands";
-export { discoverAgents, getAgent } from "./discovery";
-export { AgentOutputManager } from "./output-manager";
-export * from "./read-only-policy";
-export type { AgentDefinition, SubagentEventPayload, SubagentLifecyclePayload, SubagentProgressPayload } from "./types";
-export type { AgentProgress, SingleResult, TaskParams, TaskToolDetails } from "./task-details";
-export * from "./result-summary";
-export {
-	TASK_SUBAGENT_EVENT_CHANNEL,
-	TASK_SUBAGENT_LIFECYCLE_CHANNEL,
-	TASK_SUBAGENT_PROGRESS_CHANNEL,
-	taskSchema,
-} from "./types";
 
 interface TaskDescriptionOptions {
 	agents: AgentDefinition[];
@@ -170,30 +171,30 @@ interface TaskDescriptionOptions {
 function renderDescription(options: TaskDescriptionOptions): string {
 	const spawnPolicy = resolveSpawnPolicy(options.parentSpawns);
 	const spawningDisabled = !spawnPolicy.enabled;
-	const agents = [...options.agents, ...options.sessionAgents];
-	let filteredAgents =
-		options.disabledAgents.length > 0 ? agents.filter(agent => !options.disabledAgents.includes(agent.name)) : agents;
-	if (spawningDisabled) {
-		filteredAgents = [];
-	} else if (spawnPolicy.allowedAgents !== null) {
-		const allowed = new Set(spawnPolicy.allowedAgents);
-		filteredAgents = filteredAgents.filter(agent => allowed.has(agent.name));
+	let filteredAgents = [...options.agents, ...options.sessionAgents];
+	if (spawningDisabled) filteredAgents = [];
+	else {
+		if (options.disabledAgents.length > 0) {
+			filteredAgents = filteredAgents.filter(agent => !options.disabledAgents.includes(agent.name));
+		}
+		if (spawnPolicy.allowedAgents !== null) {
+			const allowed = new Set(spawnPolicy.allowedAgents);
+			filteredAgents = filteredAgents.filter(agent => allowed.has(agent.name));
+		}
 	}
 	const renderedAgents = filteredAgents.map(agent => ({
 		name: agent.name,
 		description: agent.description,
 		readOnly: isReadOnlyAgent(agent),
-		// Declared grant so the spawner routes on capability (e.g. no shell); unset = full toolset.
 		// `yield` is internal plumbing, never a capability the spawner routes on.
 		tools: agent.tools?.filter(tool => tool !== "yield"),
 		blocking: agent.blocking === true,
 		// Marked only while `task.structured` is off; with it on, every agent's result is structured.
 		structured: !options.structured && agent.structured === true,
 	}));
-	const scoutAvailable = isScoutSpawnable(options.disabledAgents, options.parentSpawns);
 	return prompt.render(taskDescriptionTemplate, {
 		agents: renderedAgents,
-		scoutAvailable,
+		scoutAvailable: isScoutSpawnable(options.disabledAgents, options.parentSpawns),
 		spawningDisabled,
 		defaultAgent: spawnPolicy.defaultAgent,
 		isolationEnabled: options.isolationEnabled,
@@ -213,6 +214,7 @@ function renderDescription(options: TaskDescriptionOptions): string {
 		asyncGuidance: options.asyncGuidance,
 	});
 }
+
 /**
  * Append the spawn advisory to a result's first text part (or as a new part). Returns a fresh result
  * rather than mutating the caller's: an in-place edit on a shared/cached AgentToolResult would be a hidden trap.
@@ -248,17 +250,13 @@ function createTaskModeError(text: string): AgentToolResult<TaskToolDetails> {
  * `schema` remains an eval-only alias and is rejected.
  */
 function validateShapeParams(batchEnabled: boolean, params: TaskParams): string | undefined {
-	if (Object.hasOwn(params, "schema")) {
-		return "The task tool uses `outputSchema`; rename the stale `schema` field.";
-	}
-	if (batchEnabled && params.tasks !== undefined && Object.hasOwn(params, "agent")) {
-		return "Top-level `agent` is not part of the batch shape. Set `tasks[].agent` instead.";
-	}
-	if (batchEnabled && params.tasks !== undefined && params.size !== undefined) {
-		return "Set the size on each item in tasks[].";
-	}
-	if (batchEnabled && params.tasks !== undefined && params.model !== undefined) {
-		return "Top-level `model` is not part of the batch shape. Set `tasks[].model` instead.";
+	if (Object.hasOwn(params, "schema")) return "The task tool uses `outputSchema`; rename the stale `schema` field.";
+	if (batchEnabled && params.tasks !== undefined) {
+		if (Object.hasOwn(params, "agent"))
+			return "Top-level `agent` is not part of the batch shape. Set `tasks[].agent` instead.";
+		if (params.size !== undefined) return "Set the size on each item in tasks[].";
+		if (params.model !== undefined)
+			return "Top-level `model` is not part of the batch shape. Set `tasks[].model` instead.";
 	}
 	if (!batchEnabled) {
 		const disallowed = (["tasks", "context"] as const).filter(field => params[field] !== undefined);
@@ -268,17 +266,6 @@ function validateShapeParams(batchEnabled: boolean, params: TaskParams): string 
 	}
 	return undefined;
 }
-
-/**
- * Validate the spawn parameter contract against the wire shapes. With
- * `task.batch` the model-facing shape is `{ context, tasks[] }` — `tasks`
- * non-empty with one task source per item and unique names, `context`
- * non-empty, no top-level `task` or `steps` alongside. The flat `{ agent?, ...item }`
- * form stays accepted at runtime under either setting (internal callers, stale
- * transcripts). Missing `agent` values resolve against the session spawn
- * policy later, in `spawnParamsFor`. Returns a problem description, or
- * undefined when valid.
- */
 
 /** Reject an out-of-range `effort` selector on internal/stale-transcript calls that bypass the wire schema. */
 function validateEffort(effort: TaskEffort | undefined, label: string): string | undefined {
@@ -295,28 +282,31 @@ function validateTaskInput(item: TaskItem | undefined, label: string, stepsEnabl
 	if (item?.size !== undefined && item.size !== "S" && item.size !== "M" && item.size !== "L") {
 		return `${label} needs a size of S, M, or L.`;
 	}
-	if (item?.task !== undefined && item.steps !== undefined) {
-		return `${label} takes \`task\` or \`steps\`, not both.`;
-	}
+	if (item?.task !== undefined && item.steps !== undefined) return `${label} takes \`task\` or \`steps\`, not both.`;
 	if (item?.steps !== undefined) {
-		const { steps } = item;
 		const valid =
-			Array.isArray(steps) &&
-			steps.length > 0 &&
-			steps.every(step => typeof step === "string" && step.trim() !== "");
+			Array.isArray(item.steps) &&
+			item.steps.length > 0 &&
+			item.steps.every(step => typeof step === "string" && step.trim() !== "");
 		return valid
 			? undefined
 			: `${label} has invalid \`steps\`: provide a non-empty list of non-empty instructions, one per stage.`;
 	}
 	if (typeof item?.task === "string" && item.task.trim() !== "") return undefined;
-	if (stepsEnabled && item?.task === undefined) {
-		return label === "The call"
-			? "Missing `steps`. Provide the agent's ordered stages, one instruction each."
-			: `${label} is missing \`steps\`. Every task needs its ordered stages, one instruction each.`;
-	}
+	const field = stepsEnabled && item?.task === undefined ? "steps" : "task";
+	const detail =
+		field === "steps" ? "its ordered stages, one instruction each" : "complete, self-contained instructions";
 	return label === "The call"
-		? "Missing `task`. Provide complete, self-contained instructions for the agent."
-		: `${label} is missing \`task\`. Every task needs complete, self-contained instructions.`;
+		? `Missing \`${field}\`. Provide ${field === "steps" ? "the agent's ordered stages, one instruction each." : "complete, self-contained instructions for the agent."}`
+		: `${label} is missing \`${field}\`. Every task needs ${detail}.`;
+}
+
+function validateItem(item: TaskItem, label: string, stepsEnabled: boolean, settings: Settings): string | undefined {
+	return (
+		validateTaskInput(item, label, stepsEnabled) ??
+		validateEffort(item.effort, label) ??
+		invalidModelSelectorReason(item.model, label, { settings, invocationKind: "task" })
+	);
 }
 
 function validateSpawnParams(
@@ -336,18 +326,16 @@ function validateSpawnParams(
 		if (params.task !== undefined || params.steps !== undefined) {
 			return "Top-level `task` or `steps` is not part of the batch shape. Put the work in `tasks[]` items.";
 		}
+		const seen = new Map<string, string>();
 		for (let i = 0; i < tasks.length; i++) {
 			const item = tasks[i];
-			const label = `Task ${i + 1}${item?.name ? ` (\`${item.name}\`)` : ""}`;
-			const inputError = validateTaskInput(item, label, stepsEnabled);
-			if (inputError) return inputError;
-			const effortError = validateEffort(item.effort, label);
-			if (effortError) return effortError;
-			const modelError = validateModel(item, label, settings);
-			if (modelError) return modelError;
-		}
-		const seen = new Map<string, string>();
-		for (const item of tasks) {
+			const err = validateItem(
+				item,
+				`Task ${i + 1}${item?.name ? ` (\`${item.name}\`)` : ""}`,
+				stepsEnabled,
+				settings,
+			);
+			if (err) return err;
 			const name = item.name?.trim();
 			if (!name) continue;
 			const key = name.toLowerCase();
@@ -365,20 +353,25 @@ function validateSpawnParams(
 	if (batchEnabled && params.task === undefined && params.steps === undefined) {
 		return "Missing `tasks`. Provide a `tasks` array (one subagent per item) with a shared `context`.";
 	}
-	return (
-		validateTaskInput(params, "The call", stepsEnabled) ??
-		validateEffort(params.effort, "The call") ??
-		validateModel(params, "The call", settings)
-	);
+	return validateItem(params, "The call", stepsEnabled, settings);
 }
 
-function validateModel(item: TaskItem | TaskParams, label: string, settings: Settings): string | undefined {
-	return invalidModelSelectorReason(item.model, label, { settings, invocationKind: "task" });
-}
+const OPTIONAL_ITEM_KEYS = [
+	"solutionSpace",
+	"outputSchema",
+	"schemaMode",
+	"tools",
+	"effort",
+	"size",
+	"model",
+	"again",
+] as const;
 
-function spawnModelFields(params: TaskParams): Pick<StructuredSubagentRequest, "perCallModel"> {
-	// `validateModel` rejected anything but one string before dispatch.
-	return typeof params.model === "string" ? { perCallModel: params.model } : {};
+/** Preserve key presence so downstream distinguishes omitted `isolated`/`outputSchema` from explicit values. */
+function copyPresentKeys(target: TaskItem, source: TaskItem, keys: readonly (keyof TaskItem)[]): void {
+	const dst = target as Record<string, unknown>;
+	const src = source as Record<string, unknown>;
+	for (const key of keys) if (key in src) dst[key] = src[key];
 }
 
 /**
@@ -388,20 +381,10 @@ function spawnModelFields(params: TaskParams): Pick<StructuredSubagentRequest, "
  * distinguishes an absent key from an explicit value.
  */
 function resolveSpawnItems(params: TaskParams): TaskItem[] {
-	if (Array.isArray(params.tasks) && params.tasks.length > 0) {
-		return params.tasks;
-	}
+	if (Array.isArray(params.tasks) && params.tasks.length > 0) return params.tasks;
 	const item: TaskItem = { name: params.name, agent: params.agent, task: params.task };
 	if (params.steps !== undefined) item.steps = params.steps;
-	if ("solutionSpace" in params) item.solutionSpace = params.solutionSpace;
-	if ("outputSchema" in params) item.outputSchema = params.outputSchema;
-	if ("schemaMode" in params) item.schemaMode = params.schemaMode;
-	if ("tools" in params) item.tools = params.tools;
-	if ("effort" in params) item.effort = params.effort;
-	if ("size" in params) item.size = params.size;
-	if ("isolated" in params) item.isolated = params.isolated;
-	if ("model" in params) item.model = params.model;
-	if ("again" in params) item.again = params.again;
+	copyPresentKeys(item, params, [...OPTIONAL_ITEM_KEYS, "isolated"]);
 	return [item];
 }
 
@@ -416,23 +399,13 @@ function resolveSpawnItems(params: TaskParams): TaskItem[] {
  */
 function spawnParamsFor(params: TaskParams, item: TaskItem, defaultAgent: string): TaskParams {
 	const spawn: TaskParams = { agent: item.agent?.trim() || defaultAgent };
-	if (item.name !== undefined) spawn.name = item.name;
-	if (item.task !== undefined) spawn.task = item.task;
-	if (item.steps !== undefined) spawn.steps = item.steps;
-	if (item.solutionSpace !== undefined) spawn.solutionSpace = item.solutionSpace;
-	if (params.context !== undefined) spawn.context = params.context;
-	if ("outputSchema" in item) spawn.outputSchema = item.outputSchema;
-	if ("schemaMode" in item) spawn.schemaMode = item.schemaMode;
-	if ("tools" in item) spawn.tools = item.tools;
-	if ("effort" in item) spawn.effort = item.effort;
-	if ("size" in item) spawn.size = item.size;
-	if ("model" in item) spawn.model = item.model;
-	if (item.again !== undefined) spawn.again = item.again;
-	if (item.isolated !== undefined) {
-		spawn.isolated = item.isolated;
-	} else if ("isolated" in params) {
-		spawn.isolated = params.isolated;
+	for (const key of ["name", "task", "steps", "solutionSpace", "again"] as const) {
+		if (item[key] !== undefined) (spawn as Record<string, unknown>)[key] = item[key];
 	}
+	if (params.context !== undefined) spawn.context = params.context;
+	copyPresentKeys(spawn, item, ["outputSchema", "schemaMode", "tools", "effort", "size", "model"]);
+	if (item.isolated !== undefined) spawn.isolated = item.isolated;
+	else if ("isolated" in params) spawn.isolated = params.isolated;
 	return spawn;
 }
 
@@ -454,13 +427,12 @@ function isEmptyModelPlaceholder(model: unknown): boolean {
  * never mutated, and the same reference is returned when nothing changed.
  */
 function normalizeTaskModelPlaceholders(params: TaskParams): TaskParams {
-	const originalTasks = params.tasks;
 	let normalizedTasks: TaskItem[] | undefined;
-	if (Array.isArray(originalTasks)) {
-		for (let i = 0; i < originalTasks.length; i++) {
-			const item = originalTasks[i];
+	if (Array.isArray(params.tasks)) {
+		for (let i = 0; i < params.tasks.length; i++) {
+			const item = params.tasks[i];
 			if (!isRecord(item) || !isEmptyModelPlaceholder(item.model)) continue;
-			normalizedTasks ??= originalTasks.slice();
+			normalizedTasks ??= params.tasks.slice();
 			const copy = { ...item };
 			delete copy.model;
 			normalizedTasks[i] = copy;
@@ -501,6 +473,8 @@ function planSpawns(
 interface SyncSpawnRef {
 	item: TaskItem;
 	index: number;
+	spawnParams: TaskParams;
+	policy?: EffectiveSubagentPolicy;
 	run?: SpawnRun;
 	preAllocatedId?: string;
 }
@@ -512,7 +486,6 @@ interface MergedSyncPayloads {
 	usage?: Usage;
 	outputPaths?: string[];
 	projectAgentsDir: string | null;
-	/** Some spawn returned an error result. */
 	isError: boolean;
 }
 
@@ -524,7 +497,7 @@ interface MergedSyncPayloads {
  * one-spawn call returns that payload as is.
  */
 function mergeSyncPayloads(
-	spawns: SyncSpawnRef[],
+	spawns: readonly { item: TaskItem; index: number }[],
 	payloads: (AgentToolResult<TaskToolDetails> | undefined)[],
 ): MergedSyncPayloads {
 	const results: SingleResult[] = [];
@@ -664,6 +637,7 @@ function discoverAgentsForCreate(
 	extensionRoots?: EffectiveExtensionRoots,
 	refresh = false,
 ): Promise<DiscoveryResult> {
+	// Track live binding so test spies invalidate memoized discovery automatically.
 	const fn = discoverAgents;
 	if (discoveryMemoFn !== fn) {
 		discoveryMemoFn = fn;
@@ -723,9 +697,78 @@ function asyncCallState(
 	return failed ? "failed" : "completed";
 }
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Tool Class
-// ═══════════════════════════════════════════════════════════════════════════
+const LIVE_PROGRESS_COPY_KEYS = [
+	"resolvedModel",
+	"resolvedModelIdentity",
+	"resolvedThinkingLevel",
+	"tokens",
+	"requests",
+	"contextTokens",
+	"contextWindow",
+	"cost",
+	"toolCount",
+	"currentTool",
+	"currentToolArgs",
+	"currentToolArgsKey",
+	"currentToolIntent",
+	"currentToolStartMs",
+	"lastIntent",
+	"retryState",
+	"retryFailure",
+] as const;
+
+const LIVE_PROGRESS_KEEP_KEYS = [
+	"modelRole",
+	"advisor",
+	"completionPercent",
+	"stage",
+	"watch",
+	"resolvedModelRoute",
+] as const;
+
+function copyLiveProgress(target: AgentProgress, next: AgentProgress): void {
+	const dst = target as unknown as Record<string, unknown>;
+	const src = next as unknown as Record<string, unknown>;
+	for (const key of LIVE_PROGRESS_KEEP_KEYS) dst[key] = src[key] ?? dst[key];
+	for (const key of LIVE_PROGRESS_COPY_KEYS) dst[key] = src[key];
+	target.resolvedModelIsFallback = next.resolvedModel ? next.resolvedModelIsFallback : undefined;
+	target.recentTools = next.recentTools.slice();
+	target.recentOutput = next.recentOutput.slice();
+}
+
+function settleProgress(
+	progress: AgentProgress,
+	singleResult: SingleResult | undefined,
+	resultFailed: boolean,
+	startedAt: number,
+): void {
+	Object.assign(progress, {
+		status: singleResult?.aborted ? "aborted" : resultFailed ? "failed" : "completed",
+		durationMs: singleResult?.durationMs ?? Math.max(0, Date.now() - startedAt),
+		tokens: singleResult?.tokens ?? 0,
+		requests: singleResult?.requests ?? 0,
+		contextTokens: singleResult?.contextTokens,
+		contextWindow: singleResult?.contextWindow,
+		cost: singleResult?.usage?.cost.total ?? 0,
+		extractedToolData: singleResult?.extractedToolData,
+		retryFailure: singleResult?.retryFailure,
+		retryState: undefined,
+		modelRole: singleResult?.modelRole ?? progress.modelRole,
+		advisor: singleResult?.advisor ?? progress.advisor,
+		resolvedModelRoute: singleResult?.resolvedModelRoute ?? progress.resolvedModelRoute,
+	});
+	if (singleResult?.resolvedModel) {
+		progress.resolvedModel = singleResult.resolvedModel;
+		progress.resolvedModelIdentity = singleResult.resolvedModelIdentity;
+		progress.resolvedThinkingLevel = singleResult.resolvedThinkingLevel;
+		progress.resolvedModelIsFallback = singleResult.resolvedModelIsFallback;
+	} else {
+		delete progress.resolvedModel;
+		delete progress.resolvedModelIdentity;
+		delete progress.resolvedThinkingLevel;
+		delete progress.resolvedModelIsFallback;
+	}
+}
 
 /**
  * Task tool - Delegate tasks to specialized agents.
@@ -737,78 +780,11 @@ function asyncCallState(
 export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetails, Theme> {
 	readonly name = "task";
 	readonly approval = "exec" as const;
-	readonly formatApprovalDetails = (args: unknown): string[] => {
-		const params = args as Partial<TaskParams>;
-		const lines: string[] = [];
-		if (typeof params.agent === "string") {
-			lines.push(`Agent: ${truncateForPrompt(params.agent)}`);
-		}
-		if (typeof params.name === "string" && params.name.trim()) {
-			lines.push(`Name: ${truncateForPrompt(params.name)}`);
-		}
-		if (typeof params.model === "string") {
-			lines.push(`Model: ${truncateForPrompt(params.model)}`);
-		}
-		if (typeof params.task === "string") {
-			lines.push(`Task:\n${truncateForPrompt(params.task)}`);
-		}
-		lines.push(...formatApprovalSteps(params.steps));
-		if (typeof params.context === "string" && params.context.trim()) {
-			lines.push(`Context:\n${truncateForPrompt(params.context)}`);
-		}
-		const tasks: unknown[] = Array.isArray(params.tasks) ? params.tasks : [];
-		if (tasks.length > 0) {
-			const defaultAgent = this.#defaultAgent();
-			const effectiveAgent = (item: unknown): string => {
-				if (item && typeof item === "object" && "agent" in item) {
-					const agent = item.agent;
-					if (typeof agent === "string" && agent.trim()) return agent.trim();
-				}
-				return defaultAgent;
-			};
-			const agentCounts = new Map<string, number>();
-			for (const item of tasks) {
-				const agent = effectiveAgent(item);
-				agentCounts.set(agent, (agentCounts.get(agent) ?? 0) + 1);
-			}
-			const agentSummary = [...agentCounts].map(([agent, count]) => `${agent} ×${count}`).join(", ");
-			lines.push(`Batch agents: ${truncateForPrompt(agentSummary)}`);
-
-			const firstTask = tasks[0];
-			if (firstTask && typeof firstTask === "object") {
-				if ("name" in firstTask && typeof firstTask.name === "string" && firstTask.name.trim()) {
-					lines.push(`Name: ${truncateForPrompt(firstTask.name)}`);
-				}
-				lines.push(`Agent: ${truncateForPrompt(effectiveAgent(firstTask))}`);
-				if ("task" in firstTask && typeof firstTask.task === "string") {
-					lines.push(`Task:\n${truncateForPrompt(firstTask.task)}`);
-				}
-				if (isRecord(firstTask)) lines.push(...formatApprovalSteps(firstTask.steps));
-			}
-			for (const [index, item] of tasks.entries()) {
-				if (isRecord(item) && typeof item.model === "string") {
-					lines.push(`Task ${index + 1} model: ${truncateForPrompt(item.model)}`);
-				}
-			}
-			if (tasks.length > 1) {
-				lines.push(`+${tasks.length - 1} more task${tasks.length === 2 ? "" : "s"}`);
-			}
-		}
-		return lines;
-	};
 	readonly label = "Task";
 	readonly summary = "Spawn subagents to complete delegated tasks";
 	readonly strict = false;
 	readonly loadMode = "essential";
-	// Arktype validates model calls against the active wire schema, but the flat
-	// single-spawn schema carries `"+": "delete"`: a batch `{ context, tasks[] }`
-	// payload has those keys stripped, then can fail on a missing flat-form field.
-	// That preempts the tool's own actionable shape checks (`validateShapeParams` /
-	// `validateSpawnParams`), which never run. Lenient validation forwards the
-	// raw args to `execute()` on any arktype failure so those checks surface the
-	// real reason ("enable task.batch, or use the flat `task` shape"). Valid
-	// calls still normalize through arktype; `execute()` resolves `agent`
-	// defaults independently, so the success path is unchanged.
+	// Forward invalid args so execute() runs actionable shape checks before arktype strips batch keys.
 	readonly lenientArgValidation = true;
 	readonly #discoveredAgents: AgentDefinition[];
 	readonly #blockedAgent: string | undefined;
@@ -824,7 +800,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 	#lifecycleShown = false;
 	readonly #permit: SpawnPermit = {
 		acquire: signal => this.#getSpawnSemaphore().acquire(signal),
-		release: () => this.#releaseSpawnSemaphore(),
+		release: () => this.#getSpawnSemaphore().release(),
 	};
 	/** Streamed calls' speculative launches, keyed by tool-call id until dispatch adopts or discards them. */
 	readonly #launchSessions = new Map<string, TaskLaunchSession>();
@@ -849,6 +825,47 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			return typeof plan === "string" ? undefined : plan.spawns;
 		},
 		start: (toolCallId, spawn, index, signal) => this.#startSpeculative(toolCallId, spawn, index, signal),
+	};
+
+	readonly formatApprovalDetails = (args: unknown): string[] => {
+		const params = args as Partial<TaskParams>;
+		const lines: string[] = [];
+		const pushLine = (label: string, value: unknown, trim = false) => {
+			if (typeof value === "string" && (!trim || value.trim())) lines.push(`${label}${truncateForPrompt(value)}`);
+		};
+		pushLine("Agent: ", params.agent);
+		pushLine("Name: ", params.name, true);
+		pushLine("Model: ", params.model);
+		pushLine("Task:\n", params.task);
+		lines.push(...formatApprovalSteps(params.steps));
+		pushLine("Context:\n", params.context, true);
+		const tasks: unknown[] = Array.isArray(params.tasks) ? params.tasks : [];
+		if (tasks.length === 0) return lines;
+		const defaultAgent = this.#defaultAgent();
+		const effectiveAgent = (item: unknown): string =>
+			isRecord(item) && typeof item.agent === "string" && item.agent.trim() ? item.agent.trim() : defaultAgent;
+		const agentCounts = new Map<string, number>();
+		for (const item of tasks) {
+			const agent = effectiveAgent(item);
+			agentCounts.set(agent, (agentCounts.get(agent) ?? 0) + 1);
+		}
+		lines.push(
+			`Batch agents: ${truncateForPrompt([...agentCounts].map(([agent, count]) => `${agent} ×${count}`).join(", "))}`,
+		);
+		const first = tasks[0];
+		if (isRecord(first)) {
+			pushLine("Name: ", first.name, true);
+			lines.push(`Agent: ${truncateForPrompt(effectiveAgent(first))}`);
+			pushLine("Task:\n", first.task);
+			lines.push(...formatApprovalSteps(first.steps));
+		}
+		for (const [index, item] of tasks.entries()) {
+			if (isRecord(item) && typeof item.model === "string") {
+				lines.push(`Task ${index + 1} model: ${truncateForPrompt(item.model)}`);
+			}
+		}
+		if (tasks.length > 1) lines.push(`+${tasks.length - 1} more task${tasks.length === 2 ? "" : "s"}`);
+		return lines;
 	};
 
 	/**
@@ -876,9 +893,8 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 
 	get parameters(): TaskToolSchemaInstance {
 		const planMode = this.session.getPlanModeState?.()?.enabled === true;
-		const isolationEnabled = !planMode && cfgTaskIsolationEnabled.get(this.session.settings);
 		return getTaskSchema({
-			isolationEnabled,
+			isolationEnabled: !planMode && cfgTaskIsolationEnabled.get(this.session.settings),
 			batchEnabled: this.#isBatchEnabled(),
 			effortEnabled: cfgTaskEnableEffort.get(this.session.settings),
 			evalToolsEnabled: false,
@@ -895,51 +911,44 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 	/** Background-job lifecycle contract; inherited by extension replacements that delegate to Task. */
 	get delegationGuidance(): string {
 		if (!cfgAsyncEnabled.get(this.session.settings)) return "";
-		return prompt.render(taskAsyncContractTemplate, {
-			waitTool: hasWaitTool(this.session),
-		});
+		return prompt.render(taskAsyncContractTemplate, { waitTool: hasWaitTool(this.session) });
 	}
 
 	/** Dynamic description that reflects current task settings. */
 	get description(): string {
-		const disabledAgents = cfgTaskDisabledAgents.get(this.session.settings);
+		const settings = this.session.settings;
 		const agents = offeredAgents(
 			discoverySnapshots.get(discoveryCacheKey(this.session.cwd, this.session.effectiveExtensionRoots?.())) ??
 				this.#discoveredAgents,
 			this.session.hostedSubagents,
 		);
-		const sessionAgents = this.session.advertisedSessionAgents?.() ?? this.session.getSessionAgents?.() ?? [];
 		const planMode = this.session.getPlanModeState?.()?.enabled === true;
-		const isolationEnabled = cfgTaskIsolationEnabled.get(this.session.settings);
-		const perCallModel = perCallModelEnabled(this.session.settings, "task");
+		const perCallModel = perCallModelEnabled(settings, "task");
 		const perCallModelAdvertisement =
 			this.session.advertisedPerCallModel?.() ??
 			(perCallModel
-				? getPerCallModelAdvertisement(
-						this.session.settings,
-						this.session.getActiveModel?.(),
-						this.session.modelRegistry,
-					)
+				? getPerCallModelAdvertisement(settings, this.session.getActiveModel?.(), this.session.modelRegistry)
 				: undefined);
 		return renderDescription({
 			agents,
-			sessionAgents,
-			isolationEnabled: !planMode && isolationEnabled,
-			applyIsolatedChanges: cfgTaskIsolationApply.get(this.session.settings),
-			disabledAgents,
+			sessionAgents: this.session.advertisedSessionAgents?.() ?? this.session.getSessionAgents?.() ?? [],
+			isolationEnabled: !planMode && cfgTaskIsolationEnabled.get(settings),
+			applyIsolatedChanges: cfgTaskIsolationApply.get(settings),
+			disabledAgents: cfgTaskDisabledAgents.get(settings),
 			batchEnabled: this.#isBatchEnabled(),
-			effortEnabled: cfgTaskEnableEffort.get(this.session.settings),
+			effortEnabled: cfgTaskEnableEffort.get(settings),
 			perCallModelEnabled: perCallModel,
 			perCallModelAdvertisement,
 			evalToolsEnabled: false,
 			structured: this.#isStructured(),
-			steps: cfgTaskSteps.get(this.session.settings),
-			asyncEnabled: cfgAsyncEnabled.get(this.session.settings),
+			steps: cfgTaskSteps.get(settings),
+			asyncEnabled: cfgAsyncEnabled.get(settings),
 			ircEnabled: isSessionIrcEnabled(this.session),
 			asyncGuidance: this.delegationGuidance,
 			parentSpawns: this.session.getSessionSpawns() ?? "*",
 		});
 	}
+
 	private constructor(
 		private readonly session: ToolSession,
 		discoveredAgents: AgentDefinition[],
@@ -970,12 +979,6 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		};
 	}
 
-	/**
-	 * Thinking override for a spawn. `task.enableEffort` gates the caller's
-	 * `effort` at runtime, not only in the advertised schema: stale transcripts
-	 * and lenient argument fallbacks still deliver the field, and honoring it
-	 * would override the agent's configured thinking selector.
-	 */
 	/** Isolation request plus the session's agent block, LSP/IRC switches, and runtime cap, shared by preflight and dispatch. */
 	#sessionRunParams(
 		params: TaskParams,
@@ -990,8 +993,9 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 	}
 
 	#effortParams(params: TaskParams): Pick<StructuredSubagentRequest, "effort"> {
-		if (params.effort === undefined || !cfgTaskEnableEffort.get(this.session.settings)) return {};
-		return { effort: params.effort };
+		return params.effort === undefined || !cfgTaskEnableEffort.get(this.session.settings)
+			? {}
+			: { effort: params.effort };
 	}
 
 	#defaultAgent(): string {
@@ -1000,17 +1004,11 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 
 	/** Session-retained id allocator; async ids are claimed before job registration. */
 	#outputManager(): AgentOutputManager {
-		let manager = this.session.agentOutputManager;
-		if (!manager) {
-			manager = new AgentOutputManager(this.session.getArtifactsDir ?? (() => null), {
-				settings: this.session.settings,
-			});
-			this.session.agentOutputManager = manager;
-		}
-		return manager;
+		return (this.session.agentOutputManager ??= new AgentOutputManager(this.session.getArtifactsDir ?? (() => null), {
+			settings: this.session.settings,
+		}));
 	}
 
-	/** Start one spawn's subagent run behind the session semaphore. */
 	#launch(spawn: {
 		toolCallId: string;
 		params: TaskParams;
@@ -1053,32 +1051,33 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		signal: AbortSignal,
 	): Promise<SpawnRun | undefined> {
 		if (spawn.tools?.length && this.session.getPlanModeState?.()?.enabled === true) return undefined;
-		let blocking: boolean;
+		let policy: EffectiveSubagentPolicy;
 		try {
-			blocking = (await this.#resolveSpawnPreflight(spawn)).effectiveAgent.blocking === true;
+			policy = await this.#resolveSpawnPreflight(spawn);
 		} catch {
 			return undefined;
 		}
 		if (this.session.hostedSubagents?.detachTask) return undefined;
 		const detached =
-			cfgAsyncEnabled.get(this.session.settings) && this.session.asyncJobManager !== undefined && !blocking;
+			cfgAsyncEnabled.get(this.session.settings) &&
+			this.session.asyncJobManager !== undefined &&
+			policy.effectiveAgent.blocking !== true;
 		const agentId = await this.#outputManager().allocate(spawn.name?.trim() || generateTaskName());
 		if (signal.aborted) return undefined;
-		return this.#launch({ toolCallId, params: spawn, index, agentId, detached });
+		return this.#launch({
+			toolCallId,
+			params: spawn,
+			index,
+			agentId,
+			detached,
+		});
 	}
 
 	#getSpawnSemaphore(): Semaphore {
 		const max = cfgTaskMaxConcurrency.get(this.session.settings);
-		if (this.#spawnSemaphore) {
-			this.#spawnSemaphore.resize(max);
-		} else {
-			this.#spawnSemaphore = new Semaphore(max);
-		}
+		if (this.#spawnSemaphore) this.#spawnSemaphore.resize(max);
+		else this.#spawnSemaphore = new Semaphore(max);
 		return this.#spawnSemaphore;
-	}
-
-	#releaseSpawnSemaphore(): void {
-		this.#getSpawnSemaphore().release();
 	}
 
 	/**
@@ -1095,7 +1094,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			context: this.#isBatchEnabled() ? params.context?.trim() || undefined : undefined,
 			agent: params.agent,
 			size: params.size,
-			...spawnModelFields(params),
+			...(typeof params.model === "string" ? { perCallModel: params.model } : {}),
 			...this.#resultParams(params),
 			...this.#effortParams(params),
 			...this.#sessionRunParams(params),
@@ -1144,9 +1143,6 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		signal?: AbortSignal,
 		onUpdate?: AgentToolUpdateCallback<TaskToolDetails>,
 	): Promise<AgentToolResult<TaskToolDetails>> {
-		// Schema defaults fill `agent` for model calls, but internal callers
-		// and stale transcripts can bypass arktype. `spawnParamsFor` resolves each
-		// item's agent type against the session's actual default agent.
 		const defaultAgent = this.#defaultAgent();
 		const batchEnabled = this.#isBatchEnabled();
 		const plan = planSpawns(
@@ -1156,12 +1152,8 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			defaultAgent,
 			this.session.settings,
 		);
-		if (typeof plan === "string") {
-			return createTaskModeError(plan);
-		}
-		const { params } = plan;
-		const spawnItems = plan.items;
-		const normalizedSpawnParams = spawnItems.map(item => spawnParamsFor(params, item, defaultAgent));
+		if (typeof plan === "string") return createTaskModeError(plan);
+		const { params, items: spawnItems, spawns: normalizedSpawnParams } = plan;
 		const resolvedAgents = normalizedSpawnParams.map(spawn => spawn.agent ?? defaultAgent);
 		// Resolve every item before choosing an execution path. No executor or
 		// job manager may observe a batch unless every effective policy is valid.
@@ -1178,21 +1170,18 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			.map((preflight, index) => ("error" in preflight ? { index, error: preflight.error } : undefined))
 			.filter((failure): failure is { index: number; error: string } => failure !== undefined);
 		if (preflightFailures.length > 0) {
-			if (!batchEnabled) {
-				return createTaskModeError(`Task execution failed: ${preflightFailures[0]!.error}`);
-			}
+			if (!batchEnabled) return createTaskModeError(`Task execution failed: ${preflightFailures[0]!.error}`);
 			return createTaskModeError(
 				preflightFailures
-					.map(({ index, error }) => {
-						const item = spawnItems[index]!;
-						return `Task ${item.name?.trim() || `#${index + 1}`} failed preflight: ${error}`;
-					})
+					.map(
+						({ index, error }) =>
+							`Task ${spawnItems[index]!.name?.trim() || `#${index + 1}`} failed preflight: ${error}`,
+					)
 					.join("\n"),
 			);
 		}
 		const policies = preflights.map(preflight => preflight.policy!);
 		const itemBlocking = policies.map(policy => policy.effectiveAgent.blocking === true);
-
 		// Execution mode is per item: an item whose agent type declares
 		// `blocking: true` runs inline on this turn (the parent waits on its
 		// result); every other item becomes a background job when async
@@ -1200,7 +1189,6 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		// that explicitly set `detach: true` leave the turn; normal `task`
 		// calls keep full in-turn subagent semantics.
 		const detachTask = this.session.hostedSubagents?.detachTask;
-		const shouldDetach = detachTask !== undefined && params.detach === true;
 		const asyncEnabled = cfgAsyncEnabled.get(this.session.settings);
 		const manager = !detachTask && asyncEnabled ? this.session.asyncJobManager : undefined;
 		const asyncItems = manager ? spawnItems.filter((_, index) => !itemBlocking[index]) : [];
@@ -1213,61 +1201,38 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			run.discard("task execution mode changed after speculative launch");
 			adopted.delete(index);
 		}
-		if (shouldDetach) {
-			const detached: string[] = [];
-			const failedSchedules: string[] = [];
-			const sharedContext = this.#isBatchEnabled() ? params.context?.trim() || "" : "";
-			for (const [index, item] of spawnItems.entries()) {
-				adopted.get(index)?.discard("detached task delegated to host");
-				const spawnParams = spawnParamsFor(params, item, defaultAgent);
-				const policy = policies[index]!;
-				const label = item.name?.trim() || resolvedAgents[index]!;
-				const agentPrompt = policy.agent.systemPrompt?.trim() || undefined;
-				try {
-					const reply = await detachTask(
-						{
-							call: toolCallId,
-							label,
-							task: spawnAssignment(item),
-							context: sharedContext,
-							...(spawnParams.agent ? { agent: spawnParams.agent } : {}),
-							...(agentPrompt ? { agentPrompt } : {}),
-							...(spawnParams.size ? { size: spawnParams.size } : {}),
-						},
-						signal,
-					);
-					if (reply.error !== undefined) {
-						failedSchedules.push(`${label}: ${reply.error}`);
-					} else {
-						detached.push(label);
-					}
-				} catch (error) {
-					const message = error instanceof Error ? error.message : String(error);
-					failedSchedules.push(`${label}: ${message}`);
-				}
-			}
-			if (detached.length === 0) {
-				return {
-					content: [{ type: "text", text: `Failed to start detached work: ${failedSchedules.join("; ")}` }],
-					details: { projectAgentsDir: null, results: [], totalDurationMs: 0 },
-				};
-			}
-			const refusal = failedSchedules.length > 0 ? ` Could not start: ${failedSchedules.join("; ")}.` : "";
-			return {
-				content: [
-					{
-						type: "text",
-						text: `Started background work. Continue answering the person now; relevant results will arrive automatically when ready.${refusal}`,
-					},
-				],
-				details: { projectAgentsDir: null, results: [], totalDurationMs: 0 },
-			};
+		if (detachTask !== undefined && params.detach === true) {
+			return this.#dispatchDetached(
+				toolCallId,
+				params,
+				spawnItems,
+				normalizedSpawnParams,
+				resolvedAgents,
+				policies,
+				adopted,
+				detachTask,
+				signal,
+			);
 		}
 		const depthCapacity = canSpawnAtDepth(
 			cfgTaskMaxRecursionDepth.get(this.session.settings),
 			this.session.taskDepth ?? 0,
 		);
 		const ircEnabled = isSessionIrcEnabled(this.session);
+		const makeAdvisory = (willRunAsync: boolean) =>
+			this.session.suppressSpawnAdvisory
+				? undefined
+				: composeSpawnAdvisory({
+						agents: resolvedAgents,
+						items: asyncItems,
+						depthCapacity,
+						ircEnabled,
+						willRunAsync,
+						scoutAvailable: isScoutSpawnable(
+							cfgTaskDisabledAgents.get(this.session.settings),
+							this.session.getSessionSpawns?.() ?? "*",
+						),
+					});
 
 		if (!manager || asyncItems.length === 0) {
 			// Sync fallback: async execution disabled, orphaned host that never
@@ -1276,87 +1241,67 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			if (asyncEnabled && !this.session.asyncJobManager) {
 				logger.warn("task: no AsyncJobManager registered; falling back to sync execution");
 			}
-			const advisory = this.session.suppressSpawnAdvisory
-				? undefined
-				: composeSpawnAdvisory({
-						agents: resolvedAgents,
-						items: asyncItems,
-						depthCapacity,
-						ircEnabled,
-						willRunAsync: false,
-						scoutAvailable: isScoutSpawnable(
-							cfgTaskDisabledAgents.get(this.session.settings),
-							this.session.getSessionSpawns?.() ?? "*",
-						),
-					});
 			const result = await this.#executeSyncFanout(
 				toolCallId,
-				params,
-				spawnItems.map((item, index) => ({ item, index, run: adopted.get(index) })),
-				defaultAgent,
+				spawnItems.map((item, index) => ({
+					item,
+					index,
+					spawnParams: normalizedSpawnParams[index]!,
+					policy: policies[index]!,
+					run: adopted.get(index),
+				})),
 				signal,
 				onUpdate,
 			);
-			return appendAdvisory(result, advisory);
+			return appendAdvisory(result, makeAdvisory(false));
 		}
 
-		// Coordination only makes sense for spawns that keep running after this
-		// call returns (the async subset). Blocking items have already completed
-		// by then, so a "coordinate while they run" hint would misfire.
-		const advisory = this.session.suppressSpawnAdvisory
-			? undefined
-			: composeSpawnAdvisory({
-					agents: resolvedAgents,
-					items: asyncItems,
-					depthCapacity,
-					ircEnabled,
-					willRunAsync: asyncItems.length > 0,
-					scoutAvailable: isScoutSpawnable(
-						cfgTaskDisabledAgents.get(this.session.settings),
-						this.session.getSessionSpawns?.() ?? "*",
-					),
-				});
+		const advisory = makeAdvisory(asyncItems.length > 0);
 		const outputManager = this.#outputManager();
 		const callStartedAt = Date.now();
+		// Allocate ids sequentially in input order so duplicate suffixes and generated names never race.
 		const spawns: Array<{
 			agentId: string;
 			item: TaskItem;
 			index: number;
+			spawnParams: TaskParams;
+			policy: EffectiveSubagentPolicy;
 			blocking: boolean;
 			run: SpawnRun | undefined;
 			progress: AgentProgress;
 		}> = [];
 		for (const [index, item] of spawnItems.entries()) {
-			const agentType = resolvedAgents[index]!;
 			const policy = policies[index]!;
-			const agentSource = policy.agent.source;
 			const run = adopted.get(index);
 			const agentId =
 				run?.identity.agentId ?? (await outputManager.allocate(item.name?.trim() || generateTaskName()));
 			const assignment = spawnAssignment(item);
+			const progress: AgentProgress = {
+				index,
+				id: agentId,
+				agent: resolvedAgents[index]!,
+				agentSource: policy.agent.source,
+				modelRole: policy.modelRole,
+				status: "pending",
+				task: renderSubagentUserPrompt(assignment),
+				assignment,
+				recentTools: [],
+				recentOutput: [],
+				toolCount: 0,
+				requests: 0,
+				tokens: 0,
+				cost: 0,
+				durationMs: 0,
+			};
 			spawns.push({
 				agentId,
 				item,
 				index,
+				spawnParams: normalizedSpawnParams[index]!,
+				policy,
 				blocking: itemBlocking[index],
 				run,
-				progress: {
-					index,
-					id: agentId,
-					agent: agentType,
-					agentSource,
-					modelRole: policy.modelRole,
-					status: "pending",
-					task: renderSubagentUserPrompt(assignment),
-					assignment,
-					recentTools: [],
-					recentOutput: [],
-					toolCount: 0,
-					requests: 0,
-					tokens: 0,
-					cost: 0,
-					durationMs: 0,
-				},
+				progress,
 			});
 		}
 		const asyncSpawns = spawns.filter(spawn => !spawn.blocking);
@@ -1391,11 +1336,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 				usage: syncUsage,
 				outputPaths: syncOutputPaths,
 				progress,
-				async: {
-					state: asyncCallState(spawns, progress),
-					jobId,
-					type: "task",
-				},
+				async: { state: asyncCallState(spawns, progress), jobId, type: "task" },
 			};
 		};
 
@@ -1406,7 +1347,8 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 				const jobId = this.#registerSpawnJob({
 					manager,
 					toolCallId,
-					spawnParams: spawnParamsFor(params, spawn.item, defaultAgent),
+					spawnParams: spawn.spawnParams,
+					policy: spawn.policy,
 					agentId: spawn.agentId,
 					run: spawn.run,
 					progress: spawn.progress,
@@ -1418,10 +1360,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 				started.push({ agentId: spawn.agentId, jobId });
 				this.#setWakeJobSink(manager, jobId, spawn.agentId, update => {
 					wakeRuns.set(spawn.agentId, update);
-					onUpdate?.({
-						content: [{ type: "text", text: update.text }],
-						details: buildAsyncDetails(update.jobId),
-					});
+					onUpdate?.({ content: [{ type: "text", text: update.text }], details: buildAsyncDetails(update.jobId) });
 				});
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
@@ -1472,39 +1411,11 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		};
 
 		if (syncSpawns.length === 0) {
-			if (spawns.length === 1) {
-				const { agentId } = started[0];
-				onUpdate?.({
-					content: [{ type: "text", text: `Spawned agent \`${agentId}\`...` }],
-					details: buildAsyncDetails(),
-				});
-				return appendAdvisory(
-					{
-						content: [
-							{
-								type: "text",
-								text: renderSpawnFeedback(false),
-							},
-						],
-						details: buildAsyncDetails(),
-					},
-					advisory,
-				);
-			}
-			onUpdate?.({
-				content: [{ type: "text", text: `Spawned ${started.length} agents...` }],
-				details: buildAsyncDetails(),
-			});
+			const statusText =
+				spawns.length === 1 ? `Spawned agent \`${started[0].agentId}\`...` : `Spawned ${started.length} agents...`;
+			onUpdate?.({ content: [{ type: "text", text: statusText }], details: buildAsyncDetails() });
 			return appendAdvisory(
-				{
-					content: [
-						{
-							type: "text",
-							text: renderSpawnFeedback(false),
-						},
-					],
-					details: buildAsyncDetails(),
-				},
+				{ content: [{ type: "text", text: renderSpawnFeedback(false) }], details: buildAsyncDetails() },
 				advisory,
 			);
 		}
@@ -1524,12 +1435,12 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		});
 		const payloads = await this.#runSyncSpawns({
 			toolCallId,
-			params,
-			defaultAgent,
 			signal,
 			spawns: syncSpawns.map(spawn => ({
 				item: spawn.item,
 				index: spawn.index,
+				spawnParams: spawn.spawnParams,
+				policy: spawn.policy,
 				preAllocatedId: spawn.agentId,
 				run: spawn.run,
 			})),
@@ -1544,10 +1455,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 					}
 				: undefined,
 		});
-		const merged = mergeSyncPayloads(
-			syncSpawns.map(spawn => ({ item: spawn.item, index: spawn.index })),
-			payloads,
-		);
+		const merged = mergeSyncPayloads(syncSpawns, payloads);
 		syncResults.push(...merged.results);
 		syncUsage = merged.usage;
 		syncOutputPaths = merged.outputPaths;
@@ -1557,20 +1465,21 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		for (let position = 0; position < syncSpawns.length; position++) {
 			const spawn = syncSpawns[position];
 			const result = merged.results.find(r => r.id === spawn.agentId);
-			if (result) {
-				spawn.progress.status = result.aborted
+			spawn.progress.status = result
+				? result.aborted
 					? "aborted"
 					: result.exitCode === 0 && !result.error
 						? "completed"
-						: "failed";
-				spawn.progress.durationMs = result.durationMs;
-			} else {
-				spawn.progress.status = payloads[position] ? "failed" : "aborted";
-			}
+						: "failed"
+				: payloads[position]
+					? "failed"
+					: "aborted";
+			if (result) spawn.progress.durationMs = result.durationMs;
 		}
-
-		const spawnedSummary = started.length > 0 ? renderSpawnFeedback(true) : scheduleFailureSummary.trim();
-		const text = [merged.contentParts.join("\n\n"), spawnedSummary]
+		const text = [
+			merged.contentParts.join("\n\n"),
+			started.length > 0 ? renderSpawnFeedback(true) : scheduleFailureSummary.trim(),
+		]
 			.filter(section => section.trim().length > 0)
 			.join("\n\n");
 		return appendAdvisory(
@@ -1583,12 +1492,63 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		);
 	}
 
-	/**
-	 * Route `agentId`'s later-turn jobs to `sink` while the registry knows the agent: a
-	 * `removed` event drops it, and so does the spawn's job settling with no agent registered
-	 * (cancelled while queued, or failed before its session opened). Holding it longer would
-	 * keep the call's update callback and progress snapshot for the session's lifetime.
-	 */
+	async #dispatchDetached(
+		toolCallId: string,
+		params: TaskParams,
+		spawnItems: TaskItem[],
+		normalizedSpawnParams: TaskParams[],
+		resolvedAgents: string[],
+		policies: EffectiveSubagentPolicy[],
+		adopted: Map<number, SpawnRun>,
+		detachTask: NonNullable<NonNullable<ToolSession["hostedSubagents"]>["detachTask"]>,
+		signal?: AbortSignal,
+	): Promise<AgentToolResult<TaskToolDetails>> {
+		const detached: string[] = [];
+		const failedSchedules: string[] = [];
+		const sharedContext = this.#isBatchEnabled() ? params.context?.trim() || "" : "";
+		for (const [index, item] of spawnItems.entries()) {
+			adopted.get(index)?.discard("detached task delegated to host");
+			const spawnParams = normalizedSpawnParams[index]!;
+			const label = item.name?.trim() || resolvedAgents[index]!;
+			const agentPrompt = policies[index]!.agent.systemPrompt?.trim() || undefined;
+			try {
+				const reply = await detachTask(
+					{
+						call: toolCallId,
+						label,
+						task: spawnAssignment(item),
+						context: sharedContext,
+						...(spawnParams.agent ? { agent: spawnParams.agent } : {}),
+						...(agentPrompt ? { agentPrompt } : {}),
+						...(spawnParams.size ? { size: spawnParams.size } : {}),
+					},
+					signal,
+				);
+				if (reply.error !== undefined) failedSchedules.push(`${label}: ${reply.error}`);
+				else detached.push(label);
+			} catch (error) {
+				failedSchedules.push(`${label}: ${error instanceof Error ? error.message : String(error)}`);
+			}
+		}
+		const emptyDetails: TaskToolDetails = { projectAgentsDir: null, results: [], totalDurationMs: 0 };
+		if (detached.length === 0) {
+			return {
+				content: [{ type: "text", text: `Failed to start detached work: ${failedSchedules.join("; ")}` }],
+				details: emptyDetails,
+			};
+		}
+		const refusal = failedSchedules.length > 0 ? ` Could not start: ${failedSchedules.join("; ")}.` : "";
+		return {
+			content: [
+				{
+					type: "text",
+					text: `Started background work. Continue answering the person now; relevant results will arrive automatically when ready.${refusal}`,
+				},
+			],
+			details: emptyDetails,
+		};
+	}
+
 	#setWakeJobSink(
 		manager: AsyncJobManagerApi,
 		jobId: string,
@@ -1621,15 +1581,16 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		manager: AsyncJobManagerApi;
 		toolCallId: string;
 		spawnParams: TaskParams;
+		policy: EffectiveSubagentPolicy;
 		agentId: string;
-		/** Run already started while the call streamed; the job adopts it instead of launching. */
 		run?: SpawnRun;
 		progress: AgentProgress;
 		ircEnabled: boolean;
 		buildDetails: () => TaskToolDetails;
 		onUpdate?: AgentToolUpdateCallback<TaskToolDetails>;
 	}): string {
-		const { manager, toolCallId, spawnParams, agentId, run, progress, ircEnabled, buildDetails, onUpdate } = options;
+		const { manager, toolCallId, spawnParams, policy, agentId, run, progress, ircEnabled, buildDetails, onUpdate } =
+			options;
 		// A queued job launches (or adopts) its run when it starts; until then
 		// its widget has no tool tap to read.
 		let spawnRun: SpawnRun | undefined = run;
@@ -1658,47 +1619,6 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			agentId,
 			async ({ jobId, signal: runSignal, reportProgress, markRunning }) => {
 				const startedAt = Date.now();
-				const forwardSyncProgress: AgentToolUpdateCallback<TaskToolDetails> = async update => {
-					const nextProgress = update.details?.progress?.[0];
-					if (nextProgress) {
-						// The job body owns status and identity (id/index/agent);
-						// copy only the live metrics the subagent streams so the
-						// polling row reflects the resolved model, reasoning level,
-						// and running counters without reverting the "running"
-						// status back to the subagent's initial "pending" snapshot.
-						progress.modelRole = nextProgress.modelRole ?? progress.modelRole;
-						progress.resolvedModel = nextProgress.resolvedModel;
-						progress.resolvedModelIdentity = nextProgress.resolvedModelIdentity;
-						progress.resolvedThinkingLevel = nextProgress.resolvedThinkingLevel;
-						progress.resolvedModelIsFallback = nextProgress.resolvedModel
-							? nextProgress.resolvedModelIsFallback
-							: undefined;
-						progress.advisor = nextProgress.advisor ?? progress.advisor;
-						progress.completionPercent = nextProgress.completionPercent ?? progress.completionPercent;
-						progress.stage = nextProgress.stage ?? progress.stage;
-						progress.watch = nextProgress.watch ?? progress.watch;
-						progress.resolvedModelRoute = nextProgress.resolvedModelRoute ?? progress.resolvedModelRoute;
-						progress.tokens = nextProgress.tokens;
-						progress.requests = nextProgress.requests;
-						progress.contextTokens = nextProgress.contextTokens;
-						progress.contextWindow = nextProgress.contextWindow;
-						progress.cost = nextProgress.cost;
-						progress.toolCount = nextProgress.toolCount;
-						progress.currentTool = nextProgress.currentTool;
-						progress.currentToolArgs = nextProgress.currentToolArgs;
-						progress.currentToolArgsKey = nextProgress.currentToolArgsKey;
-						progress.currentToolIntent = nextProgress.currentToolIntent;
-						progress.currentToolStartMs = nextProgress.currentToolStartMs;
-						progress.lastIntent = nextProgress.lastIntent;
-						progress.recentTools = nextProgress.recentTools.slice();
-						progress.recentOutput = nextProgress.recentOutput.slice();
-						progress.retryState = nextProgress.retryState;
-						progress.retryFailure = nextProgress.retryFailure;
-					}
-					const updateText =
-						update.content.find(part => part.type === "text")?.text ?? `Running background task ${agentId}...`;
-					await reportProgress(updateText, buildDetails() as unknown as Record<string, unknown>);
-				};
 				const activeRun = (spawnRun ??= this.#launch({
 					toolCallId,
 					params: spawnParams,
@@ -1708,7 +1628,13 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 				}));
 				activeRun.attach({
 					signal: runSignal,
-					onUpdate: forwardSyncProgress,
+					onUpdate: async update => {
+						const nextProgress = update.details?.progress?.[0];
+						if (nextProgress) copyLiveProgress(progress, nextProgress);
+						const updateText =
+							update.content.find(part => part.type === "text")?.text ?? `Running background task ${agentId}...`;
+						await reportProgress(updateText, buildDetails() as unknown as Record<string, unknown>);
+					},
 					onArtifactsRetained: cleanup => {
 						// Tie the retained temp directory's lifetime to this job
 						// row: the manager runs `cleanup` exactly once, on
@@ -1757,49 +1683,23 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 						(singleResult.aborted ?? false) ||
 						singleResult.exitCode !== 0 ||
 						singleResult.error !== undefined;
-					progress.status = singleResult?.aborted ? "aborted" : resultFailed ? "failed" : "completed";
-					progress.durationMs = singleResult?.durationMs ?? Math.max(0, Date.now() - startedAt);
-					progress.tokens = singleResult?.tokens ?? 0;
-					progress.requests = singleResult?.requests ?? 0;
-					progress.contextTokens = singleResult?.contextTokens;
-					progress.contextWindow = singleResult?.contextWindow;
-					progress.cost = singleResult?.usage?.cost.total ?? 0;
-					progress.extractedToolData = singleResult?.extractedToolData;
-					progress.retryFailure = singleResult?.retryFailure;
-					progress.retryState = undefined;
-					progress.modelRole = singleResult?.modelRole ?? progress.modelRole;
-					progress.advisor = singleResult?.advisor ?? progress.advisor;
-					progress.resolvedModelRoute = singleResult?.resolvedModelRoute ?? progress.resolvedModelRoute;
-					if (singleResult?.resolvedModel) {
-						progress.resolvedModel = singleResult.resolvedModel;
-						progress.resolvedModelIdentity = singleResult.resolvedModelIdentity;
-						progress.resolvedThinkingLevel = singleResult.resolvedThinkingLevel;
-						progress.resolvedModelIsFallback = singleResult.resolvedModelIsFallback;
-					} else {
-						delete progress.resolvedModel;
-						delete progress.resolvedModelIdentity;
-						delete progress.resolvedThinkingLevel;
-						delete progress.resolvedModelIsFallback;
-					}
-					const statusText = resultFailed
-						? `Background task ${agentId} failed.`
-						: `Background task ${agentId} complete.`;
-					await reportProgress(statusText, buildDetails() as unknown as Record<string, unknown>);
+					settleProgress(progress, singleResult, resultFailed, startedAt);
+					await reportProgress(
+						`Background task ${agentId} ${resultFailed ? "failed" : "complete"}.`,
+						buildDetails() as unknown as Record<string, unknown>,
+					);
 					const deliveryText = `${finalText}${await buildFollowUpHint(singleResult?.aborted === true)}`;
 					const structured = singleResult?.structuredOutput;
-					if (resultFailed) {
-						// Mark the job itself failed; the failed agent stays interrogable.
-						throw new TaskJobError(deliveryText, structured);
-					}
+					if (resultFailed) throw new TaskJobError(deliveryText, structured);
 					return structured ? { text: deliveryText, structured } : deliveryText;
 				} catch (error) {
-					if (error instanceof TaskJobError) {
-						throw error;
-					}
+					if (error instanceof TaskJobError) throw error;
 					progress.status = "failed";
 					progress.durationMs = Math.max(0, Date.now() - startedAt);
-					const statusText = `Background task ${agentId} failed.`;
-					await reportProgress(statusText, buildDetails() as unknown as Record<string, unknown>);
+					await reportProgress(
+						`Background task ${agentId} failed.`,
+						buildDetails() as unknown as Record<string, unknown>,
+					);
 					const message = error instanceof Error ? error.message : String(error);
 					const hint = AgentRegistry.global().get(agentId) ? await buildFollowUpHint(false) : "";
 					throw new TaskJobError(`${message}${hint}`);
@@ -1822,14 +1722,11 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 				},
 			},
 		);
-		// A spawn that ends without ever registering its agent (cancelled while
-		// queued, or failed before its session opened) never takes the messages
-		// held for it; drop them so none reach a later agent of the same id.
+		// Drop held IRC messages when a spawn settles without registering its agent so none reach a later namesake.
 		const dropHeld = () => {
 			if (AgentRegistry.global().get(agentId)) return;
 			const bus = IrcBus.existing();
-			let held = bus?.take(agentId);
-			while (held) held = bus?.take(agentId);
+			while (bus?.take(agentId));
 		};
 		void manager.getJob(jobId)?.promise.then(dropHeld, dropHeld);
 		return jobId;
@@ -1844,9 +1741,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 	 */
 	async #executeSyncFanout(
 		toolCallId: string,
-		params: TaskParams,
 		spawns: SyncSpawnRef[],
-		defaultAgent: string,
 		signal?: AbortSignal,
 		onUpdate?: AgentToolUpdateCallback<TaskToolDetails>,
 	): Promise<AgentToolResult<TaskToolDetails>> {
@@ -1856,7 +1751,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 				spawn.run ??
 				this.#launch({
 					toolCallId,
-					params: spawnParamsFor(params, spawn.item, defaultAgent),
+					params: spawn.spawnParams,
 					index: spawn.index,
 					agentId: spawn.preAllocatedId,
 					detached: false,
@@ -1864,37 +1759,27 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			run.attach({ signal, onUpdate });
 			return await run.result;
 		}
-
 		const startTime = Date.now();
 		const latestProgress = new Map<number, AgentProgress>();
-		const emitCombined = () => {
-			onUpdate?.({
-				content: [{ type: "text", text: `Running ${spawns.length} agents...` }],
-				details: {
-					projectAgentsDir: null,
-					results: [],
-					totalDurationMs: Date.now() - startTime,
-					progress: Array.from(latestProgress.entries())
-						.sort((a, b) => a[0] - b[0])
-						.map(([, progress]) => progress),
-				},
-			});
-		};
-
 		const payloads = await this.#runSyncSpawns({
 			toolCallId,
-			params,
-			defaultAgent,
 			signal,
 			spawns,
 			onItemProgress: onUpdate
 				? (index, progress) => {
 						latestProgress.set(index, { ...progress, index });
-						emitCombined();
+						onUpdate({
+							content: [{ type: "text", text: `Running ${spawns.length} agents...` }],
+							details: {
+								projectAgentsDir: null,
+								results: [],
+								totalDurationMs: Date.now() - startTime,
+								progress: [...latestProgress.entries()].sort((a, b) => a[0] - b[0]).map(([, p]) => p),
+							},
+						});
 					}
 				: undefined,
 		});
-
 		const merged = mergeSyncPayloads(spawns, payloads);
 		return {
 			content: [{ type: "text", text: merged.contentParts.join("\n\n") }],
@@ -1919,13 +1804,11 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 	 */
 	async #runSyncSpawns(args: {
 		toolCallId: string;
-		params: TaskParams;
-		defaultAgent: string;
 		spawns: SyncSpawnRef[];
 		signal?: AbortSignal;
 		onItemProgress?: (index: number, progress: AgentProgress) => void;
 	}): Promise<(AgentToolResult<TaskToolDetails> | undefined)[]> {
-		const { toolCallId, params, defaultAgent, spawns, signal, onItemProgress } = args;
+		const { toolCallId, spawns, signal, onItemProgress } = args;
 		const { results } = await mapWithConcurrencyLimitAllSettled(
 			spawns,
 			spawns.length,
@@ -1934,7 +1817,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 					spawn.run ??
 					this.#launch({
 						toolCallId,
-						params: spawnParamsFor(params, spawn.item, defaultAgent),
+						params: spawn.spawnParams,
 						index: spawn.index,
 						agentId: spawn.preAllocatedId,
 						detached: false,
@@ -1966,12 +1849,11 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			if (!settled) return undefined;
 			if (settled.status === "fulfilled") return settled.value;
 			const message = settled.reason instanceof Error ? settled.reason.message : String(settled.reason);
-			const item = spawns[position].item;
 			return {
 				content: [
 					{
 						type: "text",
-						text: `Task ${item.name?.trim() || `#${spawns[position].index + 1}`} failed: ${message}`,
+						text: `Task ${spawns[position].item.name?.trim() || `#${spawns[position].index + 1}`} failed: ${message}`,
 					},
 				],
 				details: { projectAgentsDir: null, results: [], totalDurationMs: 0 },
@@ -1979,7 +1861,6 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 		});
 	}
 
-	/** Spawn a fresh subagent and run it to completion; the body of every {@link SpawnRun}. */
 	async #runSpawn(
 		toolCallId: string,
 		params: TaskParams,
@@ -2013,7 +1894,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 				size: planned?.model === undefined ? params.size : undefined,
 				agent: planned?.agent ?? params.agent,
 				...(planned?.model !== undefined ? { model: planned.model } : {}),
-				...spawnModelFields(params),
+				...(typeof params.model === "string" ? { perCallModel: params.model } : {}),
 				...this.#resultParams(params),
 				...this.#effortParams(params),
 				solutionSpace: params.solutionSpace,
@@ -2054,12 +1935,25 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			while ((plan = await parts?.settled(execution.result, spot, signal)) !== undefined) {
 				execution = await runStructuredSubagent(request(plan));
 			}
-			return this.#buildResultPayload(
-				execution.result,
-				execution.policy.discovery.projectAgentsDir,
-				Date.now() - startTime,
-				execution.mergeSummary,
-			);
+			const { result } = execution;
+			return {
+				content: [
+					{
+						type: "text",
+						text: formatTaskResultSummary(result, {
+							totalDurationMs: Date.now() - startTime,
+							mergeSummary: execution.mergeSummary,
+						}),
+					},
+				],
+				details: {
+					projectAgentsDir: execution.policy.discovery.projectAgentsDir,
+					results: [result],
+					totalDurationMs: Date.now() - startTime,
+					usage: result.usage,
+					outputPaths: result.outputPath ? [result.outputPath] : undefined,
+				},
+			};
 		} catch (error) {
 			await parts?.settled(undefined, spot);
 			const message =
@@ -2070,10 +1964,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			const settled = error instanceof StructuredSubagentError ? error.result : undefined;
 			const cause = error instanceof StructuredSubagentError ? error.cause : undefined;
 			const salvaged = settled
-				? {
-						...settled,
-						error: settled.error ?? (cause instanceof Error ? cause.message : message),
-					}
+				? { ...settled, error: settled.error ?? (cause instanceof Error ? cause.message : message) }
 				: undefined;
 			return {
 				content: [
@@ -2090,26 +1981,6 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 				},
 			};
 		}
-	}
-
-	/** Build the tool result (summary text + details) for a settled run. */
-	#buildResultPayload(
-		result: SingleResult,
-		projectAgentsDir: string | null,
-		totalDurationMs: number,
-		mergeSummary: string,
-	): AgentToolResult<TaskToolDetails> {
-		const summary = formatTaskResultSummary(result, { totalDurationMs, mergeSummary });
-		return {
-			content: [{ type: "text", text: summary }],
-			details: {
-				projectAgentsDir,
-				results: [result],
-				totalDurationMs,
-				usage: result.usage,
-				outputPaths: result.outputPath ? [result.outputPath] : undefined,
-			},
-		};
 	}
 }
 

@@ -1,8 +1,5 @@
 import { isRecord } from "@lina-agent-runtime/utils";
 
-/** nano-AIU per AI credit. */
-export const NANO_AIU_PER_CREDIT = 1e9;
-
 /** A recorded model call: an assistant message or a `model_usage` entry, possibly as a raw transcript record. */
 export interface AiuCall {
 	usage?: unknown;
@@ -44,9 +41,4 @@ export function sessionAiu(...parts: readonly (AiuTotals | undefined)[]): AiuTot
 		unknownCalls += part?.unknownCalls ?? 0;
 	}
 	return nano > 0 || unknownCalls > 0 ? { nano, unknownCalls } : undefined;
-}
-
-/** AI credits at `digits` decimals; a trailing `+` marks a lower bound (calls without a billing frame). */
-export function formatAiuCredits(aiu: AiuTotals, digits: number): string {
-	return `${(aiu.nano / NANO_AIU_PER_CREDIT).toFixed(digits)}${aiu.unknownCalls > 0 ? "+" : ""}`;
 }

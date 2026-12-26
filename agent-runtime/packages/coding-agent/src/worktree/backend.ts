@@ -39,17 +39,6 @@ export interface WorktreeInspection {
 	missingBranchRepoMeansMoved: boolean;
 }
 
-/** An entry managed by `omp worktree list|clear`. */
-export interface ManagedWorktree {
-	path: string;
-	kind: "pr-checkout" | "task-isolation" | "empty" | "stray" | "ovnfs";
-	parentRepo?: string;
-	branch?: string;
-	orphanReason?: string;
-	/** Teardown uses the owning backend, never the current creation preference. */
-	remove(): Promise<void>;
-}
-
 /** A checkout's location and the original working directory it was forked from. */
 export interface WorktreeLocation {
 	root: string;
@@ -60,11 +49,10 @@ export interface WorktreeLocation {
 	removed?: boolean;
 }
 
-/** Checkout operations used by session relocation, resume, and worktree maintenance. */
+/** Checkout operations used by session relocation and resume. */
 export interface WorktreeBackend {
 	create(start: WorktreeStart): Promise<SessionWorktree>;
 	inspect(worktree: SessionWorktree): Promise<WorktreeInspection>;
 	remove(worktree: SessionWorktree, moved: boolean): Promise<void>;
-	managed(): Promise<ManagedWorktree[]>;
 	locations(cwd: string): Promise<WorktreeLocation[]>;
 }

@@ -1,5 +1,5 @@
 /**
- * Shared utilities for compaction and branch summarization.
+ * Shared file-operation tracking and transcript serialization for compaction.
  */
 
 import type { Message, TextContent, ToolCall } from "@lina-agent-runtime/ai";
@@ -21,30 +21,33 @@ export interface FileLists {
 	modifiedFiles: string[];
 }
 
+export const SUMMARIZATION_SYSTEM_PROMPT = prompt.render(summarizationSystemPrompt);
+
+const URL_SCHEME_RE = /[a-z][a-z0-9+.-]*:\/\//i;
+const FILE_LIMIT = 20;
+const TOOL_RESULT_MAX_CHARS = 2000;
+const RANGE_CHUNK_SRC = String.raw`L?\d+(?:(?:[-+]|\.\.)L?\d+|-|\.\.)?`;
+const RANGE_LIST_SRC = `${RANGE_CHUNK_SRC}(?:,${RANGE_CHUNK_SRC})*`;
+const READ_SELECTOR_RE = new RegExp(`^(?:${RANGE_LIST_SRC}|raw|conflicts)$`, "i");
+const READ_RANGE_RE = new RegExp(`^${RANGE_LIST_SRC}$`, "i");
+const READ_RAW_RE = /^raw$/i;
+const READ_ALT_RE = /^(?:raw|conflicts)$/i;
+const BOUNDARY_TAG_RE = /<\s*\/?\s*(?:conversation|previous-summary)\s*>/gi;
+
 export function createFileOps(): FileOperations {
 	return { read: new Set(), written: new Set(), edited: new Set() };
 }
 
-const URL_SCHEME_RE = /[a-z][a-z0-9+.-]*:\/\//i;
 export function isUrlSchemePath(path: string): boolean {
 	return URL_SCHEME_RE.test(path);
 }
 
 export function computeFileLists(fileOps: FileOperations): FileLists {
-	const modified = new Set([...fileOps.edited, ...fileOps.written].filter(file => !isUrlSchemePath(file)));
-	const readFiles = [...fileOps.read].filter(file => !isUrlSchemePath(file) && !modified.has(file)).sort();
-	const modifiedFiles = [...modified].sort();
-	return { readFiles, modifiedFiles };
-}
-
-const FILE_OPERATION_SUMMARY_LIMIT = 20;
-
-function stripFileOperationTags(summary: string): string {
-	return summary
-		.replace(/<files>[\s\S]*?<\/files>\s*/g, "")
-		.replace(/<read-files>[\s\S]*?<\/read-files>\s*/g, "")
-		.replace(/<modified-files>[\s\S]*?<\/modified-files>\s*/g, "")
-		.trimEnd();
+	const modified = new Set([...fileOps.edited, ...fileOps.written].filter(f => !isUrlSchemePath(f)));
+	return {
+		readFiles: [...fileOps.read].filter(f => !isUrlSchemePath(f) && !modified.has(f)).sort(),
+		modifiedFiles: [...modified].sort(),
+	};
 }
 
 export function formatFileOperations(
@@ -54,14 +57,12 @@ export function formatFileOperations(
 ): string {
 	if (readFiles.length === 0 && modifiedFiles.length === 0) return "";
 	const mode = new Map<string, "Read" | "Write" | "RW">();
-	for (const file of readFiles) mode.set(file, "Read");
-	for (const file of modifiedFiles) mode.set(file, readSet?.has(file) ? "RW" : "Write");
+	for (const f of readFiles) mode.set(f, "Read");
+	for (const f of modifiedFiles) mode.set(f, readSet?.has(f) ? "RW" : "Write");
 	const all = [...mode.keys()].sort();
-	let files = formatGroupedPaths(all.slice(0, FILE_OPERATION_SUMMARY_LIMIT), path => ` (${mode.get(path)})`);
-	if (all.length > FILE_OPERATION_SUMMARY_LIMIT) {
-		files += `\n[…${all.length - FILE_OPERATION_SUMMARY_LIMIT} files elided…]`;
-	}
-	return files.length > 0 ? `<files>\n${files}\n</files>` : "";
+	let files = formatGroupedPaths(all.slice(0, FILE_LIMIT), p => ` (${mode.get(p)})`);
+	if (all.length > FILE_LIMIT) files += `\n[…${all.length - FILE_LIMIT} files elided…]`;
+	return files ? `<files>\n${files}\n</files>` : "";
 }
 
 export function upsertFileOperations(
@@ -70,264 +71,144 @@ export function upsertFileOperations(
 	modifiedFiles: string[],
 	readSet?: ReadonlySet<string>,
 ): string {
-	const baseSummary = stripFileOperationTags(summary);
-	const fileOperations = formatFileOperations(readFiles, modifiedFiles, readSet);
-	if (!fileOperations) return baseSummary;
-	if (!baseSummary) return fileOperations;
-	return `${baseSummary}\n\n${fileOperations}`;
+	const base = summary
+		.replace(/<files>[\s\S]*?<\/files>\s*/g, "")
+		.replace(/<read-files>[\s\S]*?<\/read-files>\s*/g, "")
+		.replace(/<modified-files>[\s\S]*?<\/modified-files>\s*/g, "")
+		.trimEnd();
+	const ops = formatFileOperations(readFiles, modifiedFiles, readSet);
+	return !ops ? base : !base ? ops : `${base}\n\n${ops}`;
 }
 
-/** Error text for a summarization call that hit its output limit (`stopReason: "length"`): partial text is never used. */
 export function incompleteOutputError(prefix: string): string {
 	return `${prefix}: model output ended incomplete (stopReason: length)`;
 }
 
-// Read-tool selector grammar, mirrored from the conservative filesystem splitter in
-// packages/coding-agent/src/tools/path-utils.ts (splitPathAndSel). Keep in sync.
-// A trailing `:chunk` is a selector only when it is a line-range list
-// (`50`, `50-200`, `50+10`, `5-16,960-973`, `..` alias), `raw`, or `conflicts` —
-// alone or as a `range:raw` / `raw:range` compound.
-const RANGE_CHUNK_SRC = String.raw`L?\d+(?:(?:[-+]|\.\.)L?\d+|-|\.\.)?`;
-const RANGE_LIST_SRC = `${RANGE_CHUNK_SRC}(?:,${RANGE_CHUNK_SRC})*`;
-const READ_SELECTOR_RE = new RegExp(`^(?:${RANGE_LIST_SRC}|raw|conflicts)$`, "i");
-const READ_RANGE_ONLY_RE = new RegExp(`^${RANGE_LIST_SRC}$`, "i");
-const READ_RAW_ONLY_RE = /^raw$/i;
-const READ_ALTERNATE_FORM_RE = /^(?:raw|conflicts)$/i;
-
-/**
- * Split a read-tool path into its base path and trailing selector, mirroring the
- * read tool's own splitter. Single source of the grammar in this package: the
- * file-operations list strips selectors via {@link stripReadSelector}, and the
- * supersede-prune pass keys on both parts via `readToolSupersedeKey`.
- */
 export function splitReadSelector(path: string): { path: string; sel?: string } {
 	const colon = path.lastIndexOf(":");
 	if (colon <= 0) return { path };
-	const candidate = path.slice(colon + 1);
-	if (!READ_SELECTOR_RE.test(candidate)) return { path };
-	let base = path.slice(0, colon);
-	let sel = candidate;
-	// Compound trailing selector: `path:1-50:raw` or `path:raw:1-50`.
+	const outer = path.slice(colon + 1);
+	if (!READ_SELECTOR_RE.test(outer)) return { path };
+	const base = path.slice(0, colon);
 	const inner = base.lastIndexOf(":");
 	if (inner > 0) {
-		const innerCandidate = base.slice(inner + 1);
-		const innerIsRaw = READ_RAW_ONLY_RE.test(innerCandidate);
-		const outerIsRaw = READ_RAW_ONLY_RE.test(candidate);
-		const innerIsRange = READ_RANGE_ONLY_RE.test(innerCandidate);
-		const outerIsRange = READ_RANGE_ONLY_RE.test(candidate);
-		if ((innerIsRaw && outerIsRange) || (innerIsRange && outerIsRaw)) {
-			sel = `${innerCandidate}:${candidate}`;
-			base = base.slice(0, inner);
+		const innerSel = base.slice(inner + 1);
+		if (
+			(READ_RAW_RE.test(innerSel) && READ_RANGE_RE.test(outer)) ||
+			(READ_RANGE_RE.test(innerSel) && READ_RAW_RE.test(outer))
+		) {
+			return { path: base.slice(0, inner), sel: `${innerSel}:${outer}` };
 		}
 	}
-	return { path: base, sel };
+	return { path: base, sel: outer };
 }
 
-/**
- * Strip a trailing read-tool selector (`:50-200`, `:raw`, `:1-50:raw`, `:conflicts`, …)
- * so the same file read with different line ranges dedupes to one `<files>` entry
- * and matches its write/edit path when computing Read/Write/RW markers.
- */
 export function stripReadSelector(path: string): string {
 	return splitReadSelector(path).path;
 }
 
-/**
- * Whether a selector from {@link splitReadSelector} shows the file in a form other
- * than its plain lines: verbatim `raw` bytes or the merge `conflicts` view.
- */
 export function isAlternateFormReadSelector(sel: string): boolean {
-	return sel.split(":").some(part => READ_ALTERNATE_FORM_RE.test(part));
+	return sel.split(":").some(part => READ_ALT_RE.test(part));
 }
 
-/**
- * Extract file operations from tool calls in an assistant message.
- */
 export function extractFileOpsFromMessage(message: AgentMessage, fileOps: FileOperations): void {
-	if (message.role !== "assistant") return;
-	if (!("content" in message) || !Array.isArray(message.content)) return;
-
+	if (message.role !== "assistant" || !("content" in message) || !Array.isArray(message.content)) return;
 	for (const block of message.content) {
-		if (typeof block !== "object" || block === null) continue;
-		if (!("type" in block) || block.type !== "toolCall") continue;
-		if (!("arguments" in block) || !("name" in block)) continue;
-
-		const args = block.arguments as Record<string, unknown> | undefined;
-		if (!args) continue;
-
-		const path = typeof args.path === "string" ? args.path : undefined;
-		if (!path) continue;
-
-		// Internal URIs (conflict://, local://, history://, …) and
-		// web URLs are not re-groundable files — keep them out of `<files>`.
-		if (isUrlSchemePath(path)) continue;
-
-		switch (block.name) {
-			case "read":
-				fileOps.read.add(stripReadSelector(path));
-				break;
-			case "write":
-				fileOps.written.add(path);
-				break;
-			case "edit":
-				fileOps.edited.add(path);
-				break;
-		}
+		if (typeof block !== "object" || block === null || !("type" in block) || block.type !== "toolCall") continue;
+		const path =
+			typeof (block.arguments as Record<string, unknown> | undefined)?.path === "string"
+				? ((block.arguments as Record<string, unknown>).path as string)
+				: undefined;
+		if (!path || isUrlSchemePath(path)) continue;
+		if (block.name === "read") fileOps.read.add(stripReadSelector(path));
+		else if (block.name === "write") fileOps.written.add(path);
+		else if (block.name === "edit") fileOps.edited.add(path);
 	}
 }
 
-// ============================================================================
-// Message Serialization
-// ============================================================================
+export function addSummaryFileOps(
+	fileOps: FileOperations,
+	details: { readFiles: readonly string[]; modifiedFiles: readonly string[] },
+): void {
+	if (Array.isArray(details.readFiles)) for (const f of details.readFiles) fileOps.read.add(stripReadSelector(f));
+	if (Array.isArray(details.modifiedFiles)) for (const f of details.modifiedFiles) fileOps.edited.add(f);
+}
 
-/** Maximum characters for a tool result in serialized summaries. */
-const TOOL_RESULT_MAX_CHARS = 2000;
+export function truncateToolResultForSummary(text: string): string {
+	return text.length <= TOOL_RESULT_MAX_CHARS
+		? text
+		: `${text.slice(0, TOOL_RESULT_MAX_CHARS)}\n\n[... ${text.length - TOOL_RESULT_MAX_CHARS} more characters truncated]`;
+}
 
-/**
- * Truncate tool results to the same representation used in summarization prompts.
- */
-/** A tool result's text as the summarizer sees it: text blocks joined and truncated; "" when it has none. */
 export function toolResultSummaryText(content: readonly (TextContent | { type: string })[]): string {
 	const text = joinTextContent(content, "");
 	return text ? truncateToolResultForSummary(text) : "";
 }
 
-/** Adds the files a previous pi-generated summary recorded (read and modified) to `fileOps`, for cumulative tracking. */
-export function addSummaryFileOps(
-	fileOps: FileOperations,
-	details: { readFiles: readonly string[]; modifiedFiles: readonly string[] },
-): void {
-	if (Array.isArray(details.readFiles)) {
-		for (const f of details.readFiles) fileOps.read.add(stripReadSelector(f));
-	}
-	if (Array.isArray(details.modifiedFiles)) {
-		for (const f of details.modifiedFiles) fileOps.edited.add(f);
-	}
-}
-
-export function truncateToolResultForSummary(text: string): string {
-	if (text.length <= TOOL_RESULT_MAX_CHARS) return text;
-	const truncatedChars = text.length - TOOL_RESULT_MAX_CHARS;
-	return `${text.slice(0, TOOL_RESULT_MAX_CHARS)}\n\n[... ${truncatedChars} more characters truncated]`;
-}
-
-const SUMMARY_BOUNDARY_TAG_RE = /<\s*\/?\s*(?:conversation|previous-summary)\s*>/gi;
-
-/** Keep untrusted summary input from closing or impersonating harness-owned boundaries. */
 export function escapeSummaryBoundaryTags(text: string): string {
-	return text.replace(SUMMARY_BOUNDARY_TAG_RE, tag => `&lt;${tag.slice(1)}`);
+	return text.replace(BOUNDARY_TAG_RE, tag => `&lt;${tag.slice(1)}`);
 }
 
-/**
- * Serialize LLM messages as plain summary input without provider control tokens.
- * `dropThinking` is the summarizer's resolved `classifier-cot-extraction` policy.
- */
 export function serializeConversationForSummary(messages: Message[], dialect?: Dialect, dropThinking = false): string {
-	const conversation = serializeConversation(messages, dialect, dropThinking);
-	const escaped = dialect === "harmony" ? escapeHarmonyControlTokens(conversation) : conversation;
-	return escapeSummaryBoundaryTags(escaped);
+	const text = serializeConversation(messages, dialect, dropThinking);
+	return escapeSummaryBoundaryTags(dialect === "harmony" ? escapeHarmonyControlTokens(text) : text);
 }
 
-/**
- * Serialize LLM messages to transcript text.
- * Call convertToLlm() first to handle custom message types.
- * `dropThinking` omits assistant reasoning from dialect transcripts: set it from
- * the reader's resolved `classifier-cot-extraction` catalog policy (Claude's
- * classifier refuses inputs that reproduce the model's own reasoning as text,
- * "reasoning_extraction"). Reasoning is ephemeral and low-signal for a summary.
- */
 export function serializeConversation(messages: Message[], dialect?: Dialect, dropThinking = false): string {
-	// Tool results flagged contextually useless (and their paired calls) are
-	// dropped from the serialized text: the source region is discarded after
-	// summarization anyway, so excluding them costs nothing and keeps garbage
-	// out of the summary input.
-	const uselessCallIds = new Set<string>();
-	for (const msg of messages) {
-		if (msg.role === "toolResult" && msg.useless === true && msg.isError !== true) {
-			uselessCallIds.add(msg.toolCallId);
-		}
+	const useless = new Set<string>();
+	for (const m of messages) {
+		if (m.role === "toolResult" && m.useless === true && m.isError !== true) useless.add(m.toolCallId);
 	}
 	if (dialect) {
 		const processed: Message[] = [];
-		for (const msg of messages) {
-			if (msg.role === "assistant") {
-				const content = msg.content.filter(
-					block =>
-						(block.type !== "toolCall" || !uselessCallIds.has(block.id)) &&
-						(!dropThinking || block.type !== "thinking"),
+		for (const m of messages) {
+			if (m.role === "assistant") {
+				const content = m.content.filter(
+					b => (b.type !== "toolCall" || !useless.has(b.id)) && (!dropThinking || b.type !== "thinking"),
 				);
-				if (content.length > 0) processed.push(content.length === msg.content.length ? msg : { ...msg, content });
-				continue;
+				if (content.length) processed.push(content.length === m.content.length ? m : { ...m, content });
+			} else if (m.role === "toolResult") {
+				if (useless.has(m.toolCallId)) continue;
+				const text = toolResultSummaryText(m.content);
+				if (text) processed.push({ ...m, content: [{ type: "text", text }] });
+			} else {
+				processed.push(m);
 			}
-			if (msg.role === "toolResult") {
-				if (uselessCallIds.has(msg.toolCallId)) continue;
-				const text = toolResultSummaryText(msg.content);
-				if (!text) continue;
-				processed.push({ ...msg, content: [{ type: "text", text }] });
-				continue;
-			}
-			processed.push(msg);
 		}
 		return getDialectDefinition(dialect).renderTranscript(processed);
 	}
-
 	const parts: string[] = [];
-	for (const msg of messages) {
-		if (msg.role === "user") {
-			const content = typeof msg.content === "string" ? msg.content : joinTextContent(msg.content, "");
-			if (content) parts.push(`[User]: ${content}`);
-		} else if (msg.role === "assistant") {
-			const textParts: string[] = [];
-			const thinkingParts: string[] = [];
-			const toolCalls: ToolCall[] = [];
-
-			for (const block of msg.content) {
-				if (block.type === "text") {
-					textParts.push(block.text);
-				} else if (block.type === "thinking") {
-					thinkingParts.push(block.thinking);
-				} else if (block.type === "toolCall") {
-					if (uselessCallIds.has(block.id)) continue;
-					toolCalls.push(block);
-				}
+	for (const m of messages) {
+		if (m.role === "user") {
+			const text = typeof m.content === "string" ? m.content : joinTextContent(m.content, "");
+			if (text) parts.push(`[User]: ${text}`);
+		} else if (m.role === "assistant") {
+			const texts: string[] = [];
+			const thinks: string[] = [];
+			const calls: ToolCall[] = [];
+			for (const b of m.content) {
+				if (b.type === "text") texts.push(b.text);
+				else if (b.type === "thinking") thinks.push(b.thinking);
+				else if (b.type === "toolCall" && !useless.has(b.id)) calls.push(b);
 			}
-
-			if (thinkingParts.length > 0) {
-				parts.push(`[Think]: ${thinkingParts.join("\n")}`);
+			if (thinks.length) parts.push(`[Think]: ${thinks.join("\n")}`);
+			if (texts.length) parts.push(`[Assistant]: ${texts.join("\n")}`);
+			if (calls.length) {
+				parts.push(
+					`[Tool Call]: ${calls
+						.map(
+							c =>
+								`${c.name}(${Object.entries(c.arguments as Record<string, unknown>)
+									.map(([k, v]) => `${k}=${stringifyJson(v) ?? "null"}`)
+									.join(", ")})`,
+						)
+						.join("; ")}`,
+				);
 			}
-			if (textParts.length > 0) {
-				parts.push(`[Assistant]: ${textParts.join("\n")}`);
-			}
-			if (toolCalls.length > 0) {
-				parts.push(`[Tool Call]: ${renderToolCalls(toolCalls)}`);
-			}
-		} else if (msg.role === "toolResult") {
-			if (uselessCallIds.has(msg.toolCallId)) continue;
-			const text = toolResultSummaryText(msg.content);
+		} else if (m.role === "toolResult" && !useless.has(m.toolCallId)) {
+			const text = toolResultSummaryText(m.content);
 			if (text) parts.push(`[Tool Result]: ${text}`);
 		}
 	}
-
 	return parts.join("\n\n");
 }
-
-/**
- * Render an assistant turn's tool calls as a compact `name(args)` list for the
- * legacy serializer.
- */
-function renderToolCalls(calls: ToolCall[]): string {
-	return calls
-		.map(call => {
-			const argsStr = Object.entries(call.arguments as Record<string, unknown>)
-				.map(([k, v]) => `${k}=${stringifyJson(v) ?? "null"}`)
-				.join(", ");
-			return `${call.name}(${argsStr})`;
-		})
-		.join("; ");
-}
-
-// ============================================================================
-// Summarization System Prompt
-// ============================================================================
-
-export const SUMMARIZATION_SYSTEM_PROMPT = prompt.render(summarizationSystemPrompt);

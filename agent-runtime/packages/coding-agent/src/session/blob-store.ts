@@ -10,83 +10,48 @@ import {
 } from "@lina-agent-runtime/ai/utils/blob-ref";
 import { isEexist, isEnoent, logger, Snowflake } from "@lina-agent-runtime/utils";
 
-export interface LazyFrameData {
-	bytes: number;
-	read: () => string;
-}
-
 export { BLOB_HASH_RE, isBlobRef };
 
 /**
- * A reused blob older than this gets its mtime refreshed (metadata only, never
- * its bytes) so `omp gc`'s write-grace window still covers a blob whose new
- * reference has not reached a session file yet. Younger blobs are left alone.
+ * Refresh reused blobs older than this so `omp gc`'s write-grace window covers
+ * blobs whose new reference has not reached disk yet.
  */
 const BLOB_REUSE_TOUCH_MS = 60_000;
 
-/**
- * Staging file an atomic blob or sidecar write renames into place:
- * `.<hash>[.<ext>].<snowflake>.tmp`. Only a killed or crashed writer leaves one
- * behind, so `omp gc` removes the ones older than its write grace.
- */
-export const BLOB_STAGING_RE = /^\.[a-f0-9]{64}(?:\.[A-Za-z0-9][A-Za-z0-9._-]{0,31})?\.[0-9a-f]{16}\.tmp$/;
-
-/** Staging path beside `target` matching {@link BLOB_STAGING_RE}. */
-export function blobStagingPath(target: string): string {
-	return path.join(path.dirname(target), `.${path.basename(target)}.${Snowflake.next()}.tmp`);
-}
-
 export interface BlobPutOptions {
-	/** Optional file extension for a sidecar hardlink/copy that OS openers can type-detect. */
 	extension?: string;
-	/**
-	 * SHA-256 hex digest of `data` the caller already computed; skips re-hashing.
-	 * Must be exactly that digest — a mismatch would file the bytes under the wrong
-	 * address. Ignored (the data is hashed) unless it matches {@link BLOB_HASH_RE}.
-	 */
 	hash?: string;
-}
-
-function blobHash(data: Buffer, precomputed: string | undefined): string {
-	if (precomputed !== undefined && BLOB_HASH_RE.test(precomputed)) return precomputed;
-	return new Bun.SHA256().update(data).digest("hex");
 }
 
 export interface BlobPutResult {
 	hash: string;
-	/** Canonical content-addressed path, always `<dir>/<sha256-hex>`. */
 	path: string;
-	/** Path with the requested extension when supplied, otherwise the canonical path. */
 	displayPath: string;
 	get ref(): string;
 }
 
-/**
- * Content-addressed blob store for externalizing large binary data (images) from session JSONL files.
- *
- * Files are stored canonically at `<dir>/<sha256-hex>`. Callers may also request
- * a typed sidecar path (`<dir>/<sha256-hex>.<ext>`) for `file://` links and OS
- * image viewers; blob refs and reads still address the extensionless hash path.
- * The SHA-256 hash is computed over the raw binary data (not base64).
- * Content-addressing makes writes idempotent and provides automatic deduplication
- * across sessions. New blobs and copied sidecars are staged to a temp file and
- * renamed into place, so a hash-named file is never observed partially written.
- */
-
-/** Whether `file` already holds `size` bytes; a shorter file is a torn write. */
-async function hasCompleteFile(file: string, size: number): Promise<boolean> {
-	try {
-		return (await fsp.stat(file)).size === size;
-	} catch {
-		return false;
-	}
+function makePutResult(dir: string, data: Buffer, options?: BlobPutOptions): BlobPutResult {
+	const hash =
+		options?.hash !== undefined && BLOB_HASH_RE.test(options.hash)
+			? options.hash
+			: new Bun.SHA256().update(data).digest("hex");
+	const blobPath = path.join(dir, hash);
+	const ext = normalizeBlobExtension(options?.extension);
+	return {
+		hash,
+		path: blobPath,
+		displayPath: ext ? `${blobPath}.${ext}` : blobPath,
+		get ref() {
+			return `${BLOB_PREFIX}${hash}`;
+		},
+	};
 }
 
-/**
- * Refresh a long-lived reused blob's mtime for gc's write grace. Returns false
- * when the blob was collected before the touch, so the caller writes it again.
- */
-function touchReusedBlobSync(blobPath: string, mtimeMs: number): boolean {
+function stagingPath(target: string): string {
+	return path.join(path.dirname(target), `.${path.basename(target)}.${Snowflake.next()}.tmp`);
+}
+
+function touchIfOldSync(blobPath: string, mtimeMs: number): boolean {
 	const now = new Date();
 	if (now.getTime() - mtimeMs < BLOB_REUSE_TOUCH_MS) return true;
 	try {
@@ -98,7 +63,7 @@ function touchReusedBlobSync(blobPath: string, mtimeMs: number): boolean {
 	return true;
 }
 
-async function touchReusedBlob(blobPath: string, mtimeMs: number): Promise<boolean> {
+async function touchIfOld(blobPath: string, mtimeMs: number): Promise<boolean> {
 	const now = new Date();
 	if (now.getTime() - mtimeMs < BLOB_REUSE_TOUCH_MS) return true;
 	try {
@@ -110,173 +75,125 @@ async function touchReusedBlob(blobPath: string, mtimeMs: number): Promise<boole
 	return true;
 }
 
-/**
- * Publish `data` at `target` via temp file + rename. When the rename fails
- * because a racing writer already published the same content (Windows refuses
- * to replace a file a reader holds open), the existing complete file wins.
- */
-function writeFileAtomicSync(target: string, data: Buffer): void {
-	const tempPath = blobStagingPath(target);
+function writeAtomicSync(target: string, data: Buffer): void {
+	const tmp = stagingPath(target);
 	try {
-		fs.writeFileSync(tempPath, data);
-		fs.renameSync(tempPath, target);
+		fs.writeFileSync(tmp, data);
+		fs.renameSync(tmp, target);
 	} catch (err) {
 		try {
-			fs.unlinkSync(tempPath);
-		} catch {
-			// Never staged, or already renamed away.
-		}
+			fs.unlinkSync(tmp);
+		} catch {}
+		// A racing writer may have published the same bytes (Windows blocks replace on open files).
 		if (fs.statSync(target, { throwIfNoEntry: false })?.size === data.length) return;
 		throw err;
 	}
 }
 
-async function writeFileAtomic(target: string, data: Buffer): Promise<void> {
-	const tempPath = blobStagingPath(target);
+async function writeAtomic(target: string, data: Buffer): Promise<void> {
+	const tmp = stagingPath(target);
 	try {
-		await Bun.write(tempPath, data);
-		await fsp.rename(tempPath, target);
+		await Bun.write(tmp, data);
+		await fsp.rename(tmp, target);
 	} catch (err) {
 		try {
-			await fsp.unlink(tempPath);
-		} catch {
-			// Never staged, or already renamed away.
-		}
-		if (await hasCompleteFile(target, data.length)) return;
+			await fsp.unlink(tmp);
+		} catch {}
+		try {
+			if ((await fsp.stat(target)).size === data.length) return;
+		} catch {}
 		throw err;
 	}
-}
-
-async function ensureDisplayPath(blobPath: string, displayPath: string, data: Buffer): Promise<void> {
-	if (displayPath === blobPath) return;
-	if (await hasCompleteFile(displayPath, data.length)) return;
-	try {
-		await fsp.link(blobPath, displayPath);
-		return;
-	} catch (err) {
-		// EEXIST here is a torn sidecar or a racing writer: replace it.
-		if (!isEexist(err)) {
-			logger.debug("Blob display hardlink failed; falling back to copy", {
-				blobPath,
-				displayPath,
-				error: String(err),
-			});
-		}
-	}
-	await writeFileAtomic(displayPath, data);
-}
-
-function ensureDisplayPathSync(blobPath: string, displayPath: string, data: Buffer): void {
-	if (displayPath === blobPath) return;
-	if (fs.statSync(displayPath, { throwIfNoEntry: false })?.size === data.length) return;
-	try {
-		fs.linkSync(blobPath, displayPath);
-		return;
-	} catch (err) {
-		if (!isEexist(err)) {
-			logger.debug("Blob display hardlink failed; falling back to copy", {
-				blobPath,
-				displayPath,
-				error: String(err),
-			});
-		}
-	}
-	writeFileAtomicSync(displayPath, data);
 }
 
 export class BlobStore {
 	constructor(readonly dir: string) {}
 
-	/**
-	 * Write binary data to the blob store.
-	 * @returns SHA-256 hex hash of the data
-	 */
 	async put(data: Buffer, options?: BlobPutOptions): Promise<BlobPutResult> {
-		const hash = blobHash(data, options?.hash);
-		const blobPath = path.join(this.dir, hash);
-		const extension = normalizeBlobExtension(options?.extension);
-		const displayPath = extension ? `${blobPath}.${extension}` : blobPath;
-		const result = {
-			hash,
-			path: blobPath,
-			displayPath,
-			get ref() {
-				return `${BLOB_PREFIX}${hash}`;
-			},
-		};
-
-		// Content-addressed: a same-length file already holds these bytes. A
-		// shorter one is a torn write and is rewritten.
+		const res = makePutResult(this.dir, data, options);
 		let stored: fs.Stats | undefined;
 		try {
-			stored = await fsp.stat(blobPath);
+			stored = await fsp.stat(res.path);
 		} catch (err) {
 			if (!isEnoent(err)) throw err;
 		}
-		if (!stored || stored.size !== data.length || !(await touchReusedBlob(blobPath, stored.mtimeMs))) {
-			await writeFileAtomic(blobPath, data);
+		if (!stored || stored.size !== data.length || !(await touchIfOld(res.path, stored.mtimeMs))) {
+			await writeAtomic(res.path, data);
 		}
-		await ensureDisplayPath(blobPath, displayPath, data);
-		return result;
+		if (res.displayPath !== res.path) {
+			let complete = false;
+			try {
+				complete = (await fsp.stat(res.displayPath)).size === data.length;
+			} catch {}
+			if (!complete) {
+				try {
+					await fsp.link(res.path, res.displayPath);
+				} catch (err) {
+					if (!isEexist(err)) {
+						logger.debug("Blob display hardlink failed; falling back to copy", {
+							blobPath: res.path,
+							displayPath: res.displayPath,
+							error: String(err),
+						});
+					}
+					await writeAtomic(res.displayPath, data);
+				}
+			}
+		}
+		return res;
 	}
 
-	/**
-	 * Synchronous variant of {@link put}. Use on persistence hot paths where the caller
-	 * cannot afford the microtask hops of the async version (e.g. OOM-safe session writes).
-	 * Returns once the bytes are in the kernel page cache.
-	 */
+	/** Synchronous variant for persistence hot paths where bytes must land before return. */
 	putSync(data: Buffer, options?: BlobPutOptions): BlobPutResult {
-		const hash = blobHash(data, options?.hash);
-		const blobPath = path.join(this.dir, hash);
-		const extension = normalizeBlobExtension(options?.extension);
-		const displayPath = extension ? `${blobPath}.${extension}` : blobPath;
-		const result = {
-			hash,
-			path: blobPath,
-			displayPath,
-			get ref() {
-				return `${BLOB_PREFIX}${hash}`;
-			},
-		};
-		const stored = fs.statSync(blobPath, { throwIfNoEntry: false });
-		if (!stored || stored.size !== data.length || !touchReusedBlobSync(blobPath, stored.mtimeMs)) {
+		const res = makePutResult(this.dir, data, options);
+		const stored = fs.statSync(res.path, { throwIfNoEntry: false });
+		if (!stored || stored.size !== data.length || !touchIfOldSync(res.path, stored.mtimeMs)) {
 			try {
-				writeFileAtomicSync(blobPath, data);
+				writeAtomicSync(res.path, data);
 			} catch (err) {
 				if (!isEnoent(err)) throw err;
 				fs.mkdirSync(this.dir, { recursive: true });
-				writeFileAtomicSync(blobPath, data);
+				writeAtomicSync(res.path, data);
 			}
 		}
-		ensureDisplayPathSync(blobPath, displayPath, data);
-		return result;
+		if (
+			res.displayPath !== res.path &&
+			fs.statSync(res.displayPath, { throwIfNoEntry: false })?.size !== data.length
+		) {
+			try {
+				fs.linkSync(res.path, res.displayPath);
+			} catch (err) {
+				if (!isEexist(err)) {
+					logger.debug("Blob display hardlink failed; falling back to copy", {
+						blobPath: res.path,
+						displayPath: res.displayPath,
+						error: String(err),
+					});
+				}
+				writeAtomicSync(res.displayPath, data);
+			}
+		}
+		return res;
 	}
 
-	/** Read blob by hash, returns Buffer or null if not found. */
 	async get(hash: string): Promise<Buffer | null> {
-		const blobPath = path.join(this.dir, hash);
 		try {
-			const file = Bun.file(blobPath);
-			const ab = await file.arrayBuffer();
-			return Buffer.from(ab);
+			return Buffer.from(await Bun.file(path.join(this.dir, hash)).arrayBuffer());
 		} catch (err) {
 			if (isEnoent(err)) return null;
 			throw err;
 		}
 	}
 
-	/** Synchronous variant of {@link get}. */
 	getSync(hash: string): Buffer | null {
-		const blobPath = path.join(this.dir, hash);
 		try {
-			return fs.readFileSync(blobPath);
+			return fs.readFileSync(path.join(this.dir, hash));
 		} catch (err) {
 			if (isEnoent(err)) return null;
 			throw err;
 		}
 	}
 
-	/** Stored byte length without reading the blob; null when it is absent. */
 	sizeSync(hash: string): number | null {
 		try {
 			return fs.statSync(path.join(this.dir, hash)).size;
@@ -286,7 +203,6 @@ export class BlobStore {
 		}
 	}
 
-	/** Check if a blob exists. */
 	async has(hash: string): Promise<boolean> {
 		try {
 			await fsp.access(path.join(this.dir, hash));
@@ -298,14 +214,8 @@ export class BlobStore {
 }
 
 /**
- * Extract the SHA-256 hash from a blob reference string.
- *
- * Returns null when the string is not a blob ref, or when the suffix is not a
- * canonical 64-char lowercase hex hash. Rejecting non-hash suffixes here is the
- * single choke point that keeps every resolution path confined to the blob dir:
- * `get`/`getSync` feed this value into `path.join(this.dir, hash)`, so an
- * unvalidated `../` suffix would otherwise escape the store and read arbitrary files.
- * The prefix and hash grammar come from `@lina-agent-runtime/ai/utils/blob-ref`.
+ * Validate a canonical 64-char lowercase hex SHA-256 blob ref. Single choke
+ * point keeping `get`/`getSync` confined to the blob dir (no `../` escape).
  */
 export function parseBlobRef(data: string): string | null {
 	if (!isBlobRef(data)) return null;
@@ -317,97 +227,69 @@ export function parseBlobRef(data: string): string | null {
 	return hash;
 }
 
-/** Identify provider transport image data URLs so persistence can externalize and restore them losslessly. */
 export function isImageDataUrl(data: string): boolean {
 	return data.startsWith("data:image/") && data.includes(";base64,");
 }
 
-/**
- * Externalize a provider image data URL to the blob store, returning a blob reference.
- * The full data URL string is preserved so transport-native history can be reconstructed on resume.
- */
 export function externalizeImageDataUrlSync(blobStore: BlobStore, dataUrl: string): string {
-	if (isBlobRef(dataUrl)) return dataUrl;
-	return blobStore.putSync(Buffer.from(dataUrl, "utf8")).ref;
+	return isBlobRef(dataUrl) ? dataUrl : blobStore.putSync(Buffer.from(dataUrl, "utf8")).ref;
 }
 
-/**
- * Externalize an image's base64 data to the blob store, returning a blob reference.
- * If the data is already a blob reference, returns it unchanged.
- */
 export function externalizeImageDataSync(blobStore: BlobStore, base64Data: string, mimeType?: string): string {
-	if (isBlobRef(base64Data)) return base64Data;
-	return blobStore.putSync(Buffer.from(base64Data, "base64"), {
-		extension: blobExtensionForImageMimeType(mimeType),
-	}).ref;
+	return isBlobRef(base64Data)
+		? base64Data
+		: blobStore.putSync(Buffer.from(base64Data, "base64"), { extension: blobExtensionForImageMimeType(mimeType) })
+				.ref;
 }
 
-/**
- * Resolve an externalized provider image data URL back to its original string.
- * If the data is not a blob reference, returns it unchanged.
- * If the blob is missing, logs a warning and returns the reference as-is.
- */
-export async function resolveImageDataUrl(blobStore: BlobStore, data: string): Promise<string> {
+async function resolveBlob(
+	blobStore: BlobStore,
+	data: string,
+	encoding: "utf8" | "base64",
+	label: string,
+): Promise<string> {
 	const hash = parseBlobRef(data);
 	if (!hash) return data;
-
-	const buffer = await blobStore.get(hash);
-	if (!buffer) {
-		logger.warn("Blob not found for persisted image data URL", { hash });
+	const buf = await blobStore.get(hash);
+	if (!buf) {
+		logger.warn(label, { hash });
 		return data;
 	}
-	return buffer.toString("utf8");
+	return buf.toString(encoding);
 }
 
-/** Synchronous variant of {@link resolveImageDataUrl}. */
+function resolveBlobSync(blobStore: BlobStore, data: string, encoding: "utf8" | "base64", label: string): string {
+	const hash = parseBlobRef(data);
+	if (!hash) return data;
+	const buf = blobStore.getSync(hash);
+	if (!buf) {
+		logger.warn(label, { hash });
+		return data;
+	}
+	return buf.toString(encoding);
+}
+
+export function resolveImageDataUrl(blobStore: BlobStore, data: string): Promise<string> {
+	return resolveBlob(blobStore, data, "utf8", "Blob not found for persisted image data URL");
+}
+
 export function resolveImageDataUrlSync(blobStore: BlobStore, data: string): string {
-	const hash = parseBlobRef(data);
-	if (!hash) return data;
-
-	const buffer = blobStore.getSync(hash);
-	if (!buffer) {
-		logger.warn("Blob not found for persisted image data URL", { hash });
-		return data;
-	}
-	return buffer.toString("utf8");
+	return resolveBlobSync(blobStore, data, "utf8", "Blob not found for persisted image data URL");
 }
 
-/**
- * Resolve a blob reference back to base64 data.
- * If the data is not a blob reference, returns it unchanged.
- * If the blob is missing, logs a warning and returns a placeholder.
- */
-export async function resolveImageData(blobStore: BlobStore, data: string): Promise<string> {
-	const hash = parseBlobRef(data);
-	if (!hash) return data;
-
-	const buffer = await blobStore.get(hash);
-	if (!buffer) {
-		logger.warn("Blob not found for image reference", { hash });
-		return data; // Return the ref as-is; downstream will see invalid base64 but won't crash
-	}
-	return buffer.toString("base64");
+export function resolveImageData(blobStore: BlobStore, data: string): Promise<string> {
+	return resolveBlob(blobStore, data, "base64", "Blob not found for image reference");
 }
 
-/** Synchronous variant of {@link resolveImageData}. */
 export function resolveImageDataSync(blobStore: BlobStore, data: string): string {
-	const hash = parseBlobRef(data);
-	if (!hash) return data;
-
-	const buffer = blobStore.getSync(hash);
-	if (!buffer) {
-		logger.warn("Blob not found for image reference", { hash });
-		return data;
-	}
-	return buffer.toString("base64");
+	return resolveBlobSync(blobStore, data, "base64", "Blob not found for image reference");
 }
 
-/**
- * Price a persisted frame payload without reading it, then read it only if the
- * snapcompact frame budget keeps it. Missing blobs are dropped instead of sent
- * to a provider as storage references.
- */
-export function lazyImageDataSync(blobStore: BlobStore, data: string): LazyFrameData | undefined {
+/** Price a persisted frame payload without reading it; drops missing blobs. */
+export function lazyImageDataSync(
+	blobStore: BlobStore,
+	data: string,
+): { bytes: number; read: () => string } | undefined {
 	const hash = parseBlobRef(data);
 	if (!hash) return isBlobRef(data) ? undefined : { bytes: data.length, read: () => data };
 	const size = blobStore.sizeSync(hash);

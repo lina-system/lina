@@ -103,16 +103,7 @@ export type AgentRefExpectation = AgentRef | AgentSessionHandle;
 
 const kMintedRef = Symbol("agent-registry.ref");
 
-/** Whether `value` is a ref object minted by an {@link AgentRegistry} on this thread (thread bridges encode these). */
-export function isMintedAgentRef(value: unknown): value is AgentRef {
-	return typeof value === "object" && value !== null && Reflect.get(value, kMintedRef) === true;
-}
-
-/**
- * Whether messaging `ref` resumes it: a live `idle` agent, or a `parked` or
- * killed one whose transcript is on disk. Task summaries use it to tell the
- * parent to resume a stopped agent instead of redoing its work.
- */
+/** Whether messaging `ref` resumes it: live `idle`, or `parked`/`aborted` with a transcript on disk. */
 export function isResumable(ref: AgentRef | undefined): boolean {
 	if (ref?.status === "idle") return true;
 	return (ref?.status === "parked" || ref?.status === "aborted") && ref.sessionFile !== null;
@@ -226,14 +217,10 @@ export class AgentRegistry implements AgentRegistryApi {
 	}
 
 	readonly #refs = new Map<string, AgentRef>();
-	/** {@link list}'s snapshot until a ref is added or removed. */
 	#snapshot: readonly AgentRef[] | undefined;
 	readonly #listeners = new Set<RegistryListener>();
-	/** Last generation minted for a ref object of this registry. */
 	#generation = 0;
-	/** Launch reservations: the token of the launch holding each reserved id. */
 	readonly #launches = new Map<string, string>();
-	/** Which of these agents are blocked until others finish. */
 	readonly awaits: AgentAwaitsApi = new AgentAwaits();
 
 	#matchesExpected(ref: AgentRef, expected?: AgentRefExpectation): boolean {
@@ -532,10 +519,9 @@ export class AgentRegistry implements AgentRegistryApi {
 
 	/** Mirror a session's authoritative run-state notifications into its owned registry ref. */
 	syncSessionStatus(id: string, session: AgentSessionHandle): () => void {
-		const unsubscribe = session.subscribeRunState(status => {
+		return session.subscribeRunState(status => {
 			this.setStatus(id, status, session);
 		});
-		return unsubscribe;
 	}
 
 	onChange(listener: RegistryListener): () => void {
