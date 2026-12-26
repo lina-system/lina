@@ -7,7 +7,7 @@
 *Psyche* is the Greek word for soul. It is also the word for butterfly, and a butterfly is LINA's mark.
 
 > [!NOTE]
-> The structure on this page is decided and only partly built. Psyche does not run without LINA yet, and much of the code of the engines is still inside the core. Each engine below says what exists today. The folders move together under `psyche/` before `0.1.0` ([#3052](https://github.com/lina-system/lina/issues/3052)).
+> The structure on this page is decided and only partly built. Psyche does not run without LINA yet, and much of the code of the engines is still inside the Psyche Core. Each engine below says what exists today. The folders move together under `psyche/` before `0.1.0` ([#3052](https://github.com/lina-system/lina/issues/3052)).
 
 ## Why more than one engine
 
@@ -23,17 +23,17 @@ Psyche gives each of those its own engine, so that one can change or stop withou
 
 ## How it fits together
 
-<p align="center"><img src="assets/psyche/structure.svg" alt="LINA adds its agents, their domains, a world setting and its apps to the Psyche System. Inside the system, the core is at the top. Below it, the agent engines Pieria, Moirai and Cradle run on Icarus. At the bottom are the foundation engines Mnemosyne and Larnax." width="100%"></p>
+<p align="center"><img src="assets/psyche/structure.svg" alt="A dashed box beside the Psyche System is the slot for a core. The Psyche Core is there by default, and you can swap in your own. Inside the system, the agent engines Pieria, Moirai and Cradle run on Icarus. Below them are the foundation engines Mnemosyne and Larnax." width="100%"></p>
 
-- **Psyche proposes. Core commits.** The core sits above the engines. It decides what they may use and which results become records. It also keeps identity, permissions, records and the proof that work is done, so all of this is still there when an engine stops.
+- **Psyche proposes. Core commits.** The core stands beside the engines. It decides what they may use and which results become records. It also keeps identity, permissions, records and the proof that work is done, so all of this is still there when an engine stops. Its box is dashed because it is a slot: the Psyche Core is there by default, and you can swap in your own.
 - **Three agent engines share one runtime.** Pieria, Moirai and Cradle run on Icarus and never depend on one another.
 - **Two foundation engines carry what all agents stand on.** The agent engines hold what differs from one agent to the next. Mnemosyne holds the records and Larnax the methods, and both decide by fixed rules, without a model.
 
 [Decision 0033](decisions/0033-psyche-system.md) explains why it is built this way.
 
-## What the core always does
+## What a core must do
 
-There is one core, and every product made with Psyche uses it. A product can choose features and add its own content, but it cannot switch off one of these duties.
+The core is a part you can swap. Psyche sets the rules for it and comes with the [Psyche Core](../core/README.md). A service can keep that core and set it up in its own way, as LINA does, or swap in another that follows the rules. Swapping is part of the design and is not ready to use yet. No core may skip one of these duties.
 
 | Duty | What the core does |
 | --- | --- |
@@ -43,7 +43,7 @@ There is one core, and every product made with Psyche uses it. A product can cho
 | **Commit** | Checks a result, then makes it a record |
 | **Stop** | Ends any run at once |
 
-Psyche will also run by itself in a terminal, on the same core. This is not built yet. An agent there will start with a life and feelings of its own, and you will be able to turn them off.
+Used alone, Psyche will run in a terminal with the Psyche Core and its default settings. This is not built yet. An agent there will start with a life and feelings of its own, and you will be able to turn them off.
 
 ## What is Psyche, and what is LINA
 
@@ -51,7 +51,7 @@ Give LINA a goal, and Psyche keeps it, does the work, asks for permission and re
 
 | Psyche | LINA |
 | --- | --- |
-| The core: conversations, goals, permissions, records | Its nine agents, how they behave and what each one does |
+| The rules for a core, and the Psyche Core: conversations, goals, permissions, records | Its nine agents, how they behave and what each one does |
 | The six engines | The setting of its World |
 | All storage, and the programs that work on each device | The apps and the experience of using them |
 | The library of methods and the shared contracts | How it is installed and run, its name and its brand |
