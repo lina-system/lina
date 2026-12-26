@@ -2,108 +2,78 @@
 //! plus the available progressive qualities from the player config when it
 //! answers.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, fetch, segment, str_of, u64_of};
+use super::{
+	Action, Context, Done, Fetch, Site, fetch,
+	helpers::{Md, fmt_duration, is_digits},
+	segment, str_of, u64_of,
+};
 
 /// Registry entry.
 pub const SITE: Site = Site { name: "vimeo", open };
 
-const METHOD: &str = "vimeo";
-/// Qualities listed from the player config.
-const QUALITIES: usize = 5;
-
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	if !url.host_str()?.contains("vimeo.com") {
+	let host = url.host_str()?;
+	if !host.contains("vimeo.com") {
 		return None;
 	}
-	let id = video_id(url)?;
-	let canonical = format!("https://vimeo.com/{id}");
-	let oembed = format!("https://vimeo.com/api/oembed.json?url={}", segment(&canonical));
+	let id = if host == "player.vimeo.com" {
+		url.path().strip_prefix("/video/")?.split('/').next()
+	} else {
+		url.path_segments()?.rfind(|p| !p.is_empty())
+	}
+	.filter(|id| is_digits(id))?
+	.to_owned();
+	let oembed = format!(
+		"https://vimeo.com/api/oembed.json?url={}",
+		segment(&format!("https://vimeo.com/{id}"))
+	);
 	fetch(Fetch::get(oembed), move |reply, _| {
 		let data = reply.json_value()?;
-		let mut md = format!("# {}\n\n", str_of(&data, "title").unwrap_or_default());
-		let _ = writeln!(
-			md,
-			"**Author:** [{}]({})",
+		let mut md = Md::new(str_of(&data, "title").unwrap_or_default());
+		md.fmt(format_args!(
+			"**Author:** [{}]({})\n",
 			str_of(&data, "author_name").unwrap_or_default(),
 			str_of(&data, "author_url").unwrap_or_default()
-		);
-		let _ = writeln!(md, "**Duration:** {}", duration(u64_of(&data, "duration").unwrap_or(0)));
-		if let Some(uploaded) = str_of(&data, "upload_date") {
-			let _ = writeln!(md, "**Uploaded:** {uploaded}");
+		))
+		.kv_req("Duration", fmt_duration(u64_of(&data, "duration").unwrap_or(0)))
+		.kv("Uploaded", str_of(&data, "upload_date"))
+		.kv_req("Video ID", &id)
+		.nl();
+		if let Some(desc) = str_of(&data, "description") {
+			md.fmt(format_args!("---\n\n## Description\n\n{desc}\n\n"));
 		}
-		let _ = writeln!(md, "**Video ID:** {id}\n");
-		if let Some(description) = str_of(&data, "description") {
-			let _ = writeln!(md, "---\n\n## Description\n\n{description}\n");
-		}
-		let _ = write!(
-			md,
+		md.fmt(format_args!(
 			"---\n\n**Thumbnail:** {}\n",
 			str_of(&data, "thumbnail_url").unwrap_or_default()
-		);
+		));
 
-		let config = format!("https://player.vimeo.com/video/{id}/config");
-		fetch(Fetch::get(config), move |reply, _| {
-			if let Some(config) = reply.json_value() {
-				let progressive = config
+		fetch(Fetch::get(format!("https://player.vimeo.com/video/{id}/config")), move |reply, _| {
+			if let Some(cfg) = reply.json_value() {
+				let list = cfg
 					.pointer("/request/files/progressive")
 					.and_then(Value::as_array)
 					.map_or_default(Vec::as_slice);
-				if !progressive.is_empty() {
-					md.push_str("\n**Available Qualities:**\n");
-					for quality in progressive.iter().take(QUALITIES) {
-						let _ = writeln!(
-							md,
-							"- {}: {}x{} @ {}fps",
-							str_of(quality, "quality").unwrap_or_default(),
-							u64_of(quality, "width").unwrap_or(0),
-							u64_of(quality, "height").unwrap_or(0),
-							u64_of(quality, "fps").unwrap_or(0)
-						);
+				if !list.is_empty() {
+					md.raw("\n**Available Qualities:**\n");
+					for q in list.iter().take(5) {
+						md.fmt(format_args!(
+							"- {}: {}x{} @ {}fps\n",
+							str_of(q, "quality").unwrap_or_default(),
+							u64_of(q, "width").unwrap_or(0),
+							u64_of(q, "height").unwrap_or(0),
+							u64_of(q, "fps").unwrap_or(0)
+						));
 					}
 				}
 			}
-			Done::new(md, METHOD)
+			Done::new(md.finish(), "vimeo")
 				.note("Fetched via Vimeo oEmbed API")
 				.finish()
 		})
 	})
-}
-
-/// The video id of a Vimeo URL: `/video/<id>` on the player host, or the last
-/// all-digit path segment on `vimeo.com`.
-fn video_id(url: &Url) -> Option<String> {
-	if url.host_str()? == "player.vimeo.com" {
-		return url
-			.path()
-			.strip_prefix("/video/")?
-			.split('/')
-			.next()
-			.filter(|id| all_digits(id))
-			.map(str::to_owned);
-	}
-	url.path_segments()?
-		.rfind(|part| !part.is_empty())
-		.filter(|id| all_digits(id))
-		.map(str::to_owned)
-}
-
-fn all_digits(text: &str) -> bool {
-	!text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-/// `H:MM:SS` past an hour, else `M:SS`.
-fn duration(total: u64) -> String {
-	let (hours, minutes, secs) = (total / 3600, total % 3600 / 60, total % 60);
-	if hours > 0 {
-		format!("{hours}:{minutes:02}:{secs:02}")
-	} else {
-		format!("{minutes}:{secs:02}")
-	}
 }
 
 #[cfg(test)]

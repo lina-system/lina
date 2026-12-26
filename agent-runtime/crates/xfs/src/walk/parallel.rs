@@ -932,10 +932,15 @@ impl<K: Sink> Ctx<K> {
 		} else {
 			None
 		};
+		let detail = if self.opts.detail_max_depth.is_some_and(|max| depth >= max) {
+			Detail::Minimal
+		} else {
+			self.opts.detail
+		};
 		let mut listing = std::mem::take(&mut st.listing);
 		if let Err(error) = st
 			.session
-			.list_into(&dir, self.opts.detail, count, &mut listing)
+			.list_into(&dir, detail, count, &mut listing)
 			.await
 		{
 			st.listing = listing;
@@ -1033,7 +1038,12 @@ impl<K: Sink> Ctx<K> {
 			volatile.truncate(stem);
 			volatile.extend_from_slice(name);
 			let path = volatile.as_slice();
-			if let Some(ignorer) = &self.ignorer
+			let exempt = matches!(file_type, FileType::File | FileType::Symlink)
+				&& opts
+					.unignored_name
+					.is_some_and(|unignored| unignored.as_bytes() == name);
+			if !exempt
+				&& let Some(ignorer) = &self.ignorer
 				&& ignorer.ignored(frame.map(|frame| &**frame), path, is_dir, ign)
 			{
 				continue;

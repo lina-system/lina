@@ -1,13 +1,10 @@
 //! Sloppy matching and application: pattern parsing, candidate location,
-//! rewrite planning, overlap reconciliation and sequencing, echo recovery, and
-//! the per-operation apply.
-//!
-//! Port of `packages/coding-agent/src/edit/sloppy.ts` lines 1651–4258.
+//! rewrite planning, overlap reconciliation, echo recovery, and apply.
 
 use std::{
 	borrow::Cow,
 	cell::OnceCell,
-	collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+	collections::{BTreeMap, HashMap, HashSet},
 	iter,
 	path::Path,
 };
@@ -23,7 +20,9 @@ use super::{
 		BlockGap, Candidate, CandidateResult, EdgeGaps, LiteralFallback, MAX_CANDIDATES,
 		MAX_COMBINATIONS, NormalizedText, Occurrence, Operation, OperationRewrite,
 		PARSE_FAILURE_NOTICE, ParsedPattern, PatternToken, Placement, PlannedEdit, SelectionPair,
+		indent_width, is_hws, json_str, line_end, line_start,
 		markers::{GAP, SELECT_CLOSE, SELECT_DIVIDER, SELECT_OPEN},
+		strip_select_markers,
 	},
 };
 use crate::{
@@ -34,21 +33,11 @@ use crate::{
 	text::normalize_unicode,
 };
 
-/// What an apply is for, which decides how much work its failures get and
-/// whether it may write session state.
+/// What an apply is for: controls store writes and failure-explanation depth.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ApplyPass {
-	/// The real apply: records no-op repeats in the store, and re-locates the
-	/// rejected operations in the final text for their reports.
 	Stage,
-	/// The final preview of complete arguments: reads the store, never
-	/// writes it, and reports only whether the text changed.
 	Preview,
-	/// A preview of arguments still streaming: like [`Self::Preview`], plus a
-	/// trailing `*** Find` without its `*** Replace` is dropped instead of
-	/// run through the recovery ladder, and failures are not explained (no
-	/// closest-match search, no file excerpts), since every one is
-	/// discarded.
 	Streaming,
 }
 
@@ -58,7 +47,6 @@ impl ApplyPass {
 	}
 }
 
-/// State shared by every operation in one file section.
 pub struct ApplyContext<'a> {
 	pub path:      &'a str,
 	pub notes:     &'a mut Vec<String>,
@@ -67,13 +55,10 @@ pub struct ApplyContext<'a> {
 	pub pass:      ApplyPass,
 }
 
-/// One text operations are located in, normalized at most once however many
-/// operations (and recovery attempts) search it.
+/// Target text normalized at most once across all operations and recoveries.
 pub(crate) struct Haystack<'a> {
 	pub content: &'a str,
 	normalized:  OnceCell<NormalizedText>,
-	/// Failures need only be told apart, not explained: skip the
-	/// closest-match search and the file excerpts.
 	pub quick:   bool,
 }
 
@@ -89,48 +74,54 @@ impl<'a> Haystack<'a> {
 
 /// Normalize matching text while retaining source byte boundaries.
 pub fn normalize_text(source: &str) -> NormalizedText {
-	let mut text = String::with_capacity(source.len());
-	let mut starts = Vec::with_capacity(source.len());
-	let mut ends = Vec::with_capacity(source.len());
-	for (start, character) in source.char_indices() {
-		let end = start + character.len_utf8();
-		if character.is_ascii_whitespace() {
+	let cap = source.len();
+	let (mut text, mut starts, mut ends) =
+		(String::with_capacity(cap), Vec::with_capacity(cap), Vec::with_capacity(cap));
+	let mut buf = [0u8; 4];
+	for (start, ch) in source.char_indices() {
+		if ch.is_ascii_whitespace() {
 			continue;
 		}
-		let normalized = if character.is_ascii() {
-			character.to_string()
+		let end = start + ch.len_utf8();
+		if ch.is_ascii() {
+			text.push(ch);
+			starts.push(start);
+			ends.push(end);
 		} else {
-			normalize_unicode(&character.to_string())
-		};
-		text.push_str(&normalized);
-		starts.extend(iter::repeat_n(start, normalized.len()));
-		ends.extend(iter::repeat_n(end, normalized.len()));
+			let norm = normalize_unicode(ch.encode_utf8(&mut buf));
+			text.push_str(&norm);
+			starts.extend(iter::repeat_n(start, norm.len()));
+			ends.extend(iter::repeat_n(end, norm.len()));
+		}
 	}
 	NormalizedText { text, starts, ends }
 }
 
-/// Leading whitespace width of `line`.
-fn indent_width(line: &str) -> usize {
-	line.len() - line.trim_start_matches([' ', '\t']).len()
-}
-
-/// Authored indentation around the `…` line at `line_start..line_end` of
-/// `pattern`; `None` when no line precedes or follows it.
-fn block_gap(pattern: &str, line_start: usize, line_end: usize) -> Option<BlockGap> {
-	let opener = pattern[..line_start]
-		.lines()
-		.rev()
-		.find(|line| !line.trim().is_empty())?;
-	let closer = pattern[line_end..]
-		.lines()
-		.find(|line| !line.trim().is_empty())?;
-	Some(BlockGap { opener_indent: indent_width(opener), closer_indent: indent_width(closer) })
+fn is_ident_char(ch: char) -> bool {
+	ch.is_alphanumeric() || matches!(ch, '_' | '$')
 }
 
 fn visible_identifier(text: &str) -> bool {
-	text
-		.chars()
-		.any(|character| character.is_alphanumeric() || matches!(character, '_' | '$'))
+	text.chars().any(is_ident_char)
+}
+
+fn block_gap(pattern: &str, start: usize, end: usize) -> Option<BlockGap> {
+	let opener = pattern[..start]
+		.lines()
+		.rev()
+		.find(|l| !l.trim().is_empty())?;
+	let closer = pattern[end..].lines().find(|l| !l.trim().is_empty())?;
+	Some(BlockGap { opener_indent: indent_width(opener), closer_indent: indent_width(closer) })
+}
+
+fn capture_indices(tokens: &[PatternToken]) -> Vec<usize> {
+	tokens
+		.iter()
+		.filter_map(|t| match t {
+			PatternToken::Gap { capture_index, .. } => Some(*capture_index),
+			PatternToken::Literal { .. } => None,
+		})
+		.collect()
 }
 
 fn literal_pattern(text: &str, number: usize) -> Result<ParsedPattern, EditError> {
@@ -152,117 +143,92 @@ fn literal_pattern(text: &str, number: usize) -> Result<ParsedPattern, EditError
 	})
 }
 
-pub(crate) fn parse_pattern(
-	pattern: &str,
-	operation_number: usize,
-) -> Result<ParsedPattern, EditError> {
+pub(crate) fn parse_pattern(pattern: &str, op_num: usize) -> Result<ParsedPattern, EditError> {
 	if pattern.trim().is_empty() {
+		return Err(EditError::matched(format!("Operation {op_num} has an empty pattern.")));
+	}
+	let (opens, closes) =
+		(pattern.matches(SELECT_OPEN).count(), pattern.matches(SELECT_CLOSE).count());
+	if opens > closes {
 		return Err(EditError::matched(format!(
-			"Operation {operation_number} has an empty pattern."
+			"Operation {op_num} has an unclosed selection marker {SELECT_OPEN}; add closing \
+			 {SELECT_CLOSE}."
 		)));
 	}
-	let open_count = pattern.matches(SELECT_OPEN).count();
-	let close_count = pattern.matches(SELECT_CLOSE).count();
-	if open_count > close_count {
+	if closes > opens {
 		return Err(EditError::matched(format!(
-			"Operation {operation_number} has an unclosed selection marker {SELECT_OPEN}; add \
-			 closing {SELECT_CLOSE}."
+			"Operation {op_num} has an unmatched closing selection marker {SELECT_CLOSE}; add \
+			 opening {SELECT_OPEN}."
 		)));
 	}
-	if close_count > open_count {
-		return Err(EditError::matched(format!(
-			"Operation {operation_number} has an unmatched closing selection marker {SELECT_CLOSE}; \
-			 add opening {SELECT_OPEN}."
-		)));
+	if !pattern.contains(GAP) && !pattern.contains(SELECT_OPEN) {
+		return literal_pattern(pattern, op_num);
 	}
-	let has_gap = pattern.contains(GAP);
-	let has_selection = pattern.contains(SELECT_OPEN);
-	if !has_gap && !has_selection {
-		return literal_pattern(pattern, operation_number);
-	}
-
-	let mut tokens = Vec::new();
-	let mut literal = String::new();
-	let mut capture_count = 0;
-	let mut selection_boundaries = Vec::new();
-	let mut selection_line_starts = Vec::new();
-	let mut selection_raw_offsets = Vec::new();
+	let (mut tokens, mut literal, mut captures) = (Vec::new(), String::new(), 0);
+	let (mut bounds, mut line_starts, mut raw_offsets) = (Vec::new(), Vec::new(), Vec::new());
 	let flush = |tokens: &mut Vec<PatternToken>, literal: &mut String| {
-		if literal.is_empty() {
-			return;
-		}
-		let normalized = normalize_text(literal).text;
-		if normalized.is_empty() {
-			literal.clear();
-		} else {
-			tokens.push(PatternToken::Literal { text: std::mem::take(literal), normalized });
+		if !literal.is_empty() {
+			let normalized = normalize_text(literal).text;
+			if normalized.is_empty() {
+				literal.clear();
+			} else {
+				tokens.push(PatternToken::Literal { text: std::mem::take(literal), normalized });
+			}
 		}
 	};
-	let mut index = 0;
-	while index < pattern.len() {
-		let rest = &pattern[index..];
+	let mut i = 0;
+	while i < pattern.len() {
+		let rest = &pattern[i..];
 		if rest.starts_with(GAP) {
 			flush(&mut tokens, &mut literal);
 			if matches!(tokens.last(), Some(PatternToken::Gap { .. })) {
 				return Err(EditError::matched(format!(
-					"Operation {operation_number} has adjacent {GAP}; use one ellipsis."
+					"Operation {op_num} has adjacent {GAP}; use one ellipsis."
 				)));
 			}
-			let line_start = pattern[..index].rfind('\n').map_or(0, |at| at + 1);
-			let line_end = pattern[index + GAP.len()..]
-				.find('\n')
-				.map_or(pattern.len(), |at| index + GAP.len() + at);
-			let before = pattern[line_start..index]
-				.replace(SELECT_OPEN, "")
-				.replace(SELECT_CLOSE, "");
-			let after = pattern[index + GAP.len()..line_end]
-				.replace(SELECT_OPEN, "")
-				.replace(SELECT_CLOSE, "");
+			let (ls, le) = (line_start(pattern, i), line_end(pattern, i + GAP.len()));
+			let bt = strip_select_markers(&pattern[ls..i]).trim().is_empty();
+			let at = strip_select_markers(&pattern[i + GAP.len()..le])
+				.trim()
+				.is_empty();
 			tokens.push(PatternToken::Gap {
-				capture_index: capture_count,
-				line_bounded:  !before.trim().is_empty() && !after.trim().is_empty(),
-				block:         (before.trim().is_empty() && after.trim().is_empty())
-					.then(|| block_gap(pattern, line_start, line_end))
-					.flatten(),
+				capture_index: captures,
+				line_bounded:  !bt && !at,
+				block:         (bt && at).then(|| block_gap(pattern, ls, le)).flatten(),
 			});
-			capture_count += 1;
-			index += GAP.len();
-			continue;
-		}
-		if rest.starts_with(SELECT_OPEN) || rest.starts_with(SELECT_CLOSE) {
+			captures += 1;
+			i += GAP.len();
+		} else if rest.starts_with(SELECT_OPEN) || rest.starts_with(SELECT_CLOSE) {
 			let opening = rest.starts_with(SELECT_OPEN);
 			flush(&mut tokens, &mut literal);
-			selection_boundaries.push(tokens.len());
-			selection_raw_offsets.push(index);
-			let line_start = pattern[..index].rfind('\n').map_or(0, |at| at + 1);
-			selection_line_starts.push(opening && pattern[line_start..index].trim().is_empty());
-			index += if opening {
+			bounds.push(tokens.len());
+			raw_offsets.push(i);
+			line_starts.push(opening && pattern[line_start(pattern, i)..i].trim().is_empty());
+			i += if opening {
 				SELECT_OPEN.len()
 			} else {
 				SELECT_CLOSE.len()
 			};
-			continue;
+		} else {
+			let ch = rest.chars().next().expect("non-empty suffix");
+			literal.push(ch);
+			i += ch.len_utf8();
 		}
-		let character = rest.chars().next().expect("non-empty suffix");
-		literal.push(character);
-		index += character.len_utf8();
 	}
 	flush(&mut tokens, &mut literal);
 
-	let mut stripped_leading = 0;
+	let (mut lead, mut trail) = (0, 0);
 	while matches!(tokens.first(), Some(PatternToken::Gap { .. })) {
 		tokens.remove(0);
-		stripped_leading += 1;
+		lead += 1;
 	}
-	let mut stripped_trailing = 0;
 	while matches!(tokens.last(), Some(PatternToken::Gap { .. })) {
 		tokens.pop();
-		stripped_trailing += 1;
+		trail += 1;
 	}
-	let edge_gaps = EdgeGaps { leading: stripped_leading > 0, trailing: stripped_trailing > 0 };
-	// An edge gap spans nothing inside the match: the newline joining a
-	// whole-line `…` to its neighbour belongs to the gap, not the anchor, and
-	// the surviving captures renumber from zero.
+	let edge_gaps = EdgeGaps { leading: lead > 0, trailing: trail > 0 };
+	// Edge gaps span no matched text; drop the joining newline and renumber
+	// captures.
 	if edge_gaps.leading
 		&& let Some(PatternToken::Literal { text, .. }) = tokens.first_mut()
 		&& let Some(rest) = text.strip_prefix('\n')
@@ -277,128 +243,90 @@ pub(crate) fn parse_pattern(
 	}
 	for token in &mut tokens {
 		if let PatternToken::Gap { capture_index, .. } = token {
-			*capture_index -= stripped_leading;
+			*capture_index -= lead;
 		}
 	}
-	for boundary in &mut selection_boundaries {
-		*boundary = boundary.saturating_sub(stripped_leading).min(tokens.len());
+	for b in &mut bounds {
+		*b = b.saturating_sub(lead).min(tokens.len());
 	}
-	let literals = tokens
+	let has_lit = tokens
 		.iter()
-		.filter_map(|token| match token {
-			PatternToken::Literal { normalized, .. } => Some(normalized),
-			PatternToken::Gap { .. } => None,
-		})
-		.collect::<Vec<_>>();
-	if literals.is_empty() {
+		.any(|t| matches!(t, PatternToken::Literal { .. }));
+	if !has_lit {
+		return Err(EditError::matched(format!("Operation {op_num} needs visible current text.")));
+	}
+	let distinctive = tokens.iter().any(|t| match t {
+		PatternToken::Literal { normalized, .. } => visible_identifier(normalized),
+		PatternToken::Gap { .. } => false,
+	});
+	if !distinctive {
 		return Err(EditError::matched(format!(
-			"Operation {operation_number} needs visible current text."
+			"Operation {op_num} pattern is too generic; include a distinctive name or statement."
 		)));
 	}
-	if !literals.iter().any(|literal| visible_identifier(literal)) {
-		return Err(EditError::matched(format!(
-			"Operation {operation_number} pattern is too generic; include a distinctive name or \
-			 statement."
-		)));
-	}
-	let empty_double =
-		selection_boundaries.len() == 2 && selection_boundaries[0] == selection_boundaries[1];
-	let insertion = selection_boundaries.len() == 1 || empty_double;
-	let explicit_single = selection_boundaries.len() == 2 && !empty_double;
-	let selection_start = if insertion || explicit_single {
-		selection_boundaries[0]
-	} else {
-		0
-	};
-	let selection_end = if insertion {
-		selection_start
+	let empty_double = bounds.len() == 2 && bounds[0] == bounds[1];
+	let insertion = bounds.len() == 1 || empty_double;
+	let explicit_single = bounds.len() == 2 && !empty_double;
+	let (selection_start, selection_end) = if insertion {
+		(bounds[0], bounds[0])
 	} else if explicit_single {
-		selection_boundaries[1]
+		(bounds[0], bounds[1])
 	} else {
-		tokens.len()
+		(0, tokens.len())
 	};
 	let mut selection_pairs = Vec::new();
-	if !selection_boundaries.is_empty() && selection_boundaries.len().is_multiple_of(2) {
-		for pair_index in 0..selection_boundaries.len() / 2 {
-			let start = selection_boundaries[pair_index * 2];
-			let end = selection_boundaries[pair_index * 2 + 1];
-			let capture_indices = tokens[start..end]
-				.iter()
-				.filter_map(|token| match token {
-					PatternToken::Gap { capture_index, .. } => Some(*capture_index),
-					PatternToken::Literal { .. } => None,
-				})
-				.collect();
+	if !bounds.is_empty() && bounds.len().is_multiple_of(2) {
+		for pair in 0..bounds.len() / 2 {
+			let (start, end) = (bounds[pair * 2], bounds[pair * 2 + 1]);
 			selection_pairs.push(SelectionPair {
 				start,
 				end,
-				capture_indices,
-				line_insertion: start == end
-					&& selection_line_starts
-						.get(pair_index * 2)
-						.copied()
-						.unwrap_or(false),
+				capture_indices: capture_indices(&tokens[start..end]),
+				line_insertion: start == end && line_starts.get(pair * 2).copied().unwrap_or(false),
 				gap_only: start < end
 					&& tokens[start..end]
 						.iter()
-						.all(|token| matches!(token, PatternToken::Gap { .. })),
+						.all(|t| matches!(t, PatternToken::Gap { .. })),
 			});
 		}
 	}
 	let selection_ranges = if selection_pairs.len() > 1 {
-		selection_pairs
-			.iter()
-			.map(|pair| (pair.start, pair.end))
-			.collect()
+		selection_pairs.iter().map(|p| (p.start, p.end)).collect()
 	} else {
 		Vec::new()
 	};
-	let selected_capture_indices = tokens[selection_start..selection_end]
-		.iter()
-		.filter_map(|token| match token {
-			PatternToken::Gap { capture_index, .. } => Some(*capture_index),
-			PatternToken::Literal { .. } => None,
-		})
-		.collect();
-	let literal_fallback = if selection_ranges.is_empty() && pattern.contains(GAP) {
-		let fallback = pattern.replace(SELECT_OPEN, "").replace(SELECT_CLOSE, "");
-		let normalized = normalize_text(&fallback).text;
-		let normalized_offset = |raw: usize| {
-			normalize_text(
-				&pattern[..raw]
-					.replace(SELECT_OPEN, "")
-					.replace(SELECT_CLOSE, ""),
-			)
-			.text
-			.len()
+	let literal_fallback = (selection_ranges.is_empty() && pattern.contains(GAP)).then(|| {
+		let normalized = normalize_text(&strip_select_markers(pattern)).text;
+		let norm_off = |raw: usize| {
+			normalize_text(&strip_select_markers(&pattern[..raw]))
+				.text
+				.len()
 		};
-		Some(LiteralFallback {
+		LiteralFallback {
 			selection_start: if insertion || explicit_single {
-				normalized_offset(selection_raw_offsets[0])
+				norm_off(raw_offsets[0])
 			} else {
 				0
 			},
 			selection_end: if insertion {
-				normalized_offset(selection_raw_offsets[0])
+				norm_off(raw_offsets[0])
 			} else if explicit_single {
-				normalized_offset(selection_raw_offsets[1])
+				norm_off(raw_offsets[1])
 			} else {
 				normalized.len()
 			},
 			insertion,
 			normalized,
-		})
-	} else {
-		None
-	};
+		}
+	});
 	Ok(ParsedPattern {
+		selected_capture_indices: capture_indices(&tokens[selection_start..selection_end]),
 		tokens,
 		edge_gaps,
 		selection_start,
 		selection_end,
 		insertion,
-		line_insertion: insertion && selection_line_starts.first().copied().unwrap_or(false),
-		selected_capture_indices,
+		line_insertion: insertion && line_starts.first().copied().unwrap_or(false),
 		selection_ranges,
 		selection_pairs,
 		literal_fallback,
@@ -409,60 +337,46 @@ fn exact_occurrences(content: &str, pattern: &str) -> Vec<Occurrence> {
 	if pattern.is_empty() {
 		return Vec::new();
 	}
-	let mut result = Vec::new();
-	let mut from = 0;
+	let (mut out, mut from) = (Vec::new(), 0);
 	while from <= content.len().saturating_sub(pattern.len()) {
-		let Some(relative) = content[from..].find(pattern) else {
+		let Some(rel) = content[from..].find(pattern) else {
 			break;
 		};
-		let start = from + relative;
-		result.push(Occurrence {
-			start,
-			end: start + pattern.len(),
-			distance: 0,
-			punctuation_edits: 0,
-		});
+		let start = from + rel;
+		out.push(Occurrence { start, end: start + pattern.len(), distance: 0, punctuation_edits: 0 });
 		from = start + content[start..].chars().next().map_or(1, char::len_utf8);
 	}
-	result
+	out
 }
 
 fn operator_signature(text: &str) -> String {
-	text
-		.chars()
-		.filter(|character| !(character.is_alphanumeric() || matches!(character, '_' | '$')))
-		.collect()
+	text.chars().filter(|&ch| !is_ident_char(ch)).collect()
 }
 
-fn differs_by_one_punctuation_insertion(left: &str, right: &str) -> bool {
-	let left = left.chars().collect::<Vec<_>>();
-	let right = right.chars().collect::<Vec<_>>();
-	if left.len().abs_diff(right.len()) != 1 {
+fn one_punct_insertion(left: &str, right: &str) -> bool {
+	let (l, r): (Vec<char>, Vec<char>) = (left.chars().collect(), right.chars().collect());
+	if l.len().abs_diff(r.len()) != 1 {
 		return false;
 	}
-	let (shorter, longer) = if left.len() < right.len() {
-		(&left, &right)
+	let (short, long) = if l.len() < r.len() {
+		(&l, &r)
 	} else {
-		(&right, &left)
+		(&r, &l)
 	};
-	let mut short_index = 0;
-	let mut inserted = None;
-	for character in longer {
-		if shorter.get(short_index) == Some(character) {
-			short_index += 1;
-			continue;
-		}
-		if inserted.is_some() {
+	let (mut si, mut ins) = (0, None);
+	for &ch in long {
+		if short.get(si) == Some(&ch) {
+			si += 1;
+		} else if ins.replace(ch).is_some() {
 			return false;
 		}
-		inserted = Some(*character);
 	}
-	inserted.is_some_and(|character| !matches!(character, '{' | '}' | '(' | ')' | '[' | ']'))
+	ins.is_some_and(|ch| !matches!(ch, '{' | '}' | '(' | ')' | '[' | ']'))
 }
 
-fn fuzzy_occurrences(content: &str, pattern: &str, allow_punctuation: bool) -> Vec<Occurrence> {
-	// These are only work limits. JS measured UTF-16 units; byte lengths are
-	// intentionally acceptable here.
+fn fuzzy_occurrences(content: &str, pattern: &str, allow_punct: bool) -> Vec<Occurrence> {
+	// Work limits inherited from JS UTF-16 lengths; byte lengths serve the same
+	// guard.
 	if content.is_empty() || content.len() > 50_000 {
 		return Vec::new();
 	}
@@ -470,135 +384,92 @@ fn fuzzy_occurrences(content: &str, pattern: &str, allow_punctuation: bool) -> V
 		return exact_occurrences(content, pattern);
 	}
 	let limit = 3.min(1.max(((pattern.len() as f64) * 0.12).floor() as usize));
-	let seed_length = 5.min(3.max(pattern.len().saturating_sub(limit)));
-	let offsets = [0, (pattern.len() - seed_length) / 2, pattern.len() - seed_length];
+	let seed_len = 5.min(3.max(pattern.len().saturating_sub(limit)));
 	let structural = operator_signature(pattern);
-	let mut starts = BTreeSet::new();
-	for offset in offsets {
-		if !pattern.is_char_boundary(offset) || !pattern.is_char_boundary(offset + seed_length) {
+	let mut starts = Vec::new();
+	for offset in [0, (pattern.len() - seed_len) / 2, pattern.len() - seed_len] {
+		if !pattern.is_char_boundary(offset) || !pattern.is_char_boundary(offset + seed_len) {
 			continue;
 		}
-		let seed = &pattern[offset..offset + seed_length];
-		let mut from = 0;
-		while from <= content.len().saturating_sub(seed.len()) {
-			let Some(relative) = content[from..].find(seed) else {
-				break;
-			};
-			let found = from + relative;
+		for occ in exact_occurrences(content, &pattern[offset..offset + seed_len]) {
 			for delta in -(limit as isize)..=limit as isize {
-				let start = found as isize - offset as isize + delta;
+				let start = occ.start as isize - offset as isize + delta;
 				if start >= 0
 					&& (start as usize) < content.len()
 					&& content.is_char_boundary(start as usize)
 				{
-					starts.insert(start as usize);
+					starts.push(start as usize);
 				}
 			}
-			from = found + seed.chars().next().map_or(1, char::len_utf8);
 		}
 	}
-	// Same work-limit exception as the TypeScript implementation.
+	starts.sort_unstable();
+	starts.dedup();
 	if starts.is_empty() && content.len() <= 10_000 {
-		starts.extend(content.char_indices().map(|(index, _)| index));
+		starts.extend(content.char_indices().map(|(i, _)| i));
 	}
-	let pattern_chars: Vec<char> = pattern.chars().collect();
-	let mut candidate_chars = Vec::new();
-	let mut raw = Vec::new();
+	let pat_chars: Vec<char> = pattern.chars().collect();
+	let (mut cand_chars, mut raw) = (Vec::new(), Vec::new());
 	for start in starts {
 		let mut best: Option<Occurrence> = None;
-		for length in pattern.len().saturating_sub(limit).max(1)..=pattern.len() + limit {
-			// Only a distance within `limit` that beats the best so far counts.
+		for len in pattern.len().saturating_sub(limit).max(1)..=pattern.len() + limit {
 			let max = match best {
-				Some(current) if current.distance == 0 => break,
-				Some(current) => limit.min(current.distance - 1),
+				Some(cur) if cur.distance == 0 => break,
+				Some(cur) => limit.min(cur.distance - 1),
 				None => limit,
 			};
-			let end = start + length;
+			let end = start + len;
 			if end > content.len() || !content.is_char_boundary(end) {
 				continue;
 			}
-			let candidate = &content[start..end];
-			let signature = operator_signature(candidate);
-			let punctuation_edits = usize::from(signature != structural);
-			if punctuation_edits != 0
-				&& (!allow_punctuation
-					|| !differs_by_one_punctuation_insertion(&structural, &signature))
-			{
+			let sig = operator_signature(&content[start..end]);
+			let punctuation_edits = usize::from(sig != structural);
+			if punctuation_edits != 0 && (!allow_punct || !one_punct_insertion(&structural, &sig)) {
 				continue;
 			}
-			candidate_chars.clear();
-			candidate_chars.extend(candidate.chars());
-			let Some(distance) = levenshtein_within(&pattern_chars, &candidate_chars, max) else {
-				continue;
-			};
-			best = Some(Occurrence { start, end, distance, punctuation_edits });
+			cand_chars.clear();
+			cand_chars.extend(content[start..end].chars());
+			if let Some(distance) = levenshtein_within(&pat_chars, &cand_chars, max) {
+				best = Some(Occurrence { start, end, distance, punctuation_edits });
+			}
 		}
-		if let Some(best) = best {
-			raw.push(best);
-		}
+		raw.extend(best);
 	}
-	raw.sort_by_key(|entry| (entry.distance, entry.start));
+	raw.sort_by_key(|e| (e.distance, e.start));
 	let mut distinct: Vec<Occurrence> = Vec::new();
-	for candidate in raw {
-		if distinct
-			.iter()
-			.any(|kept| candidate.start < kept.end && candidate.end > kept.start)
-		{
-			continue;
+	for c in raw {
+		if !distinct.iter().any(|k| c.start < k.end && c.end > k.start) {
+			distinct.push(c);
 		}
-		distinct.push(candidate);
 	}
-	distinct.sort_by_key(|entry| entry.start);
+	distinct.sort_by_key(|e| e.start);
 	distinct
 }
 
-fn source_start(normalized: &NormalizedText, offset: usize, fallback: usize) -> usize {
-	normalized.starts.get(offset).copied().unwrap_or(fallback)
-}
-fn source_end(normalized: &NormalizedText, offset: usize, fallback: usize) -> usize {
-	if offset == 0 {
-		0
-	} else {
-		normalized.ends.get(offset - 1).copied().unwrap_or(fallback)
-	}
-}
-
-/// Whether a candidate's selection spans can be applied without corrupting the
-/// rewrite.
-///
-/// Consumers ([`rewrite_selection_spans`], the ambiguity-outcome projector, and
-/// [`rewrite_proves_whole_span`]) assume the spans are ordered,
-/// non-overlapping, distinct-start sub-ranges of `[start, end]`. Garbled `⟪…⟫`
-/// marker glyphs can resolve pairs that overlap or fall outside that range;
-/// splicing such a pair would index `content` (or the mutated
-/// `content[start..end]` buffer) on an out-of-range or mid-char edge and panic
-/// the worker instead of reporting a miss. Rejecting the candidate lets the
-/// miss surface as an [`EditError`].
+/// Whether selection spans are ordered, non-overlapping, distinct-start
+/// sub-ranges of `[start, end]`. Garbled `⟪…⟫` markers can otherwise splice
+/// out of range or mid-char and panic instead of reporting a miss.
 fn selection_spans_usable(spans: &[(usize, usize)], start: usize, end: usize) -> bool {
-	let mut ordered: Vec<(usize, usize)> = spans.to_vec();
+	let mut ordered = spans.to_vec();
 	ordered.sort_unstable();
-	let mut cursor = start;
-	let mut previous_start: Option<usize> = None;
-	for (span_start, span_end) in ordered {
-		if span_start < cursor
-			|| span_start > span_end
-			|| span_end > end
-			|| previous_start == Some(span_start)
-		{
+	let (mut cursor, mut prev) = (start, None);
+	for (s, e) in ordered {
+		if s < cursor || s > e || e > end || prev == Some(s) {
 			return false;
 		}
-		previous_start = Some(span_start);
-		cursor = span_end;
+		prev = Some(s);
+		cursor = e;
 	}
 	true
 }
-fn preceding_literal(tokens: &[PatternToken], boundary: usize) -> Option<usize> {
-	(0..boundary)
-		.rev()
-		.find(|index| matches!(tokens[*index], PatternToken::Literal { .. }))
-}
-fn following_literal(tokens: &[PatternToken], boundary: usize) -> Option<usize> {
-	(boundary..tokens.len()).find(|index| matches!(tokens[*index], PatternToken::Literal { .. }))
+
+fn adj_literal(tokens: &[PatternToken], boundary: usize, backward: bool) -> Option<usize> {
+	let is_lit = |&i: &usize| matches!(tokens[i], PatternToken::Literal { .. });
+	if backward {
+		(0..boundary).rev().find(is_lit)
+	} else {
+		(boundary..tokens.len()).find(is_lit)
+	}
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -613,67 +484,59 @@ fn resolve_boundary(
 	kind: u8,
 	pattern: &ParsedPattern,
 	matches: &HashMap<usize, Occurrence>,
-	normalized: &NormalizedText,
+	norm: &NormalizedText,
 	mode: MatchMode,
 	content: Option<&str>,
 ) -> usize {
-	let previous_index = preceding_literal(&pattern.tokens, boundary);
-	let next_index = following_literal(&pattern.tokens, boundary);
-	let previous = previous_index.and_then(|index| matches.get(&index));
-	let next = next_index.and_then(|index| matches.get(&index));
-	let immediate_previous =
+	let prev = adj_literal(&pattern.tokens, boundary, true).and_then(|i| matches.get(&i));
+	let next = adj_literal(&pattern.tokens, boundary, false).and_then(|i| matches.get(&i));
+	let imm_prev =
 		boundary > 0 && matches!(pattern.tokens[boundary - 1], PatternToken::Literal { .. });
-	let immediate_next = boundary < pattern.tokens.len()
+	let imm_next = boundary < pattern.tokens.len()
 		&& matches!(pattern.tokens[boundary], PatternToken::Literal { .. });
-	let raw = mode == MatchMode::Raw;
-	let start_at = |offset| {
-		if raw {
-			offset
+	let fallback = content.map_or(norm.text.len(), str::len);
+	let start_at = |o| {
+		if mode == MatchMode::Raw {
+			o
 		} else {
-			source_start(normalized, offset, content.map_or(normalized.text.len(), str::len))
+			norm.start_at(o, fallback)
 		}
 	};
-	let end_at = |offset| {
-		if raw {
-			offset
+	let end_at = |o| {
+		if mode == MatchMode::Raw {
+			o
 		} else {
-			source_end(normalized, offset, content.map_or(normalized.text.len(), str::len))
+			norm.end_at(o, fallback)
 		}
 	};
 	if kind == 2 {
-		if let Some(next) = next {
-			return start_at(next.start);
+		if let Some(n) = next {
+			return start_at(n.start);
 		}
-		if let Some(previous) = previous {
-			let offset = end_at(previous.end);
-			if let Some(content) = content
-				&& offset > 0
-				&& content.as_bytes().get(offset - 1) != Some(&b'\n')
-				&& let Some(newline) = content[offset..].find('\n')
+		if let Some(p) = prev {
+			let off = end_at(p.end);
+			if let Some(c) = content
+				&& off > 0
+				&& c.as_bytes().get(off - 1) != Some(&b'\n')
+				&& let Some(nl) = c[off..].find('\n')
 			{
-				return offset + newline + 1;
+				return off + nl + 1;
 			}
-			return offset;
+			return off;
 		}
 	}
-	if kind == 0 {
-		if immediate_next && let Some(next) = next {
-			return start_at(next.start);
-		}
-		if let Some(previous) = previous {
-			return end_at(previous.end);
-		}
-		if let Some(next) = next {
-			return start_at(next.start);
-		}
+	if kind == 0
+		&& imm_next
+		&& let Some(n) = next
+	{
+		return start_at(n.start);
 	}
-	if immediate_previous && let Some(previous) = previous {
-		return end_at(previous.end);
+	if (kind == 0 || imm_prev)
+		&& let Some(p) = prev
+	{
+		return end_at(p.end);
 	}
-	if let Some(next) = next {
-		return start_at(next.start);
-	}
-	previous.map_or(0, |entry| end_at(entry.end))
+	next.map_or_else(|| prev.map_or(0, |p| end_at(p.end)), |n| start_at(n.start))
 }
 
 /// A comment continuation must not consume stars from a line-leading opener.
@@ -682,153 +545,225 @@ fn starts_in_comment_opener(content: &str, offset: usize) -> bool {
 	if !tail.starts_with(['*', '/']) {
 		return false;
 	}
-	let before = content[..offset]
-		.rsplit('\n')
-		.next()
-		.unwrap_or("")
-		.trim_ascii_start();
+	let before = content[line_start(content, offset)..offset].trim_ascii_start();
 	if before.is_empty() {
-		return tail.starts_with("/*");
+		tail.starts_with("/*")
+	} else {
+		tail.starts_with('*')
+			&& before
+				.strip_prefix('/')
+				.is_some_and(|p| p.bytes().all(|b| b == b'*'))
 	}
-	tail.starts_with('*')
-		&& before
-			.strip_prefix('/')
-			.is_some_and(|prefix| prefix.bytes().all(|byte| byte == b'*'))
 }
 
-/// Every way `pattern` matches `content` in `mode`. With `strict_blocks`, the
-/// line closing a block range must satisfy `Search::closes_block`.
 fn collect_candidates(
 	content: &str,
 	normalized: &NormalizedText,
 	pattern: &ParsedPattern,
 	mode: MatchMode,
-	allow_punctuation: bool,
+	allow_punct: bool,
 	strict_blocks: bool,
 ) -> CandidateResult {
-	let literal_indices = pattern
+	let lit_indices: Vec<usize> = pattern
 		.tokens
 		.iter()
 		.enumerate()
-		.filter_map(|(index, token)| matches!(token, PatternToken::Literal { .. }).then_some(index))
-		.collect::<Vec<_>>();
+		.filter_map(|(i, t)| matches!(t, PatternToken::Literal { .. }).then_some(i))
+		.collect();
 	let mut occurrences = HashMap::new();
-	for index in &literal_indices {
-		let PatternToken::Literal { text, normalized: needle } = &pattern.tokens[*index] else {
+	for &idx in &lit_indices {
+		let PatternToken::Literal { text, normalized: needle } = &pattern.tokens[idx] else {
 			unreachable!()
 		};
-		let mut values = match mode {
+		let mut vals = match mode {
 			MatchMode::Raw => exact_occurrences(content, text),
 			MatchMode::Normalized => exact_occurrences(&normalized.text, needle),
-			MatchMode::Fuzzy => fuzzy_occurrences(&normalized.text, needle, allow_punctuation),
+			MatchMode::Fuzzy => fuzzy_occurrences(&normalized.text, needle, allow_punct),
 		};
 		if mode != MatchMode::Raw
 			&& text
 				.trim_ascii_start()
 				.strip_prefix('*')
-				.is_some_and(|rest| rest.starts_with([' ', '\t']))
+				.is_some_and(|r| r.starts_with([' ', '\t']))
 		{
-			values.retain(|occurrence| {
-				!starts_in_comment_opener(
-					content,
-					source_start(normalized, occurrence.start, content.len()),
-				)
+			vals.retain(|o| {
+				!starts_in_comment_opener(content, normalized.start_at(o.start, content.len()))
 			});
 		}
-		if values.is_empty() {
+		if vals.is_empty() {
 			return CandidateResult { candidates: Vec::new(), overflow: false };
 		}
-		occurrences.insert(*index, values);
+		occurrences.insert(idx, vals);
 	}
 	struct Search<'a> {
-		content:           &'a str,
-		normalized:        &'a NormalizedText,
-		pattern:           &'a ParsedPattern,
-		mode:              MatchMode,
-		literal_indices:   &'a [usize],
-		occurrences:       &'a HashMap<usize, Vec<Occurrence>>,
-		allow_punctuation: bool,
-		/// Hold the line after a block-range `…` to [`Search::closes_block`].
-		strict_blocks:     bool,
-		chosen:            HashMap<usize, Occurrence>,
-		candidates:        Vec<Candidate>,
-		combinations:      usize,
-		overflow:          bool,
+		content:       &'a str,
+		normalized:    &'a NormalizedText,
+		pattern:       &'a ParsedPattern,
+		mode:          MatchMode,
+		lit_indices:   &'a [usize],
+		occurrences:   &'a HashMap<usize, Vec<Occurrence>>,
+		allow_punct:   bool,
+		strict_blocks: bool,
+		chosen:        HashMap<usize, Occurrence>,
+		candidates:    Vec<Candidate>,
+		combinations:  usize,
+		overflow:      bool,
 	}
 	impl Search<'_> {
-		/// Source range of an occurrence's text without surrounding whitespace.
-		fn visible_span(&self, occurrence: Occurrence) -> (usize, usize) {
+		fn start_at(&self, o: usize) -> usize {
 			if self.mode == MatchMode::Raw {
-				let text = &self.content[occurrence.start..occurrence.end];
-				let start = occurrence.end - text.trim_start().len();
-				return (start, occurrence.start + text.trim_end().len());
+				o
+			} else {
+				self.normalized.start_at(o, self.content.len())
 			}
-			(self.source_start(occurrence.start), self.source_end(occurrence.end))
 		}
 
-		/// Whether `closer` is the closing line a block range (first line, `…`,
-		/// last line) asks for, given the occurrence chosen for its `opener`.
-		///
-		/// The closing line starts its file line, ends it when it is the whole
-		/// last line of the Find, and sits against the opening line as authored:
-		/// same indentation when both were typed alike, otherwise deeper or
-		/// shallower in the same direction, or at exactly the typed width. That
-		/// skips nested closers and continued ones such as `} else {`, which the
-		/// shortest match would stop at.
+		fn end_at(&self, o: usize) -> usize {
+			if self.mode == MatchMode::Raw {
+				o
+			} else {
+				self.normalized.end_at(o, self.content.len())
+			}
+		}
+
+		fn visible_span(&self, occ: Occurrence) -> (usize, usize) {
+			if self.mode == MatchMode::Raw {
+				let t = &self.content[occ.start..occ.end];
+				(occ.end - t.trim_start().len(), occ.start + t.trim_end().len())
+			} else {
+				(self.start_at(occ.start), self.end_at(occ.end))
+			}
+		}
+
+		/// Holds the closing line of a block range to line-start, optional
+		/// line-end, and authored indentation relative to the opener.
 		fn closes_block(
 			&self,
-			token_index: usize,
+			tok: usize,
 			block: BlockGap,
 			opener: Occurrence,
 			closer: Occurrence,
 		) -> bool {
-			let content = self.content;
-			let line_start = |offset: usize| content[..offset].rfind('\n').map_or(0, |at| at + 1);
-			let (closer_start, closer_end) = self.visible_span(closer);
-			let closer_line = line_start(closer_start);
-			if content[closer_line..closer_start]
-				.contains(|character| !matches!(character, ' ' | '\t'))
-			{
+			let c = self.content;
+			let (cs, ce) = self.visible_span(closer);
+			let cl = line_start(c, cs);
+			if !is_hws(&c[cl..cs]) {
 				return false;
 			}
-			let PatternToken::Literal { text, .. } = &self.pattern.tokens[token_index] else {
+			let PatternToken::Literal { text, .. } = &self.pattern.tokens[tok] else {
 				return true;
 			};
-			let ends_find =
-				token_index + 1 == self.pattern.tokens.len() && !self.pattern.edge_gaps.trailing;
-			if ends_find && !text.trim().contains('\n') {
-				let line_end = content[closer_end..]
-					.find('\n')
-					.map_or(content.len(), |at| closer_end + at);
-				if !content[closer_end..line_end].trim().is_empty() {
-					return false;
+			let ends_find = tok + 1 == self.pattern.tokens.len() && !self.pattern.edge_gaps.trailing;
+			if ends_find && !text.trim().contains('\n') && !c[ce..line_end(c, ce)].trim().is_empty() {
+				return false;
+			}
+			let (_, oe) = self.visible_span(opener);
+			let (oi, ci) = (indent_width(&c[line_start(c, oe)..]), cs - cl);
+			block.closer_indent.cmp(&block.opener_indent) == ci.cmp(&oi)
+				|| (block.closer_indent > 0 && block.closer_indent == ci)
+		}
+
+		fn bound(&self, at: usize, kind: u8, line_ins: bool) -> usize {
+			let c = line_ins.then_some(self.content);
+			resolve_boundary(at, kind, self.pattern, &self.chosen, self.normalized, self.mode, c)
+		}
+
+		fn record(&mut self) {
+			if self.allow_punct
+				&& self
+					.lit_indices
+					.iter()
+					.map(|i| self.chosen[i].punctuation_edits)
+					.sum::<usize>()
+					> 1
+			{
+				return;
+			}
+			self.combinations += 1;
+			let ins = self.pattern.insertion;
+			let start = self.bound(
+				self.pattern.selection_start,
+				if ins { 2 } else { 0 },
+				self.pattern.line_insertion,
+			);
+			let end = self.bound(
+				self.pattern.selection_end,
+				if ins { 2 } else { 1 },
+				self.pattern.line_insertion,
+			);
+			if start > end {
+				return;
+			}
+			let gap_count = self
+				.pattern
+				.tokens
+				.iter()
+				.filter(|t| matches!(t, PatternToken::Gap { .. }))
+				.count();
+			let mut captures = vec![String::new(); gap_count];
+			for (ti, tok) in self.pattern.tokens.iter().enumerate() {
+				let PatternToken::Gap { capture_index, .. } = tok else {
+					continue;
+				};
+				let (Some(bi), Some(ai)) = (
+					adj_literal(&self.pattern.tokens, ti, true),
+					adj_literal(&self.pattern.tokens, ti + 1, false),
+				) else {
+					return;
+				};
+				let (cs, ce) =
+					(self.end_at(self.chosen[&bi].end), self.start_at(self.chosen[&ai].start));
+				self.content[cs..ce].clone_into(&mut captures[*capture_index]);
+			}
+			let selection_spans: Vec<_> = self
+				.pattern
+				.selection_pairs
+				.iter()
+				.map(|p| {
+					let i = p.start == p.end;
+					(
+						self.bound(p.start, if i { 2 } else { 0 }, p.line_insertion),
+						self.bound(p.end, if i { 2 } else { 1 }, p.line_insertion),
+					)
+				})
+				.collect();
+			if !selection_spans_usable(&selection_spans, start, end) {
+				return;
+			}
+			let (first, last) =
+				(self.chosen[&self.lit_indices[0]], self.chosen[self.lit_indices.last().unwrap()]);
+			let candidate = Candidate {
+				start,
+				end,
+				match_start: self.start_at(first.start),
+				match_end: self.end_at(last.end),
+				captures,
+				selection_spans,
+				tuple: self
+					.lit_indices
+					.iter()
+					.map(|i| self.chosen[i].start)
+					.collect(),
+				literal_gaps: false,
+			};
+			if let Some(ex) = self.candidates.iter_mut().find(|e| {
+				e.start == candidate.start
+					&& e.end == candidate.end
+					&& self
+						.pattern
+						.selected_capture_indices
+						.iter()
+						.all(|&i| e.captures[i] == candidate.captures[i])
+			}) {
+				if candidate.match_end - candidate.match_start < ex.match_end - ex.match_start {
+					*ex = candidate;
 				}
-			}
-			let (_, opener_end) = self.visible_span(opener);
-			let opener_indent = indent_width(&content[line_start(opener_end)..]);
-			let closer_indent = closer_start - closer_line;
-			let authored = block.closer_indent.cmp(&block.opener_indent);
-			authored == closer_indent.cmp(&opener_indent)
-				|| (block.closer_indent > 0 && block.closer_indent == closer_indent)
-		}
-
-		fn source_start(&self, offset: usize) -> usize {
-			if self.mode == MatchMode::Raw {
-				offset
 			} else {
-				source_start(self.normalized, offset, self.content.len())
+				self.candidates.push(candidate);
 			}
 		}
 
-		fn source_end(&self, offset: usize) -> usize {
-			if self.mode == MatchMode::Raw {
-				offset
-			} else {
-				source_end(self.normalized, offset, self.content.len())
-			}
-		}
-
-		fn visit(&mut self, position: usize) {
+		fn visit(&mut self, pos: usize) {
 			if self.overflow {
 				return;
 			}
@@ -836,174 +771,47 @@ fn collect_candidates(
 				self.overflow = true;
 				return;
 			}
-			if position == self.literal_indices.len() {
-				if self.allow_punctuation
-					&& self
-						.literal_indices
-						.iter()
-						.map(|index| self.chosen[index].punctuation_edits)
-						.sum::<usize>()
-						> 1
-				{
-					return;
-				}
-				self.combinations += 1;
-				let content = self.pattern.line_insertion.then_some(self.content);
-				let start = resolve_boundary(
-					self.pattern.selection_start,
-					if self.pattern.insertion { 2 } else { 0 },
-					self.pattern,
-					&self.chosen,
-					self.normalized,
-					self.mode,
-					content,
-				);
-				let end = resolve_boundary(
-					self.pattern.selection_end,
-					if self.pattern.insertion { 2 } else { 1 },
-					self.pattern,
-					&self.chosen,
-					self.normalized,
-					self.mode,
-					content,
-				);
-				let first = self.chosen[&self.literal_indices[0]];
-				let last = self.chosen[&self.literal_indices[self.literal_indices.len() - 1]];
-				if start > end {
-					return;
-				}
-				let capture_count = self
-					.pattern
-					.tokens
-					.iter()
-					.filter(|token| matches!(token, PatternToken::Gap { .. }))
-					.count();
-				let mut captures = vec![String::new(); capture_count];
-				for (token_index, token) in self.pattern.tokens.iter().enumerate() {
-					let PatternToken::Gap { capture_index, .. } = token else {
-						continue;
-					};
-					let (Some(before_index), Some(after_index)) = (
-						preceding_literal(&self.pattern.tokens, token_index),
-						following_literal(&self.pattern.tokens, token_index + 1),
-					) else {
-						return;
-					};
-					let capture_start = self.source_end(self.chosen[&before_index].end);
-					let capture_end = self.source_start(self.chosen[&after_index].start);
-					self.content[capture_start..capture_end].clone_into(&mut captures[*capture_index]);
-				}
-				let selection_spans = self
-					.pattern
-					.selection_pairs
-					.iter()
-					.map(|pair| {
-						let insertion = pair.start == pair.end;
-						let content = pair.line_insertion.then_some(self.content);
-						(
-							resolve_boundary(
-								pair.start,
-								if insertion { 2 } else { 0 },
-								self.pattern,
-								&self.chosen,
-								self.normalized,
-								self.mode,
-								content,
-							),
-							resolve_boundary(
-								pair.end,
-								if insertion { 2 } else { 1 },
-								self.pattern,
-								&self.chosen,
-								self.normalized,
-								self.mode,
-								content,
-							),
-						)
-					})
-					.collect::<Vec<_>>();
-				// Every selection span must be an ordered, non-overlapping,
-				// char-boundary sub-range of the candidate's own [start, end].
-				// Garbled marker glyphs can otherwise resolve overlapping or
-				// out-of-range pairs that later slice `content` (or the
-				// `content[start..end]` rewrite buffer) on a mid-char or
-				// out-of-range edge and panic the worker instead of reporting a
-				// miss.
-				if !selection_spans_usable(&selection_spans, start, end) {
-					return;
-				}
-				let candidate = Candidate {
-					start,
-					end,
-					match_start: self.source_start(first.start),
-					match_end: self.source_end(last.end),
-					captures,
-					selection_spans,
-					tuple: self
-						.literal_indices
-						.iter()
-						.map(|index| self.chosen[index].start)
-						.collect(),
-					literal_gaps: false,
-				};
-				if let Some(existing) = self.candidates.iter_mut().find(|existing| {
-					existing.start == candidate.start
-						&& existing.end == candidate.end
-						&& self
-							.pattern
-							.selected_capture_indices
-							.iter()
-							.all(|index| existing.captures[*index] == candidate.captures[*index])
-				}) {
-					if candidate.match_end - candidate.match_start
-						< existing.match_end - existing.match_start
-					{
-						*existing = candidate;
-					}
-				} else {
-					self.candidates.push(candidate);
-				}
-				return;
+			if pos == self.lit_indices.len() {
+				return self.record();
 			}
-			let token_index = self.literal_indices[position];
-			let previous_index = position.checked_sub(1).map(|at| self.literal_indices[at]);
-			let previous = previous_index.and_then(|index| self.chosen.get(&index).copied());
-			let gap_tokens =
-				previous_index.map_or(&[][..], |index| &self.pattern.tokens[index + 1..token_index]);
-			let has_gap = gap_tokens
+			let tok = self.lit_indices[pos];
+			let prev_tok = pos.checked_sub(1).map(|p| self.lit_indices[p]);
+			let prev = prev_tok.and_then(|i| self.chosen.get(&i).copied());
+			let between = prev_tok.map_or(&[][..], |i| &self.pattern.tokens[i + 1..tok]);
+			let has_gap = between
 				.iter()
-				.any(|token| matches!(token, PatternToken::Gap { .. }));
-			for occurrence in self.occurrences[&token_index].iter().copied() {
-				if let Some(previous) = previous
-					&& (if has_gap {
-						occurrence.start < previous.end
+				.any(|t| matches!(t, PatternToken::Gap { .. }));
+			let line_bounded = between
+				.iter()
+				.any(|t| matches!(t, PatternToken::Gap { line_bounded: true, .. }));
+			let block = between.iter().find_map(|t| match t {
+				PatternToken::Gap { block, .. } => *block,
+				PatternToken::Literal { .. } => None,
+			});
+			for &occ in &self.occurrences[&tok] {
+				if let Some(p) = prev {
+					if if has_gap {
+						occ.start < p.end
 					} else {
-						occurrence.start != previous.end
-					}) {
-					continue;
+						occ.start != p.end
+					} {
+						continue;
+					}
+					if line_bounded
+						&& self.content[self.end_at(p.end)..self.start_at(occ.start)].contains('\n')
+					{
+						continue;
+					}
+					if self.strict_blocks
+						&& let Some(b) = block
+						&& !self.closes_block(tok, b, p, occ)
+					{
+						continue;
+					}
 				}
-				if let Some(previous) = previous
-					&& gap_tokens
-						.iter()
-						.any(|token| matches!(token, PatternToken::Gap { line_bounded: true, .. }))
-					&& self.content[self.source_end(previous.end)..self.source_start(occurrence.start)]
-						.contains('\n')
-				{
-					continue;
-				}
-				if self.strict_blocks
-					&& let Some(previous) = previous
-					&& let Some(block) = gap_tokens.iter().find_map(|token| match token {
-						PatternToken::Gap { block, .. } => *block,
-						PatternToken::Literal { .. } => None,
-					})
-					&& !self.closes_block(token_index, block, previous, occurrence)
-				{
-					continue;
-				}
-				self.chosen.insert(token_index, occurrence);
-				self.visit(position + 1);
-				self.chosen.remove(&token_index);
+				self.chosen.insert(tok, occ);
+				self.visit(pos + 1);
+				self.chosen.remove(&tok);
 			}
 		}
 	}
@@ -1012,9 +820,9 @@ fn collect_candidates(
 		normalized,
 		pattern,
 		mode,
-		literal_indices: &literal_indices,
+		lit_indices: &lit_indices,
 		occurrences: &occurrences,
-		allow_punctuation,
+		allow_punct,
 		strict_blocks,
 		chosen: HashMap::new(),
 		candidates: Vec::new(),
@@ -1022,18 +830,22 @@ fn collect_candidates(
 		overflow: false,
 	};
 	search.visit(0);
-	let all = search.candidates.clone();
-	search.candidates.retain(|candidate| {
-		!all.iter().any(|other| {
-			other.match_start == candidate.match_start && other.match_end < candidate.match_end
-		})
-	});
-	search.candidates.sort_by(|left, right| {
-		(left.start, left.match_start, left.match_end, &left.tuple).cmp(&(
-			right.start,
-			right.match_start,
-			right.match_end,
-			&right.tuple,
+	let mut min_end = HashMap::<usize, usize>::new();
+	for c in &search.candidates {
+		min_end
+			.entry(c.match_start)
+			.and_modify(|e| *e = (*e).min(c.match_end))
+			.or_insert(c.match_end);
+	}
+	search
+		.candidates
+		.retain(|c| c.match_end == min_end[&c.match_start]);
+	search.candidates.sort_by(|l, r| {
+		(l.start, l.match_start, l.match_end, &l.tuple).cmp(&(
+			r.start,
+			r.match_start,
+			r.match_end,
+			&r.tuple,
 		))
 	});
 	CandidateResult { candidates: search.candidates, overflow: search.overflow }
@@ -1042,24 +854,22 @@ fn collect_candidates(
 fn line_number_at(content: &str, offset: usize) -> usize {
 	content[..offset.min(content.len())]
 		.bytes()
-		.filter(|byte| *byte == b'\n')
+		.filter(|&b| b == b'\n')
 		.count()
 		+ 1
 }
 
 fn numbered_preview(content: &str, offset: usize) -> String {
-	let lines = content.split('\n').collect::<Vec<_>>();
-	let anchor = line_number_at(content, offset.min(content.len())) - 1;
+	let lines: Vec<_> = content.split('\n').collect();
+	let anchor = line_number_at(content, offset) - 1;
 	let mut start = anchor.saturating_sub(4);
 	if lines.len().saturating_sub(start) < 10 {
 		start = lines.len().saturating_sub(10);
 	}
-	lines
+	lines[start..lines.len().min(start + 10)]
 		.iter()
-		.skip(start)
-		.take(10)
 		.enumerate()
-		.map(|(index, line)| format!("{}: {line}", start + index + 1))
+		.map(|(i, line)| format!("{}: {line}", start + i + 1))
 		.collect::<Vec<_>>()
 		.join("\n")
 }
@@ -1074,64 +884,57 @@ fn display_fragment(text: &str) -> String {
 	} else {
 		compact
 	};
-	serde_json::to_string(&compact).expect("string serializes")
+	json_str(&compact)
 }
 
 fn no_match_error(
 	haystack: &Haystack<'_>,
 	pattern: &ParsedPattern,
-	operation: &Operation,
-	operation_number: usize,
+	op: &Operation,
+	op_num: usize,
 	path: &str,
 ) -> EditError {
-	let content = haystack.content;
-	let normalized = haystack.normalized();
-	let mut literals = pattern
+	let (content, normalized) = (haystack.content, haystack.normalized());
+	let mut literals: Vec<(&str, &str)> = pattern
 		.tokens
 		.iter()
-		.filter_map(|token| match token {
+		.filter_map(|t| match t {
 			PatternToken::Literal { text, normalized } => Some((text.as_str(), normalized.as_str())),
 			PatternToken::Gap { .. } => None,
 		})
-		.collect::<Vec<_>>();
+		.collect();
 	if literals.is_empty() {
-		literals.push((&operation.pattern_text, &operation.pattern_text));
+		literals.push((&op.pattern_text, &op.pattern_text));
 	}
-	// A fragment keeps the newline joining it to a `…`; never show it.
 	let shown = |text: &str| display_fragment(text.trim_matches(['\n', '\r']));
-	let found = literals
+	let found: Vec<_> = literals
 		.iter()
-		.map(|(_, needle)| exact_occurrences(&normalized.text, needle))
-		.collect::<Vec<_>>();
-	// Name the fragment that fails: the first one the file lacks, else the
-	// first one that never follows the fragment before it, else the last one,
-	// which the matcher would not take as the span's end.
-	let (index, failed) = if let Some(missing) = found.iter().position(Vec::is_empty) {
+		.map(|(_, n)| exact_occurrences(&normalized.text, n))
+		.collect();
+	let (idx, failed) = if let Some(missing) = found.iter().position(Vec::is_empty) {
 		(missing, "has 0 occurrences".to_owned())
 	} else {
 		let mut floor = 0;
-		let stuck = found.iter().position(|occurrences| {
-			let next = occurrences
-				.iter()
-				.find(|occurrence| occurrence.start >= floor);
-			if let Some(next) = next {
-				floor = next.end;
+		let stuck = found.iter().position(|occs| {
+			let next = occs.iter().find(|o| o.start >= floor);
+			if let Some(n) = next {
+				floor = n.end;
 			}
 			next.is_none()
 		});
 		let last = literals.len() - 1;
 		match stuck {
-			Some(index) => (index, format!("never follows {}", shown(literals[index - 1].0))),
+			Some(i) => (i, format!("never follows {}", shown(literals[i - 1].0))),
 			None if literals.len() == 1 => (0, "could not align".to_owned()),
 			None
 				if pattern
 					.tokens
 					.iter()
-					.any(|token| matches!(token, PatternToken::Gap { block: Some(_), .. })) =>
+					.any(|t| matches!(t, PatternToken::Gap { block: Some(_), .. })) =>
 			{
 				let repeats = match found[last].len() {
 					1 => String::new(),
-					count => format!(", and its {count} occurrences leave the range's end open"),
+					n => format!(", and its {n} occurrences leave the range's end open"),
 				};
 				(
 					last,
@@ -1150,35 +953,34 @@ fn no_match_error(
 			),
 		}
 	};
-	let (literal, needle) = literals[index];
-	let occurrences = if found[index].is_empty() {
-		&found[index]
+	let (literal, needle) = literals[idx];
+	let occs = if found[idx].is_empty() {
+		&found[idx]
 	} else {
 		&found[0]
 	};
 	let reason = format!("Failed fragment: {} {failed}.", shown(literal));
-	let first = if operation.all {
-		format!("Operation {operation_number} (all) found 0 matches in {path}. {reason}")
+	let first = if op.all {
+		format!("Operation {op_num} (all) found 0 matches in {path}. {reason}")
 	} else {
-		format!("Operation {operation_number} did not match {path}. {reason}")
+		format!("Operation {op_num} did not match {path}. {reason}")
 	};
 	if haystack.quick {
 		return EditError::matched(first);
 	}
-	// Scores every line of the file: only for failures someone reads.
 	let closest = closest_fragment(content, needle);
-	let offset = occurrences
+	let offset = occs
 		.first()
-		.map_or(closest.1, |occurrence| source_start(normalized, occurrence.start, 0));
-	let missing = if has_marker_lines(&operation.source_pattern_text) {
-		let lines = missing_unmarked_lines(content, &operation.source_pattern_text);
+		.map_or(closest.1, |o| normalized.start_at(o.start, 0));
+	let missing = if has_marker_lines(&op.source_pattern_text) {
+		let lines = missing_unmarked_lines(content, &op.source_pattern_text);
 		if lines.is_empty() {
 			String::new()
 		} else {
 			let listed = lines
 				.iter()
 				.take(3)
-				.map(|line| display_fragment(line))
+				.map(|l| display_fragment(l))
 				.collect::<Vec<_>>()
 				.join(", ");
 			let more = if lines.len() > 3 { ", …" } else { "" };
@@ -1191,11 +993,11 @@ fn no_match_error(
 	} else {
 		String::new()
 	};
-	let correction = if occurrences.is_empty() && closest.2 < 0.35 && !closest.0.is_empty() {
-		let corrected = operation.pattern_text.replacen(literal, &closest.0, 1);
+	let correction = if occs.is_empty() && closest.2 < 0.35 && !closest.0.is_empty() {
+		let corrected = op.pattern_text.replacen(literal, &closest.0, 1);
 		format!(
 			"Copy-ready corrected operation:\n{}",
-			operation_payload(operation, path, operation.all, Some(&corrected))
+			operation_payload(op, path, op.all, Some(&corrected))
 		)
 	} else {
 		"No copy-ready correction — the closest current text is only a fuzzy match. Re-read the \
@@ -1210,20 +1012,18 @@ fn no_match_error(
 }
 
 fn closest_fragment(content: &str, pattern: &str) -> (String, usize, f64) {
-	let pattern_chars: Vec<char> = pattern.chars().collect();
-	let pattern_distance = PatternDistance::new(&pattern_chars);
-	let mut candidate_chars = Vec::new();
-	let mut ranked = Vec::new();
-	let mut offset = 0;
+	let pat_chars: Vec<char> = pattern.chars().collect();
+	let dist = PatternDistance::new(&pat_chars);
+	let (mut cand_chars, mut ranked, mut offset) = (Vec::new(), Vec::new(), 0);
 	for line in content.split('\n') {
-		let normalized = normalize_text(line);
-		if !normalized.text.is_empty() {
-			let denominator = pattern.len().max(normalized.text.len()).max(1);
-			candidate_chars.clear();
-			candidate_chars.extend(normalized.text.chars());
-			let score = pattern_distance.distance(&candidate_chars) as f64 / denominator as f64;
-			ranked.push((line, offset, normalized, score));
-			ranked.sort_by(|left, right| left.3.total_cmp(&right.3));
+		let norm = normalize_text(line);
+		if !norm.text.is_empty() {
+			let denom = pattern.len().max(norm.text.len()).max(1);
+			cand_chars.clear();
+			cand_chars.extend(norm.text.chars());
+			let score = dist.distance(&cand_chars) as f64 / denom as f64;
+			ranked.push((line, offset, norm, score));
+			ranked.sort_by(|l, r| l.3.total_cmp(&r.3));
 			ranked.truncate(3);
 		}
 		offset += line.len() + 1;
@@ -1233,110 +1033,70 @@ fn closest_fragment(content: &str, pattern: &str) -> (String, usize, f64) {
 	};
 	let mut best = (first.0.to_owned(), first.1, first.3);
 	if pattern.len() <= 160 {
-		for (line, line_offset, normalized, _) in ranked {
-			let width = pattern.len().min(normalized.text.len());
-			// The tail window only adds coverage when `len - width` lands on a
-			// char boundary (e.g. width 0 appends `len`); `char_indices` already
-			// yields every other boundary, and an unaligned fallback slices
-			// inside multibyte chars (e.g. CJK) and panics.
-			let tail = normalized.text.len().saturating_sub(width);
-			let tail = normalized.text.is_char_boundary(tail).then_some(tail);
-			for start in normalized
-				.text
-				.char_indices()
-				.map(|(index, _)| index)
-				.chain(tail)
-			{
+		for (line, line_off, norm, _) in ranked {
+			let width = pattern.len().min(norm.text.len());
+			// Only include the tail offset when it lands on a UTF-8 char boundary.
+			let tail = norm.text.len().saturating_sub(width);
+			let tail = norm.text.is_char_boundary(tail).then_some(tail);
+			for start in norm.text.char_indices().map(|(i, _)| i).chain(tail) {
 				let end = start + width;
-				if end > normalized.text.len() || !normalized.text.is_char_boundary(end) {
+				if end > norm.text.len() || !norm.text.is_char_boundary(end) {
 					continue;
 				}
-				let candidate = &normalized.text[start..end];
-				let denominator = pattern.len().max(candidate.len()).max(1);
-				candidate_chars.clear();
-				candidate_chars.extend(candidate.chars());
-				let score = pattern_distance.distance(&candidate_chars) as f64 / denominator as f64;
-				if score >= best.2 {
-					continue;
+				let denom = pattern.len().max(width).max(1);
+				cand_chars.clear();
+				cand_chars.extend(norm.text[start..end].chars());
+				let score = dist.distance(&cand_chars) as f64 / denom as f64;
+				if score < best.2 {
+					let (rs, re) = (norm.start_at(start, 0), norm.end_at(end, line.len()));
+					best = (line[rs..re].to_owned(), line_off + rs, score);
 				}
-				let raw_start = source_start(&normalized, start, 0);
-				let raw_end = source_end(&normalized, end, line.len());
-				best = (line[raw_start..raw_end].to_owned(), line_offset + raw_start, score);
 			}
 		}
 	}
 	best
 }
 
-fn same_rewrite_for_all(
-	pattern: &ParsedPattern,
-	operation: &Operation,
-	candidates: &[Candidate],
-) -> bool {
-	match &operation.rewrite {
+fn same_rewrite_for_all(pattern: &ParsedPattern, op: &Operation, cands: &[Candidate]) -> bool {
+	let same_caps = |indices: &[usize], text: &str| {
+		indices
+			.iter()
+			.take(text.matches(GAP).count())
+			.all(|&i| cands.iter().all(|c| c.captures[i] == cands[0].captures[i]))
+	};
+	match &op.rewrite {
 		OperationRewrite::Insert { .. } | OperationRewrite::Cut | OperationRewrite::Paste { .. } => {
 			true
 		},
-		OperationRewrite::Explicit { text } => {
-			let gaps = text.matches(GAP).count();
+		OperationRewrite::Explicit { text } => same_caps(&pattern.selected_capture_indices, text),
+		OperationRewrite::Inline { replacements } => replacements.iter().enumerate().all(|(i, r)| {
 			pattern
-				.selected_capture_indices
-				.iter()
-				.take(gaps)
-				.all(|index| {
-					candidates
-						.iter()
-						.all(|candidate| candidate.captures[*index] == candidates[0].captures[*index])
-				})
-		},
-		OperationRewrite::Inline { replacements } => {
-			replacements
-				.iter()
-				.enumerate()
-				.all(|(replacement_index, replacement)| {
-					pattern
-						.selection_pairs
-						.get(replacement_index)
-						.is_some_and(|pair| {
-							pair
-								.capture_indices
-								.iter()
-								.take(replacement.matches(GAP).count())
-								.all(|index| {
-									candidates.iter().all(|candidate| {
-										candidate.captures[*index] == candidates[0].captures[*index]
-									})
-								})
-						})
-				})
-		},
+				.selection_pairs
+				.get(i)
+				.is_some_and(|pair| same_caps(&pair.capture_indices, r))
+		}),
 	}
 }
 
-/// For an `all` operation whose Find is one bare identifier, drop the matches
-/// inside a longer identifier (`id` in `width`), even if those were the only
-/// hits.
-fn retain_whole_words(content: &str, find: &str, candidates: &mut Vec<Candidate>) {
-	let word = |character: char| character.is_alphanumeric() || matches!(character, '_' | '$');
+/// For `all` ops whose Find is one bare identifier, drop matches inside a
+/// longer one.
+fn retain_whole_words(content: &str, find: &str, cands: &mut Vec<Candidate>) {
 	let mut chars = find.trim().chars();
 	if !chars
 		.next()
 		.is_some_and(|ch| ch.is_alphabetic() || matches!(ch, '_' | '$'))
-		|| !chars.all(word)
+		|| !chars.all(is_ident_char)
 	{
 		return;
 	}
-	candidates.retain(|candidate| {
-		let matched = &content[candidate.match_start..candidate.match_end];
-		let start = candidate.match_end - matched.trim_start().len();
-		let end = candidate.match_start + matched.trim_end().len();
-		!content[..start].chars().next_back().is_some_and(word)
-			&& !content[end..].chars().next().is_some_and(word)
+	cands.retain(|c| {
+		let m = &content[c.match_start..c.match_end];
+		let (s, e) = (c.match_end - m.trim_start().len(), c.match_start + m.trim_end().len());
+		!content[..s].chars().next_back().is_some_and(is_ident_char)
+			&& !content[e..].chars().next().is_some_and(is_ident_char)
 	});
 }
 
-/// Removing either range leaves identical bytes iff the ranges have the same
-/// length and the intervening text shifts onto itself.
 fn same_deletion(content: &str, (a, b): (usize, usize), (c, d): (usize, usize)) -> bool {
 	b - a == d - c && content[a.min(c)..a.max(c)] == content[b.min(d)..b.max(d)]
 }
@@ -1344,102 +1104,92 @@ fn same_deletion(content: &str, (a, b): (usize, usize), (c, d): (usize, usize)) 
 pub(crate) fn locate(
 	haystack: &Haystack<'_>,
 	pattern: &ParsedPattern,
-	operation: &Operation,
-	operation_number: usize,
+	op: &Operation,
+	op_num: usize,
 	path: &str,
 	exclusions: &[(usize, usize)],
 ) -> Result<Vec<Candidate>, EditError> {
-	let content = haystack.content;
-	let normalized = haystack.normalized();
+	let (content, norm) = (haystack.content, haystack.normalized());
 	let too_broad = || {
 		EditError::matched(format!(
-			"Operation {operation_number} pattern is too broad; add another distinctive {GAP} \
-			 fragment."
+			"Operation {op_num} pattern is too broad; add another distinctive {GAP} fragment."
 		))
 	};
-	let marker_op = has_marker_lines(&operation.source_pattern_text);
+	let marker_op = has_marker_lines(&op.source_pattern_text);
 	let has_block = pattern
 		.tokens
 		.iter()
-		.any(|token| matches!(token, PatternToken::Gap { block: Some(_), .. }));
-	let mut result = CandidateResult { candidates: Vec::new(), overflow: false };
-	// A three-line range names its closing line. Never turn it back into
-	// an unrestricted gap after the closing-line checks reject every match,
-	// unless that line is distinctive text the file holds once: then no nested
-	// or continued closer can stand in for it, wherever in its line the Find
-	// quoted it. A bare `}` never qualifies, even when `} else {` is its only
-	// occurrence.
+		.any(|t| matches!(t, PatternToken::Gap { block: Some(_), .. }));
+	// Never relax a three-line range past strict closing-line checks unless
+	// its closer is distinctive text appearing once in the file.
 	let short_block = has_block
 		&& !marker_op
 		&& pattern.selection_pairs.is_empty()
 		&& matches!(
 			pattern.tokens.as_slice(),
-			[PatternToken::Literal { text: first, .. }, PatternToken::Gap { .. }, PatternToken::Literal { text: last, .. }]
+			[PatternToken::Literal { text: f, .. }, PatternToken::Gap { .. }, PatternToken::Literal { text: l, .. }]
 				if !pattern.edge_gaps.leading && !pattern.edge_gaps.trailing
-					&& !first.trim().contains('\n') && !last.trim().contains('\n')
+					&& !f.trim().contains('\n') && !l.trim().contains('\n')
 		);
 	let unique_closer = short_block
 		&& matches!(
 			pattern.tokens.last(),
 			Some(PatternToken::Literal { normalized: closer, .. })
-				if closer.len() >= 8
-					&& visible_identifier(closer)
-					&& exact_occurrences(&normalized.text, closer).len() == 1
+				if closer.len() >= 8 && visible_identifier(closer) && exact_occurrences(&norm.text, closer).len() == 1
 		);
+	let mut result = CandidateResult { candidates: Vec::new(), overflow: false };
 	for strict_blocks in [true, false] {
 		if strict_blocks && !has_block {
 			continue;
 		}
-		let collect = |mode, allow_punctuation| {
-			collect_candidates(content, normalized, pattern, mode, allow_punctuation, strict_blocks)
-		};
+		let collect =
+			|mode, punct| collect_candidates(content, norm, pattern, mode, punct, strict_blocks);
 		let raw = collect(MatchMode::Raw, false);
 		if raw.overflow {
 			return Err(too_broad());
 		}
 		if raw.candidates.is_empty()
 			&& !short_block
-			&& let Some(fallback) = &pattern.literal_fallback
+			&& let Some(fb) = &pattern.literal_fallback
 		{
-			let exact = exact_occurrences(&normalized.text, &fallback.normalized);
-			if !exact.is_empty() && (operation.all || exact.len() == 1) {
-				let candidates = exact
+			let exact = exact_occurrences(&norm.text, &fb.normalized);
+			if !exact.is_empty() && (op.all || exact.len() == 1) {
+				let cands: Vec<_> = exact
 					.into_iter()
-					.map(|occurrence| {
-						let match_start = source_start(normalized, occurrence.start, 0);
-						let match_end = source_end(normalized, occurrence.end, content.len());
-						let fallback_start = occurrence.start + fallback.selection_start;
-						let fallback_end = occurrence.start + fallback.selection_end;
-						let start = if fallback.selection_start == fallback.normalized.len() {
-							match_end
+					.map(|o| {
+						let (ms, me) = (norm.start_at(o.start, 0), norm.end_at(o.end, content.len()));
+						let start = if fb.selection_start == fb.normalized.len() {
+							me
 						} else {
-							source_start(normalized, fallback_start, match_end)
+							norm.start_at(o.start + fb.selection_start, me)
 						};
-						let end = if fallback.selection_end == fallback.normalized.len() {
-							match_end
-						} else if fallback.insertion {
-							source_start(normalized, fallback_end, match_end)
+						let end = if fb.selection_end == fb.normalized.len() {
+							me
+						} else if fb.insertion {
+							norm.start_at(o.start + fb.selection_end, me)
 						} else {
-							source_end(normalized, fallback_end, match_end)
+							norm.end_at(o.start + fb.selection_end, me)
 						};
 						Candidate {
 							start,
 							end,
-							match_start,
-							match_end,
+							match_start: ms,
+							match_end: me,
 							captures: Vec::new(),
-							selection_spans: (pattern.selection_pairs.len() == 1)
-								.then_some(vec![(start, end)])
-								.unwrap_or_default(),
-							tuple: vec![occurrence.start],
+							selection_spans: if pattern.selection_pairs.len() == 1 {
+								vec![(start, end)]
+							} else {
+								Vec::new()
+							},
+							tuple: vec![o.start],
 							literal_gaps: true,
 						}
 					})
-					.collect::<Vec<_>>();
-				return Ok(if operation.all {
-					candidates
+					.collect();
+				return Ok(if op.all {
+					cands
 				} else {
-					vec![candidates[0].clone()]
+					vec![cands[0].clone()]
 				});
 			}
 		}
@@ -1450,10 +1200,10 @@ pub(crate) fn locate(
 		};
 		if result.candidates.is_empty() && !result.overflow && !marker_op {
 			result = collect(MatchMode::Fuzzy, false);
-			if result.candidates.is_empty() && !result.overflow && !operation.all {
-				let punctuation = collect(MatchMode::Fuzzy, true);
-				if !punctuation.overflow && punctuation.candidates.len() == 1 {
-					result = punctuation;
+			if result.candidates.is_empty() && !result.overflow && !op.all {
+				let punct = collect(MatchMode::Fuzzy, true);
+				if !punct.overflow && punct.candidates.len() == 1 {
+					result = punct;
 				}
 			}
 		}
@@ -1464,124 +1214,115 @@ pub(crate) fn locate(
 			break;
 		}
 	}
-	let mut candidates = result.candidates;
-	if !exclusions.is_empty() && candidates.len() > 1 {
-		let free = candidates
+	let mut cands = result.candidates;
+	if !exclusions.is_empty() && cands.len() > 1 {
+		let free: Vec<_> = cands
 			.iter()
-			.filter(|candidate| {
+			.filter(|c| {
 				!exclusions
 					.iter()
-					.any(|(start, end)| candidate.match_start < *end && *start < candidate.match_end)
+					.any(|&(s, e)| c.match_start < e && s < c.match_end)
 			})
 			.cloned()
-			.collect::<Vec<_>>();
+			.collect();
 		if !free.is_empty() {
-			candidates = free;
+			cands = free;
 		}
 	}
-	if operation.all {
-		// The legacy desired-state detector enumerates overlapping spans
-		// internally. Only an authored rename requests identifier boundaries.
-		if !operation.desired_state {
-			retain_whole_words(content, &operation.pattern_text, &mut candidates);
+	if op.all {
+		if !op.desired_state {
+			retain_whole_words(content, &op.pattern_text, &mut cands);
 		}
-		if !candidates.is_empty() {
-			return Ok(candidates);
+		if !cands.is_empty() {
+			return Ok(cands);
 		}
 	}
-	if candidates.len() == 1 {
-		return Ok(candidates);
+	if cands.len() == 1 {
+		return Ok(cands);
 	}
-	if candidates.is_empty() {
-		return Err(no_match_error(haystack, pattern, operation, operation_number, path));
+	if cands.is_empty() {
+		return Err(no_match_error(haystack, pattern, op, op_num, path));
 	}
-	let deletion = match &operation.rewrite {
+	let deletion = match &op.rewrite {
 		OperationRewrite::Explicit { text } => text.trim().is_empty() && !pattern.insertion,
 		OperationRewrite::Inline { replacements } => replacements.iter().all(String::is_empty),
 		_ => false,
 	};
-	if deletion && candidates.len() <= 4 && !operation.desired_state {
-		// Compare the actual removal, including blank-line cleanup, not a
-		// whitespace-normalized projection of the literal match.
+	if deletion && cands.len() <= 4 && !op.desired_state {
 		if pattern.selection_pairs.len() <= 1
 			&& !pattern
 				.selection_pairs
 				.iter()
-				.any(|pair| pair.gap_only || pair.line_insertion)
+				.any(|p| p.gap_only || p.line_insertion)
 		{
-			let span =
-				|candidate: &Candidate| full_line_deletion(content, candidate.start, candidate.end);
-			let first = span(&candidates[0]);
-			if candidates[1..]
+			let span = |c: &Candidate| full_line_deletion(content, c.start, c.end);
+			let first = span(&cands[0]);
+			if cands[1..]
 				.iter()
-				.all(|other| same_deletion(content, first, span(other)))
+				.all(|o| same_deletion(content, first, span(o)))
 			{
-				candidates.truncate(1);
-				return Ok(candidates);
+				cands.truncate(1);
+				return Ok(cands);
 			}
 		}
-	} else if candidates.len() <= 4
-		&& !operation.desired_state
-		&& matches!(
-			operation.rewrite,
-			OperationRewrite::Explicit { .. } | OperationRewrite::Inline { .. }
-		) {
-		let outcomes = candidates
+	} else if cands.len() <= 4
+		&& !op.desired_state
+		&& matches!(op.rewrite, OperationRewrite::Explicit { .. } | OperationRewrite::Inline { .. })
+	{
+		let outcomes: HashSet<_> = cands
 			.iter()
-			.filter_map(|candidate| {
-				Some(match &operation.rewrite {
-					OperationRewrite::Insert { .. }
-					| OperationRewrite::Cut
-					| OperationRewrite::Paste { .. } => return None,
+			.filter_map(|c| {
+				Some(match &op.rewrite {
 					OperationRewrite::Explicit { text } => {
-						format!("{}{}{}", &content[..candidate.start], text, &content[candidate.end..])
+						format!("{}{}{}", &content[..c.start], text, &content[c.end..])
 					},
 					OperationRewrite::Inline { replacements } => {
-						let mut result = content.to_owned();
-						let mut spans = candidate
+						let mut out = content.to_owned();
+						let mut spans: Vec<_> = c
 							.selection_spans
 							.iter()
 							.copied()
 							.zip(replacements)
-							.collect::<Vec<_>>();
-						spans.sort_by_key(|((start, _), _)| std::cmp::Reverse(*start));
-						for ((start, end), replacement) in spans {
-							result.replace_range(start..end, replacement);
+							.collect();
+						spans.sort_by_key(|((s, _), _)| std::cmp::Reverse(*s));
+						for ((s, e), r) in spans {
+							out.replace_range(s..e, r);
 						}
-						result
+						out
 					},
+					_ => return None,
 				})
 			})
-			.map(|outcome| normalize_text(&outcome).text)
-			.collect::<HashSet<_>>();
+			.map(|o| normalize_text(&o).text)
+			.collect();
 		if outcomes.len() == 1 {
-			return Ok(vec![candidates[0].clone()]);
+			return Ok(vec![cands[0].clone()]);
 		}
 	}
-	let retries = candidates
+	let retries = cands
 		.iter()
 		.take(2)
-		.map(|candidate| {
+		.map(|c| {
 			format!(
 				"Near line {}:\n{}",
-				line_number_at(content, candidate.start),
-				operation_payload(operation, path, false, None)
+				line_number_at(content, c.start),
+				operation_payload(op, path, false, None)
 			)
 		})
 		.collect::<Vec<_>>()
 		.join("\n\n");
-	let all_retry = if same_rewrite_for_all(pattern, operation, &candidates) {
+	let all_retry = if same_rewrite_for_all(pattern, op, &cands) {
 		format!(
 			"\n\nAll candidates receive the same rewrite; retry every match:\n{}",
-			operation_payload(operation, path, true, None)
+			operation_payload(op, path, true, None)
 		)
 	} else {
 		String::new()
 	};
 	Err(EditError::matched(format!(
-		"Operation {operation_number} is ambiguous: {} ordered tuples match.\n\nAdd context that \
-		 only the intended match has — one of these:\n\n{retries}{all_retry}",
-		candidates.len()
+		"Operation {op_num} is ambiguous: {} ordered tuples match.\n\nAdd context that only the \
+		 intended match has — one of these:\n\n{retries}{all_retry}",
+		cands.len()
 	)))
 }
 
@@ -1590,52 +1331,45 @@ pub(crate) fn closest_desired_block(content: &str, stated_text: &str) -> Option<
 	if !(12..=1000).contains(&stated.len()) {
 		return None;
 	}
-	let count = stated_text.split('\n').count();
-	let lines = content.split('\n').collect::<Vec<_>>();
+	let (count, lines): (usize, Vec<_>) =
+		(stated_text.split('\n').count(), content.split('\n').collect());
 	if lines.len() < count {
 		return None;
 	}
-	// normalize_text drops the joining newlines, so a window's normalized text
-	// is its lines' normalized texts back to back: normalize every line once
-	// and slice windows out of the result.
-	let mut normalized = String::with_capacity(content.len());
-	let mut line_starts = Vec::with_capacity(lines.len() + 1);
+	let (mut norm, mut starts) =
+		(String::with_capacity(content.len()), Vec::with_capacity(lines.len() + 1));
 	for line in &lines {
-		line_starts.push(normalized.len());
-		normalized.push_str(&normalize_text(line).text);
+		starts.push(norm.len());
+		norm.push_str(&normalize_text(line).text);
 	}
-	line_starts.push(normalized.len());
-	let stated_distance = PatternDistance::new(&stated.chars().collect::<Vec<_>>());
-	let mut current_chars = Vec::new();
-	let mut scores = Vec::new();
-	for index in 0..=lines.len() - count {
-		let current = &normalized[line_starts[index]..line_starts[index + count]];
-		let max = stated.len().max(current.len()).max(1);
-		let affix = stated.starts_with(current)
-			|| current.starts_with(&stated)
-			|| stated.ends_with(current)
-			|| current.ends_with(&stated);
-		let score = if current.is_empty()
+	starts.push(norm.len());
+	let dist = PatternDistance::new(&stated.chars().collect::<Vec<_>>());
+	let (mut cur_chars, mut scores) = (Vec::new(), Vec::new());
+	for i in 0..=lines.len() - count {
+		let cur = &norm[starts[i]..starts[i + count]];
+		let max = stated.len().max(cur.len()).max(1);
+		let affix = stated.starts_with(cur)
+			|| cur.starts_with(&stated)
+			|| stated.ends_with(cur)
+			|| cur.ends_with(&stated);
+		let score = if cur.is_empty()
 			|| affix
-			|| current.len().abs_diff(stated.len()) as f64 / max as f64 > 0.35
+			|| cur.len().abs_diff(stated.len()) as f64 / max as f64 > 0.35
 		{
 			1.0
 		} else {
-			current_chars.clear();
-			current_chars.extend(current.chars());
-			stated_distance.distance(&current_chars) as f64 / max as f64
+			cur_chars.clear();
+			cur_chars.extend(cur.chars());
+			dist.distance(&cur_chars) as f64 / max as f64
 		};
-		scores.push((index, score));
+		scores.push((i, score));
 	}
-	let best = scores
-		.iter()
-		.min_by(|left, right| left.1.total_cmp(&right.1))?;
-	if best.1 == 0.0 || best.1 > 0.35 {
-		return None;
-	}
-	if scores
-		.iter()
-		.any(|other| other.0.abs_diff(best.0) >= count && other.1 - best.1 < 0.1)
+	let best = scores.iter().min_by(|l, r| l.1.total_cmp(&r.1))?;
+	if best.1 == 0.0
+		|| best.1 > 0.35
+		|| scores
+			.iter()
+			.any(|o| o.0.abs_diff(best.0) >= count && o.1 - best.1 < 0.1)
 	{
 		return None;
 	}
@@ -1646,22 +1380,17 @@ pub(crate) fn is_diff_shaped(pattern_text: &str) -> bool {
 	if pattern_text.contains(SELECT_OPEN)
 		|| pattern_text
 			.lines()
-			.any(|line| line.trim_start().starts_with(['＋', '－']))
+			.any(|l| l.trim_start().starts_with(['＋', '－']))
 	{
 		return false;
 	}
-	let minus = pattern_text
+	pattern_text
 		.lines()
-		.any(|line| line.starts_with('-') && !line.starts_with("---"));
-	minus
-		&& pattern_text.lines().any(|line| {
-			(line.starts_with('+') && !line.starts_with("+++"))
-				|| line.trim().starts_with("@@")
-				|| line.starts_with(' ')
-					&& line
-						.chars()
-						.nth(1)
-						.is_some_and(|character| !character.is_whitespace())
+		.any(|l| l.starts_with('-') && !l.starts_with("---"))
+		&& pattern_text.lines().any(|l| {
+			(l.starts_with('+') && !l.starts_with("+++"))
+				|| l.trim().starts_with("@@")
+				|| l.starts_with(' ') && l.chars().nth(1).is_some_and(|c| !c.is_whitespace())
 		})
 }
 
@@ -1669,83 +1398,62 @@ pub(crate) fn diff_shaped_candidates(pattern_text: &str) -> Vec<String> {
 	if !is_diff_shaped(pattern_text) {
 		return Vec::new();
 	}
-	let lines = pattern_text.lines().collect::<Vec<_>>();
+	let lines: Vec<_> = pattern_text.lines().collect();
 	let build = |strip_space: bool| {
-		let mut out = Vec::new();
-		let mut index = 0;
-		while index < lines.len() {
-			let line = lines[index];
+		let (mut out, mut i) = (Vec::new(), 0);
+		let take = |i: &mut usize, p: char, skip: &str| {
+			let mut run = Vec::new();
+			while *i < lines.len() && lines[*i].starts_with(p) && !lines[*i].starts_with(skip) {
+				run.push(&lines[*i][1..]);
+				*i += 1;
+			}
+			run
+		};
+		while i < lines.len() {
+			let line = lines[i];
 			if line.starts_with("---") || line.starts_with("+++") {
-				index += 1;
-				continue;
-			}
-			if line.trim().starts_with("@@") {
+				i += 1;
+			} else if line.trim().starts_with("@@") {
 				out.push(GAP.to_owned());
-				index += 1;
-				continue;
-			}
-			if line.starts_with('-') {
-				let mut removed = Vec::new();
-				while index < lines.len()
-					&& lines[index].starts_with('-')
-					&& !lines[index].starts_with("---")
-				{
-					removed.push(&lines[index][1..]);
-					index += 1;
-				}
-				let mut added = Vec::new();
-				while index < lines.len()
-					&& lines[index].starts_with('+')
-					&& !lines[index].starts_with("+++")
-				{
-					added.push(&lines[index][1..]);
-					index += 1;
-				}
+				i += 1;
+			} else if line.starts_with('-') {
+				let rem = take(&mut i, '-', "---");
+				let add = take(&mut i, '+', "+++");
 				out.push(format!(
 					"{SELECT_OPEN}{}{SELECT_DIVIDER}{}{SELECT_CLOSE}",
-					removed.join("\n"),
-					added.join("\n")
+					rem.join("\n"),
+					add.join("\n")
 				));
-				continue;
-			}
-			if line.starts_with('+') {
-				let mut added = Vec::new();
-				while index < lines.len()
-					&& lines[index].starts_with('+')
-					&& !lines[index].starts_with("+++")
+			} else if line.starts_with('+') {
+				let add = take(&mut i, '+', "+++");
+				if let Some(prev) = out.last_mut()
+					&& prev != GAP
+					&& !prev.contains(SELECT_OPEN)
+					&& !prev.trim().is_empty()
 				{
-					added.push(&lines[index][1..]);
-					index += 1;
-				}
-				if let Some(previous) = out.last_mut()
-					&& previous.as_str() != GAP
-					&& !previous.contains(SELECT_OPEN)
-					&& !previous.trim().is_empty()
-				{
-					let old = previous.clone();
-					*previous = format!(
+					let old = prev.clone();
+					*prev = format!(
 						"{SELECT_OPEN}{old}{SELECT_DIVIDER}{}{SELECT_CLOSE}",
-						std::iter::once(old.as_str())
-							.chain(added.iter().copied())
+						iter::once(old.as_str())
+							.chain(add)
 							.collect::<Vec<_>>()
 							.join("\n")
 					);
 				} else {
-					out.extend(added.into_iter().map(|entry| format!("＋{entry}")));
+					out.extend(add.into_iter().map(|e| format!("＋{e}")));
 				}
-				continue;
-			}
-			out.push(if strip_space {
-				line.strip_prefix(' ').unwrap_or(line).to_owned()
 			} else {
-				line.to_owned()
-			});
-			index += 1;
+				out.push(if strip_space {
+					line.strip_prefix(' ').unwrap_or(line).to_owned()
+				} else {
+					line.to_owned()
+				});
+				i += 1;
+			}
 		}
 		out.join("\n")
 	};
-	let spaced = build(true);
-	let plain = build(false);
+	let (spaced, plain) = (build(true), build(false));
 	if spaced == plain {
 		vec![spaced]
 	} else {
@@ -1753,71 +1461,52 @@ pub(crate) fn diff_shaped_candidates(pattern_text: &str) -> Vec<String> {
 	}
 }
 
-/// Drop the `*** Replace` ellipses that re-emit `*** Find`'s open edges. An
-/// edge gap captured nothing, so re-emitting it writes nothing; a whole-line
-/// edge `…` takes the newline joining it to the rest of the rewrite with it.
-/// The leading edge is positional; the trailing one is only claimed by an
-/// ellipsis left over after the inner captures, since `…` re-emits captures
-/// in order.
 fn strip_edge_gaps(rewrite: &str, edges: EdgeGaps, inner: usize) -> Cow<'_, str> {
-	// A rewrite that is nothing but edge ellipses is context elision, not a
-	// deletion; leave it for `render_rewrite` to reject.
-	let keep = |stripped: String, current: &str| {
-		if stripped.trim().is_empty() {
-			current.to_owned()
-		} else {
-			stripped
-		}
-	};
 	let mut text = Cow::Borrowed(rewrite);
 	if edges.leading {
 		let at = text.len() - text.trim_start().len();
 		if text[at..].starts_with(GAP) {
 			let after = at + GAP.len();
-			let line_end = text[after..]
-				.find('\n')
-				.map_or(text.len(), |offset| after + offset);
-			let stripped = if text[after..line_end].trim().is_empty() {
-				let line_start = text[..at].rfind('\n').map_or(0, |offset| offset + 1);
-				format!("{}{}", &text[..line_start], &text[(line_end + 1).min(text.len())..])
+			let end = line_end(&text, after);
+			let stripped = if text[after..end].trim().is_empty() {
+				format!("{}{}", &text[..line_start(&text, at)], &text[(end + 1).min(text.len())..])
 			} else {
 				format!("{}{}", &text[..at], &text[after..])
 			};
-			text = Cow::Owned(keep(stripped, &text));
+			if !stripped.trim().is_empty() {
+				text = Cow::Owned(stripped);
+			}
 		}
 	}
 	if edges.trailing && text.matches(GAP).count() > inner {
 		let end = text.trim_end().len();
 		if text[..end].ends_with(GAP) {
 			let at = end - GAP.len();
-			let line_start = text[..at].rfind('\n').map_or(0, |offset| offset + 1);
-			let cut = if text[line_start..at].trim().is_empty() {
-				text[..line_start]
+			let start = line_start(&text, at);
+			let cut = if text[start..at].trim().is_empty() {
+				text[..start]
 					.strip_suffix('\n')
-					.map_or(line_start, |rest| rest.strip_suffix('\r').map_or(rest.len(), str::len))
+					.map_or(start, |r| r.strip_suffix('\r').map_or(r.len(), str::len))
 			} else {
 				at
 			};
 			let stripped = text[..cut].to_owned();
-			text = Cow::Owned(keep(stripped, &text));
+			if !stripped.trim().is_empty() {
+				text = Cow::Owned(stripped);
+			}
 		}
 	}
 	text
 }
 
-/// Edges of `*** Find` that an inline selection borders; its replacement may
-/// re-emit them.
-fn selection_edges(
-	pattern: &ParsedPattern,
-	candidate: &Candidate,
-	pair: &SelectionPair,
-) -> EdgeGaps {
-	if candidate.literal_gaps {
-		return EdgeGaps::default();
-	}
-	EdgeGaps {
-		leading:  pattern.edge_gaps.leading && pair.start == 0,
-		trailing: pattern.edge_gaps.trailing && pair.end == pattern.tokens.len(),
+fn selection_edges(pattern: &ParsedPattern, cand: &Candidate, pair: &SelectionPair) -> EdgeGaps {
+	if cand.literal_gaps {
+		EdgeGaps::default()
+	} else {
+		EdgeGaps {
+			leading:  pattern.edge_gaps.leading && pair.start == 0,
+			trailing: pattern.edge_gaps.trailing && pair.end == pattern.tokens.len(),
+		}
 	}
 }
 
@@ -1826,198 +1515,145 @@ fn render_rewrite(
 	indices: &[usize],
 	captures: &[String],
 	edges: EdgeGaps,
-	operation_number: usize,
+	op_num: usize,
 ) -> Result<String, EditError> {
 	if rewrite.contains(SELECT_OPEN) || rewrite.contains(SELECT_CLOSE) {
 		return Err(EditError::matched(format!(
-			"Operation {operation_number} has selection markers in *** Replace; *** Find is current \
-			 text, *** Replace is final text."
+			"Operation {op_num} has selection markers in *** Replace; *** Find is current text, *** \
+			 Replace is final text."
 		)));
 	}
 	let stripped = strip_edge_gaps(rewrite, edges, indices.len());
-	let rewrite = stripped.as_ref();
-	let mut rendered = String::new();
-	let mut marker = 0;
-	let mut index = 0;
-	while index < rewrite.len() {
-		if rewrite[index..].starts_with(GAP) {
-			let line_start = rewrite[..index].rfind('\n').map_or(0, |at| at + 1);
-			let line_end = rewrite[index + GAP.len()..]
-				.find('\n')
-				.map_or(rewrite.len(), |at| index + GAP.len() + at);
-			let line = &rewrite[line_start..line_end];
+	let rw = stripped.as_ref();
+	let (mut rendered, mut marker, mut i) = (String::new(), 0, 0);
+	while i < rw.len() {
+		if rw[i..].starts_with(GAP) {
+			let (ls, le) = (line_start(rw, i), line_end(rw, i + GAP.len()));
+			let line = &rw[ls..le];
 			if marker >= indices.len() {
 				if line.trim() == GAP {
 					return Err(EditError::matched(format!(
-						"Operation {operation_number} *** Replace has a whole-line {GAP} with no *** \
-						 Find gap to re-emit. *** Replace is final text written verbatim: type the \
-						 elided lines out, or add a matching {GAP} gap to *** Find. To write a literal \
-						 {GAP} line, use the write tool."
+						"Operation {op_num} *** Replace has a whole-line {GAP} with no *** Find gap to \
+						 re-emit. *** Replace is final text written verbatim: type the elided lines \
+						 out, or add a matching {GAP} gap to *** Find. To write a literal {GAP} line, \
+						 use the write tool."
 					)));
 				}
 				rendered.push_str(GAP);
 			} else {
-				let capture = captures.get(indices[marker]).map_or("", String::as_str);
-				let open_ended =
-					line.trim() == GAP || rewrite[index + GAP.len()..line_end].trim().is_empty();
-				if capture.contains('\n') && !open_ended {
+				let cap = captures.get(indices[marker]).map_or("", String::as_str);
+				let open_ended = line.trim() == GAP || rw[i + GAP.len()..le].trim().is_empty();
+				if cap.contains('\n') && !open_ended {
 					rendered.push_str(GAP);
 				} else {
-					rendered.push_str(capture);
+					rendered.push_str(cap);
 					marker += 1;
 				}
 			}
-			index += GAP.len();
-			continue;
+			i += GAP.len();
+		} else {
+			let ch = rw[i..].chars().next().expect("non-empty suffix");
+			rendered.push(ch);
+			i += ch.len_utf8();
 		}
-		let character = rewrite[index..].chars().next().expect("non-empty suffix");
-		rendered.push(character);
-		index += character.len_utf8();
 	}
 	Ok(decode_literal_markers(&rendered))
 }
 
-fn align_boundary_echoes(content: &str, candidate: &Candidate, replacement: &str) -> String {
-	if replacement.is_empty()
-		|| candidate.start == candidate.match_start && candidate.end == candidate.match_end
-	{
+fn align_boundary_echoes(content: &str, cand: &Candidate, replacement: &str) -> String {
+	if replacement.is_empty() || cand.start == cand.match_start && cand.end == cand.match_end {
 		return replacement.to_owned();
 	}
-	let prefix = &content[candidate.match_start..candidate.start];
-	let suffix = &content[candidate.end..candidate.match_end];
-	let normalized_replacement = normalize_text(replacement);
-	let normalized_prefix = normalize_text(prefix).text;
-	let normalized_suffix = normalize_text(suffix).text;
-	let prefix_echo =
-		normalized_prefix.len() >= 3 && normalized_replacement.text.starts_with(&normalized_prefix);
-	let suffix_echo = !normalized_suffix.is_empty()
-		&& normalized_replacement.text.ends_with(&normalized_suffix)
-		&& (normalized_suffix.len() >= 3 || prefix_echo);
-	if !prefix_echo && !suffix_echo {
+	let (prefix, suffix) =
+		(&content[cand.match_start..cand.start], &content[cand.end..cand.match_end]);
+	let (norm_r, norm_p, norm_s) =
+		(normalize_text(replacement), normalize_text(prefix).text, normalize_text(suffix).text);
+	let p_echo = norm_p.len() >= 3 && norm_r.text.starts_with(&norm_p);
+	let s_echo =
+		!norm_s.is_empty() && norm_r.text.ends_with(&norm_s) && (norm_s.len() >= 3 || p_echo);
+	if !p_echo && !s_echo {
 		return replacement.to_owned();
 	}
-	let mut from = 0;
-	let mut to = replacement.len();
-	if prefix_echo {
-		from = replacement.strip_prefix(prefix).map_or_else(
-			|| source_end(&normalized_replacement, normalized_prefix.len(), replacement.len()),
-			|rest| replacement.len() - rest.len(),
-		);
-	}
-	if suffix_echo {
-		to = replacement.strip_suffix(suffix).map_or_else(
-			|| {
-				source_start(
-					&normalized_replacement,
-					normalized_replacement.text.len() - normalized_suffix.len(),
-					replacement.len(),
-				)
-			},
+	let from = if p_echo {
+		replacement.strip_prefix(prefix).map_or_else(
+			|| norm_r.end_at(norm_p.len(), replacement.len()),
+			|r| replacement.len() - r.len(),
+		)
+	} else {
+		0
+	};
+	let to = if s_echo {
+		replacement.strip_suffix(suffix).map_or_else(
+			|| norm_r.start_at(norm_r.text.len() - norm_s.len(), replacement.len()),
 			str::len,
-		);
-	}
+		)
+	} else {
+		replacement.len()
+	};
 	if from > to {
 		return replacement.to_owned();
 	}
-	let mut aligned = replacement[from..to].to_owned();
-	if prefix.chars().last().is_some_and(char::is_whitespace)
-		&& aligned.chars().next().is_some_and(char::is_whitespace)
-	{
-		aligned = aligned.trim_start_matches(char::is_whitespace).to_owned();
+	let mut aligned = &replacement[from..to];
+	if prefix.ends_with(char::is_whitespace) {
+		aligned = aligned.trim_start_matches(char::is_whitespace);
 	}
-	if suffix.chars().next().is_some_and(char::is_whitespace)
-		&& aligned.chars().last().is_some_and(char::is_whitespace)
-	{
-		aligned = aligned.trim_end_matches(char::is_whitespace).to_owned();
+	if suffix.starts_with(char::is_whitespace) {
+		aligned = aligned.trim_end_matches(char::is_whitespace);
 	}
-	aligned
+	aligned.to_owned()
 }
 
 fn full_line_deletion(content: &str, start: usize, end: usize) -> (usize, usize) {
 	if start == end {
 		return (start, end);
 	}
-	let line_start = content[..start].rfind('\n').map_or(0, |at| at + 1);
-	let newline = content[end..].find('\n').map(|at| end + at);
-	let line_end = newline.unwrap_or(content.len());
-	if !content[line_start..start]
-		.bytes()
-		.all(|byte| matches!(byte, b' ' | b'\t'))
-		|| !content[end..line_end]
-			.bytes()
-			.all(|byte| matches!(byte, b' ' | b'\t'))
-	{
+	let (ls, nl) = (line_start(content, start), content[end..].find('\n').map(|a| end + a));
+	let le = nl.unwrap_or(content.len());
+	if !is_hws(&content[ls..start]) || !is_hws(&content[end..le]) {
 		return (start, end);
 	}
-	let mut start = line_start;
-	let mut end = newline.map_or(line_end, |at| at + 1);
-	if line_start > 0 && end < content.len() {
-		let previous_end = line_start - 1;
-		let previous_start = content[..previous_end].rfind('\n').map_or(0, |at| at + 1);
-		let next_end = content[end..]
-			.find('\n')
-			.map_or(content.len(), |at| end + at);
-		let previous_blank = content[previous_start..previous_end].trim().is_empty();
-		let next_blank = content[end..next_end].trim().is_empty();
-		let previous_text = &content[previous_start..previous_end];
-		if previous_blank && next_blank {
-			end = (next_end + 1).min(content.len());
-		} else if previous_blank
-			&& content[end..next_end]
-				.trim_start()
-				.starts_with([')', ']', '}'])
+	let (mut s, mut e) = (ls, nl.map_or(le, |a| a + 1));
+	let prev_blank = (ls > 0).then(|| {
+		let ps = line_start(content, ls - 1);
+		(ps, content[ps..ls - 1].trim().is_empty(), &content[ps..ls - 1])
+	});
+	let next_blank = (e < content.len()).then(|| {
+		let ne = line_end(content, e);
+		(ne, content[e..ne].trim().is_empty(), &content[e..ne])
+	});
+	match (prev_blank, next_blank) {
+		(Some((_, true, _)), Some((ne, true, _))) => e = (ne + 1).min(content.len()),
+		(Some((ps, true, _)), Some((_, false, nt)))
+			if nt.trim_start().starts_with([')', ']', '}']) =>
 		{
-			start = previous_start;
-		} else if next_blank && previous_text.trim_end().ends_with(['(', '{', '[']) {
-			end = (next_end + 1).min(content.len());
-		}
-	} else if line_start > 0 && end >= content.len() {
-		let previous_end = line_start - 1;
-		let previous_start = content[..previous_end].rfind('\n').map_or(0, |at| at + 1);
-		if content[previous_start..previous_end].trim().is_empty() {
-			start = previous_start;
-		}
-	} else if line_start == 0 && end < content.len() {
-		// At the head of the file the blank line that set the lines apart
-		// follows them.
-		let next_end = content[end..]
-			.find('\n')
-			.map_or(content.len(), |at| end + at);
-		if content[end..next_end].trim().is_empty() {
-			end = (next_end + 1).min(content.len());
-		}
+			s = ps;
+		},
+		(Some((_, false, pt)), Some((ne, true, _))) if pt.trim_end().ends_with(['(', '{', '[']) => {
+			e = (ne + 1).min(content.len());
+		},
+		(Some((ps, true, _)), None) => s = ps,
+		(None, Some((ne, true, _))) => e = (ne + 1).min(content.len()),
+		_ => {},
 	}
-	(start, end)
+	(s, e)
 }
 
-fn snap_line_insertion_offset(content: &str, offset: usize, hop_blank_lines: bool) -> usize {
-	let mut line_start = content[..offset].rfind('\n').map_or(0, |at| at + 1);
-	if !content[line_start..offset]
-		.bytes()
-		.all(|byte| matches!(byte, b' ' | b'\t'))
-	{
+fn snap_line_insertion_offset(content: &str, offset: usize, hop_blank: bool) -> usize {
+	let mut ls = line_start(content, offset);
+	if !is_hws(&content[ls..offset]) {
 		return offset;
 	}
-	while hop_blank_lines && line_start > 0 {
-		let previous_end = line_start - 1;
-		let previous_start = content[..previous_end].rfind('\n').map_or(0, |at| at + 1);
-		if !content[previous_start..previous_end]
-			.bytes()
-			.all(|byte| matches!(byte, b' ' | b'\t'))
-		{
+	while hop_blank && ls > 0 {
+		let ps = line_start(content, ls - 1);
+		if !is_hws(&content[ps..ls - 1]) {
 			break;
 		}
-		line_start = previous_start;
+		ls = ps;
 	}
-	line_start
+	ls
 }
 
-fn frame_line_insertion(
-	content: &str,
-	offset: usize,
-	desired: &str,
-	blank_separated: bool,
-) -> String {
+fn frame_line_insertion(content: &str, offset: usize, desired: &str, blank_sep: bool) -> String {
 	if desired.is_empty() {
 		return String::new();
 	}
@@ -2033,105 +1669,80 @@ fn frame_line_insertion(
 	} else {
 		format!("{desired}\n")
 	};
-	if blank_separated && content.as_bytes().get(offset) != Some(&b'\n') && !framed.ends_with("\n\n")
-	{
+	if blank_sep && content.as_bytes().get(offset) != Some(&b'\n') && !framed.ends_with("\n\n") {
 		framed.push('\n');
 	}
 	framed
 }
 
-fn rewrite_proves_whole_span(content: &str, candidate: &Candidate, rewrite: &str) -> bool {
-	let normalized_rewrite = normalize_text(rewrite).text;
-	let contexts = candidate
+fn rewrite_proves_whole_span(content: &str, cand: &Candidate, rewrite: &str) -> bool {
+	let norm_rw = normalize_text(rewrite).text;
+	let contexts: Vec<_> = cand
 		.selection_spans
 		.array_windows()
-		.filter_map(|&[(_, end), (start, _)]| {
-			let context = normalize_text(&content[end..start]).text;
-			(!context.is_empty()).then_some(context)
+		.filter_map(|&[(_, e), (s, _)]| {
+			Some(normalize_text(&content[e..s]).text).filter(|t| !t.is_empty())
 		})
-		.collect::<Vec<_>>();
+		.collect();
 	if contexts.is_empty() {
 		return false;
 	}
 	let mut from = 0;
-	for context in contexts {
-		let Some(found) = normalized_rewrite[from..].find(&context) else {
+	for ctx in contexts {
+		let Some(found) = norm_rw[from..].find(&ctx) else {
 			return false;
 		};
-		from += found + context.len();
+		from += found + ctx.len();
 	}
 	true
 }
 
-fn rewrite_selection_spans(
-	content: &str,
-	candidate: &Candidate,
-	replacements: &[String],
-) -> String {
-	let mut rewritten = content[candidate.start..candidate.end].to_owned();
-	let mut indexed = candidate
-		.selection_spans
-		.iter()
-		.copied()
-		.zip(replacements)
-		.collect::<Vec<_>>();
-	indexed.sort_by_key(|((start, _), _)| std::cmp::Reverse(*start));
-	for ((start, end), replacement) in indexed {
-		rewritten.replace_range(start - candidate.start..end - candidate.start, replacement);
+fn rewrite_selection_spans(content: &str, cand: &Candidate, repls: &[String]) -> String {
+	let mut out = content[cand.start..cand.end].to_owned();
+	let mut indexed: Vec<_> = cand.selection_spans.iter().copied().zip(repls).collect();
+	indexed.sort_by_key(|((s, _), _)| std::cmp::Reverse(*s));
+	for ((s, e), r) in indexed {
+		out.replace_range(s - cand.start..e - cand.start, r);
 	}
-	rewritten
+	out
 }
 
-fn positional_rewrite_segments(
-	rewrite: &str,
-	count: usize,
-	pattern_has_gaps: bool,
-) -> Option<Vec<String>> {
-	let lines = rewrite.split('\n').collect::<Vec<_>>();
-	if lines.iter().any(|line| line.trim() == GAP) {
-		if pattern_has_gaps {
+fn positional_rewrite_segments(rewrite: &str, count: usize, has_gaps: bool) -> Option<Vec<String>> {
+	let lines: Vec<_> = rewrite.split('\n').collect();
+	if lines.iter().any(|l| l.trim() == GAP) {
+		if has_gaps {
 			return None;
 		}
-		let mut groups = vec![Vec::new()];
-		for line in lines {
-			if line.trim() == GAP {
-				groups.push(Vec::new());
-			} else {
-				groups.last_mut().expect("one group").push(line);
-			}
-		}
-		return (groups.len() == count)
-			.then(|| groups.into_iter().map(|group| group.join("\n")).collect());
+		let groups: Vec<_> = lines
+			.split(|l| l.trim() == GAP)
+			.map(|g| g.join("\n"))
+			.collect();
+		return (groups.len() == count).then_some(groups);
 	}
 	if lines.len() == count {
 		return Some(lines.into_iter().map(str::to_owned).collect());
 	}
-	if !rewrite.contains('\n') {
-		let segments = rewrite.split(GAP).map(str::to_owned).collect::<Vec<_>>();
-		if segments.len() == count {
-			return Some(segments);
-		}
-	}
-	None
+	(!rewrite.contains('\n')).then(|| {
+		let segs: Vec<_> = rewrite.split(GAP).map(str::to_owned).collect();
+		(segs.len() == count).then_some(segs)
+	})?
 }
+
+type PreparedInline = ((usize, usize), String, Option<String>);
 
 fn prepare_inline(
 	content: &str,
-	located: &Candidate,
 	span: (usize, usize),
-	selection: &SelectionPair,
+	sel: &SelectionPair,
+	captures: &[String],
 	rewrite: &str,
 	edges: EdgeGaps,
-	operation_number: usize,
+	op_num: usize,
 	lenient: bool,
-) -> Result<(Candidate, String, Option<String>), EditError> {
+) -> Result<PreparedInline, EditError> {
 	let (mut start, mut end) = span;
-	if selection.gap_only {
-		if let Some(newline) = content[start..].find('\n').map(|at| start + at)
-			&& newline < end
-		{
-			end = newline;
-		}
+	if sel.gap_only {
+		end = line_end(content, start).min(end);
 		while start < end && matches!(content.as_bytes()[start], b' ' | b'\t') {
 			start += 1;
 		}
@@ -2139,15 +1750,10 @@ fn prepare_inline(
 			end -= 1;
 		}
 	}
-	if selection.line_insertion && start == end && lenient {
+	if sel.line_insertion && start == end && lenient {
 		start = snap_line_insertion_offset(content, start, !rewrite.starts_with('\n'));
 		end = start;
 	}
-	let mut candidate = located.clone();
-	candidate.start = start;
-	candidate.end = end;
-	candidate.match_start = start;
-	candidate.match_end = end;
 	let stripped_blank = start == end
 		&& rewrite.starts_with('\n')
 		&& content.as_bytes().get(start.wrapping_sub(1)) == Some(&b'\n');
@@ -2156,239 +1762,184 @@ fn prepare_inline(
 	} else {
 		rewrite
 	};
-	let blank_separated = stripped_blank && start >= 2 && content.as_bytes()[start - 2] == b'\n';
-	let framed = if selection.line_insertion {
-		frame_line_insertion(content, start, desired, blank_separated)
+	let blank_sep = stripped_blank && start >= 2 && content.as_bytes()[start - 2] == b'\n';
+	let framed = if sel.line_insertion {
+		frame_line_insertion(content, start, desired, blank_sep)
 	} else {
 		desired.to_owned()
 	};
-	let replacement = render_rewrite(
-		&framed,
-		&selection.capture_indices,
-		&candidate.captures,
-		edges,
-		operation_number,
-	)?;
+	let replacement = render_rewrite(&framed, &sel.capture_indices, captures, edges, op_num)?;
 	if replacement.is_empty() && start != end {
 		let deleted = content[start..end].to_owned();
-		(candidate.start, candidate.end) =
-			full_line_deletion(content, candidate.start, candidate.end);
-		return Ok((candidate, replacement, Some(deleted)));
+		return Ok((full_line_deletion(content, start, end), replacement, Some(deleted)));
 	}
-	Ok((candidate, replacement, None))
+	Ok(((start, end), replacement, None))
 }
 
 fn drop_selection_echoes(pattern: &str) -> Option<String> {
-	let mut result = String::new();
-	let mut run_start = 0;
-	let mut changed = false;
-	let mut index = 0;
-	while index < pattern.len() {
-		if pattern[index..].starts_with(GAP) {
-			result.push_str(&pattern[run_start..index + GAP.len()]);
-			index += GAP.len();
-			run_start = index;
-			continue;
-		}
-		if !pattern[index..].starts_with(SELECT_OPEN) {
-			index += pattern[index..].chars().next().expect("suffix").len_utf8();
-			continue;
-		}
-		let close =
-			pattern[index + SELECT_OPEN.len()..].find(SELECT_CLOSE)? + index + SELECT_OPEN.len();
-		let selected = &pattern[index + SELECT_OPEN.len()..close];
-		let run = &pattern[run_start..index];
-		let normalized_run = normalize_text(run);
-		let old = normalize_text(selected).text;
-		if !old.is_empty() && normalized_run.text.ends_with(&old) {
-			let cut = normalized_run.starts[normalized_run.text.len() - old.len()];
-			result.push_str(&pattern[run_start..run_start + cut]);
-			changed = true;
+	let (mut out, mut run_start, mut changed, mut i) = (String::new(), 0, false, 0);
+	while i < pattern.len() {
+		if pattern[i..].starts_with(GAP) {
+			out.push_str(&pattern[run_start..i + GAP.len()]);
+			i += GAP.len();
+			run_start = i;
+		} else if pattern[i..].starts_with(SELECT_OPEN) {
+			let sel_start = i + SELECT_OPEN.len();
+			let close = pattern[sel_start..].find(SELECT_CLOSE)? + sel_start;
+			let run = &pattern[run_start..i];
+			let (norm_run, old) =
+				(normalize_text(run), normalize_text(&pattern[sel_start..close]).text);
+			if !old.is_empty() && norm_run.text.ends_with(&old) {
+				let cut = norm_run.starts[norm_run.text.len() - old.len()];
+				out.push_str(&pattern[run_start..run_start + cut]);
+				changed = true;
+			} else {
+				out.push_str(run);
+			}
+			i = close + SELECT_CLOSE.len();
+			out.push_str(&pattern[sel_start - SELECT_OPEN.len()..i]);
+			run_start = i;
 		} else {
-			result.push_str(run);
-		}
-		result.push_str(&pattern[index..close + SELECT_CLOSE.len()]);
-		index = close + SELECT_CLOSE.len();
-		run_start = index;
-	}
-	result.push_str(&pattern[run_start..]);
-	changed.then_some(result)
-}
-
-fn echo_line_candidates(pattern: &str) -> Vec<String> {
-	let lines = pattern.split('\n').collect::<Vec<_>>();
-	let mut result = Vec::new();
-	for (index, &[previous, line]) in lines.array_windows().enumerate() {
-		if !line.contains(SELECT_OPEN)
-			|| previous.contains(SELECT_OPEN)
-			|| previous.contains(GAP)
-			|| previous.trim().is_empty()
-		{
-			continue;
-		}
-		let without_markers = line.replace(SELECT_OPEN, "").replace(SELECT_CLOSE, "");
-		if normalize_text(&without_markers).text == normalize_text(previous).text {
-			let mut candidate = lines.clone();
-			candidate.remove(index);
-			result.push(candidate.join("\n"));
+			i += pattern[i..].chars().next().expect("suffix").len_utf8();
 		}
 	}
-	result
+	out.push_str(&pattern[run_start..]);
+	changed.then_some(out)
 }
 
 fn trailing_selection_candidate(pattern: &str) -> Option<String> {
 	let mut changed = false;
-	let lines = pattern
+	let lines: Vec<_> = pattern
 		.split('\n')
 		.map(|line| {
 			let Some(open) = line.rfind(SELECT_OPEN) else {
 				return line.to_owned();
 			};
-			let Some(close_relative) = line[open + SELECT_OPEN.len()..].find(SELECT_CLOSE) else {
+			let sel_s = open + SELECT_OPEN.len();
+			let Some(rel) = line[sel_s..].find(SELECT_CLOSE) else {
 				return line.to_owned();
 			};
-			let close = open + SELECT_OPEN.len() + close_relative;
+			let close = sel_s + rel;
+			let head = &line[..open];
 			if !line[close + SELECT_CLOSE.len()..].trim().is_empty()
-				|| line[..open].trim().is_empty()
-				|| line[..open].contains(SELECT_OPEN)
-				|| line[..open].contains(GAP)
+				|| head.trim().is_empty()
+				|| head.contains(SELECT_OPEN)
+				|| head.contains(GAP)
 			{
 				return line.to_owned();
 			}
-			let old = &line[open + SELECT_OPEN.len()..close];
-			let normalized = normalize_text(&line[..open]);
-			let old_normalized = normalize_text(old).text;
-			let Some(found) = normalized.text.find(&old_normalized) else {
+			let (norm, old) = (normalize_text(head), normalize_text(&line[sel_s..close]).text);
+			let Some(found) = norm.text.find(&old) else {
 				return line.to_owned();
 			};
-			if normalized.text[found + old_normalized.len()..].contains(&old_normalized) {
+			if norm.text[found + old.len()..].contains(&old) {
 				return line.to_owned();
 			}
-			let raw_start = normalized.starts[found];
-			let raw_end = normalized.ends[found + old_normalized.len() - 1];
+			let (rs, re) = (norm.starts[found], norm.ends[found + old.len() - 1]);
 			changed = true;
 			format!(
-				"{}{}{}{}{}{}",
-				&line[..raw_start],
-				SELECT_OPEN,
-				&line[raw_start..raw_end],
-				SELECT_CLOSE,
-				&line[raw_end..open],
+				"{}{SELECT_OPEN}{}{SELECT_CLOSE}{}{}",
+				&line[..rs],
+				&line[rs..re],
+				&line[re..open],
 				&line[close + SELECT_CLOSE.len()..]
 			)
 		})
-		.collect::<Vec<_>>();
+		.collect();
 	changed.then(|| lines.join("\n"))
 }
 
 fn recover_pattern_candidates(pattern: &str, inline: bool) -> Vec<String> {
 	let mut result = Vec::new();
-	let mut push = |candidate: Option<String>| {
-		if let Some(candidate) = candidate
-			&& candidate != pattern
-			&& !result.contains(&candidate)
-		{
-			result.push(candidate);
+	let mut push = |c: String| {
+		if c != pattern && !result.contains(&c) {
+			result.push(c);
 		}
 	};
-	push(drop_selection_echoes(pattern));
-	for candidate in echo_line_candidates(pattern) {
-		push(Some(candidate));
+	if let Some(c) = drop_selection_echoes(pattern) {
+		push(c);
 	}
-	let trailing = trailing_selection_candidate(pattern);
-	push(trailing.clone());
-	if !pattern.contains(GAP) {
-		let lines = pattern
-			.lines()
-			.filter(|line| !line.trim().is_empty())
-			.collect::<Vec<_>>();
-		if lines.len() >= 2 && (inline && lines.iter().any(|line| line.contains(SELECT_OPEN))) {
-			push(Some(lines.join(&format!("\n{GAP}\n"))));
+	let lines: Vec<_> = pattern.split('\n').collect();
+	for (i, &[prev, line]) in lines.array_windows().enumerate() {
+		if line.contains(SELECT_OPEN)
+			&& !prev.contains(SELECT_OPEN)
+			&& !prev.contains(GAP)
+			&& !prev.trim().is_empty()
+			&& normalize_text(&strip_select_markers(line)).text == normalize_text(prev).text
+		{
+			let mut cand = lines.clone();
+			cand.remove(i);
+			push(cand.join("\n"));
 		}
 	}
-	if let Some(trailing) = trailing
-		&& !trailing.contains(GAP)
-	{
-		let lines = trailing
-			.lines()
-			.filter(|line| !line.trim().is_empty())
-			.collect::<Vec<_>>();
-		if lines.len() >= 2 && inline && lines.iter().any(|line| line.contains(SELECT_OPEN)) {
-			push(Some(lines.join(&format!("\n{GAP}\n"))));
+	let trailing = trailing_selection_candidate(pattern);
+	for candidate in [Some(pattern), trailing.as_deref()].into_iter().flatten() {
+		if candidate != pattern {
+			push(candidate.to_owned());
+		}
+		if inline && !candidate.contains(GAP) {
+			let kept: Vec<_> = candidate.lines().filter(|l| !l.trim().is_empty()).collect();
+			if kept.len() >= 2 && kept.iter().any(|l| l.contains(SELECT_OPEN)) {
+				push(kept.join(&format!("\n{GAP}\n")));
+			}
 		}
 	}
 	result
 }
 
-fn punctuation_pair_variants(operation: &Operation) -> Vec<Operation> {
-	let OperationRewrite::Inline { replacements } = &operation.rewrite else {
+fn punctuation_pair_variants(op: &Operation) -> Vec<Operation> {
+	let OperationRewrite::Inline { replacements } = &op.rewrite else {
 		return Vec::new();
 	};
-	let mut variants = Vec::new();
-	let mut from = 0;
-	let mut selection_index = 0;
-	while let Some(open_relative) = operation.pattern_text[from..].find(SELECT_OPEN) {
-		let open = from + open_relative;
-		let selected_start = open + SELECT_OPEN.len();
-		let Some(close_relative) = operation.pattern_text[selected_start..].find(SELECT_CLOSE) else {
+	let is_punct =
+		|t: &str| !t.is_empty() && t.chars().all(|c| !is_ident_char(c) && !c.is_whitespace());
+	let (mut variants, mut from, mut sel_idx) = (Vec::new(), 0, 0);
+	while let Some(rel) = op.pattern_text[from..].find(SELECT_OPEN) {
+		let sel_s = from + rel + SELECT_OPEN.len();
+		let Some(cr) = op.pattern_text[sel_s..].find(SELECT_CLOSE) else {
 			break;
 		};
-		let close = selected_start + close_relative;
-		let old = &operation.pattern_text[selected_start..close];
-		let next = replacements.get(selection_index).map_or("", String::as_str);
-		let punctuation = |text: &str| {
-			!text.is_empty()
-				&& text.chars().all(|character| {
-					!(character.is_alphanumeric()
-						|| character.is_whitespace()
-						|| matches!(character, '_' | '$'))
-				})
-		};
-		if punctuation(old) && punctuation(next) {
-			let mut characters = old.chars().chain(next.chars()).collect::<Vec<_>>();
-			characters.sort_unstable();
-			characters.dedup();
-			if characters.len() == 2 {
-				for length in [2, 1, 3] {
-					for (left, right) in [(characters[0], characters[1]), (characters[1], characters[0])]
-					{
-						let old_run = left.to_string().repeat(length);
-						let next_run = right.to_string().repeat(length);
+		let close = sel_s + cr;
+		let (old, next) =
+			(&op.pattern_text[sel_s..close], replacements.get(sel_idx).map_or("", String::as_str));
+		if is_punct(old) && is_punct(next) {
+			let mut chars: Vec<_> = old.chars().chain(next.chars()).collect();
+			chars.sort_unstable();
+			chars.dedup();
+			if chars.len() == 2 {
+				for len in [2, 1, 3] {
+					for (l, r) in [(chars[0], chars[1]), (chars[1], chars[0])] {
+						let (old_run, next_run) = (l.to_string().repeat(len), r.to_string().repeat(len));
 						if old_run == old && next_run == next {
 							continue;
 						}
-						let mut pattern_text = operation.pattern_text.clone();
-						pattern_text.replace_range(selected_start..close, &old_run);
-						let mut next_replacements = replacements.clone();
-						next_replacements[selection_index] = next_run;
-						let mut variant = operation.clone();
-						variant.pattern_text = pattern_text;
-						variant.rewrite = OperationRewrite::Inline { replacements: next_replacements };
-						variants.push(variant);
+						let mut v = op.clone();
+						v.pattern_text.replace_range(sel_s..close, &old_run);
+						let mut next_repls = replacements.clone();
+						next_repls[sel_idx] = next_run;
+						v.rewrite = OperationRewrite::Inline { replacements: next_repls };
+						variants.push(v);
 					}
 				}
 			}
 		}
-		selection_index += 1;
+		sel_idx += 1;
 		from = close + SELECT_CLOSE.len();
 	}
 	variants
 }
 
-/// `operation` with a final `*** Replace` line `all` read as the every-match
-/// flag, which models put under the replacement.
-///
-/// Only an ambiguous operation is reread this way, so the reading replaces an
-/// error and never another applied edit.
-fn trailing_all_flag(operation: &Operation, number: usize) -> Option<Operation> {
-	let OperationRewrite::Explicit { text } = &operation.rewrite else {
+/// Reads a trailing `all` line in `*** Replace` as the every-match flag on
+/// ambiguous operations only, so it replaces an error rather than another edit.
+fn trailing_all_flag(op: &Operation, number: usize) -> Option<Operation> {
+	let OperationRewrite::Explicit { text } = &op.rewrite else {
 		return None;
 	};
 	let (replacement, flag) = text.trim_end().rsplit_once('\n')?;
-	if operation.all || !flag.trim().eq_ignore_ascii_case("all") {
+	if op.all || !flag.trim().eq_ignore_ascii_case("all") {
 		return None;
 	}
-	let mut every = operation.clone();
+	let mut every = op.clone();
 	every.all = true;
 	every.rewrite = OperationRewrite::Explicit { text: replacement.to_owned() };
 	every.recovery_note = Some(format!(
@@ -2398,46 +1949,44 @@ fn trailing_all_flag(operation: &Operation, number: usize) -> Option<Operation> 
 	Some(every)
 }
 
-/// Rows of `content` a block `selector` opens on: its first line prefixes
-/// the row's text, and each line after it is the trimmed text of the next
-/// row in turn (the last one may be a prefix).
+/// Rows where a block selector opens: first line prefixes the row, subsequent
+/// lines match trimmed rows in turn (last may be a prefix).
 pub(crate) fn opener_rows(content: &str, selector: &str) -> Vec<usize> {
 	let mut wanted = selector.lines().map(str::trim);
 	let prefix = wanted.next().unwrap_or_default();
-	let continued = wanted.collect::<Vec<_>>();
-	let lines = content.lines().collect::<Vec<_>>();
+	let cont: Vec<_> = wanted.collect();
+	let lines: Vec<_> = content.lines().collect();
 	(0..lines.len())
 		.filter(|&row| {
 			lines[row].trim_start().starts_with(prefix)
-				&& continued.iter().enumerate().all(|(offset, wanted)| {
-					lines.get(row + 1 + offset).is_some_and(|line| {
-						let line = line.trim();
-						line == *wanted || offset + 1 == continued.len() && line.starts_with(wanted)
+				&& cont.iter().enumerate().all(|(off, w)| {
+					lines.get(row + 1 + off).is_some_and(|l| {
+						let l = l.trim();
+						l == *w || off + 1 == cont.len() && l.starts_with(w)
 					})
 				})
 		})
 		.collect()
 }
 
-/// A Block opener is literal, case-sensitive and line-local. It never takes
-/// the whitespace/fuzzy Find ladder: a near miss could move an entire member.
+/// Block openers are literal, case-sensitive, and line-local (no fuzzy ladder).
 fn locate_block(
 	content: &str,
 	path: &str,
-	operation: &Operation,
-	number: usize,
+	op: &Operation,
+	num: usize,
 ) -> Result<Candidate, EditError> {
 	if SupportLang::from_path(Path::new(path)).is_none() {
 		return Err(EditError::matched(format!(
-			"Operation {number}: block operations need a syntax grammar, and {path} has none. Use \
-			 *** Find with the block's first line, …, and its last line."
+			"Operation {num}: block operations need a syntax grammar, and {path} has none. Use *** \
+			 Find with the block's first line, …, and its last line."
 		)));
 	}
-	let prefix = operation.pattern_text.trim();
-	let mut matches = opener_rows(content, &operation.pattern_text).into_iter();
+	let prefix = op.pattern_text.trim();
+	let mut matches = opener_rows(content, &op.pattern_text).into_iter();
 	let missing = || {
 		EditError::matched(format!(
-			"Operation {number}: no line starts with {prefix:?} in {path}. Use *** Find for a text \
+			"Operation {num}: no line starts with {prefix:?} in {path}. Use *** Find for a text \
 			 range."
 		))
 	};
@@ -2447,20 +1996,18 @@ fn locate_block(
 			.map_err(|err| EditError::matched(format!("{path}:{line}: {err}")))?
 			.ok_or_else(|| {
 				EditError::matched(format!(
-					"Operation {number}: {path}:{line} does not open a standalone multiline syntax \
-					 block. Use *** Find with its first line, …, and its last line."
+					"Operation {num}: {path}:{line} does not open a standalone multiline syntax block. \
+					 Use *** Find with its first line, …, and its last line."
 				))
 			})
 	};
-	let first = matches.next().ok_or_else(missing)?;
-	let span = span_at(first)?;
-	let delete =
-		matches!(&operation.rewrite, OperationRewrite::Explicit { text } if text.is_empty());
+	let span = span_at(matches.next().ok_or_else(missing)?)?;
+	let delete = matches!(&op.rewrite, OperationRewrite::Explicit { text } if text.is_empty());
 	let (start, end) = if let Some(next) = matches.next() {
 		let ambiguous = || {
 			EditError::matched(format!(
-				"Operation {number}: more than one line in {path} starts with {prefix:?}. Use a \
-				 longer opener or *** Find with distinctive context."
+				"Operation {num}: more than one line in {path} starts with {prefix:?}. Use a longer \
+				 opener or *** Find with distinctive context."
 			))
 		};
 		if !delete || matches.next().is_some() {
@@ -2473,9 +2020,6 @@ fn locate_block(
 		{
 			return Err(ambiguous());
 		}
-		// A + separator + A → A. Take the separator along with the
-		// second copy. Both choices leave byte-identical surroundings,
-		// even when the blank lines outside the pair differ.
 		(span.end, other.end)
 	} else if delete {
 		full_line_deletion(content, span.start, span.end)
@@ -2496,166 +2040,127 @@ fn locate_block(
 
 fn locate_with_recovery(
 	haystack: &Haystack<'_>,
-	operation: &Operation,
-	number: usize,
+	op: &Operation,
+	num: usize,
 	path: &str,
 	exclusions: &[(usize, usize)],
 ) -> Result<(Operation, ParsedPattern, Vec<Candidate>), EditError> {
 	let content = haystack.content;
-	if operation.block {
-		let candidate = locate_block(content, path, operation, number)?;
-		return Ok((operation.clone(), literal_pattern(&operation.pattern_text, number)?, vec![
-			candidate,
-		]));
+	if op.block {
+		return Ok((op.clone(), literal_pattern(&op.pattern_text, num)?, vec![locate_block(
+			content, path, op, num,
+		)?]));
 	}
-	let pattern = parse_pattern(&operation.pattern_text, number)?;
-	match locate(haystack, &pattern, operation, number, path, exclusions) {
-		Ok(candidates) => {
-			let mut resolved = operation.clone();
-			if has_marker_lines(&operation.source_pattern_text) {
-				let normalized = haystack.normalized();
-				let raw =
-					collect_candidates(content, normalized, &pattern, MatchMode::Raw, false, false);
-				let lenient = raw.candidates.is_empty()
-					&& !collect_candidates(
-						content,
-						normalized,
-						&pattern,
-						MatchMode::Normalized,
-						false,
-						false,
-					)
-					.candidates
-					.is_empty();
-				resolved.whitespace_matched = lenient;
+	let pattern = parse_pattern(&op.pattern_text, num)?;
+	let original = match locate(haystack, &pattern, op, num, path, exclusions) {
+		Ok(cands) => {
+			let mut resolved = op.clone();
+			if has_marker_lines(&op.source_pattern_text) {
+				let norm = haystack.normalized();
+				resolved.whitespace_matched =
+					collect_candidates(content, norm, &pattern, MatchMode::Raw, false, false)
+						.candidates
+						.is_empty()
+						&& !collect_candidates(
+							content,
+							norm,
+							&pattern,
+							MatchMode::Normalized,
+							false,
+							false,
+						)
+						.candidates
+						.is_empty();
 			}
-			Ok((resolved, pattern, candidates))
+			return Ok((resolved, pattern, cands));
 		},
-		Err(original) => {
-			if original.to_string().contains(" is ambiguous: ")
-				&& let Some(every) = trailing_all_flag(operation, number)
-				&& let Ok(candidates) = locate(haystack, &pattern, &every, number, path, exclusions)
-			{
-				return Ok((every, pattern, candidates));
-			}
-			for candidate in recover_pattern_candidates(
-				&operation.pattern_text,
-				matches!(operation.rewrite, OperationRewrite::Inline { .. }),
-			) {
-				let Ok(pattern) = parse_pattern(&candidate, number) else {
-					continue;
-				};
-				let mut recovered = operation.clone();
-				recovered.pattern_text = candidate;
-				if let Ok(candidates) = locate(haystack, &pattern, &recovered, number, path, exclusions)
-				{
-					return Ok((recovered, pattern, candidates));
-				}
-			}
-			for mut variant in punctuation_pair_variants(operation) {
-				let Ok(pattern) = parse_pattern(&variant.pattern_text, number) else {
-					continue;
-				};
-				if let Ok(candidates) = locate(haystack, &pattern, &variant, number, path, exclusions) {
-					let partial_run = candidates.iter().any(|candidate| {
-						candidate.selection_spans.iter().any(|(start, end)| {
-							if start >= end {
-								return false;
-							}
-							let character = content[*start..]
-								.chars()
-								.next()
-								.expect("selected character");
-							content[..*start].ends_with(character)
-								|| content[*end..].starts_with(character)
-						})
-					});
-					if partial_run {
-						continue;
-					}
-					variant.recovery_note = Some(format!(
-						"Note: operation {number}'s punctuation selection was garbled by its own marker \
-						 glyphs and was resolved against the file. Include a neighboring character next \
-						 time (e.g. i{SELECT_OPEN}++){SELECT_DIVIDER}--){SELECT_CLOSE})."
-					));
-					return Ok((variant, pattern, candidates));
-				}
-			}
-			Err(original)
-		},
+		Err(err) => err,
+	};
+	if original.to_string().contains(" is ambiguous: ")
+		&& let Some(every) = trailing_all_flag(op, num)
+		&& let Ok(cands) = locate(haystack, &pattern, &every, num, path, exclusions)
+	{
+		return Ok((every, pattern, cands));
 	}
-}
-
-fn normalized_index_at(normalized: &NormalizedText, raw_offset: usize) -> usize {
-	normalized
-		.starts
-		.partition_point(|offset| *offset < raw_offset)
+	for cand in recover_pattern_candidates(
+		&op.pattern_text,
+		matches!(op.rewrite, OperationRewrite::Inline { .. }),
+	) {
+		let Ok(pat) = parse_pattern(&cand, num) else {
+			continue;
+		};
+		let mut rec = op.clone();
+		rec.pattern_text = cand;
+		if let Ok(cands) = locate(haystack, &pat, &rec, num, path, exclusions) {
+			return Ok((rec, pat, cands));
+		}
+	}
+	for mut var in punctuation_pair_variants(op) {
+		let Ok(pat) = parse_pattern(&var.pattern_text, num) else {
+			continue;
+		};
+		let Ok(cands) = locate(haystack, &pat, &var, num, path, exclusions) else {
+			continue;
+		};
+		let partial_run = cands.iter().any(|c| {
+			c.selection_spans.iter().any(|&(s, e)| {
+				s < e && {
+					let ch = content[s..].chars().next().expect("selected character");
+					content[..s].ends_with(ch) || content[e..].starts_with(ch)
+				}
+			})
+		});
+		if !partial_run {
+			var.recovery_note = Some(format!(
+				"Note: operation {num}'s punctuation selection was garbled by its own marker glyphs \
+				 and was resolved against the file. Include a neighboring character next time (e.g. \
+				 i{SELECT_OPEN}++){SELECT_DIVIDER}--){SELECT_CLOSE})."
+			));
+			return Ok((var, pat, cands));
+		}
+	}
+	Err(original)
 }
 
 fn duplicate_collapse_span(
 	haystack: &Haystack<'_>,
-	candidate: &Candidate,
+	cand: &Candidate,
 	replacement: &str,
 ) -> Option<(usize, usize)> {
 	const MIN_OVERLAP: usize = 8;
 	let rewrite = normalize_text(replacement).text;
-	if rewrite.len() < MIN_OVERLAP || rewrite.len() > 5000 {
+	if !(MIN_OVERLAP..=5000).contains(&rewrite.len()) {
 		return None;
 	}
-	let content = haystack.content;
-	let normalized = haystack.normalized();
-	let match_start = normalized_index_at(normalized, candidate.start);
-	let match_end = normalized_index_at(normalized, candidate.end);
-	for overlap in (MIN_OVERLAP..=rewrite.len().min(match_start)).rev() {
-		if !normalized
+	let (content, norm) = (haystack.content, haystack.normalized());
+	let (ms, me) = (norm.index_at(cand.start), norm.index_at(cand.end));
+	for ov in (MIN_OVERLAP..=rewrite.len().min(ms)).rev() {
+		if norm
 			.text
-			.get(match_start - overlap..match_start)
-			.is_some_and(|prefix| rewrite.starts_with(prefix))
+			.get(ms - ov..ms)
+			.is_some_and(|p| rewrite.starts_with(p))
 		{
-			continue;
+			let mut start = norm.start_at(ms - ov, cand.start);
+			let ls = line_start(content, start);
+			if is_hws(&content[ls..start]) {
+				start = ls;
+			}
+			return Some((start, cand.end));
 		}
-		let mut start = normalized
-			.starts
-			.get(match_start - overlap)
-			.copied()
-			.unwrap_or(candidate.start);
-		let line_start = content[..start].rfind('\n').map_or(0, |at| at + 1);
-		if content[line_start..start]
-			.bytes()
-			.all(|byte| matches!(byte, b' ' | b'\t'))
-		{
-			start = line_start;
-		}
-		return Some((start, candidate.end));
 	}
-	for overlap in (MIN_OVERLAP
-		..=rewrite
-			.len()
-			.min(normalized.text.len().saturating_sub(match_end)))
-		.rev()
-	{
-		if !normalized
+	for ov in (MIN_OVERLAP..=rewrite.len().min(norm.text.len().saturating_sub(me))).rev() {
+		if norm
 			.text
-			.get(match_end..match_end + overlap)
-			.is_some_and(|suffix| rewrite.ends_with(suffix))
+			.get(me..me + ov)
+			.is_some_and(|s| rewrite.ends_with(s))
 		{
-			continue;
+			let mut end = norm.end_at(me + ov, cand.end);
+			let le = line_end(content, end);
+			if is_hws(&content[end..le]) {
+				end = le;
+			}
+			return Some((cand.start, end));
 		}
-		let mut end = normalized
-			.ends
-			.get(match_end + overlap - 1)
-			.copied()
-			.unwrap_or(candidate.end);
-		let line_end = content[end..]
-			.find('\n')
-			.map_or(content.len(), |at| end + at);
-		if content[end..line_end]
-			.bytes()
-			.all(|byte| matches!(byte, b' ' | b'\t'))
-		{
-			end = line_end;
-		}
-		return Some((candidate.start, end));
 	}
 	None
 }
@@ -2663,28 +2168,26 @@ fn duplicate_collapse_span(
 fn resolve_references(rewrite: &str, removed: &[Option<String>]) -> Result<String, EditError> {
 	let mut lines = Vec::new();
 	for line in rewrite.split('\n') {
-		let trimmed = line.trim();
-		if let Some(number) = trimmed
+		if let Some(num) = line
+			.trim()
 			.strip_prefix('»')
-			.and_then(|value| value.parse::<usize>().ok())
+			.and_then(|v| v.parse::<usize>().ok())
 		{
-			let Some(Some(value)) = removed.get(number.saturating_sub(1)) else {
+			let Some(Some(val)) = removed.get(num.saturating_sub(1)) else {
 				return Err(EditError::matched(format!(
-					"»{number} must reference an earlier deletion operation."
+					"»{num} must reference an earlier deletion operation."
 				)));
 			};
-			lines.push(value.clone());
+			lines.push(val.as_str());
 		} else {
-			lines.push(line.to_owned());
+			lines.push(line);
 		}
 	}
 	Ok(lines.join("\n"))
 }
 
-/// Records one apply's no-op in the store at most once, however many of its
-/// operations are rejected as no-ops, so a payload never counts as a repeat
-/// of itself. A preview only reads the count a real apply would record: the
-/// streaming and final previews of a payload must not count as its repeats.
+/// Records one apply's no-op in the store at most once so a payload never
+/// counts as a repeat of itself. Previews only peek the count.
 struct NoopTally<'a> {
 	store:     &'a EditStore,
 	canonical: &'a Location,
@@ -2703,8 +2206,6 @@ impl<'a> NoopTally<'a> {
 		Self { store, canonical, payload, pass, recorded: OnceCell::new() }
 	}
 
-	/// How often this payload has been a no-op in a row, and whether that
-	/// reached the escalation limit.
 	fn record(&self) -> (u32, bool) {
 		*self.recorded.get_or_init(|| {
 			if self.pass == ApplyPass::Stage {
@@ -2719,9 +2220,9 @@ impl<'a> NoopTally<'a> {
 fn no_op_error(
 	path: &str,
 	noop: &NoopTally<'_>,
-	operation: Option<usize>,
+	op: Option<usize>,
 	preview: Option<(&str, usize)>,
-	match_count: Option<usize>,
+	matches: Option<usize>,
 	hint: Option<&str>,
 ) -> EditError {
 	let (count, escalated) = noop.record();
@@ -2730,45 +2231,37 @@ fn no_op_error(
 			"STOP: identical no-op repeated {count} times for {path}. Re-read current code and send \
 			 a changed payload, or move on."
 		)
-	} else if let Some(operation) = operation {
-		if let Some(matches) = match_count {
-			format!(
-				"Operation {operation} (all) matched {matches} occurrences but all make no change to \
-				 {path}."
-			)
-		} else {
-			format!("Operation {operation} makes no change to {path}.")
+	} else if let Some(op) = op {
+		match matches {
+			Some(m) => format!(
+				"Operation {op} (all) matched {m} occurrences but all make no change to {path}."
+			),
+			None => format!("Operation {op} makes no change to {path}."),
 		}
 	} else {
 		format!("Edits to {path} made no change.")
 	};
-	let grounding =
-		preview
-			.filter(|_| !noop.pass.streaming())
-			.map_or_default(|(content, offset)| {
-				format!(
-					"\nYour rewrite normalized to text identical to these lines. Indentation-only \
-					 changes are applied verbatim; adjust the authored *** Replace if another \
-					 whitespace change was intended.\nCurrent file content near the closest match (no \
-					 re-read needed):\n{}",
-					numbered_preview(content, offset)
-				)
-			});
-	let hint = hint.map_or_default(|hint| format!("\n{hint}"));
+	let grounding = preview
+		.filter(|_| !noop.pass.streaming())
+		.map_or_default(|(c, off)| {
+			format!(
+				"\nYour rewrite normalized to text identical to these lines. Indentation-only changes \
+				 are applied verbatim; adjust the authored *** Replace if another whitespace change \
+				 was intended.\nCurrent file content near the closest match (no re-read needed):\n{}",
+				numbered_preview(c, off)
+			)
+		});
+	let hint = hint.map_or_default(|h| format!("\n{h}"));
 	EditError::rejected(Rejection::NoChange, format!("{base}{grounding}{hint}"))
 }
 
-/// One edit standing for two overlapping ones, when they are compatible:
-/// they project to the same text, or (with `absorb`) one is a deletion and
-/// the other an edit inside it, which then replaces the deleted span.
 fn reconcile_overlap(
 	content: &str,
 	left: &PlannedEdit,
 	right: &PlannedEdit,
 	absorb: bool,
 ) -> Option<PlannedEdit> {
-	let start = left.start.min(right.start);
-	let end = left.end.max(right.end);
+	let (start, end) = (left.start.min(right.start), left.end.max(right.end));
 	let container = |outer: &PlannedEdit, inner: &PlannedEdit| {
 		(outer.replacement.is_empty()
 			&& !inner.replacement.is_empty()
@@ -2787,47 +2280,31 @@ fn reconcile_overlap(
 				operation_number: inner.operation_number,
 			})
 	};
-	if absorb && let Some(result) = container(left, right).or_else(|| container(right, left)) {
-		return Some(result);
+	if absorb && let Some(res) = container(left, right).or_else(|| container(right, left)) {
+		return Some(res);
 	}
-	let project = |edit: &PlannedEdit| {
-		format!("{}{}{}", &content[start..edit.start], edit.replacement, &content[edit.end..end])
+	let project = |e: &PlannedEdit| {
+		format!("{}{}{}", &content[start..e.start], e.replacement, &content[e.end..end])
 	};
-	(project(left) == project(right)).then(|| PlannedEdit {
+	let left_proj = project(left);
+	(left_proj == project(right)).then_some(PlannedEdit {
 		start,
 		end,
-		replacement: project(left),
+		replacement: left_proj,
 		operation_number: left.operation_number,
 	})
 }
 
-/// Where lines land beside `candidate`'s match: at the start of its first
-/// line, or at the end of its last line, ahead of that line's newline so the
-/// file keeps its EOF convention.
-fn insertion_offset(content: &str, candidate: &Candidate, at: Placement) -> usize {
+fn insertion_offset(content: &str, cand: &Candidate, at: Placement) -> usize {
 	match at {
-		Placement::Before => content[..candidate.match_start]
-			.rfind('\n')
-			.map_or(0, |at| at + 1),
-		Placement::After => {
-			let end = candidate.match_end;
-			if end > 0 && content.as_bytes()[end - 1] == b'\n' {
-				end - 1
-			} else {
-				content[end..]
-					.find('\n')
-					.map_or(content.len(), |at| end + at)
-			}
+		Placement::Before => line_start(content, cand.match_start),
+		Placement::After if cand.match_end > 0 && content.as_bytes()[cand.match_end - 1] == b'\n' => {
+			cand.match_end - 1
 		},
+		Placement::After => line_end(content, cand.match_end),
 	}
 }
 
-/// Text that puts the `moved` lines at `offset` (see [`insertion_offset`]).
-///
-/// A `paragraph` (a block that stood between blank lines) keeps a blank line
-/// towards each neighbour that is code, as [`full_line_deletion`]
-/// keeps them where the block left: none against a blank line, the file's
-/// edge, or the bracket that encloses it.
 fn frame_paste(
 	content: &str,
 	offset: usize,
@@ -2835,187 +2312,148 @@ fn frame_paste(
 	at: Placement,
 	paragraph: bool,
 ) -> String {
-	let (above, below) = match at {
-		Placement::Before => {
-			(content[..offset].lines().next_back(), content[offset..].lines().next())
-		},
-		Placement::After => (content[..offset].lines().next_back(), content[offset..].lines().nth(1)),
-	};
+	let above = content[..offset].lines().next_back();
+	let below = content[offset..]
+		.lines()
+		.nth(usize::from(at == Placement::After));
+	let gap = |ok: bool| if ok { "\n" } else { "" };
 	let apart_above = paragraph
-		&& above.is_some_and(|line| {
-			!line.trim().is_empty() && !line.trim_end().ends_with(['(', '[', '{'])
-		});
+		&& above.is_some_and(|l| !l.trim().is_empty() && !l.trim_end().ends_with(['(', '[', '{']));
 	let apart_below = paragraph
-		&& below.is_some_and(|line| {
-			!line.trim().is_empty() && !line.trim_start().starts_with([')', ']', '}'])
-		});
-	let gap = |apart: bool| if apart { "\n" } else { "" };
+		&& below
+			.is_some_and(|l| !l.trim().is_empty() && !l.trim_start().starts_with([')', ']', '}']));
 	match at {
 		Placement::Before => format!("{}{moved}\n{}", gap(apart_above), gap(apart_below)),
 		Placement::After => format!("\n{}{moved}{}", gap(apart_above), gap(apart_below)),
 	}
 }
 
-/// Edits and advisories from locating operations against one base text.
 #[derive(Default)]
 struct Plan {
 	edits:      Vec<PlannedEdit>,
-	/// Advisories tagged with the operation number that raised them.
 	notes:      Vec<(usize, String)>,
-	/// Deletion advisories keyed by operation number.
 	deletions:  BTreeMap<usize, String>,
-	/// Match start of the last located candidate, for no-op previews.
 	last_match: usize,
-	/// Failures of the operations that did not plan, by operation number.
 	rejected:   Vec<(usize, EditError)>,
-	/// Operations the file already shows applied, with the line saying so.
 	applied:    Vec<(usize, String)>,
 }
 
-/// Why the file already shows `operation`'s edit: its Find is gone and its
-/// Replace occurs once, the way a re-sent edit that landed before leaves it.
-/// `None` when the Replace is too short or generic to tell, or merely part of
-/// a stale Find.
 fn already_applied(
 	haystack: &Haystack<'_>,
-	operation: &Operation,
-	number: usize,
+	op: &Operation,
+	num: usize,
 	path: &str,
 ) -> Option<String> {
-	let OperationRewrite::Explicit { text } = &operation.rewrite else {
+	let OperationRewrite::Explicit { text } = &op.rewrite else {
 		return None;
 	};
-	if operation.block
-		|| operation.all
-		|| operation.desired_state
-		|| has_marker_lines(&operation.source_pattern_text)
+	if op.block
+		|| op.all
+		|| op.desired_state
+		|| has_marker_lines(&op.source_pattern_text)
 		|| [GAP, SELECT_OPEN, SELECT_DIVIDER, SELECT_CLOSE]
 			.iter()
-			.any(|marker| text.contains(marker) || operation.pattern_text.contains(marker))
+			.any(|m| text.contains(m) || op.pattern_text.contains(m))
 	{
 		return None;
 	}
-	let normalized = haystack.normalized();
-	let replacement = normalize_text(text).text;
-	let find = normalize_text(&operation.pattern_text).text;
-	if replacement.len() < 12
-		|| !visible_identifier(&replacement)
-		|| find.contains(&replacement)
-		|| !exact_occurrences(&normalized.text, &find).is_empty()
+	let norm = haystack.normalized();
+	let (repl, find) = (normalize_text(text).text, normalize_text(&op.pattern_text).text);
+	if repl.len() < 12
+		|| !visible_identifier(&repl)
+		|| find.contains(&repl)
+		|| !exact_occurrences(&norm.text, &find).is_empty()
 	{
 		return None;
 	}
-	let [only] = exact_occurrences(&normalized.text, &replacement)[..] else {
+	let [only] = exact_occurrences(&norm.text, &repl)[..] else {
 		return None;
 	};
-	let line = line_number_at(haystack.content, source_start(normalized, only.start, 0));
+	let line = line_number_at(haystack.content, norm.start_at(only.start, 0));
 	Some(format!(
-		"Operation {number} is already applied: its *** Find text is not in {path}, and its *** \
+		"Operation {num} is already applied: its *** Find text is not in {path}, and its *** \
 		 Replace text is, at line {line}. Nothing changed for it."
 	))
 }
 
-/// Locate the operations at `indices` against `content` and plan their edits.
-///
-/// An ambiguous operation is retried once after the others, excluding the
-/// spans they already claimed. An operation that fails to locate, render, or
-/// change `content` is rejected alone: its edits and advisories are dropped
-/// and planning continues with the next.
+struct OpEnv<'a, 'h, 'n> {
+	haystack: &'a Haystack<'h>,
+	ops:      &'a [Operation],
+	removed:  &'a mut [Option<String>],
+	path:     &'a str,
+	noop:     &'a NoopTally<'n>,
+	plan:     &'a mut Plan,
+}
+
 fn plan_operations(
 	content: &str,
-	operations: &[Operation],
+	ops: &[Operation],
 	indices: &[usize],
 	removed: &mut [Option<String>],
 	path: &str,
 	noop: &NoopTally<'_>,
 ) -> Plan {
-	// Every operation of the pass locates in the same text: normalize it once.
 	let haystack = Haystack::new(content, noop.pass.streaming());
 	let mut plan = Plan::default();
-	let mut queue = indices.to_vec();
-	let mut retried = HashSet::new();
-	let mut cursor = 0;
+	let (mut queue, mut retried, mut cursor) = (indices.to_vec(), HashSet::new(), 0);
 	while cursor < queue.len() {
 		let index = queue[cursor];
 		cursor += 1;
 		let number = index + 1;
-		// Paste resolves its source and destination against the same file
-		// version. A cut alone never schedules a removal.
-		if matches!(operations[index].rewrite, OperationRewrite::Cut) {
+		if matches!(ops[index].rewrite, OperationRewrite::Cut) {
 			continue;
 		}
-		let exclusions = if retried.contains(&index) {
-			plan
-				.edits
-				.iter()
-				.map(|edit: &PlannedEdit| (edit.start, edit.end))
-				.collect::<Vec<_>>()
+		let exclusions: Vec<_> = if retried.contains(&index) {
+			plan.edits.iter().map(|e| (e.start, e.end)).collect()
 		} else {
 			Vec::new()
 		};
-		let (operation, pattern, candidates) =
-			match locate_with_recovery(&haystack, &operations[index], number, path, &exclusions) {
-				Ok(value) => value,
-				Err(error)
-					if !retried.contains(&index) && error.to_string().contains(" is ambiguous: ") =>
+		let (op, pattern, cands) =
+			match locate_with_recovery(&haystack, &ops[index], number, path, &exclusions) {
+				Ok(v) => v,
+				Err(err)
+					if !retried.contains(&index) && err.to_string().contains(" is ambiguous: ") =>
 				{
 					retried.insert(index);
 					queue.push(index);
 					continue;
 				},
-				Err(error) => {
-					match already_applied(&haystack, &operations[index], number, path) {
-						Some(message) => plan.applied.push((number, message)),
-						None => plan.rejected.push((number, error)),
+				Err(err) => {
+					match already_applied(&haystack, &ops[index], number, path) {
+						Some(msg) => plan.applied.push((number, msg)),
+						None => plan.rejected.push((number, err)),
 					}
 					continue;
 				},
 			};
 		let (edits, notes, last_match) = (plan.edits.len(), plan.notes.len(), plan.last_match);
-		if let Some(note) = &operation.recovery_note {
+		if let Some(note) = &op.recovery_note {
 			plan.notes.push((number, note.clone()));
 		}
-		let planned = plan_operation(
-			&haystack, operations, index, &operation, &pattern, candidates, removed, path, noop,
-			&mut plan,
-		);
-		if let Err(error) = planned {
+		let mut env =
+			OpEnv { haystack: &haystack, ops, removed: &mut *removed, path, noop, plan: &mut plan };
+		if let Err(err) = plan_operation(&mut env, index, &op, &pattern, cands) {
 			plan.edits.truncate(edits);
 			plan.notes.truncate(notes);
 			plan.last_match = last_match;
 			plan.deletions.remove(&number);
 			removed[index] = None;
-			plan.rejected.push((number, error));
+			plan.rejected.push((number, err));
 		}
 	}
 	plan
 }
 
-/// Plan the edits of the located operation at `index` into `plan`.
-///
-/// # Errors
-/// The operation fails to render or leaves `content` unchanged; `plan` may
-/// then hold part of its edits, which the caller drops.
-#[allow(
-	clippy::suspicious_operation_groupings,
-	reason = "operation and pattern flags are distinct conditions"
-)]
 fn plan_operation(
-	haystack: &Haystack<'_>,
-	operations: &[Operation],
+	env: &mut OpEnv<'_, '_, '_>,
 	index: usize,
-	operation: &Operation,
+	op: &Operation,
 	pattern: &ParsedPattern,
-	mut candidates: Vec<Candidate>,
-	removed: &mut [Option<String>],
-	path: &str,
-	noop: &NoopTally<'_>,
-	plan: &mut Plan,
+	mut cands: Vec<Candidate>,
 ) -> Result<(), EditError> {
-	let content = haystack.content;
-	let number = index + 1;
-	if operation.whitespace_matched {
-		plan.notes.push((
+	let (content, number) = (env.haystack.content, index + 1);
+	if op.whitespace_matched {
+		env.plan.notes.push((
 			number,
 			format!(
 				"Note: operation {number}'s *** Find differed from the file in whitespace only and \
@@ -3024,24 +2462,28 @@ fn plan_operation(
 			),
 		));
 	}
-	if operation.all {
-		candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.start));
+	if op.all {
+		cands.sort_by_key(|c| std::cmp::Reverse(c.start));
 	}
-	match &operation.rewrite {
-		// The paste that follows plans the whole move, so a paste that fails
-		// leaves the block where it is.
-		OperationRewrite::Cut => plan.last_match = candidates[0].match_start,
+	let push_edit = |plan: &mut Plan, start, end, replacement| {
+		plan
+			.edits
+			.push(PlannedEdit { start, end, replacement, operation_number: number });
+	};
+	let noop_at = |env: &OpEnv<'_, '_, '_>, off, all_matches, hint| {
+		no_op_error(env.path, env.noop, Some(number), Some((content, off)), all_matches, hint)
+	};
+	match &op.rewrite {
+		OperationRewrite::Cut => env.plan.last_match = cands[0].match_start,
 		OperationRewrite::Paste { cut, at } => {
-			let anchor = &candidates[0];
-			let source = &operations[*cut - 1];
-			let (_, _, located) = locate_with_recovery(haystack, source, *cut, path, &[])?;
-			// A cut takes whole lines, however much of them its Find quoted.
-			let lines_start = insertion_offset(content, &located[0], Placement::Before);
-			let lines_end = insertion_offset(content, &located[0], Placement::After);
-			let moved = &content[lines_start..lines_end];
+			let anchor = &cands[0];
+			let (_, _, located) =
+				locate_with_recovery(env.haystack, &env.ops[*cut - 1], *cut, env.path, &[])?;
+			let (lines_start, lines_end) = (
+				insertion_offset(content, &located[0], Placement::Before),
+				insertion_offset(content, &located[0], Placement::After),
+			);
 			let (start, end) = full_line_deletion(content, lines_start, lines_end);
-			// The deletion also took a blank line: the block stood apart, and
-			// stays apart where it lands.
 			let paragraph = start < lines_start || end > (lines_end + 1).min(content.len());
 			let offset = insertion_offset(content, anchor, *at);
 			if (anchor.match_start < lines_end && lines_start < anchor.match_end)
@@ -3053,94 +2495,72 @@ fn plan_operation(
 					at.paste_header()
 				)));
 			}
-			plan.edits.push(PlannedEdit {
-				start,
-				end,
-				replacement: String::new(),
-				operation_number: number,
-			});
-			plan.edits.push(PlannedEdit {
-				start:            offset,
-				end:              offset,
-				replacement:      frame_paste(content, offset, moved, *at, paragraph),
-				operation_number: number,
-			});
-			plan.last_match = anchor.match_start;
+			push_edit(env.plan, start, end, String::new());
+			push_edit(
+				env.plan,
+				offset,
+				offset,
+				frame_paste(content, offset, &content[lines_start..lines_end], *at, paragraph),
+			);
+			env.plan.last_match = anchor.match_start;
 		},
 		OperationRewrite::Insert { text, at } => {
 			let body = text.strip_suffix('\n').unwrap_or(text);
-			for candidate in &candidates {
-				let offset = insertion_offset(content, candidate, *at);
-				let replacement = match at {
-					Placement::Before => format!("{body}\n"),
-					Placement::After => format!("\n{body}"),
-				};
-				plan.edits.push(PlannedEdit {
-					start: offset,
-					end: offset,
-					replacement,
-					operation_number: number,
-				});
-				plan.last_match = candidate.match_start;
+			let replacement = match at {
+				Placement::Before => format!("{body}\n"),
+				Placement::After => format!("\n{body}"),
+			};
+			for c in &cands {
+				let off = insertion_offset(content, c, *at);
+				push_edit(env.plan, off, off, replacement.clone());
+				env.plan.last_match = c.match_start;
 			}
 		},
 		OperationRewrite::Inline { replacements } => {
-			let replacements = replacements
+			let repls = replacements
 				.iter()
-				.map(|rewrite| resolve_references(rewrite, removed))
+				.map(|r| resolve_references(r, env.removed))
 				.collect::<Result<Vec<_>, _>>()?;
-			if pattern.selection_pairs.len() != replacements.len() {
+			if pattern.selection_pairs.len() != repls.len() {
 				return Err(EditError::matched(format!(
 					"Operation {number} inline replacements do not align with its selections."
 				)));
 			}
 			let mut changes = 0;
-			for candidate in &candidates {
-				let mut selections = candidate
-					.selection_spans
-					.iter()
-					.copied()
-					.enumerate()
-					.collect::<Vec<_>>();
-				selections.sort_by_key(|(_, (start, _))| std::cmp::Reverse(*start));
-				for (selection_index, span) in selections {
-					let pair = &pattern.selection_pairs[selection_index];
-					let (prepared, replacement, deleted) = prepare_inline(
+			for c in &cands {
+				let mut sels: Vec<_> = c.selection_spans.iter().copied().enumerate().collect();
+				sels.sort_by_key(|(_, (s, _))| std::cmp::Reverse(*s));
+				for (si, span) in sels {
+					let pair = &pattern.selection_pairs[si];
+					let ((s, e), repl, deleted) = prepare_inline(
 						content,
-						candidate,
 						span,
 						pair,
-						&replacements[selection_index],
-						selection_edges(pattern, candidate, pair),
+						&c.captures,
+						&repls[si],
+						selection_edges(pattern, c, pair),
 						number,
-						operation.whitespace_matched,
+						op.whitespace_matched,
 					)?;
-					if content[prepared.start..prepared.end] == replacement {
+					if content[s..e] == repl {
 						continue;
 					}
-					if candidates.len() == 1
+					if cands.len() == 1
 						&& pattern.selection_pairs.len() == 1
-						&& let Some(deleted) = deleted
+						&& let Some(del) = deleted
 					{
-						removed[index] = Some(deleted);
+						env.removed[index] = Some(del);
 					}
-					plan.edits.push(PlannedEdit {
-						start: prepared.start,
-						end: prepared.end,
-						replacement,
-						operation_number: number,
-					});
+					push_edit(env.plan, s, e, repl);
 					changes += 1;
 				}
-				plan.last_match = candidate.match_start;
+				env.plan.last_match = c.match_start;
 			}
 			if changes == 0 {
-				return Err(no_op_error(
-					path,
-					noop,
-					Some(number),
-					Some((content, candidates[0].match_start)),
-					operation.all.then_some(candidates.len()),
+				return Err(noop_at(
+					env,
+					cands[0].match_start,
+					op.all.then_some(cands.len()),
 					Some(
 						"The stated text equals the current text and never changes the file. Restate \
 						 the edit with the actual change; do not drop the operation.",
@@ -3148,22 +2568,16 @@ fn plan_operation(
 				));
 			}
 		},
-		OperationRewrite::Explicit { text } if operation.block => {
-			let candidate = &candidates[0];
-			let (start, end) = (candidate.start, candidate.end);
+		OperationRewrite::Explicit { text } if op.block => {
+			let (start, end) = (cands[0].start, cands[0].end);
 			if &content[start..end] == text {
-				return Err(no_op_error(path, noop, Some(number), Some((content, start)), None, None));
+				return Err(noop_at(env, start, None, None));
 			}
-			plan.edits.push(PlannedEdit {
-				start,
-				end,
-				replacement: text.clone(),
-				operation_number: number,
-			});
-			plan.last_match = start;
+			push_edit(env.plan, start, end, text.clone());
+			env.plan.last_match = start;
 		},
 		OperationRewrite::Explicit { text } => {
-			let resolved = resolve_references(text, removed)?;
+			let resolved = resolve_references(text, env.removed)?;
 			let base = if resolved.trim().is_empty() {
 				if pattern.insertion {
 					"\n".to_owned()
@@ -3173,189 +2587,131 @@ fn plan_operation(
 			} else {
 				resolved
 			};
-			if pattern.selection_ranges.len() > 1
-				&& let Some(segments) = positional_rewrite_segments(
-					&base,
-					pattern.selection_ranges.len(),
-					pattern
-						.tokens
-						.iter()
-						.any(|token| matches!(token, PatternToken::Gap { .. })),
-				) {
-				let mut changes = 0;
-				for candidate in &candidates {
-					for ((start, end), replacement) in candidate
-						.selection_spans
-						.iter()
-						.copied()
-						.zip(&segments)
-						.rev()
-					{
-						if content[start..end] == *replacement {
-							continue;
+			if pattern.selection_ranges.len() > 1 {
+				let has_gaps = pattern
+					.tokens
+					.iter()
+					.any(|t| matches!(t, PatternToken::Gap { .. }));
+				if let Some(segs) =
+					positional_rewrite_segments(&base, pattern.selection_ranges.len(), has_gaps)
+				{
+					let mut changes = 0;
+					for c in &cands {
+						for ((s, e), r) in c.selection_spans.iter().copied().zip(&segs).rev() {
+							if content[s..e] != *r {
+								push_edit(env.plan, s, e, r.clone());
+								changes += 1;
+							}
 						}
-						plan.edits.push(PlannedEdit {
-							start,
-							end,
-							replacement: replacement.clone(),
-							operation_number: number,
-						});
-						changes += 1;
+						env.plan.last_match = c.match_start;
 					}
-					plan.last_match = candidate.match_start;
+					return if changes == 0 {
+						Err(noop_at(env, cands[0].match_start, op.all.then_some(cands.len()), None))
+					} else {
+						Ok(())
+					};
 				}
-				if changes == 0 {
-					return Err(no_op_error(
-						path,
-						noop,
-						Some(number),
-						Some((content, candidates[0].match_start)),
-						operation.all.then_some(candidates.len()),
-						None,
+				if !cands
+					.iter()
+					.all(|c| rewrite_proves_whole_span(content, c, &base))
+				{
+					let one_line = base.split_whitespace().collect::<Vec<_>>().join(" ");
+					let repeated = vec![one_line; pattern.selection_ranges.len()];
+					let header = find_opener(env.path, op.all);
+					return Err(EditError::matched(
+						[
+							format!(
+								"Operation {number} has {} selections, but *** Replace proves neither \
+								 positional substitution nor whole-span replacement.",
+								pattern.selection_ranges.len()
+							),
+							"Copy-ready per-selection interpretation:".to_owned(),
+							format!("{header}\n{}\n*** Replace\n{}", op.pattern_text, repeated.join("\n")),
+							"Copy-ready whole-span interpretation:".to_owned(),
+							format!(
+								"{header}\n{}\n*** Replace\n{}",
+								op.pattern_text,
+								rewrite_selection_spans(content, &cands[0], &repeated)
+							),
+						]
+						.join("\n"),
 					));
 				}
-				return Ok(());
-			}
-			if pattern.selection_ranges.len() > 1
-				&& !candidates
-					.iter()
-					.all(|candidate| rewrite_proves_whole_span(content, candidate, &base))
-			{
-				let one_line = base.split_whitespace().collect::<Vec<_>>().join(" ");
-				let repeated = vec![one_line; pattern.selection_ranges.len()];
-				let header = find_opener(path, operation.all);
-				let candidate = &candidates[0];
-				return Err(EditError::matched(
-					[
-						format!(
-							"Operation {number} has {} selections, but *** Replace proves neither \
-							 positional substitution nor whole-span replacement.",
-							pattern.selection_ranges.len()
-						),
-						"Copy-ready per-selection interpretation:".to_owned(),
-						format!(
-							"{header}\n{}\n*** Replace\n{}",
-							operation.pattern_text,
-							repeated.join("\n")
-						),
-						"Copy-ready whole-span interpretation:".to_owned(),
-						format!(
-							"{header}\n{}\n*** Replace\n{}",
-							operation.pattern_text,
-							rewrite_selection_spans(content, candidate, &repeated)
-						),
-					]
-					.join("\n"),
-				));
 			}
 			let mut changes = 0;
-			for located in &candidates {
-				let mut candidate = located.clone();
-				if operation.whitespace_matched
-					&& pattern.line_insertion
-					&& candidate.start == candidate.end
-				{
-					let snapped =
-						snap_line_insertion_offset(content, candidate.start, !base.starts_with('\n'));
-					candidate.start = snapped;
-					candidate.end = snapped;
+			for located in &cands {
+				let mut c = located.clone();
+				if c.start == c.end && op.whitespace_matched && pattern.line_insertion {
+					let snapped = snap_line_insertion_offset(content, c.start, !base.starts_with('\n'));
+					(c.start, c.end) = (snapped, snapped);
 				}
 				let rewrite = if pattern.line_insertion {
-					frame_line_insertion(content, candidate.start, &base, false)
+					frame_line_insertion(content, c.start, &base, false)
 				} else {
 					base.clone()
 				};
-				// A Find quoted from its line's first visible character carries
-				// no indentation, so an indented Replace states that line's whole
-				// indentation: without this the file's own would precede it.
-				if candidate.start == candidate.match_start
+				// Replace leading indentation too when Find started after indent
+				// and Replace is indented.
+				if c.start == c.match_start
 					&& rewrite.starts_with([' ', '\t'])
-					&& !operation.pattern_text.starts_with([' ', '\t'])
+					&& !op.pattern_text.starts_with([' ', '\t'])
 					&& !pattern.edge_gaps.leading
 					&& pattern.selection_pairs.is_empty()
 				{
-					let line_start = content[..candidate.start]
-						.rfind('\n')
-						.map_or(0, |at| at + 1);
-					if content[line_start..candidate.start]
-						.bytes()
-						.all(|byte| matches!(byte, b' ' | b'\t'))
-					{
-						candidate.start = line_start;
-						candidate.match_start = line_start;
+					let ls = line_start(content, c.start);
+					if is_hws(&content[ls..c.start]) {
+						(c.start, c.match_start) = (ls, ls);
 					}
 				}
 				let rendered = render_rewrite(
 					&rewrite,
-					if candidate.captures.is_empty() {
+					if c.captures.is_empty() {
 						&[]
 					} else {
 						&pattern.selected_capture_indices
 					},
-					&candidate.captures,
-					if candidate.literal_gaps {
+					&c.captures,
+					if c.literal_gaps {
 						EdgeGaps::default()
 					} else {
 						pattern.edge_gaps
 					},
 					number,
 				)?;
-				let replacement = align_boundary_echoes(content, &candidate, &rendered);
-				let deleted = replacement
-					.is_empty()
-					.then(|| content[candidate.start..candidate.end].to_owned());
-				if deleted.is_some() {
-					(candidate.start, candidate.end) =
-						full_line_deletion(content, candidate.start, candidate.end);
+				let repl = align_boundary_echoes(content, &c, &rendered);
+				let deleted = repl.is_empty().then(|| content[c.start..c.end].to_owned());
+				if let Some(del) = &deleted {
+					(c.start, c.end) = full_line_deletion(content, c.start, c.end);
+					if cands.len() == 1 {
+						env.removed[index] = Some(del.clone());
+					}
+					let lines = del.lines().filter(|l| !l.trim().is_empty()).count();
+					let note = if op.assumed_deletion {
+						format!(
+							"Note: operation {number} had no *** Replace and was applied as a move \
+							 deletion (a later operation re-emits its block)."
+						)
+					} else {
+						format!(
+							"Note: operation {number} deleted {lines} line(s); an empty *** Replace \
+							 means deletion — resend with the final text if you meant to replace."
+						)
+					};
+					env.plan.deletions.insert(number, note);
 				}
-				if candidates.len() == 1
-					&& let Some(deleted) = &deleted
-				{
-					removed[index] = Some(deleted.clone());
-				}
-				if let Some(deleted) = deleted {
-					let lines = deleted
-						.lines()
-						.filter(|line| !line.trim().is_empty())
-						.count();
-					plan.deletions.insert(
-						number,
-						if operation.assumed_deletion {
-							format!(
-								"Note: operation {number} had no *** Replace and was applied as a move \
-								 deletion (a later operation re-emits its block)."
-							)
-						} else {
-							format!(
-								"Note: operation {number} deleted {lines} line(s); an empty *** Replace \
-								 means deletion — resend with the final text if you meant to replace."
-							)
-						},
-					);
-				}
-				plan.last_match = candidate.match_start;
-				let same = content[candidate.start..candidate.end] == replacement
-					|| operation.desired_state
-						&& normalize_text(&replacement).text
-							== normalize_text(&content[candidate.start..candidate.end]).text;
+				env.plan.last_match = c.match_start;
+				let same = content[c.start..c.end] == repl
+					|| op.desired_state
+						&& normalize_text(&repl).text == normalize_text(&content[c.start..c.end]).text;
 				if same {
-					if operation.all {
+					if op.all {
 						continue;
 					}
-					if let Some((start, end)) =
-						duplicate_collapse_span(haystack, &candidate, &replacement)
-					{
-						plan.edits.push(PlannedEdit {
-							start,
-							end,
-							replacement,
-							operation_number: number,
-						});
+					if let Some((s, e)) = duplicate_collapse_span(env.haystack, &c, &repl) {
+						push_edit(env.plan, s, e, repl);
 						changes += 1;
-						continue;
-					}
-					if operation.desired_state {
-						plan.notes.push((
+					} else if op.desired_state {
+						env.plan.notes.push((
 							number,
 							format!(
 								"Note: operation {number} already matches the file; no change was needed \
@@ -3363,49 +2719,22 @@ fn plan_operation(
 							),
 						));
 						changes += 1;
-						continue;
+					} else {
+						return Err(noop_at(env, c.match_start, None, None));
 					}
-					return Err(no_op_error(
-						path,
-						noop,
-						Some(number),
-						Some((content, candidate.match_start)),
-						None,
-						None,
-					));
+				} else {
+					push_edit(env.plan, c.start, c.end, repl);
+					changes += 1;
 				}
-				plan.edits.push(PlannedEdit {
-					start: candidate.start,
-					end: candidate.end,
-					replacement,
-					operation_number: number,
-				});
-				changes += 1;
 			}
-			if operation.all && changes == 0 {
-				return Err(no_op_error(
-					path,
-					noop,
-					Some(number),
-					Some((content, candidates[0].match_start)),
-					Some(candidates.len()),
-					None,
-				));
+			if op.all && changes == 0 {
+				return Err(noop_at(env, cands[0].match_start, Some(cands.len()), None));
 			}
 		},
 	}
 	Ok(())
 }
 
-/// Merge position-sorted `edits` into disjoint splices, skipping operations
-/// in `deferred`.
-///
-/// Overlapping edits merge when [`reconcile_overlap`] proves them compatible;
-/// of one operation's own overlapping edits, the first wins.
-///
-/// # Errors
-/// The `(earlier, later)` operation numbers of the first overlap that does not
-/// merge.
 fn merge_edits<'a>(
 	content: &str,
 	edits: &'a [PlannedEdit],
@@ -3415,39 +2744,32 @@ fn merge_edits<'a>(
 	for edit in edits {
 		*planned.entry(edit.operation_number).or_default() += 1;
 	}
-	// An operation with several edits (every match, or a move) is not one
-	// replacement a deletion can absorb: it waits and applies to the result.
-	let lone = |edit: &PlannedEdit| planned[&edit.operation_number] == 1;
 	let mut merged: Vec<Cow<'a, PlannedEdit>> = Vec::new();
-	for current in edits
+	for cur in edits
 		.iter()
-		.filter(|edit| !deferred.contains_key(&edit.operation_number))
+		.filter(|e| !deferred.contains_key(&e.operation_number))
 	{
-		let Some(previous) = merged.last_mut() else {
-			merged.push(Cow::Borrowed(current));
+		let Some(prev) = merged.last_mut() else {
+			merged.push(Cow::Borrowed(cur));
 			continue;
 		};
-		let overlaps = current.start < previous.end
-			|| current.start == previous.start
-				&& current.end == current.start
-				&& previous.end == previous.start;
+		let overlaps = cur.start < prev.end
+			|| cur.start == prev.start && cur.end == cur.start && prev.end == prev.start;
 		if !overlaps {
-			merged.push(Cow::Borrowed(current));
+			merged.push(Cow::Borrowed(cur));
 			continue;
 		}
-		let absorb = lone(previous) && lone(current);
-		if let Some(reconciled) = reconcile_overlap(content, previous, current, absorb) {
-			*previous = Cow::Owned(reconciled);
-		} else if previous.operation_number != current.operation_number {
-			let (left, right) = (previous.operation_number, current.operation_number);
-			return Err((left.min(right), left.max(right)));
+		let absorb = planned[&prev.operation_number] == 1 && planned[&cur.operation_number] == 1;
+		if let Some(reconciled) = reconcile_overlap(content, prev, cur, absorb) {
+			*prev = Cow::Owned(reconciled);
+		} else if prev.operation_number != cur.operation_number {
+			let (l, r) = (prev.operation_number, cur.operation_number);
+			return Err((l.min(r), l.max(r)));
 		}
 	}
 	Ok(merged)
 }
 
-/// Rewrite `error`'s message, keeping its rejection reason; every other
-/// variant becomes a match failure.
 pub(super) fn remessage(error: EditError, rewrite: impl FnOnce(String) -> String) -> EditError {
 	let reason = match &error {
 		EditError::Rejected { reason, .. } => Some(*reason),
@@ -3460,16 +2782,14 @@ pub(super) fn remessage(error: EditError, rewrite: impl FnOnce(String) -> String
 	}
 }
 
-/// Join `failures` with blank lines, dropping repeats and keeping the first's
-/// class; `None` when there are none.
 pub(super) fn join_failures(failures: impl IntoIterator<Item = EditError>) -> Option<EditError> {
 	let mut failures = failures.into_iter();
 	let first = failures.next()?;
 	let mut messages = vec![first.to_string()];
-	for failure in failures {
-		let message = failure.to_string();
-		if !messages.contains(&message) {
-			messages.push(message);
+	for f in failures {
+		let msg = f.to_string();
+		if !messages.contains(&msg) {
+			messages.push(msg);
 		}
 	}
 	Some(remessage(first, |_| messages.join("\n\n")))
@@ -3479,110 +2799,78 @@ const RESTATED_FIND: &str = "Its *** Replace repeats its *** Find exactly, so it
                              To add lines next to that text, use *** Insert After or *** Insert \
                              Before with only the new lines; otherwise drop the operation.";
 
-/// Whether `operation` replaces its Find with the very same text: a plain
-/// literal pair with nothing a recovery or marker could make differ.
-fn restates_find(operation: &Operation) -> bool {
-	let OperationRewrite::Explicit { text } = &operation.rewrite else {
+fn restates_find(op: &Operation) -> bool {
+	let OperationRewrite::Explicit { text } = &op.rewrite else {
 		return false;
 	};
-	!operation.block
-		&& !operation.desired_state
-		&& !operation.assumed_deletion
-		&& operation.recovery_note.is_none()
+	!op.block
+		&& !op.desired_state
+		&& !op.assumed_deletion
+		&& op.recovery_note.is_none()
 		&& !text.trim().is_empty()
-		&& *text == operation.pattern_text
-		&& operation.pattern_text == operation.source_pattern_text
-		&& !has_marker_lines(&operation.source_pattern_text)
+		&& *text == op.pattern_text
+		&& op.pattern_text == op.source_pattern_text
+		&& !has_marker_lines(&op.source_pattern_text)
 		&& ![GAP, SELECT_OPEN, SELECT_DIVIDER, SELECT_CLOSE]
 			.iter()
-			.any(|marker| text.contains(marker))
+			.any(|m| text.contains(m))
 }
 
-/// One section's outcome once every operation that locates has applied.
 #[derive(Debug)]
 pub enum Applied {
-	/// The text changed; `rejected` reports the operations that did not apply.
 	Changed { text: String, rejected: Option<EditError> },
-	/// Nothing changed: every operation was rejected, or the applied ones left
-	/// the text as it was.
 	Unchanged(EditError),
 }
 
-/// Locate every operation against `content` and splice the edits of those
-/// that apply.
-///
-/// An operation whose edits overlap an earlier operation's without
-/// reconciling is withheld and located again in that pass's result, so
-/// overlapping operations apply consecutively in operation order. A failing
-/// operation is rejected alone; once others changed the text, it is located
-/// again in the final text so its failure quotes the file as written.
-///
-/// # Errors
-/// The section does not parse.
 fn apply_operations(
 	content: &str,
 	input: &str,
-	context: &mut ApplyContext<'_>,
+	ctx: &mut ApplyContext<'_>,
 ) -> Result<Applied, EditError> {
 	let ParsedSection { operations, rejected: unparsed, notes: parse_notes } =
-		parse_section(input, content, context.path, context.pass.streaming())?;
-	let noop = NoopTally::new(context.store, context.canonical, payload_hash(input), context.pass);
+		parse_section(input, content, ctx.path, ctx.pass.streaming())?;
+	let noop = NoopTally::new(ctx.store, ctx.canonical, payload_hash(input), ctx.pass);
 	let overlap_note = |later: usize, earlier: usize| {
 		format!(
 			"Note: operation {later} overlaps operation {earlier}, so it was located in the file as \
 			 operation {earlier} left it."
 		)
 	};
-	let mut removed = vec![None; operations.len()];
-	let mut text = content.to_owned();
-	let mut notes = Vec::new();
-	let mut deletions = BTreeMap::new();
-	let mut rejected = unparsed.into_iter().collect::<BTreeMap<_, _>>();
-	// Operations the file already shows applied: notes beside other edits,
-	// the failure when nothing else changes.
+	let (mut removed, mut text, mut notes, mut deletions) =
+		(vec![None; operations.len()], content.to_owned(), Vec::new(), BTreeMap::new());
+	let mut rejected: BTreeMap<_, _> = unparsed.into_iter().collect();
 	let mut already = BTreeMap::new();
-	// A Replace that restates its Find byte for byte changes nothing wherever
-	// it lands: reject it before locating anything.
-	for (index, operation) in operations.iter().enumerate() {
-		if !rejected.contains_key(&(index + 1)) && restates_find(operation) {
-			// A plain substring search grounds the report without the matcher.
-			let at = content
-				.find(&operation.pattern_text)
-				.map(|offset| (content, offset));
+	for (i, op) in operations.iter().enumerate() {
+		if !rejected.contains_key(&(i + 1)) && restates_find(op) {
+			let at = content.find(&op.pattern_text).map(|off| (content, off));
 			rejected.insert(
-				index + 1,
-				no_op_error(context.path, &noop, Some(index + 1), at, None, Some(RESTATED_FIND)),
+				i + 1,
+				no_op_error(ctx.path, &noop, Some(i + 1), at, None, Some(RESTATED_FIND)),
 			);
 		}
 	}
-	// Operations rejected before planning: never located, here or below.
-	let settled = rejected.keys().copied().collect::<BTreeSet<_>>();
+	let settled: HashSet<_> = rejected.keys().copied().collect();
 	let mut last_match = None;
-	let mut pending = (0..operations.len())
-		.filter(|index| !settled.contains(&(index + 1)))
-		.collect::<Vec<_>>();
-	// Operation number withheld from the previous pass → the earlier
-	// operation it overlapped.
+	let mut pending: Vec<_> = (0..operations.len())
+		.filter(|i| !settled.contains(&(i + 1)))
+		.collect();
 	let mut overlapped = BTreeMap::<usize, usize>::new();
 	while !pending.is_empty() {
-		let mut plan =
-			plan_operations(&text, &operations, &pending, &mut removed, context.path, &noop);
-		for (number, error) in plan.rejected.drain(..) {
-			let error = match overlapped.get(&number) {
-				Some(&earlier) => {
-					remessage(error, |message| format!("{}\n{message}", overlap_note(number, earlier)))
-				},
-				None => error,
+		let mut plan = plan_operations(&text, &operations, &pending, &mut removed, ctx.path, &noop);
+		for (num, err) in plan.rejected.drain(..) {
+			let err = match overlapped.get(&num) {
+				Some(&earlier) => remessage(err, |m| format!("{}\n{m}", overlap_note(num, earlier))),
+				None => err,
 			};
-			rejected.insert(number, error);
+			rejected.insert(num, err);
 		}
 		already.extend(plan.applied.drain(..));
 		last_match.get_or_insert(plan.last_match);
-		plan.edits.sort_by_key(|edit| (edit.start, edit.end));
+		plan.edits.sort_by_key(|e| (e.start, e.end));
 		let mut deferred = BTreeMap::new();
 		let merged = loop {
 			match merge_edits(&text, &plan.edits, &deferred) {
-				Ok(merged) => break merged,
+				Ok(m) => break m,
 				Err((earlier, later)) => {
 					deferred.insert(later, earlier);
 				},
@@ -3591,30 +2879,25 @@ fn apply_operations(
 		for edit in merged.iter().rev() {
 			text.replace_range(edit.start..edit.end, &edit.replacement);
 		}
-		let applied = |number: &usize| !deferred.contains_key(number);
-		notes.extend(plan.notes.into_iter().filter(|(number, _)| applied(number)));
-		deletions.extend(
-			plan
-				.deletions
-				.into_iter()
-				.filter(|(number, _)| applied(number)),
-		);
+		let applied = |n: &usize| !deferred.contains_key(n);
+		notes.extend(plan.notes.into_iter().filter(|(n, _)| applied(n)));
+		deletions.extend(plan.deletions.into_iter().filter(|(n, _)| applied(n)));
 		notes.extend(
 			overlapped
 				.iter()
-				.filter(|(later, _)| applied(later))
-				.map(|(&later, &earlier)| (later, overlap_note(later, earlier))),
+				.filter(|(l, _)| applied(l))
+				.map(|(&l, &e)| (l, overlap_note(l, e))),
 		);
-		pending = deferred.keys().map(|number| number - 1).collect();
+		pending = deferred.keys().map(|n| n - 1).collect();
 		overlapped = deferred;
 	}
 	if text == content {
-		for (number, message) in already {
-			rejected.insert(number, EditError::rejected(Rejection::NoChange, message));
+		for (num, msg) in already {
+			rejected.insert(num, EditError::rejected(Rejection::NoChange, msg));
 		}
 		let error = join_failures(rejected.into_values()).unwrap_or_else(|| {
 			no_op_error(
-				context.path,
+				ctx.path,
 				&noop,
 				None,
 				Some((content, last_match.unwrap_or_default())),
@@ -3624,53 +2907,40 @@ fn apply_operations(
 		});
 		return Ok(Applied::Unchanged(error));
 	}
-	if context.pass != ApplyPass::Stage {
-		// Previews show the changed text only; the rejections are never read.
+	if ctx.pass != ApplyPass::Stage {
 		return Ok(Applied::Changed { text, rejected: None });
 	}
-	// Re-locate each failure in the final text so its report quotes the file
-	// as written; a rejected operation that would now apply keeps the failure
-	// it hit.
-	let rejected = join_failures(rejected.into_iter().map(|(number, error)| {
-		if settled.contains(&number) {
-			return error;
+	// Re-locate failures in the final text so reports quote the file as written.
+	let rejected = join_failures(rejected.into_iter().map(|(num, err)| {
+		if settled.contains(&num) {
+			return err;
 		}
-		plan_operations(&text, &operations, &[number - 1], &mut removed.clone(), context.path, &noop)
+		plan_operations(&text, &operations, &[num - 1], &mut removed.clone(), ctx.path, &noop)
 			.rejected
 			.pop()
-			.map_or(error, |(_, error)| error)
+			.map_or(err, |(_, e)| e)
 	}));
-	context.store.reset_noop(context.canonical);
-	context.notes.extend(parse_notes);
-	context
-		.notes
-		.extend(notes.into_iter().map(|(_, note)| note));
-	context.notes.extend(deletions.into_values());
-	context.notes.extend(
+	ctx.store.reset_noop(ctx.canonical);
+	ctx.notes.extend(parse_notes);
+	ctx.notes.extend(notes.into_iter().map(|(_, n)| n));
+	ctx.notes.extend(deletions.into_values());
+	ctx.notes.extend(
 		already
 			.into_values()
-			.map(|message| format!("Note: {}", message.replacen("Operation", "operation", 1))),
+			.map(|m| format!("Note: {}", m.replacen("Operation", "operation", 1))),
 	);
 	Ok(Applied::Changed { text, rejected })
 }
 
-/// Parse one sloppy section and apply every operation that locates; a
-/// failing operation is rejected alone.
-///
-/// # Errors
-/// The section does not parse, so none of its operations may apply.
 pub fn apply_sloppy(
 	content: &str,
 	input: &str,
-	mut context: ApplyContext<'_>,
+	mut ctx: ApplyContext<'_>,
 ) -> Result<Applied, EditError> {
-	apply_operations(content, input, &mut context)
-		.map_err(|error| remessage(error, |message| format!("{PARSE_FAILURE_NOTICE}\n{message}")))
+	apply_operations(content, input, &mut ctx)
+		.map_err(|err| remessage(err, |m| format!("{PARSE_FAILURE_NOTICE}\n{m}")))
 }
 
-/// [`apply_sloppy`] for one file of a multi-file payload: a section that does
-/// not parse is rejected like a file whose every operation failed, so the
-/// payload's other files still apply.
-pub(super) fn apply_section(content: &str, input: &str, mut context: ApplyContext<'_>) -> Applied {
-	apply_operations(content, input, &mut context).unwrap_or_else(Applied::Unchanged)
+pub(super) fn apply_section(content: &str, input: &str, mut ctx: ApplyContext<'_>) -> Applied {
+	apply_operations(content, input, &mut ctx).unwrap_or_else(Applied::Unchanged)
 }

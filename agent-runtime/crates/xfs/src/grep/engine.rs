@@ -7,16 +7,42 @@
 //! `grep` build their engines with their own flags; [`Engine::compile`] is the
 //! agent dialect with its repairs.
 
-use std::{borrow::Cow, fmt, sync::LazyLock};
+use std::{
+	borrow::Cow,
+	fmt,
+	sync::{Arc, LazyLock},
+};
 
 use grep_matcher::Matcher;
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
+use parking_lot::Mutex;
 
 use super::pcre::{RegexMatcher as PcreMatcher, RegexMatcherBuilder as PcreMatcherBuilder};
 
 /// `OMP_PCRE2_JIT` from the process environment, read once.
 static PCRE2_JIT: LazyLock<bool> =
 	LazyLock::new(|| pcre2_jit_enabled(std::env::var("OMP_PCRE2_JIT").ok().as_deref()));
+
+const ENGINE_CACHE_CAP: usize = 32;
+/// Skip caching patterns longer than this so large regexes cannot pin
+/// megabytes of compiled automata in static process memory.
+const MAX_CACHED_PATTERN_BYTES: usize = 1024;
+
+/// Cache key containing every input to [`Engine::compile`].
+#[derive(PartialEq, Eq)]
+struct EngineKey {
+	pattern:     String,
+	ignore_case: bool,
+	multiline:   bool,
+}
+
+impl EngineKey {
+	fn matches(&self, pattern: &str, ignore_case: bool, multiline: bool) -> bool {
+		self.ignore_case == ignore_case && self.multiline == multiline && self.pattern == pattern
+	}
+}
+
+static ENGINE_CACHE: Mutex<Vec<(EngineKey, Arc<Engine>)>> = Mutex::new(Vec::new());
 
 /// A compiled pattern.
 pub enum Engine {
@@ -150,6 +176,52 @@ impl Engine {
 		build_rust(&regex::escape(pattern), ignore_case, multiline)
 			.map(Self::Rust)
 			.map_err(|_| format!("Regex error: {message}"))
+	}
+
+	/// Bounded LRU cache around [`Self::compile`].
+	///
+	/// Patterns larger than [`MAX_CACHED_PATTERN_BYTES`] bypass the cache so
+	/// large compiled automata are dropped when the caller finishes.
+	///
+	/// # Errors
+	/// See [`Self::compile`].
+	pub fn compile_cached(
+		pattern: &str,
+		ignore_case: bool,
+		multiline: bool,
+	) -> Result<Arc<Self>, String> {
+		if pattern.len() > MAX_CACHED_PATTERN_BYTES {
+			return Self::compile(pattern, ignore_case, multiline).map(Arc::new);
+		}
+		{
+			let mut cache = ENGINE_CACHE.lock();
+			if let Some(pos) = cache
+				.iter()
+				.position(|(key, _)| key.matches(pattern, ignore_case, multiline))
+			{
+				let entry = cache.remove(pos);
+				let engine = Arc::clone(&entry.1);
+				cache.push(entry);
+				return Ok(engine);
+			}
+		}
+		let engine = Arc::new(Self::compile(pattern, ignore_case, multiline)?);
+		let mut cache = ENGINE_CACHE.lock();
+		if let Some(pos) = cache
+			.iter()
+			.position(|(key, _)| key.matches(pattern, ignore_case, multiline))
+		{
+			let entry = cache.remove(pos);
+			let existing = Arc::clone(&entry.1);
+			cache.push(entry);
+			return Ok(existing);
+		}
+		if cache.len() >= ENGINE_CACHE_CAP {
+			cache.remove(0);
+		}
+		let key = EngineKey { pattern: pattern.to_owned(), ignore_case, multiline };
+		cache.push((key, Arc::clone(&engine)));
+		Ok(engine)
 	}
 }
 
@@ -399,5 +471,58 @@ mod tests {
 		assert!(!pcre2_jit_enabled(Some("0")));
 		assert!(!pcre2_jit_enabled(Some("FALSE")));
 		assert_eq!(pcre2_jit_enabled(Some("")), !cfg!(target_os = "macos"));
+	}
+
+	#[test]
+	fn compile_cached_keys_include_all_flags() {
+		let pattern = r"Foo.+Bar";
+		let mut engines = Vec::new();
+		for ignore_case in [false, true] {
+			for multiline in [false, true] {
+				let first = Engine::compile_cached(pattern, ignore_case, multiline).expect("compile");
+				let second = Engine::compile_cached(pattern, ignore_case, multiline).expect("cached");
+				assert!(Arc::ptr_eq(&first, &second), "same key must hit cache");
+				let Engine::Rust(matcher) = &*first else {
+					panic!("expected Rust engine");
+				};
+				assert_eq!(matcher.line_terminator().is_none(), multiline, "multiline={multiline}");
+				assert_eq!(first.is_match(b"foo-bar").unwrap(), ignore_case, "ic={ignore_case}");
+				assert!(first.is_match(b"Foo-Bar").unwrap());
+				engines.push(first);
+			}
+		}
+		for i in 0..engines.len() {
+			for j in (i + 1)..engines.len() {
+				assert!(!Arc::ptr_eq(&engines[i], &engines[j]), "distinct flags must not alias");
+			}
+		}
+		let other = Engine::compile_cached(r"Foo.+Baz", false, false).expect("other pattern");
+		assert!(!Arc::ptr_eq(&engines[0], &other), "distinct patterns must not alias");
+	}
+
+	#[test]
+	fn compile_cached_skips_oversized_patterns_and_caps_entries() {
+		let large_prefix = "large_cache_audit_";
+		for i in 0..64 {
+			let pad = "a".repeat(4096);
+			let pattern = format!("{large_prefix}{i:02}_{pad}");
+			let engine = Engine::compile_cached(&pattern, false, false).expect("compile large");
+			assert!(engine.is_match(pattern.as_bytes()).unwrap());
+		}
+		{
+			let cache = ENGINE_CACHE.lock();
+			assert!(cache.len() <= ENGINE_CACHE_CAP, "cache len {} exceeded cap", cache.len());
+			assert!(
+				!cache
+					.iter()
+					.any(|(key, _)| key.pattern.starts_with(large_prefix)),
+				"oversized patterns must bypass static cache"
+			);
+		}
+		for i in 0..(ENGINE_CACHE_CAP + 8) {
+			let pattern = format!("small_cache_cap_{i:02}");
+			let _ = Engine::compile_cached(&pattern, false, false).expect("compile small");
+		}
+		assert!(ENGINE_CACHE.lock().len() <= ENGINE_CACHE_CAP);
 	}
 }

@@ -1,106 +1,62 @@
 //! Clojars (`clojars.org/<artifact>` and `clojars.org/<group>/<artifact>`):
 //! artifact metadata, licenses and dependencies from the Clojars API.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, f64_of, fetch, format_number, segment, str_of};
+use super::{
+	Action, Context, Site, f64_of, format_number,
+	helpers::{Md, decode_lossy, fetch_json, first_str, host_segs},
+	segment, str_of,
+};
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "clojars", open };
 
-const METHOD: &str = "clojars";
-
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	if !matches!(url.host_str()?, "clojars.org" | "www.clojars.org") {
-		return None;
-	}
-	let path = url.path();
-	let path = path.trim_start_matches('/').trim_end_matches('/');
-	let segments: Vec<&str> = path
-		.split('/')
-		.filter(|segment| !segment.is_empty())
-		.collect();
-	if segments.is_empty() || segments.len() > 2 {
-		return None;
-	}
-	let group = (segments.len() == 2).then(|| percent_decode(segments[0]));
-	let artifact = percent_decode(segments[segments.len() - 1]);
-	let api = match &group {
-		Some(group) => {
-			format!("https://clojars.org/api/artifacts/{}/{}", segment(group), segment(&artifact))
+	let segs = host_segs(url, &["clojars.org", "www.clojars.org"])?;
+	let (group, artifact, api) = match segs.as_slice() {
+		[g, a] => {
+			let (g, a) = (decode_lossy(g), decode_lossy(a));
+			let api = format!("https://clojars.org/api/artifacts/{}/{}", segment(&g), segment(&a));
+			(Some(g), a, api)
 		},
-		None => format!("https://clojars.org/api/artifacts/{}", segment(&artifact)),
+		[a] => {
+			let a = decode_lossy(a);
+			let api = format!("https://clojars.org/api/artifacts/{}", segment(&a));
+			(None, a, api)
+		},
+		_ => return None,
 	};
-
-	fetch(Fetch::get(api).accept_json(), move |reply, _| {
-		let payload = reply.json_value()?;
-		let data = match payload.as_array() {
-			Some(entries) => entries.first()?,
-			None => &payload,
-		};
+	fetch_json(api, move |payload, _| {
+		let data = payload
+			.as_array()
+			.map_or(&payload, |a| a.first().unwrap_or(&Value::Null));
 		if !data.is_object() {
 			return None;
 		}
-
-		let group_name = str_of(data, "group_name")
-			.or_else(|| str_of(data, "group"))
-			.or(group.as_deref());
-		let artifact_name = str_of(data, "jar_name")
-			.or_else(|| str_of(data, "artifact"))
-			.or_else(|| str_of(data, "name"))
-			.unwrap_or(&artifact);
-		let version = str_of(data, "latest_version").or_else(|| str_of(data, "version"));
-		let description = str_of(data, "description").or_else(|| str_of(data, "summary"));
-		let downloads = f64_of(data, "downloads")
-			.or_else(|| f64_of(data, "downloads_total"))
-			.or_else(|| f64_of(data, "total_downloads"));
-		let homepage = str_of(data, "homepage").or_else(|| str_of(data, "url"));
-		let licenses = format_licenses(data.get("licenses"));
-		let dependencies = format_dependencies(
-			data
-				.get("dependencies")
-				.filter(|value| !value.is_null())
-				.or_else(|| data.get("deps")),
-		);
-
+		let group_name = first_str(data, &["group_name", "group"]).or(group.as_deref());
+		let artifact_name = first_str(data, &["jar_name", "artifact", "name"]).unwrap_or(&artifact);
+		let downloads = ["downloads", "downloads_total", "total_downloads"]
+			.into_iter()
+			.find_map(|k| f64_of(data, k));
 		let display = match group_name {
-			Some(group) if group != artifact_name => format!("{group}/{artifact_name}"),
+			Some(g) if g != artifact_name => format!("{g}/{artifact_name}"),
 			_ => artifact_name.to_owned(),
 		};
-
-		let mut md = format!("# {display}\n\n");
-		if let Some(description) = description {
-			let _ = write!(md, "{description}\n\n");
-		}
-		if let Some(group) = group_name {
-			let _ = writeln!(md, "**Group:** {group}");
-		}
-		let _ = writeln!(md, "**Artifact:** {artifact_name}");
-		if let Some(version) = version {
-			let _ = writeln!(md, "**Latest:** {version}");
-		}
-		if let Some(downloads) = downloads {
-			let _ = writeln!(md, "**Downloads:** {}", format_number(downloads));
-		}
-		if let Some(homepage) = homepage {
-			let _ = writeln!(md, "**Homepage:** {homepage}");
-		}
-		if !licenses.is_empty() {
-			let _ = writeln!(md, "**Licenses:** {}", licenses.join(", "));
-		}
-		if !dependencies.is_empty() {
-			md.push_str("\n## Dependencies\n\n");
-			for dependency in &dependencies {
-				let _ = writeln!(md, "- {dependency}");
-			}
-		}
-		Done::new(md, METHOD)
-			.title(display)
-			.note("Fetched via Clojars API")
-			.finish()
+		let deps = data
+			.get("dependencies")
+			.filter(|v| !v.is_null())
+			.or_else(|| data.get("deps"));
+		let mut md = Md::new(&display);
+		md.desc(first_str(data, &["description", "summary"]))
+			.kv("Group", group_name)
+			.kv_req("Artifact", artifact_name)
+			.kv("Latest", first_str(data, &["latest_version", "version"]))
+			.kv("Downloads", downloads.map(format_number))
+			.kv("Homepage", first_str(data, &["homepage", "url"]))
+			.list_kv("Licenses", &format_licenses(data.get("licenses")))
+			.bullets("Dependencies", &format_deps(deps))
+			.done("clojars", display, "Fetched via Clojars API")
 	})
 }
 
@@ -108,120 +64,55 @@ fn format_licenses(value: Option<&Value>) -> Vec<String> {
 	let Some(entries) = value.and_then(Value::as_array) else {
 		return Vec::new();
 	};
-	let mut out = Vec::new();
-	for entry in entries {
-		if let Some(text) = entry.as_str() {
-			let text = text.trim();
-			if !text.is_empty() {
-				out.push(text.to_owned());
+	entries
+		.iter()
+		.filter_map(|e| {
+			if let Some(s) = e.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+				return Some(s.to_owned());
 			}
-			continue;
-		}
-		if entry.is_object() {
-			match (str_of(entry, "name"), str_of(entry, "url")) {
-				(Some(name), Some(url)) => out.push(format!("{name} ({url})")),
-				(Some(name), None) => out.push(name.to_owned()),
-				(None, Some(url)) => out.push(url.to_owned()),
-				(None, None) => {},
+			match (str_of(e, "name"), str_of(e, "url")) {
+				(Some(n), Some(u)) => Some(format!("{n} ({u})")),
+				(n, u) => n.or(u).map(str::to_owned),
 			}
-		}
-	}
-	out
+		})
+		.collect()
 }
 
-fn format_dependencies(value: Option<&Value>) -> Vec<String> {
-	let mut out = Vec::new();
-	let Some(value) = value else {
-		return out;
-	};
-	if let Some(entries) = value.as_array() {
-		for entry in entries {
-			if let Some(text) = entry.as_str() {
-				let text = text.trim();
-				if !text.is_empty() {
-					out.push(text.to_owned());
-				}
-				continue;
-			}
-			if let Some(pair) = entry.as_array() {
-				let name = pair
-					.first()
-					.and_then(Value::as_str)
-					.map(str::trim)
-					.filter(|name| !name.is_empty());
-				if let Some(name) = name {
-					out.push(
-						match pair
-							.get(1)
-							.and_then(Value::as_str)
-							.map(str::trim)
-							.filter(|v| !v.is_empty())
-						{
-							Some(version) => format!("{name}: {version}"),
-							None => name.to_owned(),
-						},
-					);
-				}
-				continue;
-			}
-			if entry.is_object() {
-				let name = ["name", "artifact", "jar_name"]
-					.into_iter()
-					.find_map(|key| str_of(entry, key));
-				if let Some(name) = name {
-					out.push(match str_of(entry, "version") {
-						Some(version) => format!("{name}: {version}"),
-						None => name.to_owned(),
-					});
-				}
-			}
-		}
-		return out;
-	}
-	if let Some(map) = value.as_object() {
-		for (name, version) in map {
-			match version
-				.as_str()
-				.map(str::trim)
-				.filter(|version| !version.is_empty())
-			{
-				Some(version) => out.push(format!("{name}: {version}")),
-				None if !name.trim().is_empty() => out.push(name.clone()),
-				None => {},
-			}
-		}
-	}
-	out
+fn pair_str(name: &str, ver: Option<&str>) -> String {
+	ver.map_or_else(|| name.to_owned(), |v| format!("{name}: {v}"))
 }
 
-/// `decodeURIComponent` of a percent-encoded path; invalid escapes pass
-/// through.
-fn percent_decode(text: &str) -> String {
-	let bytes = text.as_bytes();
-	let mut out = Vec::with_capacity(bytes.len());
-	let mut index = 0;
-	while index < bytes.len() {
-		if bytes[index] == b'%'
-			&& index + 2 < bytes.len()
-			&& let (Some(high), Some(low)) = (hex(bytes[index + 1]), hex(bytes[index + 2]))
-		{
-			out.push(high * 16 + low);
-			index += 3;
-			continue;
-		}
-		out.push(bytes[index]);
-		index += 1;
+fn format_deps(value: Option<&Value>) -> Vec<String> {
+	let Some(val) = value else { return Vec::new() };
+	if let Some(entries) = val.as_array() {
+		return entries
+			.iter()
+			.filter_map(|e| {
+				if let Some(s) = e.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+					return Some(s.to_owned());
+				}
+				if let Some(p) = e.as_array() {
+					let n = p.first()?.as_str()?.trim();
+					let v = p
+						.get(1)
+						.and_then(Value::as_str)
+						.map(str::trim)
+						.filter(|s| !s.is_empty());
+					return (!n.is_empty()).then(|| pair_str(n, v));
+				}
+				let n = first_str(e, &["name", "artifact", "jar_name"])?;
+				Some(pair_str(n, str_of(e, "version")))
+			})
+			.collect();
 	}
-	String::from_utf8_lossy(&out).into_owned()
-}
-
-const fn hex(byte: u8) -> Option<u8> {
-	match byte {
-		b'0'..=b'9' => Some(byte - b'0'),
-		b'a'..=b'f' => Some(byte - b'a' + 10),
-		b'A'..=b'F' => Some(byte - b'A' + 10),
-		_ => None,
-	}
+	val.as_object()
+		.into_iter()
+		.flatten()
+		.filter_map(|(k, v)| {
+			let ver = v.as_str().map(str::trim).filter(|s| !s.is_empty());
+			(ver.is_some() || !k.trim().is_empty()).then(|| pair_str(k, ver))
+		})
+		.collect()
 }
 
 #[cfg(test)]

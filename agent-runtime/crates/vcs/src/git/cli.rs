@@ -23,7 +23,7 @@ use std::{
 	ffi::OsStr,
 	path::Path,
 	process::Stdio,
-	sync::{Arc, Mutex},
+	sync::{Arc, Condvar, Mutex},
 	time::Duration,
 };
 
@@ -161,26 +161,21 @@ trait EnvSink {
 	fn set(&mut self, key: &str, value: &str);
 	fn unset(&mut self, key: &str);
 }
+macro_rules! impl_env_sink {
+	($ty:ty) => {
+		impl EnvSink for $ty {
+			fn set(&mut self, key: &str, value: &str) {
+				self.env(key, value);
+			}
 
-impl EnvSink for std::process::Command {
-	fn set(&mut self, key: &str, value: &str) {
-		self.env(key, value);
-	}
-
-	fn unset(&mut self, key: &str) {
-		self.env_remove(key);
-	}
+			fn unset(&mut self, key: &str) {
+				self.env_remove(key);
+			}
+		}
+	};
 }
-
-impl EnvSink for tokio::process::Command {
-	fn set(&mut self, key: &str, value: &str) {
-		self.env(key, value);
-	}
-
-	fn unset(&mut self, key: &str) {
-		self.env_remove(key);
-	}
-}
+impl_env_sink!(std::process::Command);
+impl_env_sink!(tokio::process::Command);
 
 /// Apply the non-interactive environment contract to a command builder:
 /// prompts rejected, editors disabled, ambient repo-location and pathspec
@@ -223,15 +218,12 @@ fn apply_env(cmd: &mut impl EnvSink) {
 	cmd.set("SSH_ASKPASS", "false");
 }
 
-/// Loose match for a UTF-8 character locale (`en_US.UTF-8`, `C.utf8`, …).
 fn is_utf8_locale(value: &str) -> bool {
 	let lower = value.to_ascii_lowercase();
-	["utf-8", "utf8"].iter().any(|needle| {
-		lower
-			.split(['.', '_', '-', '@'])
-			.any(|part| part == *needle)
-			|| lower.ends_with(needle)
-			|| lower.contains(&format!(".{needle}"))
+	["utf-8", "utf8"].iter().any(|n| {
+		lower.split(['.', '_', '-', '@']).any(|p| p == *n)
+			|| lower.ends_with(n)
+			|| lower.contains(&format!(".{n}"))
 	})
 }
 
@@ -479,7 +471,9 @@ fn run_sync_impl(
 	})
 }
 
-/// Deadline loop and output collection for [`run_sync_impl`].
+/// Deadline wait and output collection for [`run_sync_impl`].
+/// Uses Linux `pidfd_open`+`poll` (exponential backoff elsewhere) and reader
+/// condvar signals instead of fixed 10ms polling sleeps.
 fn wait_sync(
 	argv: &[String],
 	mut child: std::process::Child,
@@ -488,30 +482,31 @@ fn wait_sync(
 	timeout: Duration,
 ) -> Result<CliOutput> {
 	let deadline = std::time::Instant::now() + timeout;
-	let status = loop {
-		match child.try_wait()? {
-			Some(status) => break Some(status),
-			None if std::time::Instant::now() >= deadline => {
-				let _ = child.kill();
-				let _ = child.wait();
-				break None;
-			},
-			None => std::thread::sleep(Duration::from_millis(10)),
-		}
-	};
-	// Git exiting does not imply EOF: descendants can retain either pipe. Give
-	// both readers one bounded grace period, then collect their current buffers.
-	// Collection closes each capture; polling readers notice it even without
-	// EOF.
+	let status = wait_child_until(&mut child, deadline)?;
+	// Descendants can retain pipes after git exits; wait up to DRAIN_GRACE,
+	// waking immediately as each reader finishes.
 	let readers = [stdout, stderr];
 	let drain_deadline = std::time::Instant::now() + DRAIN_GRACE;
-	while readers
-		.iter()
-		.flatten()
-		.any(|reader| !reader.thread.is_finished())
-		&& std::time::Instant::now() < drain_deadline
-	{
-		std::thread::sleep(Duration::from_millis(10));
+	for reader in readers.iter().flatten() {
+		let (lock, cvar) = &*reader.done;
+		let mut finished = lock
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
+		while !*finished {
+			let Some(left) = drain_deadline.checked_duration_since(std::time::Instant::now()) else {
+				break;
+			};
+			if left.is_zero() {
+				break;
+			}
+			let (guard, wait) = cvar
+				.wait_timeout(finished, left)
+				.unwrap_or_else(std::sync::PoisonError::into_inner);
+			finished = guard;
+			if wait.timed_out() {
+				break;
+			}
+		}
 	}
 	let [stdout, stderr] = readers.map(|reader| {
 		reader.map_or_default(|reader| {
@@ -527,9 +522,82 @@ fn wait_sync(
 	Ok(CliOutput { exit_code: status.code().unwrap_or(-1), stdout, stderr })
 }
 
+fn wait_child_until(
+	child: &mut std::process::Child,
+	deadline: std::time::Instant,
+) -> std::io::Result<Option<std::process::ExitStatus>> {
+	if let Some(status) = child.try_wait()? {
+		return Ok(Some(status));
+	}
+	#[cfg(target_os = "linux")]
+	{
+		use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+		// SAFETY: plain pidfd_open syscall on a live child pid we own.
+		let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id() as libc::pid_t, 0) };
+		if raw >= 0 {
+			// SAFETY: pidfd_open returned a fresh owned descriptor.
+			let pidfd = unsafe { OwnedFd::from_raw_fd(raw as libc::c_int) };
+			let mut pfd =
+				libc::pollfd { fd: pidfd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+			loop {
+				let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else {
+					let _ = child.kill();
+					let _ = child.wait();
+					return Ok(None);
+				};
+				let ms = left.as_millis().clamp(1, i32::MAX as u128) as libc::c_int;
+				// SAFETY: pfd points to one initialized pollfd valid for the call.
+				let rc = unsafe { libc::poll(&raw mut pfd, 1, ms) };
+				if rc > 0 {
+					return child.wait().map(Some);
+				}
+				if rc == 0 {
+					if std::time::Instant::now() >= deadline {
+						let _ = child.kill();
+						let _ = child.wait();
+						return Ok(None);
+					}
+					continue;
+				}
+				let err = std::io::Error::last_os_error();
+				if err.kind() == std::io::ErrorKind::Interrupted {
+					continue;
+				}
+				break;
+			}
+		}
+	}
+	let mut backoff = Duration::from_micros(100);
+	loop {
+		if let Some(status) = child.try_wait()? {
+			return Ok(Some(status));
+		}
+		let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else {
+			let _ = child.kill();
+			let _ = child.wait();
+			return Ok(None);
+		};
+		std::thread::sleep(backoff.min(left));
+		backoff = (backoff * 2).min(Duration::from_millis(5));
+	}
+}
+
 struct SyncReader {
 	thread: std::thread::JoinHandle<()>,
 	output: Arc<Mutex<OutputCapture>>,
+	done:   Arc<(Mutex<bool>, Condvar)>,
+}
+
+struct DoneSignal(Arc<(Mutex<bool>, Condvar)>);
+impl Drop for DoneSignal {
+	fn drop(&mut self) {
+		*self
+			.0
+			.0
+			.lock()
+			.unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+		self.0.1.notify_all();
+	}
 }
 
 /// Drain a child stream on a helper thread, mirroring [`read_capped`].
@@ -545,12 +613,17 @@ fn spawn_sync_reader(
 ) -> Option<SyncReader> {
 	let stream = stream?;
 	let output = Arc::new(Mutex::new(OutputCapture::default()));
+	let done = Arc::new((Mutex::new(false), Condvar::new()));
 	let capture = Arc::clone(&output);
+	let signal = Arc::clone(&done);
 	let thread = std::thread::Builder::new()
 		.name(name.into())
-		.spawn(move || read_capped_sync(stream, limit, &capture))
+		.spawn(move || {
+			let _done = DoneSignal(signal);
+			read_capped_sync(stream, limit, &capture);
+		})
 		.ok()?;
-	Some(SyncReader { thread, output })
+	Some(SyncReader { thread, output, done })
 }
 
 /// Synchronous mirror of [`read_capped`]: drain without blocking the child,
@@ -687,6 +760,7 @@ impl GitRepo {
 		options: &PushOptions,
 		cancel: Option<CancellationToken>,
 	) -> Result<()> {
+		let _inv = super::mutate::InvalidateOnDrop(self);
 		let mut args = vec!["push".to_owned(), "--no-follow-tags".to_owned()];
 		if options.force_with_lease {
 			args.push("--force-with-lease".to_owned());
@@ -715,6 +789,7 @@ impl GitRepo {
 		timeout: Option<Duration>,
 		cancel: Option<CancellationToken>,
 	) -> Result<()> {
+		let _inv = super::mutate::InvalidateOnDrop(self);
 		let args = vec!["fetch".to_owned(), remote.to_owned(), format!("+{source}:{target}")];
 		run_checked(self.root(), &args, &RunOptions {
 			timeout: Some(timeout.unwrap_or(NETWORK_TIMEOUT)),

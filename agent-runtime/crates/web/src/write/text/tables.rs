@@ -4,11 +4,11 @@ use std::ops::Range;
 
 use super::{Align, Element, Layout, Node, Reader, Style, attr};
 
-fn alignment(tag: &Element) -> Option<Align> {
+fn alignment(tag: Element<'_>) -> Option<Align> {
 	super::alignment(attr(tag, "align"))
 }
 
-fn span(tag: &Element, name: &str) -> usize {
+fn span(tag: Element<'_>, name: &str) -> usize {
 	let value = attr(tag, name);
 	let digits = value.bytes().take_while(u8::is_ascii_digit).count();
 	// Larger values are ignored by the simple-table layout, not clamped.
@@ -74,7 +74,7 @@ struct Table {
 }
 
 impl Table {
-	fn new(tag: &Element, columns: usize) -> Self {
+	fn new(tag: Element<'_>, columns: usize) -> Self {
 		Self {
 			columns,
 			align: alignment(tag),
@@ -90,7 +90,7 @@ impl Table {
 		}
 	}
 
-	fn add_columns(&mut self, tag: &Element, group: Option<Align>) {
+	fn add_columns(&mut self, tag: Element<'_>, group: Option<Align>) {
 		let count = span(tag, "span").max(1);
 		// Empty columns cost no display space. Bound metadata independently
 		// of untrusted numeric attributes, not by allocating for their value.
@@ -116,7 +116,7 @@ impl Table {
 
 	fn record(
 		&mut self,
-		tag: &Element,
+		tag: Element<'_>,
 		cursor: &mut Cursor,
 		row_align: Option<Align>,
 		raw: usize,
@@ -292,9 +292,9 @@ impl Table {
 }
 
 impl Reader<'_> {
-	pub(super) fn table(&mut self, tag: &Element) {
+	pub(super) fn table(&mut self, tag: Element<'_>) {
 		if self.pre {
-			return self.literal_table(tag.children.clone());
+			return self.literal_table(tag.children());
 		}
 		let nested = self.table_grid.replace(true).is_some();
 		if nested && self.layout.output.is_empty() && self.layout.line.is_empty() {
@@ -305,9 +305,9 @@ impl Reader<'_> {
 
 		let mut table = Table::new(tag, self.layout.columns);
 		if self.layout.output.is_empty()
-			&& let Some(i) = tag.children.start.checked_sub(2)
+			&& let Some(i) = tag.children().start.checked_sub(2)
 			&& i > 0
-			&& let Node::Text(text) = &self.dom[i]
+			&& let Some(text) = self.dom.text(i)
 			&& text.trim_ascii().is_empty()
 		{
 			table.initial_cell_space = false;
@@ -316,7 +316,7 @@ impl Reader<'_> {
 		self
 			.layout
 			.style(Style { align: table.align.unwrap_or(Align::Left), ..body });
-		self.table_parts(tag.children.clone(), &mut table);
+		self.table_parts(tag.children(), &mut table);
 		self
 			.layout
 			.boundary(usize::from(!nested && self.lists.is_empty()));
@@ -331,13 +331,10 @@ impl Reader<'_> {
 		let mut i = range.start;
 		while i < range.end {
 			if self.is_skipped(i) {
-				i = match &self.dom[i] {
-					Node::Text(_) => i + 1,
-					Node::Tag(tag) => tag.children.end,
-				};
+				i = self.dom.end(i);
 				continue;
 			}
-			let Node::Tag(tag) = &self.dom[i] else {
+			let Node::Tag(tag) = self.dom.node(i) else {
 				self.nodes(i..i + 1);
 				i += 1;
 				continue;
@@ -345,23 +342,23 @@ impl Reader<'_> {
 			match tag.name() {
 				"tr" => {
 					self.layout.boundary(0);
-					self.literal_table(tag.children.clone());
+					self.literal_table(tag.children());
 					self.layout.boundary(0);
 				},
 				"td" | "th" => {
 					self.layout.push(' ');
-					self.nodes(tag.children.clone());
+					self.nodes(tag.children());
 				},
 				"caption" => {
 					self.layout.boundary(1);
 					self.layout.literal("CAPTION: ");
-					self.nodes(tag.children.clone());
+					self.nodes(tag.children());
 					self.layout.boundary(1);
 				},
-				"thead" | "tbody" | "tfoot" => self.literal_table(tag.children.clone()),
+				"thead" | "tbody" | "tfoot" => self.literal_table(tag.children()),
 				_ => self.element(tag),
 			}
-			i = tag.children.end;
+			i = tag.end();
 		}
 	}
 
@@ -369,16 +366,13 @@ impl Reader<'_> {
 		let mut i = range.start;
 		while i < range.end {
 			if self.is_skipped(i) {
-				i = match &self.dom[i] {
-					Node::Text(_) => i + 1,
-					Node::Tag(tag) => tag.children.end,
-				};
+				i = self.dom.end(i);
 				continue;
 			}
-			let Node::Tag(tag) = &self.dom[i] else {
+			let Node::Tag(tag) = self.dom.node(i) else {
 				if self.layout.output.is_empty()
 					&& table.initial_cell_space
-					&& let Node::Text(t) = &self.dom[i]
+					&& let Some(t) = self.dom.text(i)
 					&& t.trim_ascii().is_empty()
 				{
 					table.initial_cell_space = false;
@@ -397,12 +391,11 @@ impl Reader<'_> {
 						c.free_row = 0;
 					}
 					table.group_align = alignment(tag);
-					self.table_parts(tag.children.clone(), table);
+					self.table_parts(tag.children(), table);
 				},
 				"colgroup" => {
 					let start = table.col_align.len();
-					for (_, child) in super::selected_nodes(self.dom, self.dropped, tag.children.clone())
-					{
+					for (_, child) in super::selected_nodes(self.dom, self.dropped, tag.children()) {
 						if let Node::Tag(col) = child
 							&& col.name() == "col"
 						{
@@ -418,7 +411,7 @@ impl Reader<'_> {
 				"caption" => {
 					self.layout.boundary(1);
 					self.layout.text("CAPTION: ");
-					self.nodes(tag.children.clone());
+					self.nodes(tag.children());
 					self.layout.boundary(1);
 				},
 				"td" | "th" => {
@@ -427,15 +420,15 @@ impl Reader<'_> {
 						self.layout.style.left = self.layout.body().left + 1;
 					}
 					self.layout.space = !self.layout.line.is_empty();
-					self.nodes(tag.children.clone());
+					self.nodes(tag.children());
 				},
 				_ => self.element(tag),
 			}
-			i = tag.children.end;
+			i = tag.end();
 		}
 	}
 
-	fn table_row(&mut self, row: &Element, table: &mut Table) {
+	fn table_row(&mut self, row: Element<'_>, table: &mut Table) {
 		self.layout.boundary(0);
 		let first = self.layout.output.is_empty() && table.initial_cell_space;
 		let old = self.layout.style;
@@ -450,17 +443,14 @@ impl Reader<'_> {
 		self.layout.style(style);
 		self.layout.next_left = body.left;
 		let mut cursor = Cursor { first_cell: table.cells.len(), ..Default::default() };
-		let mut i = row.children.start;
-		while i < row.children.end {
+		let mut i = row.children().start;
+		while i < row.end() {
 			if self.is_skipped(i) {
-				i = match &self.dom[i] {
-					Node::Text(_) => i + 1,
-					Node::Tag(tag) => tag.children.end,
-				};
+				i = self.dom.end(i);
 				continue;
 			}
-			let Node::Tag(tag) = &self.dom[i] else {
-				if let Node::Text(t) = &self.dom[i] {
+			let Node::Tag(tag) = self.dom.node(i) else {
+				if let Some(t) = self.dom.text(i) {
 					if !t.trim_ascii().is_empty() {
 						table.grid = false;
 					} else if first && cursor.column == 0 && t.contains(['\r', '\n']) {
@@ -477,7 +467,7 @@ impl Reader<'_> {
 				table.grid = false;
 				self.element(tag);
 			}
-			i = tag.children.end;
+			i = tag.end();
 		}
 		let begin = self.layout.output.len() + self.layout.gap;
 		let indent = self.layout.style.left
@@ -511,7 +501,7 @@ impl Reader<'_> {
 
 	fn table_cell(
 		&mut self,
-		tag: &Element,
+		tag: Element<'_>,
 		table: &mut Table,
 		cursor: &mut Cursor,
 		inherited: Option<Align>,
@@ -523,7 +513,7 @@ impl Reader<'_> {
 		let raw =
 			length + usize::from(byte != 0) + line_style.left.saturating_sub(self.layout.body().left);
 		self.layout.space = byte != 0;
-		self.nodes(tag.children.clone());
+		self.nodes(tag.children());
 		if self.table_grid == Some(false) {
 			table.grid = false;
 		}
@@ -534,7 +524,7 @@ impl Reader<'_> {
 		// A leading control can request its own separator even in an empty
 		// row. Unlike a literal &nbsp;, it doesn't belong to the cell.
 		let separated = byte != 0
-			|| super::selected_nodes(self.dom, self.dropped, tag.children.clone())
+			|| super::selected_nodes(self.dom, self.dropped, tag.children())
 				.find_map(|(_, n)| match n {
 					Node::Text(t) if t.trim_ascii().is_empty() => None,
 					Node::Tag(t) if matches!(t.name(), "input" | "select" | "img" | "button") => {

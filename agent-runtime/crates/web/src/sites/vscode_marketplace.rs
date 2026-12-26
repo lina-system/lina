@@ -1,218 +1,125 @@
 //! VS Code Marketplace (`marketplace.visualstudio.com/items?itemName=…`):
 //! extension metadata from the gallery `extensionquery` API.
 
-use std::{collections::HashMap, fmt::Write as _};
+use std::collections::HashMap;
 
 use serde_json::{Value, json};
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, arr_of, fetch, format_number, str_of};
+use super::{
+	Action, Context, Done, Fetch, Site, arr_of, fetch, format_number,
+	helpers::{Md, decode_lossy, host_is, query_param, raw_strs},
+	str_of,
+};
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "vscode-marketplace", open };
 
 const API: &str = "https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery";
-const METHOD: &str = "vscode-marketplace";
 const ACCEPT: &str = "application/json;api-version=7.2-preview.1";
 
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	if !matches!(
-		url.host_str()?,
-		"marketplace.visualstudio.com" | "www.marketplace.visualstudio.com"
-	) {
+	if !host_is(url, &["marketplace.visualstudio.com", "www.marketplace.visualstudio.com"])
+		|| !url.path().starts_with("/items")
+	{
 		return None;
 	}
-	if !url.path().starts_with("/items") {
-		return None;
-	}
-	// A second decode mirrors the TS handler's `decodeURIComponent` over the
-	// already-decoded query value.
-	let item = url
-		.query_pairs()
-		.find(|(key, _)| key.as_ref() == "itemName")?
-		.1;
-	let item = decode(&item);
+	let item = decode_lossy(&query_param(url, "itemName")?);
 	if !item.contains('.') {
 		return None;
 	}
-
 	let payload = json!({
 		"filters": [{ "criteria": [{ "filterType": 7, "value": item }] }],
 		"flags": 950
 	});
-	let request = {
-		let mut request = Fetch::post_json(API, &payload);
-		request.headers.retain(|(name, _)| name != "Accept");
-		request.header("Accept", ACCEPT)
-	};
-	fetch(request, move |reply, _| {
+	let mut req = Fetch::post_json(API, &payload);
+	req.headers.retain(|(k, _)| k != "Accept");
+	fetch(req.header("Accept", ACCEPT), move |reply, _| {
 		let data = reply.json_value()?;
-		let extension = data.pointer("/results/0/extensions/0")?;
-
-		let (publisher_from_url, extension_from_url) = item.split_once('.')?;
-		let publisher = extension.get("publisher");
-		let publisher_name = publisher
-			.and_then(|publisher| opt_str(publisher, "publisherName"))
-			.unwrap_or(publisher_from_url);
-		let extension_name = opt_str(extension, "extensionName").unwrap_or(extension_from_url);
-		let display_name = opt_str(extension, "displayName").unwrap_or(extension_name);
-		let description = opt_str(extension, "shortDescription")
-			.or_else(|| opt_str(extension, "description"))
-			.filter(|text| !text.is_empty());
-		let publisher_display = publisher.and_then(|publisher| opt_str(publisher, "displayName"));
-		let publisher_label = match publisher_display {
-			Some(display) if !display.is_empty() && display != publisher_name => {
-				format!("{display} ({publisher_name})")
-			},
-			Some(display) => display.to_owned(),
-			None => publisher_name.to_owned(),
+		let ext = data.pointer("/results/0/extensions/0")?;
+		let (pub_url, ext_url) = item.split_once('.')?;
+		let publisher = ext.get("publisher");
+		let pub_name = publisher
+			.and_then(|p| p["publisherName"].as_str())
+			.unwrap_or(pub_url);
+		let ext_name = ext["extensionName"].as_str().unwrap_or(ext_url);
+		let display = ext["displayName"].as_str().unwrap_or(ext_name);
+		let desc = ext["shortDescription"]
+			.as_str()
+			.or_else(|| ext["description"].as_str())
+			.filter(|s| !s.is_empty());
+		let pub_label = match publisher.and_then(|p| p["displayName"].as_str()) {
+			Some(d) if !d.is_empty() && d != pub_name => format!("{d} ({pub_name})"),
+			Some(d) => d.to_owned(),
+			None => pub_name.to_owned(),
 		};
-
-		let versions = arr_of(extension, "versions");
-		let version = versions
-			.first()
-			.and_then(|version| str_of(version, "version"));
-		let stats = statistics(extension);
-		let installs = stats
-			.get("install")
-			.or_else(|| stats.get("installs"))
-			.copied();
-		let rating =
-			format_rating(stats.get("averagerating").copied(), stats.get("ratingcount").copied());
+		let versions = arr_of(ext, "versions");
+		let stats: HashMap<_, _> = arr_of(ext, "statistics")
+			.iter()
+			.filter_map(|s| {
+				let k = s["statisticName"].as_str()?.trim().to_ascii_lowercase();
+				(!k.is_empty()).then_some((k, s["value"].as_f64()?))
+			})
+			.collect();
 		let repo = versions
 			.first()
-			.map(|version| arr_of(version, "properties"))
-			.and_then(repo_link)
-			.or_else(|| repo_link(arr_of(extension, "properties")));
-
-		let mut md = format!("# {display_name}\n\n");
-		if let Some(description) = description {
-			let _ = writeln!(md, "{description}\n");
-		}
-		let _ = writeln!(md, "**Identifier:** {publisher_name}.{extension_name}");
-		if !publisher_label.is_empty() {
-			let _ = writeln!(md, "**Publisher:** {publisher_label}");
-		}
-		if let Some(version) = version {
-			let _ = writeln!(md, "**Version:** {version}");
-		}
-		if let Some(installs) = installs {
-			let _ = writeln!(md, "**Installs:** {}", format_number(installs));
-		}
-		if let Some(rating) = rating {
-			let _ = writeln!(md, "**Rating:** {rating}");
-		}
-		let categories = arr_of(extension, "categories")
-			.iter()
-			.filter_map(Value::as_str)
-			.collect::<Vec<_>>();
-		if !categories.is_empty() {
-			let _ = writeln!(md, "**Categories:** {}", categories.join(", "));
-		}
-		let tags = arr_of(extension, "tags")
-			.iter()
-			.filter_map(Value::as_str)
-			.collect::<Vec<_>>();
-		if !tags.is_empty() {
-			let _ = writeln!(md, "**Tags:** {}", tags.join(", "));
-		}
-		if let Some(repo) = repo {
-			let _ = writeln!(md, "**Repository:** {repo}");
-		}
-		Done::new(md, METHOD)
+			.and_then(|v| repo_link(arr_of(v, "properties")))
+			.or_else(|| repo_link(arr_of(ext, "properties")));
+		let mut md = Md::new(display);
+		md.desc(desc)
+			.kv_req("Identifier", format_args!("{pub_name}.{ext_name}"))
+			.kv("Publisher", (!pub_label.is_empty()).then_some(pub_label))
+			.kv("Version", versions.first().and_then(|v| str_of(v, "version")))
+			.kv(
+				"Installs",
+				stats
+					.get("install")
+					.or_else(|| stats.get("installs"))
+					.copied()
+					.map(format_number),
+			)
+			.kv(
+				"Rating",
+				format_rating(stats.get("averagerating").copied(), stats.get("ratingcount").copied()),
+			)
+			.list_kv("Categories", &raw_strs(ext, "categories"))
+			.list_kv("Tags", &raw_strs(ext, "tags"))
+			.kv("Repository", repo);
+		Done::new(md.finish(), "vscode-marketplace")
 			.note("Fetched via VS Code Marketplace API")
 			.finish()
 	})
 }
 
-/// A string field, present even when empty (the TS handler tests nullishness).
-fn opt_str<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-	value.get(key)?.as_str()
-}
-
-/// `statisticName` (trimmed, lowercased) to numeric value.
-fn statistics(extension: &Value) -> HashMap<String, f64> {
-	arr_of(extension, "statistics")
-		.iter()
-		.filter_map(|stat| {
-			let name = stat.get("statisticName")?.as_str()?.trim().to_lowercase();
-			let value = stat.get("value")?.as_f64()?;
-			(!name.is_empty()).then_some((name, value))
-		})
-		.collect()
-}
-
-/// `4.5 (1.2K ratings)`, `4.5`, or `1.2K ratings`.
-fn format_rating(average: Option<f64>, count: Option<f64>) -> Option<String> {
-	let average = average.map(|average| {
-		let mut formatted = format!("{average:.2}");
-		if formatted.contains('.') {
-			while formatted.ends_with('0') {
-				formatted.pop();
-			}
-			if formatted.ends_with('.') {
-				formatted.pop();
-			}
-		}
-		formatted
+fn format_rating(avg: Option<f64>, count: Option<f64>) -> Option<String> {
+	let avg = avg.map(|a| {
+		let s = format!("{a:.2}");
+		s.trim_end_matches('0').trim_end_matches('.').to_owned()
 	});
-	match (average, count) {
-		(Some(average), Some(count)) => Some(format!("{average} ({} ratings)", format_number(count))),
-		(Some(average), None) => Some(average),
-		(None, Some(count)) => Some(format!("{} ratings", format_number(count))),
-		(None, None) => None,
+	match (avg, count) {
+		(Some(a), Some(c)) => Some(format!("{a} ({} ratings)", format_number(c))),
+		(Some(a), None) => Some(a),
+		(None, Some(c)) => Some(format!("{} ratings", format_number(c))),
+		_ => None,
 	}
 }
 
-/// The first `http` property that names a source repository.
 fn repo_link(props: &[Value]) -> Option<&str> {
-	let pairs = props
+	let pairs: Vec<_> = props
 		.iter()
-		.filter_map(|prop| {
-			let key = prop.get("key")?.as_str()?.trim();
-			let value = prop.get("value")?.as_str()?.trim();
-			(!key.is_empty() && value.starts_with("http")).then_some((key, value))
+		.filter_map(|p| {
+			let (k, v) = (p["key"].as_str()?.trim(), p["value"].as_str()?.trim());
+			(!k.is_empty() && v.starts_with("http")).then_some((k.to_ascii_lowercase(), v))
 		})
-		.collect::<Vec<_>>();
-	for (key, value) in pairs.iter().copied() {
-		let lower = key.to_lowercase();
-		if lower.contains("links.source") || lower.contains("repository") {
-			return Some(value);
-		}
-	}
-	for (key, value) in pairs.iter().copied() {
-		let lower = key.to_lowercase();
-		if lower == "source" || lower.ends_with(".source") {
-			return Some(value);
-		}
-	}
-	None
-}
-
-/// Percent-decode a URL component (UTF-8, `%XX`).
-fn decode(text: &str) -> String {
-	let bytes = text.as_bytes();
-	let mut out = Vec::with_capacity(bytes.len());
-	let mut i = 0;
-	while i < bytes.len() {
-		if bytes[i] == b'%'
-			&& i + 2 < bytes.len()
-			&& let (Some(high), Some(low)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
-		{
-			out.push(high << 4 | low);
-			i += 3;
-			continue;
-		}
-		out.push(bytes[i]);
-		i += 1;
-	}
-	String::from_utf8_lossy(&out).into_owned()
-}
-
-fn hex(byte: u8) -> Option<u8> {
-	(byte as char)
-		.to_digit(16)
-		.and_then(|digit| u8::try_from(digit).ok())
+		.collect();
+	pairs
+		.iter()
+		.find(|(k, _)| k.contains("links.source") || k.contains("repository"))
+		.or_else(|| {
+			pairs
+				.iter()
+				.find(|(k, _)| k == "source" || k.ends_with(".source"))
+		})
+		.map(|&(_, v)| v)
 }
 
 #[cfg(test)]

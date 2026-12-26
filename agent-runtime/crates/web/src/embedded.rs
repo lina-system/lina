@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use serde_json::Value;
 
 use crate::{
-	dom::{self, Node},
+	dom::{self, Doc, Node},
 	facts::Facts,
 };
 
@@ -126,10 +126,10 @@ fn state_content<'a>(value: &'a Value, parent_title: Option<&'a str>) -> Option<
 }
 
 /// The Open Graph title and the first description `accept` takes.
-fn open_graph(nodes: &[Node], accept: impl Fn(&str) -> bool) -> Option<Content<'_>> {
+fn open_graph<'a>(doc: &'a Doc<'a>, accept: impl Fn(&str) -> bool) -> Option<Content<'a>> {
 	let mut title = None;
 	let mut body = None;
-	for node in nodes {
+	for node in doc.iter() {
 		let Node::Tag(tag) = node else { continue };
 		if tag.name() != "meta" {
 			continue;
@@ -148,7 +148,7 @@ fn open_graph(nodes: &[Node], accept: impl Fn(&str) -> bool) -> Option<Content<'
 
 /// Recover substantial Markdown content for a script-rendered page without
 /// executing its scripts.
-pub fn extract(nodes: &[Node], facts: &Facts) -> Option<String> {
+pub fn extract(doc: &Doc<'_>, facts: &Facts) -> Option<String> {
 	let content = facts
 		.json_ld
 		.iter()
@@ -167,7 +167,7 @@ pub fn extract(nodes: &[Node], facts: &Facts) -> Option<String> {
 				state_content(page_props, None)
 			})
 		})
-		.or_else(|| open_graph(nodes, substantial));
+		.or_else(|| open_graph(doc, substantial));
 	if let Some(content) = content {
 		return Some(content.markdown(facts.title.as_deref()));
 	}
@@ -286,9 +286,9 @@ fn plain_text(value: &str) -> String {
 		push(value);
 		return out;
 	}
-	for node in dom::parse(value).unwrap_or_default() {
+	for node in dom::parse(value).unwrap_or_default().iter() {
 		if let Node::Text(text) = node {
-			push(&text);
+			push(text);
 		}
 	}
 	out
@@ -297,7 +297,7 @@ fn plain_text(value: &str) -> String {
 /// A script shell's Open Graph or meta description summary when [`extract`]
 /// finds no content: too short to stand in for the page while a browser can
 /// render it, but better than nothing.
-pub fn summary(nodes: &[Node], facts: &Facts) -> Option<String> {
+pub fn summary(doc: &Doc<'_>, facts: &Facts) -> Option<String> {
 	let sentence = |text: &str| {
 		text
 			.split_whitespace()
@@ -306,7 +306,7 @@ pub fn summary(nodes: &[Node], facts: &Facts) -> Option<String> {
 			.is_some()
 			&& !crate::wall::is_block_page(text)
 	};
-	open_graph(nodes, sentence)
+	open_graph(doc, sentence)
 		.or_else(|| {
 			let body = facts.description.as_deref().filter(|text| sentence(text))?;
 			Some(Content { title: None, body })

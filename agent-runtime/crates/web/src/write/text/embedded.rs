@@ -49,7 +49,7 @@ const TOOLBAR_RELATIONS: &[&str] = &[
 ];
 
 impl Reader<'_> {
-	pub(super) fn toolbar_link(&mut self, tag: &Element) {
+	pub(super) fn toolbar_link(&mut self, tag: Element<'_>) {
 		let rel = attr(tag, "rel");
 		let rev = attr(tag, "rev");
 		let supported = if flag(tag, "href") {
@@ -83,7 +83,7 @@ impl Reader<'_> {
 		}
 	}
 
-	pub(super) fn refresh(&mut self, tag: &Element) {
+	pub(super) fn refresh(&mut self, tag: Element<'_>) {
 		if !attr(tag, "http-equiv").eq_ignore_ascii_case("refresh") {
 			return;
 		}
@@ -125,7 +125,7 @@ impl Reader<'_> {
 		}
 	}
 
-	pub(super) fn image(&mut self, tag: &Element) {
+	pub(super) fn image(&mut self, tag: Element<'_>) {
 		// Alt text the Markdown writer omits (decorative, or repeated by the
 		// caption or label after it) is not shown here either.
 		if tag.name() == "img"
@@ -182,7 +182,7 @@ impl Reader<'_> {
 	}
 
 	pub(super) fn tab(&mut self, index: usize) {
-		let Node::Tag(tag) = &self.dom[index] else {
+		let Node::Tag(tag) = self.dom.node(index) else {
 			unreachable!()
 		};
 		let to = attr(tag, "to");

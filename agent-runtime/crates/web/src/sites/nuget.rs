@@ -1,225 +1,144 @@
 //! `NuGet` (`nuget.org`): the registration index for a package, the requested
 //! or latest catalog entry, and total downloads from the search API.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
 use super::{
-	Action, Context, Done, Fetch, Site, arr_of, fetch, format_number, iso_date, segment, str_of,
-	strs_of, u64_of,
+	Action, Context, Site, arr_of, format_number,
+	helpers::{Md, decode_lossy, fetch_json, host_is, strip_prefix_icase},
+	iso_date, segment, str_of, strs_of, u64_of,
 };
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "nuget", open };
 
-const METHOD: &str = "nuget";
-const REGISTRATION: &str = "https://api.nuget.org/v3/registration5-gz-semver2";
+const REG: &str = "https://api.nuget.org/v3/registration5-gz-semver2";
 
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	if !matches!(url.host_str()?, "www.nuget.org" | "nuget.org") {
+	if !host_is(url, &["www.nuget.org", "nuget.org"]) {
 		return None;
 	}
-	let path = url.path();
-	if !path.get(..10)?.eq_ignore_ascii_case("/packages/") {
+	let mut parts = strip_prefix_icase(url.path(), "/packages/")?.split('/');
+	let pkg = decode_lossy(parts.next()?);
+	if pkg.is_empty() {
 		return None;
 	}
-	let mut parts = path[10..].split('/');
-	let package = percent_decode(parts.next()?);
-	if package.is_empty() {
-		return None;
-	}
-	let requested = parts
-		.next()
-		.filter(|version| !version.is_empty())
-		.map(percent_decode);
-	let index = format!("{REGISTRATION}/{}/index.json", package.to_lowercase());
-	fetch(Fetch::get(index).accept_json(), move |reply, _| {
-		let index = reply.json_value()?;
+	let req = parts.next().filter(|v| !v.is_empty()).map(decode_lossy);
+	fetch_json(format!("{REG}/{}/index.json", pkg.to_lowercase()), move |index, _| {
 		let pages = arr_of(&index, "items").to_vec();
-		if pages.is_empty() {
-			return None;
-		}
-		walk(pages, Vec::new(), requested, package)
+		(!pages.is_empty())
+			.then(|| walk(pages, Vec::new(), req, pkg))
+			.flatten()
 	})
 }
 
-/// Resolve registration pages in order, fetching those whose items are remote.
 fn walk(
 	pages: Vec<Value>,
 	mut slots: Vec<Option<Vec<Value>>>,
-	requested: Option<String>,
-	package: String,
+	req: Option<String>,
+	pkg: String,
 ) -> Option<Action> {
 	let Some(page) = pages.first().cloned() else {
-		return finish(slots, requested, package);
+		return finish(slots, req, pkg);
 	};
 	let rest = pages[1..].to_vec();
-	if let Some(items) = entries(&page) {
+	if let Some(items) = page.get("items").and_then(Value::as_array).cloned() {
 		slots.push(Some(items));
-		return walk(rest, slots, requested, package);
+		return walk(rest, slots, req, pkg);
 	}
 	if let Some(id) = str_of(&page, "@id").map(str::to_owned) {
-		fetch(Fetch::get(id).accept_json(), move |reply, _| {
-			slots.push(reply.json_value().as_ref().and_then(entries));
-			walk(rest, slots, requested, package)
-		})
-	} else {
-		slots.push(None);
-		walk(rest, slots, requested, package)
+		return super::fetch(super::Fetch::get(id).accept_json(), move |reply, _| {
+			let items = reply
+				.json_value()
+				.and_then(|v| v.get("items")?.as_array().cloned());
+			slots.push(items);
+			walk(rest, slots, req, pkg)
+		});
 	}
+	slots.push(None);
+	walk(rest, slots, req, pkg)
 }
 
-fn entries(page: &Value) -> Option<Vec<Value>> {
-	page.get("items").and_then(Value::as_array).cloned()
-}
-
-/// Pick the requested or latest catalog entry, then fetch total downloads.
-fn finish(
-	slots: Vec<Option<Vec<Value>>>,
-	requested: Option<String>,
-	package: String,
-) -> Option<Action> {
-	let latest = slots
-		.last()?
-		.as_ref()
-		.filter(|items| !items.is_empty())?
-		.clone();
-	let target = requested
+fn finish(slots: Vec<Option<Vec<Value>>>, req: Option<String>, pkg: String) -> Option<Action> {
+	let latest = slots.last()?.as_ref().filter(|i| !i.is_empty())?.clone();
+	let target = req
 		.as_deref()
-		.and_then(|version| find_version(&slots, version))
-		.or_else(|| {
-			latest
-				.last()
-				.and_then(|item| item.get("catalogEntry").cloned())
-		})?;
+		.and_then(|ver| {
+			slots.iter().flatten().flatten().find_map(|item| {
+				let e = item.get("catalogEntry")?;
+				str_of(e, "version")?
+					.eq_ignore_ascii_case(ver)
+					.then(|| e.clone())
+			})
+		})
+		.or_else(|| latest.last()?.get("catalogEntry").cloned())?;
 	let query = format!(
 		"https://api.nuget.org/v3/query?q=packageid:{}&prerelease=true&take=1",
-		segment(&package)
+		segment(&pkg)
 	);
-	fetch(Fetch::get(query).accept_json(), move |reply, _| {
-		let downloads = reply.json_value().and_then(|data| {
-			arr_of(&data, "data")
-				.first()
-				.and_then(|entry| u64_of(entry, "totalDownloads"))
-		});
-		let markdown = render(&target, &latest, downloads);
-		Done::new(markdown, METHOD)
-			.title(str_of(&target, "id").unwrap_or_default())
-			.note("Fetched via NuGet API")
-			.finish()
+	super::fetch(super::Fetch::get(query).accept_json(), move |reply, _| {
+		let downloads = reply
+			.json_value()
+			.and_then(|d| u64_of(arr_of(&d, "data").first()?, "totalDownloads"));
+		render(&target, &latest, downloads).done(
+			"nuget",
+			str_of(&target, "id").unwrap_or_default(),
+			"Fetched via NuGet API",
+		)
 	})
 }
 
-fn find_version(slots: &[Option<Vec<Value>>], version: &str) -> Option<Value> {
-	slots.iter().flatten().flatten().find_map(|item| {
-		let entry = item.get("catalogEntry")?;
-		let candidate = str_of(entry, "version")?;
-		candidate
-			.eq_ignore_ascii_case(version)
-			.then(|| entry.clone())
-	})
-}
-
-fn render(entry: &Value, latest: &[Value], downloads: Option<u64>) -> String {
-	let mut md = format!("# {}\n\n", str_of(entry, "id").unwrap_or_default());
-	if let Some(description) = str_of(entry, "description") {
-		let _ = write!(md, "{description}\n\n");
-	}
-	let _ = write!(md, "**Version:** {}", str_of(entry, "version").unwrap_or("?"));
-	if let Some(license) = str_of(entry, "licenseExpression") {
-		let _ = write!(md, " · **License:** {license}");
-	} else if let Some(url) = str_of(entry, "licenseUrl") {
-		let _ = write!(md, " · **License:** [View]({url})");
-	}
-	md.push('\n');
-	if let Some(total) = downloads {
-		let _ = writeln!(md, "**Total Downloads:** {}", format_number(total as f64));
-	}
-	if let Some(authors) = str_of(entry, "authors") {
-		let _ = writeln!(md, "**Authors:** {authors}");
-	}
-	if let Some(project) = str_of(entry, "projectUrl") {
-		let _ = writeln!(md, "**Project URL:** {project}");
-	}
-	let tags = strs_of(entry, "tags");
-	if !tags.is_empty() {
-		let _ = writeln!(md, "**Tags:** {}", tags.join(", "));
-	}
-	if let Some(published) = str_of(entry, "published").and_then(iso_date) {
-		let _ = writeln!(md, "**Published:** {published}");
-	}
-
+fn render(entry: &Value, latest: &[Value], downloads: Option<u64>) -> Md {
+	let mut md = Md::new(str_of(entry, "id").unwrap_or_default());
+	let lic = str_of(entry, "licenseExpression")
+		.map(str::to_owned)
+		.or_else(|| str_of(entry, "licenseUrl").map(|u| format!("[View]({u})")));
+	md.desc(str_of(entry, "description"))
+		.row_str(&[
+			("Version", Some(str_of(entry, "version").unwrap_or("?").to_owned())),
+			("License", lic),
+		])
+		.kv("Total Downloads", downloads.map(|n| format_number(n as f64)))
+		.kv("Authors", str_of(entry, "authors"))
+		.kv("Project URL", str_of(entry, "projectUrl"))
+		.list_kv("Tags", &strs_of(entry, "tags"))
+		.kv("Published", str_of(entry, "published").and_then(iso_date));
 	let groups = arr_of(entry, "dependencyGroups");
-	if groups
-		.iter()
-		.any(|group| !arr_of(group, "dependencies").is_empty())
-	{
-		md.push_str("\n## Dependencies\n\n");
-		for group in groups {
-			let dependencies = arr_of(group, "dependencies");
-			if dependencies.is_empty() {
+	if groups.iter().any(|g| !arr_of(g, "dependencies").is_empty()) {
+		md.h2("Dependencies");
+		for g in groups {
+			let deps = arr_of(g, "dependencies");
+			if deps.is_empty() {
 				continue;
 			}
-			let _ =
-				write!(md, "### {}\n\n", str_of(group, "targetFramework").unwrap_or("All Frameworks"));
-			for dependency in dependencies {
-				let _ = writeln!(
-					md,
-					"- {} ({})",
-					str_of(dependency, "id").unwrap_or_default(),
-					str_of(dependency, "range").unwrap_or_default()
-				);
+			md.fmt(format_args!(
+				"### {}\n\n",
+				str_of(g, "targetFramework").unwrap_or("All Frameworks")
+			));
+			for d in deps {
+				md.fmt(format_args!(
+					"- {} ({})\n",
+					str_of(d, "id").unwrap_or_default(),
+					str_of(d, "range").unwrap_or_default()
+				));
 			}
-			md.push('\n');
+			md.nl();
 		}
 	}
-
 	if latest.len() > 1 {
-		md.push_str("## Recent Versions\n\n");
+		md.raw("## Recent Versions\n\n");
 		for item in latest.iter().rev().take(5) {
-			let entry = item.get("catalogEntry");
-			let version = entry
-				.and_then(|entry| str_of(entry, "version"))
-				.unwrap_or("?");
-			let published = entry
-				.and_then(|entry| str_of(entry, "published"))
-				.and_then(iso_date)
-				.unwrap_or("unknown");
-			let _ = writeln!(md, "- **{version}** ({published})");
+			let e = item.get("catalogEntry");
+			md.fmt(format_args!(
+				"- **{}** ({})\n",
+				e.and_then(|e| str_of(e, "version")).unwrap_or("?"),
+				e.and_then(|e| str_of(e, "published"))
+					.and_then(iso_date)
+					.unwrap_or("unknown")
+			));
 		}
 	}
 	md
-}
-
-/// Decode `%XX` escapes; invalid escapes pass through.
-fn percent_decode(text: &str) -> String {
-	let bytes = text.as_bytes();
-	let mut out = Vec::with_capacity(bytes.len());
-	let mut index = 0;
-	while index < bytes.len() {
-		if bytes[index] == b'%'
-			&& index + 2 < bytes.len()
-			&& let (Some(high), Some(low)) = (hex(bytes[index + 1]), hex(bytes[index + 2]))
-		{
-			out.push(high << 4 | low);
-			index += 3;
-		} else {
-			out.push(bytes[index]);
-			index += 1;
-		}
-	}
-	String::from_utf8_lossy(&out).into_owned()
-}
-
-const fn hex(byte: u8) -> Option<u8> {
-	match byte {
-		b'0'..=b'9' => Some(byte - b'0'),
-		b'a'..=b'f' => Some(byte - b'a' + 10),
-		b'A'..=b'F' => Some(byte - b'A' + 10),
-		_ => None,
-	}
 }
 
 #[cfg(test)]

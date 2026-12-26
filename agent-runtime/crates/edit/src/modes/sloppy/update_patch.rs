@@ -1,6 +1,5 @@
-//! A foreign update hunk must not pass through sloppy's marker recovery or
-//! Codex's first-match patch placement. Parse the entire tool argument first,
-//! then place each hunk exactly once against the original file.
+//! Strict parser/applier for foreign `*** Update File:` + `@@` hunks so they
+//! never enter sloppy's marker recovery or Codex's first-match placement.
 
 use std::collections::HashSet;
 
@@ -16,12 +15,12 @@ const UPDATE: &str = "*** Update File: ";
 
 pub(super) struct Update<'a> {
 	path: &'a str,
-	/// Complete hunk rows, including their `@@` separators and diff prefixes.
 	rows: Vec<&'a str>,
 }
 
-/// `None` delegates to sloppy. Dispatch only on the first section's shape:
-/// a later `@@` in a Find or Insert body is not a patch opener.
+/// `None` delegates to sloppy; dispatch only on the first section's shape so
+/// a later `@@` inside a Find or Insert body is never treated as a patch
+/// opener.
 pub(super) fn parse(input: &str) -> Option<EditResult<Vec<Update<'_>>>> {
 	let mut lines = input
 		.lines()
@@ -60,8 +59,7 @@ fn parse_updates<'a>(
 		let mut rows = Vec::new();
 		while lines.next_if_eq(&"@@").is_some() {
 			rows.push("@@");
-			let mut has_old = false;
-			let mut has_change = false;
+			let (mut has_old, mut has_change) = (false, false);
 			while let Some(row) = lines.next_if(|row| row.starts_with([' ', '-', '+'])) {
 				has_old |= !row.starts_with('+');
 				has_change |= !row.starts_with(' ');
@@ -83,24 +81,23 @@ fn parse_updates<'a>(
 pub(super) fn inspect(input: &str, parsed: EditResult<Vec<Update<'_>>>) -> Inspection {
 	let mut inspection = Inspection::default();
 	let Ok(updates) = parsed else {
-		// A partially streamed payload may already name more than one file.
-		// Prefixes are significant: ` *** Update File: ...` is context.
+		// Prefixes stay significant: ` *** Update File: ...` is context.
 		inspection.paths.extend(input.lines().filter_map(|line| {
 			line
 				.strip_prefix(UPDATE)
-				.filter(|path| !path.is_empty())
+				.filter(|p| !p.is_empty())
 				.map(str::to_owned)
 		}));
 		return inspection;
 	};
 	for update in updates {
+		let digest = update
+			.rows
+			.iter()
+			.filter_map(|row| row.strip_prefix('+'))
+			.collect::<Vec<_>>()
+			.join("\n");
 		inspection.paths.push(update.path.to_owned());
-		let mut added = update.rows.iter().filter_map(|row| row.strip_prefix('+'));
-		let mut digest = added.next().unwrap_or_default().to_owned();
-		for row in added {
-			digest.push('\n');
-			digest.push_str(row);
-		}
 		inspection.entries.push((update.path.to_owned(), digest));
 	}
 	inspection
@@ -123,7 +120,7 @@ impl Update<'_> {
 			let mut matches = lines
 				.windows(old.len())
 				.enumerate()
-				.filter(|(_, window)| *window == old.as_slice());
+				.filter(|(_, win)| *win == old.as_slice());
 			let Some((start, _)) = matches.next() else {
 				return Err(EditError::apply(format!(
 					"Failed to find exact hunk lines in {}.",
@@ -166,8 +163,8 @@ impl Update<'_> {
 	}
 }
 
-/// In particular, don't ask the host to invent a suffix match for a missing
-/// target. Two authored paths resolving to one file cannot stage two writes.
+/// Refuses suffix recovery for missing targets and rejects duplicate canonical
+/// targets in one patch.
 pub(super) fn map_files<T>(
 	updates: &[Update<'_>],
 	files: &mut dyn FileSource,

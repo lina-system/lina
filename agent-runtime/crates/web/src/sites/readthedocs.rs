@@ -5,21 +5,20 @@ use std::{fmt::Write as _, ops::Range};
 
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, fetch, html_to_markdown};
-use crate::dom::{self, Element, Node};
+use super::{
+	Action, Context, Done, Fetch, Site, fetch,
+	helpers::{decode_lossy, dom_escape, dom_find, dom_has_class, dom_text, strip_suffix_icase},
+	html_to_markdown,
+};
+use crate::dom::{self, Doc, Node};
 
 /// Registry entry.
 pub const SITE: Site = Site { name: "readthedocs", open };
 
-const METHOD: &str = "readthedocs";
-/// A raw source body larger than this is not the page's text.
 const MAX_SOURCE_BYTES: usize = 1_000_000;
-/// Attributes worth carrying into the HTML handed to the Markdown renderer.
 const KEPT_ATTRS: [&str; 6] = ["href", "src", "alt", "title", "id", "class"];
-/// Classes of chrome removed from the main content.
 const REMOVED_CLASSES: [&str; 6] =
 	["headerlink", "viewcode-link", "sidebar", "related", "sphinxsidebar", "toctree-wrapper"];
-/// Directories a docs root lives in (`docs/`, `doc/source/`, …).
 const DOCS_ROOT_DIR: [&str; 6] = ["docs", "doc", "documentation", "source", "src", "content"];
 
 fn open(url: &Url, _: &Context) -> Option<Action> {
@@ -33,37 +32,44 @@ fn open(url: &Url, _: &Context) -> Option<Action> {
 	fetch(Fetch::get(url.as_str()), move |reply, _| {
 		let html = reply.body_text()?;
 		let final_url = Url::parse(&reply.url).ok().unwrap_or(requested);
-		let nodes = dom::parse(&html).ok()?;
-
-		let mut notes: Vec<String> = Vec::new();
-		let root = if let Some(index) = main_content(&nodes) {
-			Some(index)
-		} else {
+		let doc = dom::parse(&html).ok()?;
+		let mut notes = Vec::new();
+		let all = 0..doc.len();
+		let root = [
+			dom_find(&doc, all.clone(), |t| dom_has_class(t, "document")),
+			dom_find(&doc, all.clone(), |t| {
+				t.attr("role").is_some_and(|r| {
+					r.split_ascii_whitespace()
+						.any(|x| x.eq_ignore_ascii_case("main"))
+				})
+			}),
+			dom_find(&doc, all.clone(), |t| t.name() == "main"),
+			dom_find(&doc, all.clone(), |t| dom_has_class(t, "rst-content")),
+			dom_find(&doc, all.clone(), |t| dom_has_class(t, "body")),
+		]
+		.into_iter()
+		.flatten()
+		.next()
+		.or_else(|| {
 			notes.push("Using full body content (no main content div found)".to_owned());
-			find_body(&nodes)
-		};
-		let content = root.map_or_else(String::new, |index| {
-			let mut html = String::new();
-			serialize(&nodes, children(&nodes, index), &mut html);
-			html_to_markdown(&html, None).trim().to_owned()
+			dom_find(&doc, all, |t| t.name() == "body")
 		});
-
-		let page = final_url.path().to_owned();
-		let Some(source) = edit_source(&nodes, &page, &mut notes) else {
+		let content = root.map_or_else(String::new, |(_, el)| {
+			let mut buf = String::new();
+			serialize(&doc, el.children(), &mut buf);
+			html_to_markdown(&buf, None).trim().to_owned()
+		});
+		let Some(source) = edit_source(&doc, final_url.path(), &mut notes) else {
 			return finish(content, notes);
 		};
 		fetch(Fetch::get(source.clone()), move |reply, _| {
 			match reply
 				.body_text()
-				.filter(|text| !text.is_empty() && text.len() < MAX_SOURCE_BYTES)
+				.filter(|t| !t.is_empty() && t.len() < MAX_SOURCE_BYTES)
 			{
 				Some(text) => {
 					notes.push(format!("Fetched raw source from {source}"));
-					let mut done = Done::new(text, METHOD);
-					for note in notes {
-						done = done.note(note);
-					}
-					done.finish()
+					done_with_notes(text, notes)
 				},
 				None => finish(content, notes),
 			}
@@ -71,172 +77,84 @@ fn open(url: &Url, _: &Context) -> Option<Action> {
 	})
 }
 
-/// Finish on the extracted content, or say it could not be extracted.
 fn finish(mut content: String, mut notes: Vec<String>) -> Option<Action> {
 	if content.is_empty() {
 		"No content extracted from Read the Docs page".clone_into(&mut content);
 		notes.push("Failed to extract content".to_owned());
 	}
-	let mut done = Done::new(content, METHOD);
+	done_with_notes(content, notes)
+}
+
+fn done_with_notes(content: String, notes: Vec<String>) -> Option<Action> {
+	let mut done = Done::new(content, "readthedocs");
 	for note in notes {
 		done = done.note(note);
 	}
 	done.finish()
 }
 
-/// The child node range of the element (or text) at `index`.
-fn children(nodes: &[Node], index: usize) -> Range<usize> {
-	match &nodes[index] {
-		Node::Tag(tag) => tag.children.clone(),
-		Node::Text(_) => index..index + 1,
-	}
-}
-
-/// A main-content selector: `.document`, `[role="main"]`, `main`,
-/// `.rst-content`, `.body`.
-enum Selector {
-	Class(&'static str),
-	Role,
-	Tag(&'static str),
-}
-
-const MAIN_SELECTORS: [Selector; 5] = [
-	Selector::Class("document"),
-	Selector::Role,
-	Selector::Tag("main"),
-	Selector::Class("rst-content"),
-	Selector::Class("body"),
-];
-
-fn matches_selector(node: &Node, selector: &Selector) -> bool {
-	let Node::Tag(tag) = node else {
-		return false;
-	};
-	match selector {
-		Selector::Class(class) => contains_class(tag, class),
-		Selector::Role => roles(tag).any(|role| role.eq_ignore_ascii_case("main")),
-		Selector::Tag(name) => tag.name() == *name,
-	}
-}
-
-fn contains_class(tag: &Element, class: &str) -> bool {
-	tag.attr("class").is_some_and(|classes| {
-		classes
-			.split_ascii_whitespace()
-			.any(|candidate| candidate == class)
-	})
-}
-
-fn roles(tag: &Element) -> impl Iterator<Item = &str> {
-	tag.attr("role")
-		.unwrap_or_default()
-		.split_ascii_whitespace()
-}
-
-fn find(nodes: &[Node], selector: &Selector) -> Option<usize> {
-	(0..nodes.len()).find(|index| matches_selector(&nodes[*index], selector))
-}
-
-fn main_content(nodes: &[Node]) -> Option<usize> {
-	MAIN_SELECTORS
-		.iter()
-		.find_map(|selector| find(nodes, selector))
-}
-
-fn find_body(nodes: &[Node]) -> Option<usize> {
-	find(nodes, &Selector::Tag("body"))
-}
-
-/// Navigation, sidebars and footers that are removed from the main content.
-fn removed(tag: &Element) -> bool {
-	matches!(tag.name(), "nav" | "footer")
-		|| REMOVED_CLASSES
-			.iter()
-			.any(|class| contains_class(tag, class))
-}
-
-/// Re-serialize the main content so the Markdown renderer sees only it.
-fn serialize(nodes: &[Node], range: Range<usize>, out: &mut String) {
-	let mut index = range.start;
-	while index < range.end {
-		match &nodes[index] {
+fn serialize(doc: &Doc<'_>, range: Range<usize>, out: &mut String) {
+	let mut i = range.start;
+	while i < range.end {
+		match doc.node(i) {
 			Node::Text(text) => {
-				escape(text, out);
-				index += 1;
+				dom_escape(text, true, out);
+				i += 1;
 			},
 			Node::Tag(tag) => {
-				if removed(tag) {
-					index = tag.children.end;
+				if matches!(tag.name(), "nav" | "footer")
+					|| REMOVED_CLASSES.iter().any(|c| dom_has_class(tag, c))
+				{
+					i = tag.end();
 					continue;
 				}
 				let _ = write!(out, "<{}", tag.name());
 				for key in KEPT_ATTRS {
-					if let Some(value) = tag.attr(key) {
+					if let Some(val) = tag.attr(key) {
 						let _ = write!(out, " {key}=\"");
-						escape(value, out);
+						dom_escape(val, true, out);
 						out.push('"');
 					}
 				}
 				out.push('>');
-				serialize(nodes, tag.children.clone(), out);
+				serialize(doc, tag.children(), out);
 				let _ = write!(out, "</{}>", tag.name());
-				index = tag.children.end;
+				i = tag.end();
 			},
 		}
 	}
 }
 
-fn escape(text: &str, out: &mut String) {
-	for character in text.chars() {
-		match character {
-			'&' => out.push_str("&amp;"),
-			'<' => out.push_str("&lt;"),
-			'>' => out.push_str("&gt;"),
-			'"' => out.push_str("&quot;"),
-			other => out.push(other),
-		}
-	}
-}
-
-/// The raw-source URL of the page's own Edit link, when its repo ref matches
-/// the requested documentation version.
-fn edit_source(nodes: &[Node], final_path: &str, notes: &mut Vec<String>) -> Option<String> {
-	let version = version_slug(final_path);
-	let page = doc_path(final_path.split('/').skip(3), Extension::Html);
-	for node in nodes {
-		let Node::Tag(tag) = node else {
+fn edit_source(doc: &Doc<'_>, final_path: &str, notes: &mut Vec<String>) -> Option<String> {
+	let version = match final_path.split('/').collect::<Vec<_>>().as_slice() {
+		[_, lang, ver, _, ..] if !lang.is_empty() && !ver.is_empty() => Some(*ver),
+		_ => None,
+	};
+	let page = doc_path(final_path.split('/').skip(3), false);
+	for node in doc {
+		let Node::Tag(tag) = node else { continue };
+		let Some(href) = (tag.name() == "a").then(|| tag.attr("href")).flatten() else {
 			continue;
 		};
-		if tag.name() != "a" {
+		if !(href.contains("github.com") || href.contains("gitlab.com"))
+			|| !dom_text(doc, tag.children())
+				.to_ascii_lowercase()
+				.contains("edit")
+		{
 			continue;
 		}
-		let Some(href) = tag.attr("href") else {
-			continue;
-		};
-		if !(href.contains("github.com") || href.contains("gitlab.com")) {
-			continue;
-		}
-		let mut text = String::new();
-		push_text(nodes, tag.children.clone(), &mut text);
-		if !text.to_lowercase().contains("edit") {
-			continue;
-		}
-		// A body link can say "edit" too and point at any repository; only the
-		// page's own Edit link names the file the page was built from.
+		// Only the page's own Edit link names the file this page was built from.
 		let Some((reference, file)) = source_link(href) else {
 			continue;
 		};
-		if !builds_page(&doc_path(file.split('/'), Extension::Source), &page) {
+		if !builds_page(&doc_path(file.split('/'), true), &page) {
 			continue;
 		}
-		let matches_version = version
-			.as_deref()
-			.is_some_and(|slug| matches!(slug, "latest" | "stable") || slug == reference);
-		if !matches_version {
+		if !version.is_some_and(|s| matches!(s, "latest" | "stable") || s == reference) {
 			notes.push(format!(
 				"Skipped raw source from {href}: repository ref does not match documentation version \
 				 {}",
-				version.as_deref().unwrap_or("(unknown)")
+				version.unwrap_or("(unknown)")
 			));
 			continue;
 		}
@@ -249,151 +167,61 @@ fn edit_source(nodes: &[Node], final_path: &str, notes: &mut Vec<String>) -> Opt
 	None
 }
 
-/// The `(ref, path)` of a `/blob/…`, `/raw/…` or `/edit/…` URL.
 fn source_link(href: &str) -> Option<(&str, &str)> {
-	let marker = ["/blob/", "/raw/", "/edit/"]
-		.iter()
-		.filter_map(|marker| href.find(marker).map(|at| (at, marker.len())))
-		.min_by_key(|(at, _)| *at)?;
-	let rest = href.get(marker.0 + marker.1..)?;
-	let slash = rest.find('/')?;
-	let reference = &rest[..slash];
-	let file = rest[slash + 1..].split(['#', '?']).next().unwrap_or("");
+	let (at, len) = ["/blob/", "/raw/", "/edit/"]
+		.into_iter()
+		.filter_map(|m| href.find(m).map(|at| (at, m.len())))
+		.min_by_key(|&(at, _)| at)?;
+	let (reference, rest) = href.get(at + len..)?.split_once('/')?;
+	let file = rest.split(['#', '?']).next().unwrap_or("");
 	(!reference.is_empty() && !file.is_empty()).then_some((reference, file))
 }
 
-fn push_text(nodes: &[Node], range: Range<usize>, out: &mut String) {
-	let mut index = range.start;
-	while index < range.end {
-		match &nodes[index] {
-			Node::Text(text) => {
-				out.push_str(text);
-				index += 1;
-			},
-			Node::Tag(tag) => {
-				push_text(nodes, tag.children.clone(), out);
-				index = tag.children.end;
-			},
-		}
-	}
-}
-
-/// The requested docs version is the second path segment (`/<lang>/<slug>/…`).
-fn version_slug(path: &str) -> Option<String> {
-	let parts: Vec<&str> = path.split('/').collect();
-	let [_, language, version, _, ..] = parts.as_slice() else {
-		return None;
-	};
-	(!language.is_empty() && !version.is_empty()).then(|| (*version).to_owned())
-}
-
-/// A page path without the file extension or a trailing index/README.
 struct DocPath {
-	/// Decoded path segments.
 	segments: Vec<String>,
-	/// The path named an index or README file (or the docs root).
 	index:    bool,
 }
 
-#[derive(Clone, Copy)]
-enum Extension {
-	/// Builders name output files `.html`.
-	Html,
-	/// Source files carry any extension.
-	Source,
-}
-
-fn doc_path<'a>(segments: impl Iterator<Item = &'a str>, extension: Extension) -> DocPath {
-	let mut parts: Vec<String> = segments
-		.filter(|segment| !segment.is_empty())
-		.map(percent_decode)
+fn doc_path<'a>(segments: impl Iterator<Item = &'a str>, is_source: bool) -> DocPath {
+	let mut parts: Vec<_> = segments
+		.filter(|s| !s.is_empty())
+		.map(decode_lossy)
 		.collect();
-	let last = parts
-		.pop()
-		.map(|segment| strip_extension(&segment, extension));
+	let last = parts.pop().map(|seg| {
+		if is_source {
+			match seg.rfind('.') {
+				Some(dot) if dot + 1 != seg.len() => seg[..dot].to_owned(),
+				_ => seg,
+			}
+		} else {
+			[".html", ".htm"]
+				.into_iter()
+				.find_map(|ext| strip_suffix_icase(&seg, ext))
+				.map_or_else(|| seg.clone(), str::to_owned)
+		}
+	});
 	let index = last
 		.as_ref()
-		.is_none_or(|last| last.eq_ignore_ascii_case("index") || last.eq_ignore_ascii_case("readme"));
+		.is_none_or(|l| l.eq_ignore_ascii_case("index") || l.eq_ignore_ascii_case("readme"));
 	if !index && let Some(last) = last {
 		parts.push(last);
 	}
 	DocPath { segments: parts, index }
 }
 
-fn strip_extension(segment: &str, extension: Extension) -> String {
-	match extension {
-		Extension::Html => {
-			for suffix in [".html", ".htm"] {
-				if let Some(head) = segment
-					.len()
-					.checked_sub(suffix.len())
-					.map(|length| &segment[..length])
-					&& segment[head.len()..].eq_ignore_ascii_case(suffix)
-				{
-					return head.to_owned();
-				}
-			}
-			segment.to_owned()
-		},
-		Extension::Source => segment.rfind('.').map_or_else(
-			|| segment.to_owned(),
-			|dot| {
-				if dot + 1 == segment.len() {
-					segment.to_owned()
-				} else {
-					segment[..dot].to_owned()
-				}
-			},
-		),
-	}
-}
-
-/// A page at `docs/a/b` builds from `a/b.md`, `a/b/index.rst`, …, under any
-/// docs root in the repository.
 fn builds_page(source: &DocPath, page: &DocPath) -> bool {
 	if page.segments.is_empty() {
 		return source.index
-			&& source.segments.iter().all(|segment| {
-				DOCS_ROOT_DIR
-					.iter()
-					.any(|root| root.eq_ignore_ascii_case(segment))
-			});
+			&& source
+				.segments
+				.iter()
+				.all(|s| DOCS_ROOT_DIR.iter().any(|r| r.eq_ignore_ascii_case(s)));
 	}
-	let Some(offset) = source.segments.len().checked_sub(page.segments.len()) else {
-		return false;
-	};
-	page
+	source
 		.segments
-		.iter()
-		.enumerate()
-		.all(|(index, segment)| source.segments[offset + index] == *segment)
-}
-
-fn percent_decode(segment: &str) -> String {
-	let bytes = segment.as_bytes();
-	let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
-	let mut index = 0;
-	while index < bytes.len() {
-		match (
-			bytes[index],
-			bytes.get(index + 1).copied().and_then(hex),
-			bytes.get(index + 2).copied().and_then(hex),
-		) {
-			(b'%', Some(high), Some(low)) => {
-				out.push(high * 16 + low);
-				index += 3;
-			},
-			(byte, ..) => {
-				out.push(byte);
-				index += 1;
-			},
-		}
-	}
-	String::from_utf8_lossy(&out).into_owned()
-}
-
-fn hex(byte: u8) -> Option<u8> {
-	(byte as char).to_digit(16).map(|digit| digit as u8)
+		.len()
+		.checked_sub(page.segments.len())
+		.is_some_and(|off| source.segments[off..] == page.segments)
 }
 
 #[cfg(test)]

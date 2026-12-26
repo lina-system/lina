@@ -1,207 +1,105 @@
 //! F-Droid (`f-droid.org/packages/<app>`): package metadata from the F-Droid
 //! API, with localized name, summary and description.
 
-use std::{fmt::Write as _, sync::LazyLock};
-
-use regex::Regex;
 use serde_json::Value;
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, arr_of, fetch, segment, str_of, u64_of};
+use super::{
+	Action, Context, Site, arr_of,
+	helpers::{Md, decode_lossy, fetch_json, host_segs, push_unique, raw_strs},
+	segment, str_of, u64_of,
+};
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "fdroid", open };
 
-const METHOD: &str = "fdroid";
-
-static PACKAGE_PATH: LazyLock<Regex> =
-	LazyLock::new(|| Regex::new(r"^/(?:en/)?packages/([^/]+)").unwrap());
-
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	if !matches!(url.host_str()?, "f-droid.org" | "www.f-droid.org") {
+	let segs = host_segs(url, &["f-droid.org", "www.f-droid.org"])?;
+	let pkg = match segs.as_slice() {
+		["packages", p, ..] | ["en", "packages", p, ..] => decode_lossy(p),
+		_ => return None,
+	};
+	if pkg.is_empty() {
 		return None;
 	}
-	let package = percent_decode(PACKAGE_PATH.captures(url.path())?.get(1)?.as_str());
-	if package.is_empty() {
-		return None;
-	}
-	fetch(
-		Fetch::get(format!("https://f-droid.org/api/v1/packages/{}", segment(&package)))
-			.accept_json(),
-		move |reply, _| {
-			let data = reply.json_value()?;
-			let display_name = localized(data.get("name")).unwrap_or_else(|| package.clone());
-			let summary = localized(data.get("summary"));
-			let description = localized(data.get("description"));
-			let author = author(&data).map(str::to_owned);
-			let email = author_email(&data).map(str::to_owned);
-			let features = anti_features(&data);
-
-			let mut md = format!("# {display_name}\n\n");
-			if let Some(summary) = &summary {
-				let _ = write!(md, "{summary}\n\n");
+	let api = format!("https://f-droid.org/api/v1/packages/{}", segment(&pkg));
+	fetch_json(api, move |data, _| {
+		let name = localized(data.get("name")).unwrap_or_else(|| pkg.clone());
+		let author = str_of(&data, "authorName")
+			.or_else(|| {
+				data
+					.get("author")
+					.and_then(Value::as_str)
+					.map(str::trim)
+					.filter(|s| !s.is_empty())
+			})
+			.or_else(|| data.get("author").and_then(|a| str_of(a, "name")))
+			.or_else(|| str_of(&data, "authorEmail"));
+		let email = str_of(&data, "authorEmail")
+			.or_else(|| data.get("author").and_then(|a| str_of(a, "email")));
+		let mut features = Vec::new();
+		for src in std::iter::once(&data).chain(arr_of(&data, "packages")) {
+			for f in arr_of(src, "antiFeatures").iter().filter_map(Value::as_str) {
+				push_unique(&mut features, f);
 			}
-			let _ = write!(md, "**Package:** {package}");
-			if let Some(version) = suggested_version(&data) {
-				let _ = write!(md, " · **Latest:** {version}");
+		}
+		let mut md = Md::new(&name);
+		md.desc(localized(data.get("summary"))).row(&[
+			("Package", Some(pkg.as_str())),
+			("Latest", suggested_version(&data)),
+			("License", str_of(&data, "license")),
+		]);
+		if let Some(a) = author {
+			md.fmt(format_args!("**Author:** {a}"));
+			if let Some(e) = email.filter(|e| *e != a) {
+				md.fmt(format_args!(" <{e}>"));
 			}
-			if let Some(license) = str_of(&data, "license") {
-				let _ = write!(md, " · **License:** {license}");
-			}
-			md.push('\n');
-			if let Some(author) = &author {
-				let _ = write!(md, "**Author:** {author}");
-				if let Some(email) = &email
-					&& email != author
-				{
-					let _ = write!(md, " <{email}>");
-				}
-				md.push('\n');
-			}
-			if let Some(source) = str_of(&data, "sourceCode") {
-				let _ = writeln!(md, "**Source Code:** {source}");
-			}
-			let categories = strs(&data, "categories");
-			if !categories.is_empty() {
-				let _ = writeln!(md, "**Categories:** {}", categories.join(", "));
-			}
-			if !features.is_empty() {
-				let _ = writeln!(md, "**Anti-Features:** {}", features.join(", "));
-			}
-			if let Some(description) = &description {
-				let _ = write!(md, "\n## Description\n\n{description}\n");
-			}
-
-			let packages = arr_of(&data, "packages");
-			if !packages.is_empty() {
-				md.push_str("\n## Version History\n\n");
-				for version in packages.iter().take(10) {
-					let label = str_of(version, "versionName").unwrap_or("unknown");
-					match u64_of(version, "versionCode").filter(|code| *code > 0) {
-						Some(code) => {
-							let _ = writeln!(md, "- {label} ({code})");
-						},
-						None => {
-							let _ = writeln!(md, "- {label}");
-						},
-					}
-				}
-			}
-
-			Done::new(md, METHOD)
-				.title(display_name)
-				.note("Fetched via F-Droid API")
-				.finish()
-		},
-	)
+			md.nl();
+		}
+		md.kv("Source Code", str_of(&data, "sourceCode"))
+			.list_kv("Categories", &raw_strs(&data, "categories"))
+			.list_kv("Anti-Features", &features)
+			.section("Description", localized(data.get("description")));
+		let vers: Vec<_> = arr_of(&data, "packages")
+			.iter()
+			.take(10)
+			.map(|v| {
+				let lbl = str_of(v, "versionName").unwrap_or("unknown");
+				u64_of(v, "versionCode")
+					.filter(|c| *c > 0)
+					.map_or_else(|| lbl.to_owned(), |c| format!("{lbl} ({c})"))
+			})
+			.collect();
+		md.bullets("Version History", &vers)
+			.done("fdroid", name, "Fetched via F-Droid API")
+	})
 }
 
-/// Localized text: `en-US`, then `en_US`, then `en`, then any string value.
 fn localized(value: Option<&Value>) -> Option<String> {
 	match value? {
-		Value::String(text) => Some(text.clone()),
+		Value::String(s) => Some(s.clone()),
 		Value::Object(map) => ["en-US", "en_US", "en"]
-			.iter()
-			.find_map(|locale| {
-				map.get(*locale)
-					.and_then(Value::as_str)
-					.filter(|text| !text.is_empty())
-			})
-			.or_else(|| map.values().find_map(|value| value.as_str()))
+			.into_iter()
+			.find_map(|k| map.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()))
+			.or_else(|| map.values().find_map(Value::as_str))
 			.map(str::to_owned),
 		_ => None,
 	}
 }
 
-/// Non-empty strings of the array at `key`, untrimmed.
-fn strs<'a>(value: &'a Value, key: &str) -> Vec<&'a str> {
-	arr_of(value, key)
-		.iter()
-		.filter_map(Value::as_str)
-		.filter(|text| !text.is_empty())
-		.collect()
-}
-
-fn author(data: &Value) -> Option<&str> {
-	str_of(data, "authorName")
-		.or_else(|| {
-			data
-				.get("author")
-				.and_then(Value::as_str)
-				.map(str::trim)
-				.filter(|name| !name.is_empty())
-		})
-		.or_else(|| data.get("author").and_then(|author| str_of(author, "name")))
-		.or_else(|| str_of(data, "authorEmail"))
-}
-
-fn author_email(data: &Value) -> Option<&str> {
-	str_of(data, "authorEmail").or_else(|| {
-		data
-			.get("author")
-			.and_then(|author| str_of(author, "email"))
-	})
-}
-
-/// Anti-features of the app and of every listed version, first-seen order.
-fn anti_features(data: &Value) -> Vec<String> {
-	let mut out: Vec<String> = Vec::new();
-	let mut add = |value: &Value| {
-		for feature in arr_of(value, "antiFeatures")
-			.iter()
-			.filter_map(Value::as_str)
-		{
-			if !out.iter().any(|existing| existing == feature) {
-				out.push(feature.to_owned());
-			}
-		}
-	};
-	add(data);
-	for package in arr_of(data, "packages") {
-		add(package);
-	}
-	out
-}
-
 fn suggested_version(data: &Value) -> Option<&str> {
-	if let Some(name) = str_of(data, "suggestedVersionName") {
-		return Some(name);
-	}
-	if let Some(code) = u64_of(data, "suggestedVersionCode").filter(|code| *code > 0) {
-		let version = arr_of(data, "packages")
-			.iter()
-			.find(|package| u64_of(package, "versionCode") == Some(code));
-		if let Some(name) = version.and_then(|version| str_of(version, "versionName")) {
-			return Some(name);
-		}
-	}
-	arr_of(data, "packages")
-		.first()
-		.and_then(|package| str_of(package, "versionName"))
-}
-
-/// Decode `%XX` escapes (the URL path arrives percent-encoded).
-fn percent_decode(text: &str) -> String {
-	let bytes = text.as_bytes();
-	let mut out = Vec::with_capacity(bytes.len());
-	let mut i = 0;
-	while i < bytes.len() {
-		if bytes[i] == b'%'
-			&& i + 2 < bytes.len()
-			&& let (Some(high), Some(low)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
-		{
-			out.push(high << 4 | low);
-			i += 3;
-			continue;
-		}
-		out.push(bytes[i]);
-		i += 1;
-	}
-	String::from_utf8_lossy(&out).into_owned()
-}
-
-fn hex(byte: u8) -> Option<u8> {
-	(byte as char).to_digit(16).map(|digit| digit as u8)
+	str_of(data, "suggestedVersionName")
+		.or_else(|| {
+			let code = u64_of(data, "suggestedVersionCode").filter(|c| *c > 0)?;
+			arr_of(data, "packages")
+				.iter()
+				.find(|p| u64_of(p, "versionCode") == Some(code))
+				.and_then(|p| str_of(p, "versionName"))
+		})
+		.or_else(|| {
+			arr_of(data, "packages")
+				.first()
+				.and_then(|p| str_of(p, "versionName"))
+		})
 }
 
 #[cfg(test)]

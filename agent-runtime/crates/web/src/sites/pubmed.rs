@@ -2,68 +2,64 @@
 //! `ncbi.nlm.nih.gov/pubmed/<pmid>`): article metadata, abstract and `MeSH`
 //! terms from the NCBI E-utilities.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Fetched, Next, Site, arr_of, fetch, str_of};
+use super::{
+	Action, Context, Done, Fetch, Fetched, Next, Site, arr_of, fetch,
+	helpers::{Md, field_strs, is_digits},
+	str_of,
+};
 
 /// Registry entry.
 pub const SITE: Site = Site { name: "pubmed", open };
 
-const METHOD: &str = "pubmed";
 const EUTILS: &str = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils";
 const TEXT_ACCEPT: &str = "text/plain, */*;q=0.8";
 
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	let pmid = match url.host_str()? {
-		"pubmed.ncbi.nlm.nih.gov" => pmid_of(url.path(), ""),
-		"ncbi.nlm.nih.gov" if url.path().starts_with("/pubmed") => pmid_of(url.path(), "/pubmed/"),
+	let rest = match url.host_str()? {
+		"pubmed.ncbi.nlm.nih.gov" => url.path(),
+		"ncbi.nlm.nih.gov" => url.path().strip_prefix("/pubmed/")?,
 		_ => return None,
-	}?;
-
-	let summary_url = format!("{EUTILS}/esummary.fcgi?db=pubmed&id={pmid}&retmode=json");
+	};
+	let pmid = rest.split('/').find(|s| is_digits(s))?.to_owned();
+	let summary = format!("{EUTILS}/esummary.fcgi?db=pubmed&id={pmid}&retmode=json");
 	fetch_retry(
-		Fetch::get(summary_url).accept_json(),
-		Box::new(move |reply: Fetched, _: &Context| {
-			let data = reply.json_value()?;
-			let article = data.get("result")?.get(&pmid)?.clone();
+		Fetch::get(summary).accept_json(),
+		Box::new(move |reply: Fetched, _| {
+			let article = reply.json_value()?.get("result")?.get(&pmid)?.clone();
 			let title = str_of(&article, "title")
 				.unwrap_or("PubMed Article")
 				.to_owned();
-
-			let abstract_url =
+			let abs_url =
 				format!("{EUTILS}/efetch.fcgi?db=pubmed&id={pmid}&rettype=abstract&retmode=text");
 			fetch_retry(
-				Fetch::get(abstract_url).header("Accept", TEXT_ACCEPT),
-				Box::new(move |abstract_reply: Fetched, _: &Context| {
-					let mut notes: Vec<String> = Vec::new();
-					let abstract_text = abstract_reply
-						.body_text()
-						.map(|text| text.trim().to_owned());
-					if abstract_text.is_some() {
-						notes.push("Fetched abstract via NCBI E-utilities".to_owned());
-					}
-
+				Fetch::get(abs_url).header("Accept", TEXT_ACCEPT),
+				Box::new(move |abs_reply: Fetched, _| {
+					let abs = abs_reply.body_text().map(|t| t.trim().to_owned());
 					let mesh_url =
 						format!("{EUTILS}/efetch.fcgi?db=pubmed&id={pmid}&rettype=medline&retmode=text");
 					fetch(Fetch::get(mesh_url).header("Accept", TEXT_ACCEPT), move |mesh_reply, _| {
-						let mesh = mesh_reply
-							.body_text()
-							.map_or_default(|text| mesh_terms(&text));
+						let mesh: Vec<String> = mesh_reply.body_text().map_or_default(|t| {
+							t.lines()
+								.filter_map(|l| Some(l.strip_prefix("MH  - ")?.trim().to_owned()))
+								.filter(|s| !s.is_empty())
+								.collect()
+						});
+						let mut done = Done::new(
+							article_md(&pmid, &article, abs.as_deref().filter(|s| !s.is_empty()), &mesh),
+							"pubmed",
+						)
+						.title(title);
+						if abs.is_some() {
+							done = done.note("Fetched abstract via NCBI E-utilities");
+						}
 						if !mesh.is_empty() {
-							notes.push("Fetched MeSH terms via NCBI E-utilities".to_owned());
+							done = done.note("Fetched MeSH terms via NCBI E-utilities");
 						}
-						if notes.is_empty() {
-							notes.push("Fetched via NCBI E-utilities".to_owned());
-						}
-						let abstract_text = abstract_text.as_deref().filter(|text| !text.is_empty());
-						let mut done =
-							Done::new(article_markdown(&pmid, &article, abstract_text, &mesh), METHOD)
-								.title(title);
-						for note in notes {
-							done = done.note(note);
+						if done.notes.is_empty() {
+							done = done.note("Fetched via NCBI E-utilities");
 						}
 						done.finish()
 					})
@@ -73,118 +69,42 @@ fn open(url: &Url, _: &Context) -> Option<Action> {
 	)
 }
 
-/// PMID digits: the 10-or-so digits of the first all-digit path segment after
-/// `after`.
-fn pmid_of(path: &str, after: &str) -> Option<String> {
-	let rest = path.strip_prefix(after)?;
-	rest
-		.split('/')
-		.find(|segment| !segment.is_empty() && segment.bytes().all(|byte| byte.is_ascii_digit()))
-		.map(str::to_owned)
-}
-
-fn article_markdown(
-	pmid: &str,
-	article: &Value,
-	abstract_text: Option<&str>,
-	mesh: &[String],
-) -> String {
-	let title = str_of(article, "title").unwrap_or("PubMed Article");
-	let mut md = format!("# {title}\n\n");
-
-	let authors: Vec<&str> = arr_of(article, "authors")
-		.iter()
-		.filter_map(|author| str_of(author, "name"))
+fn article_md(pmid: &str, article: &Value, abs: Option<&str>, mesh: &[String]) -> String {
+	let mut md = Md::new(str_of(article, "title").unwrap_or("PubMed Article"));
+	md.list_kv("Authors", &field_strs(article, "authors", "name"));
+	if let Some(j) = str_of(article, "fulljournalname") {
+		md.fmt(format_args!("**Journal:** {j}"));
+		if let Some(d) = str_of(article, "pubdate") {
+			md.fmt(format_args!(" ({d})"));
+		}
+		md.nl();
+	}
+	let cite: Vec<String> = [("volume", "Vol "), ("issue", "Issue "), ("pages", "pp ")]
+		.into_iter()
+		.filter_map(|(k, p)| str_of(article, k).map(|v| format!("{p}{v}")))
 		.collect();
-	if !authors.is_empty() {
-		let _ = writeln!(md, "**Authors:** {}", authors.join(", "));
-	}
-
-	if let Some(journal) = str_of(article, "fulljournalname") {
-		let _ = write!(md, "**Journal:** {journal}");
-		if let Some(date) = str_of(article, "pubdate") {
-			let _ = write!(md, " ({date})");
-		}
-		md.push('\n');
-	}
-
-	let mut citation: Vec<String> = Vec::new();
-	if let Some(volume) = str_of(article, "volume") {
-		citation.push(format!("Vol {volume}"));
-	}
-	if let Some(issue) = str_of(article, "issue") {
-		citation.push(format!("Issue {issue}"));
-	}
-	if let Some(pages) = str_of(article, "pages") {
-		citation.push(format!("pp {pages}"));
-	}
-	if !citation.is_empty() {
-		let _ = writeln!(md, "**Citation:** {}", citation.join(", "));
-	}
-
-	let _ = writeln!(md, "**PMID:** {pmid}");
-	let (doi, pmcid) = ids(article);
-	if let Some(doi) = doi {
-		let _ = writeln!(md, "**DOI:** {doi}");
-	}
-	if let Some(pmcid) = pmcid {
-		let _ = writeln!(md, "**PMCID:** {pmcid}");
-	}
-
-	md.push_str("\n---\n\n");
-	match abstract_text {
-		Some(text) => {
-			let _ = write!(md, "## Abstract\n\n{text}\n");
-		},
-		None => md.push_str("## Abstract\n\nNo abstract available.\n"),
-	}
-
-	if !mesh.is_empty() {
-		md.push_str("\n## MeSH Terms\n\n");
-		for term in mesh {
-			let _ = writeln!(md, "- {term}");
-		}
-	}
-	md
-}
-
-/// DOI and PMCID from `articleids`, with the DOI falling back to `elocationid`.
-fn ids(article: &Value) -> (Option<String>, Option<String>) {
-	let mut doi = None;
-	let mut pmcid = None;
+	md.list_kv("Citation", &cite).kv_req("PMID", pmid);
+	let (mut doi, mut pmcid) = (None, None);
 	for id in arr_of(article, "articleids") {
 		match str_of(id, "idtype") {
-			Some("doi") => doi = str_of(id, "value").map(str::to_owned),
-			Some("pmc") => pmcid = str_of(id, "value").map(str::to_owned),
+			Some("doi") => doi = str_of(id, "value"),
+			Some("pmc") => pmcid = str_of(id, "value"),
 			_ => {},
 		}
 	}
-	if doi.is_none() {
-		doi = str_of(article, "elocationid").map(str::to_owned);
-	}
-	(doi, pmcid)
+	md.kv("DOI", doi.or_else(|| str_of(article, "elocationid")))
+		.kv("PMCID", pmcid)
+		.fmt(format_args!("\n---\n\n## Abstract\n\n{}\n", abs.unwrap_or("No abstract available.")))
+		.bullets("MeSH Terms", mesh);
+	md.finish()
 }
 
-/// `MH  - ` terms of a MEDLINE record.
-fn mesh_terms(text: &str) -> Vec<String> {
-	text
-		.lines()
-		.filter_map(|line| {
-			line
-				.strip_prefix("MH  - ")
-				.map(|term| term.trim().to_owned())
-		})
-		.filter(|term| !term.is_empty())
-		.collect()
-}
-
-/// One retry on a non-2xx reply, then hand the last reply to `next`.
 fn fetch_retry(request: Fetch, next: Next) -> Option<Action> {
-	fetch(request.clone(), move |reply, context| {
+	fetch(request.clone(), move |reply, ctx| {
 		if reply.ok() {
-			return next(reply, context);
+			return next(reply, ctx);
 		}
-		fetch(request, move |reply, context| next(reply, context))
+		fetch(request, move |reply, ctx| next(reply, ctx))
 	})
 }
 

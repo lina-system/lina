@@ -43,11 +43,6 @@ export function repo(dir) {
 	return api().vcsDiscover(dir);
 }
 
-/** Like {@link repo}, but equal-root jj+git ties prefer Jujutsu for display. Git-safe automation must keep using {@link repo}. */
-export function repoForDisplay(dir) {
-	return api().vcsDiscoverForDisplay(dir);
-}
-
 /** Like {@link repo}, asserting any requested backend capabilities. */
 export function require(dir, ...features) {
 	const discovered = repo(dir);
@@ -204,14 +199,4 @@ async function runPostCheckoutHookFile(worktreeRoot, nullOid, head) {
 		.quiet()
 		.nothrow();
 	return { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr };
-}
-
-/** Join patch fragments, preserving each part's trailing newline. */
-export function joinPatches(parts) {
-	return api().vcsJoinPatches(parts);
-}
-
-/** Validate hunk selections against a raw diff. */
-export function validateHunkSelections(rawDiff, selections) {
-	return api().vcsValidateHunkSelections(rawDiff, selections);
 }

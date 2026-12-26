@@ -1,110 +1,92 @@
 //! Semantic Scholar (`semanticscholar.org/paper/...`). The Graph API answers
 //! one paper page in one request; the API's own URLs are left to the reader.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
 use super::{
-	Action, Context, Done, Fetch, Site, arr_of, fetch, format_number, i64_of, str_of, strs_of,
-	u64_of,
+	Action, Context, Done, Site, format_number,
+	helpers::{Md, fetch_json, field_strs, host_is},
+	i64_of, str_of, strs_of, u64_of,
 };
 
 /// Registry entry.
 pub const SITE: Site = Site { name: "semantic-scholar", open };
 
-const METHOD: &str = "semantic-scholar";
-/// Fields asked of the Graph API, in the order the handler renders them.
 const FIELDS: &str = "title,abstract,authors,year,citationCount,referenceCount,fieldsOfStudy,\
                       publicationTypes,journal,externalIds,tldr,openAccessPdf";
 
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	if !matches!(url.host_str()?, "semanticscholar.org" | "www.semanticscholar.org") {
+	if !host_is(url, &["semanticscholar.org", "www.semanticscholar.org"]) {
 		return None;
 	}
-	let id = paper_id(url)?.to_owned();
+	let mut segs = url.path_segments()?;
+	segs.find(|s| *s == "paper")?;
+	let id = segs
+		.find(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))?
+		.to_owned();
 	let api = format!("https://api.semanticscholar.org/graph/v1/paper/{id}?fields={FIELDS}");
-	fetch(Fetch::get(api).accept_json(), move |reply, _| {
-		let paper = reply.json_value()?;
+	fetch_json(api, move |paper, _| {
 		let title = str_of(&paper, "title").unwrap_or("Untitled").to_owned();
-		let markdown = render(&paper, &id);
-		Done::new(markdown, METHOD).title(title).finish()
+		Done::new(render(&paper, &id), "semantic-scholar")
+			.title(title)
+			.finish()
 	})
 }
 
-/// The 40-hex paper id after the `/paper/` segment of the path.
-fn paper_id(url: &Url) -> Option<&str> {
-	let mut segments = url.path_segments()?;
-	segments.find(|segment| *segment == "paper")?;
-	segments
-		.find(|segment| segment.len() == 40 && segment.bytes().all(|byte| byte.is_ascii_hexdigit()))
-}
-
 fn render(paper: &Value, fallback_id: &str) -> String {
-	let mut out = format!("# {}\n\n", str_of(paper, "title").unwrap_or("Untitled"));
-
-	let authors: Vec<&str> = arr_of(paper, "authors")
-		.iter()
-		.filter_map(|author| str_of(author, "name"))
-		.collect();
+	let mut md = Md::new(str_of(paper, "title").unwrap_or("Untitled"));
+	let authors = field_strs(paper, "authors", "name");
 	if !authors.is_empty() {
-		let _ = write!(out, "**Authors:** {}\n\n", authors.join(", "));
+		md.fmt(format_args!("**Authors:** {}\n\n", authors.join(", ")));
 	}
-
-	let mut metadata = Vec::new();
-	if let Some(year) = i64_of(paper, "year").filter(|year| *year != 0) {
-		metadata.push(format!("Year: {year}"));
+	let mut meta = Vec::new();
+	if let Some(year) = i64_of(paper, "year").filter(|y| *y != 0) {
+		meta.push(format!("Year: {year}"));
 	}
-	if let Some(venue) = paper
-		.get("journal")
-		.and_then(|journal| str_of(journal, "name"))
-	{
-		metadata.push(format!("Venue: {venue}"));
+	if let Some(venue) = paper.get("journal").and_then(|j| str_of(j, "name")) {
+		meta.push(format!("Venue: {venue}"));
 	}
-	if let Some(citations) = u64_of(paper, "citationCount") {
-		metadata.push(format!("Citations: {}", format_number(citations as f64)));
+	if let Some(c) = u64_of(paper, "citationCount") {
+		meta.push(format!("Citations: {}", format_number(c as f64)));
 	}
-	if let Some(references) = u64_of(paper, "referenceCount") {
-		metadata.push(format!("References: {}", format_number(references as f64)));
+	if let Some(r) = u64_of(paper, "referenceCount") {
+		meta.push(format!("References: {}", format_number(r as f64)));
 	}
-	if !metadata.is_empty() {
-		let _ = write!(out, "{}\n\n", metadata.join(" • "));
+	if !meta.is_empty() {
+		md.fmt(format_args!("{}\n\n", meta.join(" • ")));
 	}
-
 	let fields = strs_of(paper, "fieldsOfStudy");
 	if !fields.is_empty() {
-		let _ = write!(out, "**Fields:** {}\n\n", fields.join(", "));
+		md.fmt(format_args!("**Fields:** {}\n\n", fields.join(", ")));
 	}
-	if let Some(tldr) = paper.get("tldr").and_then(|tldr| str_of(tldr, "text")) {
-		let _ = write!(out, "## TL;DR\n\n{tldr}\n\n");
+	for (heading, text) in [
+		("TL;DR", paper.get("tldr").and_then(|t| str_of(t, "text"))),
+		("Abstract", str_of(paper, "abstract")),
+	] {
+		if let Some(text) = text {
+			md.fmt(format_args!("## {heading}\n\n{text}\n\n"));
+		}
 	}
-	if let Some(abstract_text) = str_of(paper, "abstract") {
-		let _ = write!(out, "## Abstract\n\n{abstract_text}\n\n");
-	}
-
-	let empty = Value::Null;
-	let external = paper.get("externalIds").unwrap_or(&empty);
+	let ext = paper.get("externalIds").unwrap_or(&Value::Null);
 	let mut links = Vec::new();
-	if let Some(pdf) = paper
-		.get("openAccessPdf")
-		.and_then(|pdf| str_of(pdf, "url"))
-	{
+	if let Some(pdf) = paper.get("openAccessPdf").and_then(|p| str_of(p, "url")) {
 		links.push(format!("[PDF]({pdf})"));
 	}
-	if let Some(arxiv) = str_of(external, "ArXiv") {
-		links.push(format!("[arXiv](https://arxiv.org/abs/{arxiv})"));
+	for (key, label, prefix) in
+		[("ArXiv", "arXiv", "https://arxiv.org/abs/"), ("DOI", "DOI", "https://doi.org/")]
+	{
+		if let Some(v) = str_of(ext, key) {
+			links.push(format!("[{label}]({prefix}{v})"));
+		}
 	}
-	if let Some(doi) = str_of(external, "DOI") {
-		links.push(format!("[DOI](https://doi.org/{doi})"));
-	}
-	if let Some(pubmed) = str_of(external, "PubMed") {
-		links.push(format!("[PubMed](https://pubmed.ncbi.nlm.nih.gov/{pubmed}/)"));
+	if let Some(pm) = str_of(ext, "PubMed") {
+		links.push(format!("[PubMed](https://pubmed.ncbi.nlm.nih.gov/{pm}/)"));
 	}
 	let id = str_of(paper, "paperId").unwrap_or(fallback_id);
 	links.push(format!("[Semantic Scholar](https://www.semanticscholar.org/paper/{id})"));
-	let _ = write!(out, "## Links\n\n{}\n", links.join(" • "));
-	out
+	md.fmt(format_args!("## Links\n\n{}\n", links.join(" • ")));
+	md.finish()
 }
 
 #[cfg(test)]

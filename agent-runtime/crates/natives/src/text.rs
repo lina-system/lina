@@ -8,10 +8,7 @@
 //! - Ellipsis decoded lazily
 //! - truncateToWidth returns the original `JsString` when possible
 
-use std::{
-	cell::RefCell,
-	sync::atomic::{AtomicU8, Ordering},
-};
+use std::cell::RefCell;
 
 use napi::{JsString, bindgen_prelude::*};
 use napi_derive::napi;
@@ -228,33 +225,23 @@ impl AnsiState {
 			}};
 		}
 
-		if self.attrs & ATTR_BOLD != 0 {
-			push_code!(1);
-		}
-		if self.attrs & ATTR_DIM != 0 {
-			push_code!(2);
-		}
-		if self.attrs & ATTR_ITALIC != 0 {
-			push_code!(3);
-		}
-		if self.attrs & ATTR_UNDERLINE != 0 {
-			push_code!(4);
-			if self.underline_style > 1 {
-				out.push(b':' as u16);
-				write_u32_u16(out, u32::from(self.underline_style));
+		for (attr, code) in [
+			(ATTR_BOLD, 1),
+			(ATTR_DIM, 2),
+			(ATTR_ITALIC, 3),
+			(ATTR_UNDERLINE, 4),
+			(ATTR_BLINK, 5),
+			(ATTR_INVERSE, 7),
+			(ATTR_HIDDEN, 8),
+			(ATTR_STRIKE, 9),
+		] {
+			if self.attrs & attr != 0 {
+				push_code!(code);
+				if attr == ATTR_UNDERLINE && self.underline_style > 1 {
+					out.push(b':' as u16);
+					write_u32_u16(out, u32::from(self.underline_style));
+				}
 			}
-		}
-		if self.attrs & ATTR_BLINK != 0 {
-			push_code!(5);
-		}
-		if self.attrs & ATTR_INVERSE != 0 {
-			push_code!(7);
-		}
-		if self.attrs & ATTR_HIDDEN != 0 {
-			push_code!(8);
-		}
-		if self.attrs & ATTR_STRIKE != 0 {
-			push_code!(9);
 		}
 
 		write_color_u16(out, self.fg, 38, &mut first);
@@ -434,23 +421,9 @@ fn ansi_seq_len_u16(data: &[u16], pos: usize) -> Option<usize> {
 			}
 			None
 		},
-		0x5d => {
-			// ']' OSC
-			for (i, &b) in data[pos + 2..].iter().enumerate() {
-				if b == 0x07 {
-					return Some(i + 3);
-				}
-				if b == ESC && data.get(pos + 2 + i + 1) == Some(&0x5c) {
-					return Some(i + 4);
-				}
-			}
-			None
-		},
-		0x50 | 0x58 | 0x5e | 0x5f => {
-			// 'P' DCS, 'X' SOS, '^' PM, '_' APC — string sequences terminated by
-			// ST (`ESC \`) or, as most terminals also accept (like OSC), BEL.
-			// The TUI's cursor marker is a BEL-terminated APC, so BEL must
-			// close these too.
+		// ']' OSC, 'P' DCS, 'X' SOS, '^' PM, '_' APC — string sequences closed
+		// by ST (`ESC \`) or BEL (the TUI cursor marker uses BEL-terminated APC).
+		0x5d | 0x50 | 0x58 | 0x5e | 0x5f => {
 			for (i, &b) in data[pos + 2..].iter().enumerate() {
 				if b == 0x07 {
 					return Some(i + 3);
@@ -661,22 +634,6 @@ const fn ascii_cell_width_u16(u: u16, tab_width: usize) -> usize {
 
 const HANGUL_COMPAT_JAMO_NARROW_WIDTH: usize = 1;
 
-/// Runtime override for Hangul Compatibility Jamo (U+3131..=U+318E) cell width.
-///   0 = unset → platform default (macOS: narrow 1 cell; otherwise UAX#11)
-///   1 = force narrow (1 cell)
-///   2 = force wide (2 cells)
-///   3 = force Unicode width (no correction)
-/// The actual width is decided by the *client* terminal, not the host OS, so it
-/// is resolved at runtime from the terminal identity (see packages/tui
-/// terminal.ts) and pushed here through
-/// `set_hangul_compat_jamo_width_override`.
-static HANGUL_COMPAT_JAMO_WIDTH_OVERRIDE: AtomicU8 = AtomicU8::new(0);
-
-#[napi]
-pub fn set_hangul_compat_jamo_width_override(value: u8) {
-	HANGUL_COMPAT_JAMO_WIDTH_OVERRIDE.store(value, Ordering::Relaxed);
-}
-
 #[inline]
 const fn is_hangul_compat_jamo(c: char) -> bool {
 	let cp = c as u32;
@@ -684,21 +641,13 @@ const fn is_hangul_compat_jamo(c: char) -> bool {
 }
 
 /// Effective target cell width for Compatibility Jamo, or `None` to follow the
-/// Unicode width (no correction). Reads the runtime override, falling back to
-/// the compile-time platform default when unset.
+/// Unicode width (no correction).
 #[inline]
-fn hangul_compat_jamo_target_width() -> Option<usize> {
-	match HANGUL_COMPAT_JAMO_WIDTH_OVERRIDE.load(Ordering::Relaxed) {
-		1 => Some(1),
-		2 => Some(2),
-		3 => None,
-		_ => {
-			if cfg!(target_os = "macos") {
-				Some(HANGUL_COMPAT_JAMO_NARROW_WIDTH)
-			} else {
-				None
-			}
-		},
+const fn hangul_compat_jamo_target_width() -> Option<usize> {
+	if cfg!(target_os = "macos") {
+		Some(HANGUL_COMPAT_JAMO_NARROW_WIDTH)
+	} else {
+		None
 	}
 }
 
@@ -816,6 +765,21 @@ where
 	})
 }
 
+/// Scans the non-ESC run starting at `start`, returning `(slice, next_pos,
+/// is_ascii)`.
+#[inline]
+fn next_non_esc_run(data: &[u16], start: usize) -> (&[u16], usize, bool) {
+	let mut i = start;
+	let mut is_ascii = true;
+	while i < data.len() && data[i] != ESC {
+		if data[i] > 0x7f {
+			is_ascii = false;
+		}
+		i += 1;
+	}
+	(&data[start..i], i, is_ascii)
+}
+
 /// Visible width, with early-exit if width exceeds `limit`.
 fn visible_width_u16_up_to(data: &[u16], limit: usize, tab_width: usize) -> (usize, bool) {
 	let mut width = 0usize;
@@ -839,15 +803,8 @@ fn visible_width_u16_up_to(data: &[u16], limit: usize, tab_width: usize) -> (usi
 			continue;
 		}
 
-		let start = i;
-		let mut is_ascii = true;
-		while i < len && data[i] != ESC {
-			if data[i] > 0x7f {
-				is_ascii = false;
-			}
-			i += 1;
-		}
-		let seg = &data[start..i];
+		let (seg, next_i, is_ascii) = next_non_esc_run(data, i);
+		i = next_i;
 
 		if is_ascii {
 			for &u in seg {
@@ -1322,15 +1279,8 @@ fn break_long_word(
 			i += 1;
 			continue;
 		}
-		let start = i;
-		let mut is_ascii = true;
-		while i < word.len() && word[i] != ESC {
-			if word[i] > 0x7f {
-				is_ascii = false;
-			}
-			i += 1;
-		}
-		let seg = &word[start..i];
+		let (seg, next_i, is_ascii) = next_non_esc_run(word, i);
+		i = next_i;
 
 		if is_ascii {
 			for &u in seg {
@@ -1626,15 +1576,8 @@ fn truncate_to_width_impl<'env>(
 			continue;
 		}
 
-		let start = i;
-		let mut is_ascii = true;
-		while i < text_len && text[i] != ESC {
-			if text[i] > 0x7f {
-				is_ascii = false;
-			}
-			i += 1;
-		}
-		let seg = &text[start..i];
+		let (seg, next_i, is_ascii) = next_non_esc_run(text, i);
+		i = next_i;
 
 		if is_ascii {
 			for &u in seg {
@@ -1753,15 +1696,8 @@ fn slice_with_width_impl(
 			continue;
 		}
 
-		let start = i;
-		let mut is_ascii = true;
-		while i < line_len && line[i] != ESC {
-			if line[i] > 0x7f {
-				is_ascii = false;
-			}
-			i += 1;
-		}
-		let seg = &line[start..i];
+		let (seg, next_i, is_ascii) = next_non_esc_run(line, i);
+		i = next_i;
 
 		if is_ascii {
 			for &u in seg {
@@ -1972,15 +1908,8 @@ fn extract_segments_impl(
 			continue;
 		}
 
-		let start = i;
-		let mut is_ascii = true;
-		while i < line_len && line[i] != ESC {
-			if line[i] > 0x7f {
-				is_ascii = false;
-			}
-			i += 1;
-		}
-		let seg = &line[start..i];
+		let (seg, next_i, is_ascii) = next_non_esc_run(line, i);
+		i = next_i;
 
 		if is_ascii {
 			for &u in seg {

@@ -19,7 +19,7 @@ use std::{
 
 use super::{
 	aligned_buf, is_dot_or_dot_dot, le16, le32, le64,
-	unix::{Scratch, nanos, openat_plain, type_of_dt, type_of_mode},
+	unix::{Scratch, fstat_raw, fstatat_raw, nanos, openat_plain, type_of_dt, type_of_mode},
 };
 use crate::fs::{Detail, FileInfo, FileType, Listing, Stamp};
 
@@ -245,42 +245,17 @@ fn stat_type(dir: RawFd, cname: &mut Vec<u8>, name: &[u8]) -> Option<FileType> {
 	cname.clear();
 	cname.extend_from_slice(name);
 	cname.push(0);
-	let mut st = MaybeUninit::<libc::stat>::uninit();
-	// SAFETY: `cname` is NUL-terminated and `st` is a valid out-pointer.
-	if unsafe {
-		libc::fstatat(dir, cname.as_ptr().cast(), st.as_mut_ptr(), libc::AT_SYMLINK_NOFOLLOW)
-	} != 0
-	{
-		return None;
-	}
-	// SAFETY: `fstatat` succeeded and filled `st`.
-	type_of_mode(unsafe { st.assume_init_ref() }.st_mode)
+	let st = fstatat_raw(dir, cname.as_ptr().cast(), libc::AT_SYMLINK_NOFOLLOW).ok()?;
+	type_of_mode(st.st_mode)
 }
 
 pub(super) fn stat_path(path: *const c_char, follow: bool) -> io::Result<FileInfo> {
 	let flags = if follow { 0 } else { libc::AT_SYMLINK_NOFOLLOW };
-	let mut st = MaybeUninit::<libc::stat>::uninit();
-	loop {
-		// SAFETY: `path` is NUL-terminated and `st` is a valid out-pointer.
-		if unsafe { libc::fstatat(libc::AT_FDCWD, path, st.as_mut_ptr(), flags) } == 0 {
-			// SAFETY: `fstatat` succeeded and filled `st`.
-			return Ok(info_of(unsafe { st.assume_init_ref() }));
-		}
-		let err = io::Error::last_os_error();
-		if err.kind() != io::ErrorKind::Interrupted {
-			return Err(err);
-		}
-	}
+	fstatat_raw(libc::AT_FDCWD, path, flags).map(|st| info_of(&st))
 }
 
 pub(super) fn stat_fd(fd: RawFd) -> io::Result<FileInfo> {
-	let mut st = MaybeUninit::<libc::stat>::uninit();
-	// SAFETY: `st` is a valid out-pointer.
-	if unsafe { libc::fstat(fd, st.as_mut_ptr()) } != 0 {
-		return Err(io::Error::last_os_error());
-	}
-	// SAFETY: `fstat` succeeded and filled `st`.
-	Ok(info_of(unsafe { st.assume_init_ref() }))
+	fstat_raw(fd).map(|st| info_of(&st))
 }
 
 fn info_of(st: &libc::stat) -> FileInfo {

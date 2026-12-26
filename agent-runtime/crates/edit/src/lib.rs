@@ -40,8 +40,8 @@ pub use engine::{
 pub use error::{EditError, EditResult, Rejection};
 pub use path_policy::{PathPolicy, UrlAnswer};
 pub use session::{
-	ApplyOutcome, ApplyRequest, EditWriter, FileOutcome, PreviewBatch, Session, WriteRequest,
-	WriteResponse,
+	ApplyAttempt, ApplyOutcome, ApplyRequest, EditWriter, FileOutcome, PreviewBatch, Session,
+	WriteRequest, WriteResponse,
 };
 pub use store::EditStore;
 pub use stream_json::{ArgSnapshot, ArgStream, EditEntry};

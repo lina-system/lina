@@ -35,27 +35,31 @@ use std::{
 
 use async_trait::async_trait;
 use lina_agent_runtime_edit::{
-	EditError, EditMode, EditResult, Location, PathPolicy, Resolved, Session, UrlAnswer,
+	ApplyAttempt, EditError, EditMode, EditResult, Location, PathPolicy, Resolved, Session,
+	UrlAnswer,
 	diff_string::{BlockContextSource, LineDiff, generate_diff_string},
 	modes::{hashline, sloppy},
 	path_policy::{RecoveryGlob, canonical_key},
 	session::{ApplyRequest, EditWriter, PreviewBatch, SessionConfig, WriteRequest, WriteResponse},
 	store,
 	stream_json::snapshot_from_text,
-	text::normalize_to_lf,
+	text::{normalize_to_lf, strip_bom},
 };
 use lina_agent_runtime_xfs::{
 	Fs,
 	walk::{self, Action, Options},
 };
 use napi::{
-	Status,
+	JsString, JsValue, Status,
 	bindgen_prelude::{Promise, Result},
 	threadsafe_function::{ThreadsafeFunction, UnknownReturnValue},
 };
 use napi_derive::napi;
 
-use crate::memory::{self, Settled, native_work};
+use crate::{
+	js,
+	memory::{self, Settled, native_work},
+};
 
 fn parse_mode(mode: &str) -> Result<EditMode> {
 	EditMode::parse(mode)
@@ -425,7 +429,7 @@ struct Shared {
 	/// observes `closed` must then leave the session alone: it holds the
 	/// arguments the pass already drained, and `apply` releases it itself.
 	applying:    AtomicBool,
-	wake:        flume::Sender<()>,
+	wake:        Option<flume::Sender<()>>,
 	/// Host internal-URL resolver; without one, misses surface as errors.
 	/// Taken when the session ends: the JS function it roots captures the
 	/// caller's tool and session, which must not wait for this wrapper's
@@ -434,9 +438,15 @@ struct Shared {
 }
 
 impl Shared {
+	fn notify(&self) {
+		if let Some(wake) = &self.wake {
+			let _ = wake.try_send(());
+		}
+	}
+
 	fn enqueue(&self, op: ArgOp) {
 		self.queue.lock().push(op);
-		let _ = self.wake.try_send(());
+		self.notify();
 	}
 
 	/// The resolver while the session is live; a pass keeps its clone for its
@@ -477,7 +487,7 @@ impl Shared {
 	fn begin_apply(&self) {
 		self.applying.store(true, Ordering::Release);
 		self.closed.store(true, Ordering::Release);
-		let _ = self.wake.try_send(());
+		self.notify();
 	}
 
 	/// One preview computation under the session lock (blocking pool): the
@@ -675,13 +685,17 @@ impl EditSession {
 	) -> Result<Self> {
 		let recover = policy.recover_missing;
 		let config = policy.into_config()?;
-		let (wake, rx) = flume::bounded::<()>(1);
+		let (wake, rx) = if on_preview.is_some() {
+			let (tx, rx) = flume::bounded::<()>(1);
+			(Some(tx), Some(rx))
+		} else {
+			(None, None)
+		};
 		let recover_in = recover.then(|| config.policy.cwd.clone());
+		let mut inner = Session::new(config, store.inner.clone());
+		inner.set_recover_missing(recover);
 		let shared = Arc::new(Shared {
-			session: Arc::new(napi::tokio::sync::Mutex::new(Session::new(
-				config,
-				store.inner.clone(),
-			))),
+			session: Arc::new(napi::tokio::sync::Mutex::new(inner)),
 			recover_in,
 			queue: parking_lot::Mutex::new(Vec::new()),
 			closed: AtomicBool::new(false),
@@ -689,7 +703,7 @@ impl EditSession {
 			wake,
 			resolve_url: parking_lot::Mutex::new(resolve_url.map(Arc::new)),
 		});
-		if let Some(on_preview) = on_preview {
+		if let (Some(on_preview), Some(rx)) = (on_preview, rx) {
 			napi::bindgen_prelude::spawn(preview_pump(Arc::clone(&shared), rx, on_preview));
 		}
 		Ok(Self { shared })
@@ -744,29 +758,36 @@ impl EditSession {
 				session.provide(url, resolution);
 			}
 		}
-		// Missing paths are answered before staging for real, so no write is
-		// ever retried. Misses the payload projection did not predict surface
-		// before the first write, so a retry is safe; each one follows a newly
-		// resolved URL or recovered path, bounding attempts by distinct URLs and
-		// paths + 1.
+		// Single-pass transactional staging: `try_apply` runs against a lazy
+		// COW store overlay and writes directly when no missing paths or
+		// unresolved URLs are encountered.
 		let mut recovered = HashSet::new();
+		let recover_enabled = shared.recover_in.is_some();
 		let outcome = loop {
-			let mut missing = session.apply_recovery_misses();
-			missing.retain(|authored| recovered.insert(authored.clone()));
-			if !missing.is_empty() {
-				for (authored, answer) in recover_all(shared.recover_in.as_deref(), missing).await {
-					session.provide_recovery(authored, answer);
-				}
-				continue;
-			}
-			let outcome = session.apply(request.clone(), &writer).await;
-			if matches!(outcome, Err(EditError::UnresolvedUrl(_)))
-				&& let Some(resolver) = &resolver
-				&& resolve_misses(&mut session, resolver, &mut resolved).await
+			match session
+				.try_apply(request.clone(), &writer, recover_enabled)
+				.await
 			{
-				continue;
+				Ok(ApplyAttempt::Done(outcome)) => break Ok(outcome),
+				Ok(ApplyAttempt::MissingPaths(mut missing)) => {
+					missing.retain(|authored| recovered.insert(authored.clone()));
+					if missing.is_empty() {
+						break session.apply(request.clone(), &writer).await;
+					}
+					for (authored, answer) in recover_all(shared.recover_in.as_deref(), missing).await {
+						session.provide_recovery(authored, answer);
+					}
+				},
+				Err(err) => {
+					if matches!(err, EditError::UnresolvedUrl(_))
+						&& let Some(resolver) = &resolver
+						&& resolve_misses(&mut session, resolver, &mut resolved).await
+					{
+						continue;
+					}
+					break Err(err);
+				},
 			}
-			break outcome;
 		};
 		Shared::release(&mut session);
 		drop(session);
@@ -810,7 +831,7 @@ impl EditSession {
 	#[napi]
 	pub fn close(&self) {
 		self.shared.closed.store(true, Ordering::Release);
-		let _ = self.shared.wake.try_send(());
+		self.shared.notify();
 		// While `apply` runs it owns the buffers and the resolver, and releases
 		// them itself. A
 		// busy lock otherwise belongs to a preview pass, which releases on its
@@ -988,16 +1009,22 @@ pub struct EditDiffResult {
 /// Numbered unified diff between two texts (`generateDiffString`).
 #[napi]
 pub fn edit_diff_string(
-	old_text: String,
-	new_text: String,
-	path: Option<String>,
-) -> EditDiffResult {
-	let output = generate_diff_string(&old_text, &new_text, None, &BlockContextSource {
+	old_text: JsString<'_>,
+	new_text: JsString<'_>,
+	path: Option<JsString<'_>>,
+) -> Result<EditDiffResult> {
+	let old = js::utf8(old_text)?;
+	let new = js::utf8(new_text)?;
+	let path = path.map(js::utf8).transpose()?;
+	let output = generate_diff_string(&old, &new, None, &BlockContextSource {
 		path:      path.as_deref(),
 		lang:      None,
 		streaming: false,
 	});
-	EditDiffResult { diff: output.diff, first_changed_line: output.first_changed_line }
+	Ok(EditDiffResult {
+		diff:               output.diff,
+		first_changed_line: output.first_changed_line,
+	})
 }
 
 /// Render a numbered diff on the blocking pool, or `null` if it exceeds the
@@ -1100,23 +1127,145 @@ pub fn extract_inline_sloppy_regions(text: String) -> Vec<InlineSloppyRegion> {
 		.collect()
 }
 
+const EDIT_TLS_BUF_CAP: usize = 64 * 1024;
+// JS-thread-only input scratch cap: avoids mmap/munmap + truncated-copy churn
+// on repeated 1 MiB `hashlineFileHash` calls while bounding retained memory.
+const EDIT_TLS_IN_MAX: usize = 2 * 1024 * 1024;
+
+thread_local! {
+	static EDIT_UTF8_IN: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+	static EDIT_UTF8_OUT: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Borrow a JS string as UTF-8 in a recycled TLS buffer without redundant
+/// UTF-8 re-validation: `napi_get_value_string_utf8` always writes valid UTF-8.
+#[inline]
+fn with_js_utf8<R>(value: JsString<'_>, f: impl FnOnce(&str) -> R) -> Result<R> {
+	let raw = value.value();
+	EDIT_UTF8_IN.with(|cell| {
+		let mut buf = cell.borrow_mut();
+		if buf.capacity() < EDIT_TLS_BUF_CAP {
+			buf.reserve(EDIT_TLS_BUF_CAP);
+		}
+		let cap = buf.capacity();
+		let mut written = 0;
+		// SAFETY: `raw` is a live JS string and `buf` has `cap` writable bytes.
+		let status = unsafe {
+			napi::sys::napi_get_value_string_utf8(
+				raw.env,
+				raw.value,
+				buf.as_mut_ptr().cast(),
+				cap,
+				&mut written,
+			)
+		};
+		napi::check_status!(status, "Failed to read JavaScript string")?;
+		if written + 4 >= cap {
+			let mut len = 0;
+			// SAFETY: null buffer asks Node-API for the byte length only.
+			let status = unsafe {
+				napi::sys::napi_get_value_string_utf8(
+					raw.env,
+					raw.value,
+					std::ptr::null_mut(),
+					0,
+					&mut len,
+				)
+			};
+			napi::check_status!(status, "Failed to measure JavaScript string")?;
+			// Reserve 5 slack bytes so `written + 4 < cap` holds on repeat calls
+			// of the same length without re-entering the length-probe branch.
+			buf.reserve(len + 5);
+			// SAFETY: `buf` now has capacity for `len + 1` bytes.
+			let status = unsafe {
+				napi::sys::napi_get_value_string_utf8(
+					raw.env,
+					raw.value,
+					buf.as_mut_ptr().cast(),
+					len + 1,
+					&mut written,
+				)
+			};
+			napi::check_status!(status, "Failed to read JavaScript string")?;
+		}
+		// SAFETY: Node-API initialized `written` valid UTF-8 bytes in `buf`.
+		let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr(), written) };
+		// SAFETY: `napi_get_value_string_utf8` always writes valid UTF-8.
+		let text = unsafe { std::str::from_utf8_unchecked(bytes) };
+		let out = f(text);
+		if buf.capacity() > EDIT_TLS_IN_MAX {
+			buf.shrink_to(EDIT_TLS_IN_MAX);
+		}
+		Ok(out)
+	})
+}
+
 /// 4-hex hashline content tag for `text`.
 #[napi]
-pub fn hashline_file_hash(text: String) -> String {
-	let (_, body) = lina_agent_runtime_edit::text::strip_bom(&text);
-	store::file_hash(&normalize_to_lf(body))
+pub fn hashline_file_hash(text: JsString<'_>) -> Result<JsString<'_>> {
+	let raw = text.value();
+	let hex = with_js_utf8(text, |text| store::file_hash_bytes(strip_bom(text).1))?;
+	let mut out = std::ptr::null_mut();
+	// SAFETY: `hex` is 4 ASCII bytes and `raw.env` is the active callback env.
+	let status =
+		unsafe { napi::sys::napi_create_string_latin1(raw.env, hex.as_ptr().cast(), 4, &mut out) };
+	napi::check_status!(status, "Failed to create JavaScript string")?;
+	// SAFETY: `out` was just initialized by Node-API for `raw.env`.
+	Ok(unsafe { napi::bindgen_prelude::FromNapiValue::from_napi_value(raw.env, out)? })
 }
 
 /// `[path#TAG]` section header.
 #[napi]
-pub fn hashline_format_header(path: String, tag: String) -> String {
-	hashline::format::format_hashline_header(&path, &tag)
+pub fn hashline_format_header(path: JsString<'_>, tag: JsString<'_>) -> Result<String> {
+	let path = js::utf8(path)?;
+	let tag = js::utf8(tag)?;
+	Ok(hashline::format::format_hashline_header(&path, &tag))
 }
 
 /// `N:line` numbered display rows starting at `startLine` (default 1).
 #[napi]
-pub fn hashline_format_numbered_lines(text: String, start_line: Option<u32>) -> String {
-	hashline::format::format_numbered_lines(&text, start_line.unwrap_or(1))
+pub fn hashline_format_numbered_lines(
+	text: JsString<'_>,
+	start_line: Option<u32>,
+) -> Result<JsString<'_>> {
+	let raw = text.value();
+	let start = start_line.unwrap_or(1);
+	EDIT_UTF8_OUT.with(|out_cell| {
+		let mut out = out_cell.borrow_mut();
+		with_js_utf8(text, |text| {
+			hashline::format::format_numbered_lines_into(text, start, &mut out);
+		})?;
+		let mut js_out = std::ptr::null_mut();
+		let status = if out.is_ascii() {
+			// SAFETY: pure ASCII bytes are copied directly as Latin-1.
+			unsafe {
+				napi::sys::napi_create_string_latin1(
+					raw.env,
+					out.as_ptr().cast(),
+					out.len() as isize,
+					&mut js_out,
+				)
+			}
+		} else {
+			// SAFETY: `out` holds valid UTF-8 built from `text`, ASCII digits, `:`
+			// and `\n`.
+			unsafe {
+				napi::sys::napi_create_string_utf8(
+					raw.env,
+					out.as_ptr().cast(),
+					out.len() as isize,
+					&mut js_out,
+				)
+			}
+		};
+		out.clear();
+		if out.capacity() > EDIT_TLS_BUF_CAP {
+			out.shrink_to(EDIT_TLS_BUF_CAP);
+		}
+		napi::check_status!(status, "Failed to create JavaScript string")?;
+		// SAFETY: `js_out` was just initialized by Node-API for `raw.env`.
+		Ok(unsafe { napi::bindgen_prelude::FromNapiValue::from_napi_value(raw.env, js_out)? })
+	})
 }
 
 /// Strip hashline display prefixes (`N:` / `+N:` …) from pasted rows.
@@ -1127,8 +1276,9 @@ pub fn hashline_strip_prefixes(lines: Vec<String>) -> Vec<String> {
 
 /// Whether a row is a truncation notice emitted by `read`.
 #[napi]
-pub fn hashline_is_read_truncation_notice(line: String) -> bool {
-	hashline::prefixes::is_read_truncation_notice(&line)
+pub fn hashline_is_read_truncation_notice(line: JsString<'_>) -> Result<bool> {
+	let line = js::utf8(line)?;
+	Ok(hashline::prefixes::is_read_truncation_notice(&line))
 }
 
 /// Count of one canonical hashline op header shape in a payload.
@@ -1328,15 +1478,15 @@ mod tests {
 		};
 		let (wake, _rx) = flume::bounded::<()>(1);
 		let shared = Shared {
-			session: Arc::new(napi::tokio::sync::Mutex::new(Session::new(
+			session:     Arc::new(napi::tokio::sync::Mutex::new(Session::new(
 				config,
 				store::EditStore::new(),
 			))),
-			recover_in: Some(cwd.to_path_buf()),
-			queue: parking_lot::Mutex::new(Vec::new()),
-			closed: AtomicBool::new(false),
-			applying: AtomicBool::new(false),
-			wake,
+			recover_in:  Some(cwd.to_path_buf()),
+			queue:       parking_lot::Mutex::new(Vec::new()),
+			closed:      AtomicBool::new(false),
+			applying:    AtomicBool::new(false),
+			wake:        Some(wake),
 			resolve_url: parking_lot::Mutex::new(None),
 		};
 		let args = serde_json::json!({

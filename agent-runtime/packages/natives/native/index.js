@@ -45,9 +45,7 @@ export const __ompInstallTokioRuntime = nativeBindings.__ompInstallTokioRuntime 
 export const __ompSetGrammarDir = nativeBindings.__ompSetGrammarDir ?? missingNativeExport("__ompSetGrammarDir");
 export const __piNativesBuildVersion = nativeBindings.__piNativesBuildVersion;
 export const analyzeBashApproval = nativeBindings.analyzeBashApproval ?? missingNativeExport("analyzeBashApproval");
-export const blockRangeAt = nativeBindings.blockRangeAt ?? missingNativeExport("blockRangeAt");
 export const countTokens = nativeBindings.countTokens ?? missingNativeExport("countTokens");
-export const decodeSixelToPng = nativeBindings.decodeSixelToPng ?? missingNativeExport("decodeSixelToPng");
 export const decodeSixelToPngAsync = nativeBindings.decodeSixelToPngAsync ?? missingNativeExport("decodeSixelToPngAsync");
 export const diffLineRuns = nativeBindings.diffLineRuns ?? missingNativeExport("diffLineRuns");
 export const diffLineRunsWithin = nativeBindings.diffLineRunsWithin ?? missingNativeExport("diffLineRunsWithin");
@@ -61,9 +59,6 @@ export const editErrorKinds = nativeBindings.editErrorKinds ?? missingNativeExpo
 export const editGrammar = nativeBindings.editGrammar ?? missingNativeExport("editGrammar");
 export const editInspect = nativeBindings.editInspect ?? missingNativeExport("editInspect");
 export const enclosingBlockBoundaries = nativeBindings.enclosingBlockBoundaries ?? missingNativeExport("enclosingBlockBoundaries");
-export const encodeSixel = nativeBindings.encodeSixel ?? missingNativeExport("encodeSixel");
-export const encodeSixelAsync = nativeBindings.encodeSixelAsync ?? missingNativeExport("encodeSixelAsync");
-export const execReplace = nativeBindings.execReplace ?? missingNativeExport("execReplace");
 export const executeShell = nativeBindings.executeShell ?? missingNativeExport("executeShell");
 export const expandWindowsLongPath = nativeBindings.expandWindowsLongPath ?? missingNativeExport("expandWindowsLongPath");
 export const extractInlineSloppyRegions = nativeBindings.extractInlineSloppyRegions ?? missingNativeExport("extractInlineSloppyRegions");
@@ -82,43 +77,34 @@ export const hasMatch = nativeBindings.hasMatch ?? missingNativeExport("hasMatch
 export const hasSeccompTracking = nativeBindings.hasSeccompTracking ?? missingNativeExport("hasSeccompTracking");
 export const heldFileKind = nativeBindings.heldFileKind ?? missingNativeExport("heldFileKind");
 export const installSqliteLockShim = nativeBindings.installSqliteLockShim ?? missingNativeExport("installSqliteLockShim");
-export const isCredentialFileName = nativeBindings.isCredentialFileName ?? missingNativeExport("isCredentialFileName");
-export const isoBackend = nativeBindings.isoBackend ?? missingNativeExport("isoBackend");
-export const isoDiff = nativeBindings.isoDiff ?? missingNativeExport("isoDiff");
 export const isoIsUnavailableError = nativeBindings.isoIsUnavailableError ?? missingNativeExport("isoIsUnavailableError");
-export const isoProbe = nativeBindings.isoProbe ?? missingNativeExport("isoProbe");
 export const isoResolve = nativeBindings.isoResolve ?? missingNativeExport("isoResolve");
 export const isoStart = nativeBindings.isoStart ?? missingNativeExport("isoStart");
 export const isoStop = nativeBindings.isoStop ?? missingNativeExport("isoStop");
 export const killProcessFamily = nativeBindings.killProcessFamily ?? missingNativeExport("killProcessFamily");
 export const listProcessesWithEnvPrefix = nativeBindings.listProcessesWithEnvPrefix ?? missingNativeExport("listProcessesWithEnvPrefix");
 export const listWorkspace = nativeBindings.listWorkspace ?? missingNativeExport("listWorkspace");
-export const nodeChainAt = nativeBindings.nodeChainAt ?? missingNativeExport("nodeChainAt");
 export const notebookToEditableText = nativeBindings.notebookToEditableText ?? missingNativeExport("notebookToEditableText");
 export const parseCodeStatus = nativeBindings.parseCodeStatus ?? missingNativeExport("parseCodeStatus");
 export const pdfToMarkdown = nativeBindings.pdfToMarkdown ?? missingNativeExport("pdfToMarkdown");
 export const processInfo = nativeBindings.processInfo ?? missingNativeExport("processInfo");
-export const processOutputFiles = nativeBindings.processOutputFiles ?? missingNativeExport("processOutputFiles");
 export const rasterizeSvg = nativeBindings.rasterizeSvg ?? missingNativeExport("rasterizeSvg");
 export const reapChild = nativeBindings.reapChild ?? missingNativeExport("reapChild");
 export const renderHtml = nativeBindings.renderHtml ?? missingNativeExport("renderHtml");
 export const repairHeredocContinuations = nativeBindings.repairHeredocContinuations ?? missingNativeExport("repairHeredocContinuations");
-export const runShellMain = nativeBindings.runShellMain ?? missingNativeExport("runShellMain");
 export const search = nativeBindings.search ?? missingNativeExport("search");
-export const setHangulCompatJamoWidthOverride = nativeBindings.setHangulCompatJamoWidthOverride ?? missingNativeExport("setHangulCompatJamoWidthOverride");
 export const shellBuiltins = nativeBindings.shellBuiltins ?? missingNativeExport("shellBuiltins");
 export const shellReservedCommandNames = nativeBindings.shellReservedCommandNames ?? missingNativeExport("shellReservedCommandNames");
 export const sliceWithWidth = nativeBindings.sliceWithWidth ?? missingNativeExport("sliceWithWidth");
-export const spawnBreakaway = nativeBindings.spawnBreakaway ?? missingNativeExport("spawnBreakaway");
 export const spawnRaw = nativeBindings.spawnRaw ?? missingNativeExport("spawnRaw");
 export const structuredPatchHunks = nativeBindings.structuredPatchHunks ?? missingNativeExport("structuredPatchHunks");
 export const summarizeCode = nativeBindings.summarizeCode ?? missingNativeExport("summarizeCode");
 export const summarizeCodeAsync = nativeBindings.summarizeCodeAsync ?? missingNativeExport("summarizeCodeAsync");
-export const truncateToTokens = nativeBindings.truncateToTokens ?? missingNativeExport("truncateToTokens");
 export const truncateToWidth = nativeBindings.truncateToWidth ?? missingNativeExport("truncateToWidth");
 export const vcsDetachGitDir = nativeBindings.vcsDetachGitDir ?? missingNativeExport("vcsDetachGitDir");
 export const vcsDiscover = nativeBindings.vcsDiscover ?? missingNativeExport("vcsDiscover");
 export const vcsDiscoverForDisplay = nativeBindings.vcsDiscoverForDisplay ?? missingNativeExport("vcsDiscoverForDisplay");
+export const vcsFastPathStats = nativeBindings.vcsFastPathStats ?? missingNativeExport("vcsFastPathStats");
 export const vcsGitClone = nativeBindings.vcsGitClone ?? missingNativeExport("vcsGitClone");
 export const vcsGitDiscover = nativeBindings.vcsGitDiscover ?? missingNativeExport("vcsGitDiscover");
 export const vcsGitRepoInfo = nativeBindings.vcsGitRepoInfo ?? missingNativeExport("vcsGitRepoInfo");
@@ -184,11 +170,6 @@ export const IsoBackendKind = {
 	WindowsBlockClone: 5,
 	Projfs: 6,
 	Rcopy: 7,
-};
-export const IsoChangeKind = {
-	Added: 0,
-	Modified: 1,
-	Removed: 2,
 };
 export const ProcessStatus = {
 	Running: "running",

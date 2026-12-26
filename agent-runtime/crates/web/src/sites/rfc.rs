@@ -1,17 +1,18 @@
 //! RFC Editor (`rfc-editor.org`, `datatracker.ietf.org`, `tools.ietf.org`):
 //! RFC metadata from the RFC Editor JSON API and the plain-text document.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, arr_of, fetch, str_of, strs_of, u64_of};
+use super::{
+	Action, Context, Done, Fetch, Site, arr_of, fetch,
+	helpers::{Md, is_digits, strip_prefix_icase, strip_suffix_icase},
+	str_of, strs_of, u64_of,
+};
 
 /// Registry entry.
 pub const SITE: Site = Site { name: "rfc", open };
 
-const METHOD: &str = "rfc";
 const EDITOR: &str = "https://www.rfc-editor.org/rfc";
 
 fn open(url: &Url, _: &Context) -> Option<Action> {
@@ -19,139 +20,83 @@ fn open(url: &Url, _: &Context) -> Option<Action> {
 	fetch(Fetch::get(format!("{EDITOR}/rfc{number}.txt")), move |reply, _| {
 		let text = reply.body_text()?;
 		fetch(Fetch::get(format!("{EDITOR}/rfc{number}.json")).accept_json(), move |reply, _| {
-			let metadata = reply.json_value().filter(Value::is_object);
-			document(&number, metadata.as_ref(), &text).finish()
+			let meta = reply.json_value().filter(Value::is_object);
+			document(&number, meta.as_ref(), &text).finish()
 		})
 	})
 }
 
-/// The RFC number a supported URL names.
 fn number(url: &Url) -> Option<String> {
 	let path = url.path();
-	match url.host_str()? {
+	let raw = match url.host_str()? {
 		"www.rfc-editor.org" | "rfc-editor.org" => {
 			let rest = path.strip_prefix("/rfc/rfc")?;
-			if let Some(number) = [".html", ".txt", ".pdf"]
-				.iter()
-				.find_map(|suffix| strip_suffix(rest, suffix))
-			{
-				return digits(number);
-			}
-			digits(rest)
+			[".html", ".txt", ".pdf"]
+				.into_iter()
+				.find_map(|ext| strip_suffix_icase(rest, ext))
+				.unwrap_or(rest)
 		},
 		"datatracker.ietf.org" => {
 			let rest = path
 				.strip_prefix("/doc/html/")
 				.or_else(|| path.strip_prefix("/doc/"))?;
-			let rest = strip_prefix(rest, "rfc")?;
-			digits(rest.strip_suffix('/').unwrap_or(rest))
+			let rest = strip_prefix_icase(rest, "rfc")?;
+			rest.strip_suffix('/').unwrap_or(rest)
 		},
-		"tools.ietf.org" => digits(path.strip_prefix("/html/rfc")?),
-		_ => None,
-	}
+		"tools.ietf.org" => path.strip_prefix("/html/rfc")?,
+		_ => return None,
+	};
+	is_digits(raw).then(|| raw.to_owned())
 }
 
-/// `text` without a case-insensitive `suffix`, when it ends with one.
-fn strip_suffix<'a>(text: &'a str, suffix: &str) -> Option<&'a str> {
-	let length = text.len().checked_sub(suffix.len())?;
-	text
-		.get(length..)?
-		.eq_ignore_ascii_case(suffix)
-		.then(|| &text[..length])
-}
-
-/// `text` without a case-insensitive `prefix`, when it starts with one.
-fn strip_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
-	text
-		.get(..prefix.len())
-		.filter(|head| head.eq_ignore_ascii_case(prefix))
-		.map(|_| &text[prefix.len()..])
-}
-
-fn digits(text: &str) -> Option<String> {
-	(!text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())).then(|| text.to_owned())
-}
-
-/// Markdown header (from `metadata` when the JSON API answered) and full text.
-fn document(number: &str, metadata: Option<&Value>, text: &str) -> Done {
-	let mut md = String::new();
-	let note;
-	if let Some(metadata) = metadata {
-		note = "Metadata from RFC Editor JSON API";
-		let _ =
-			write!(md, "# RFC {number}: {}\n\n", str_of(metadata, "title").unwrap_or("(untitled)"));
-		let authors: Vec<String> = arr_of(metadata, "authors")
+fn document(number: &str, meta: Option<&Value>, text: &str) -> Done {
+	let mut md = Md::empty();
+	let note = if let Some(meta) = meta {
+		md.fmt(format_args!("# RFC {number}: {}\n\n", str_of(meta, "title").unwrap_or("(untitled)")));
+		let authors: Vec<String> = arr_of(meta, "authors")
 			.iter()
-			.map(|author| match str_of(author, "affiliation") {
-				Some(affiliation) => {
-					format!("{} ({affiliation})", str_of(author, "name").unwrap_or(""))
-				},
-				None => str_of(author, "name").unwrap_or("").to_owned(),
+			.map(|a| match str_of(a, "affiliation") {
+				Some(aff) => format!("{} ({aff})", str_of(a, "name").unwrap_or("")),
+				None => str_of(a, "name").unwrap_or("").to_owned(),
 			})
 			.collect();
-		if !authors.is_empty() {
-			let _ = writeln!(md, "**Authors:** {}", authors.join(", "));
-		}
-		if let Some(date) = str_of(metadata, "pub_date") {
-			let _ = writeln!(md, "**Published:** {date}");
-		}
-		if let Some(status) = str_of(metadata, "current_status") {
-			let _ = writeln!(md, "**Status:** {status}");
-		}
-		if let Some(stream) = str_of(metadata, "stream") {
-			let _ = writeln!(md, "**Stream:** {stream}");
-		}
-		if let Some(area) = str_of(metadata, "area") {
-			let _ = writeln!(md, "**Area:** {area}");
-		}
-		if let Some(group) = str_of(metadata, "wg_acronym") {
-			let _ = writeln!(md, "**Working Group:** {group}");
-		}
-		if let Some(pages) = u64_of(metadata, "page_count").filter(|pages| *pages > 0) {
-			let _ = writeln!(md, "**Pages:** {pages}");
-		}
+		md.list_kv("Authors", &authors)
+			.kvs(meta, &[
+				("Published", "pub_date"),
+				("Status", "current_status"),
+				("Stream", "stream"),
+				("Area", "area"),
+				("Working Group", "wg_acronym"),
+			])
+			.kv("Pages", u64_of(meta, "page_count").filter(|&p| p > 0));
 		for (key, label) in [
 			("obsoletes", "Obsoletes"),
 			("obsoleted_by", "Obsoleted by"),
 			("updates", "Updates"),
 			("updated_by", "Updated by"),
+			("keywords", "Keywords"),
 		] {
-			let values = strs_of(metadata, key);
-			if !values.is_empty() {
-				let _ = writeln!(md, "**{label}:** {}", values.join(", "));
-			}
+			md.list_kv(label, &strs_of(meta, key));
 		}
-		let keywords = strs_of(metadata, "keywords");
-		if !keywords.is_empty() {
-			let _ = writeln!(md, "**Keywords:** {}", keywords.join(", "));
+		md.kv("Errata", str_of(meta, "errata_url")).nl();
+		if let Some(abs) = str_of(meta, "abstract") {
+			md.fmt(format_args!("## Abstract\n\n{abs}\n\n"));
 		}
-		if let Some(errata) = str_of(metadata, "errata_url") {
-			let _ = writeln!(md, "**Errata:** {errata}");
-		}
-		md.push('\n');
-		if let Some(abstract_) = str_of(metadata, "abstract") {
-			let _ = write!(md, "## Abstract\n\n{abstract_}\n\n");
-		}
-		md.push_str("---\n\n");
+		md.raw("---\n\n");
+		"Metadata from RFC Editor JSON API"
 	} else {
-		note = "Metadata not available, showing plain text only";
-		let _ = write!(md, "# RFC {number}\n\n");
-	}
-
-	md.push_str("## Full Text\n\n```\n");
-	md.push_str(&clean_rfc_text(text));
-	md.push_str("\n```\n");
-
-	Done::new(md, METHOD)
+		md.fmt(format_args!("# RFC {number}\n\n"));
+		"Metadata not available, showing plain text only"
+	};
+	md.fmt(format_args!("## Full Text\n\n```\n{}\n```\n", clean_rfc_text(text)));
+	Done::new(md.finish(), "rfc")
 		.url(format!("{EDITOR}/rfc{number}"))
 		.note(note)
 }
 
-/// Drop form feeds with the page header that follows them and `[Page N]`
-/// footers, then cap blank-line runs at three newlines.
 fn clean_rfc_text(text: &str) -> String {
-	let mut cleaned: Vec<&str> = Vec::new();
-	let mut skip = 0;
+	let mut out = String::with_capacity(text.len());
+	let (mut skip, mut run, mut first) = (0, 0, true);
 	for line in text.split('\n') {
 		if skip > 0 {
 			skip -= 1;
@@ -161,37 +106,24 @@ fn clean_rfc_text(text: &str) -> String {
 			skip = 3;
 			continue;
 		}
-		if is_page_footer(line) {
+		if line
+			.trim()
+			.strip_prefix("[Page ")
+			.and_then(|s| s.strip_suffix(']'))
+			.is_some_and(is_digits)
+		{
 			continue;
 		}
-		cleaned.push(line);
-	}
-	collapse_newlines(&cleaned.join("\n"), 3)
-}
-
-fn is_page_footer(line: &str) -> bool {
-	let line = line.trim();
-	let Some(rest) = line.strip_prefix("[Page ") else {
-		return false;
-	};
-	let Some(number) = rest.strip_suffix(']') else {
-		return false;
-	};
-	!number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-fn collapse_newlines(text: &str, max: usize) -> String {
-	let mut out = String::with_capacity(text.len());
-	let mut run = 0;
-	for character in text.chars() {
-		if character == '\n' {
+		if !first {
 			run += 1;
-			if run <= max {
-				out.push(character);
+			if run <= 3 {
+				out.push('\n');
 			}
-		} else {
+		}
+		first = false;
+		for ch in line.chars() {
 			run = 0;
-			out.push(character);
+			out.push(ch);
 		}
 	}
 	out

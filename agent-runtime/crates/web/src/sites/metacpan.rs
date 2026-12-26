@@ -1,215 +1,112 @@
 //! `MetaCPAN` (`metacpan.org/pod/Module`, `metacpan.org/release/Distribution`):
 //! module and release metadata from the fastapi.metacpan.org API.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
 use super::{
-	Action, Context, Done, Fetch, Site, arr_of, fetch, i64_of, str_of, strs_of, unix_date,
+	Action, Context, Fetch, Site, arr_of, fetch,
+	helpers::{Md, decode_lossy, host_segs},
+	i64_of, str_of, strs_of, unix_date,
 };
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "metacpan", open };
 
-const METHOD: &str = "metacpan";
-const NOTE: &str = "Fetched via MetaCPAN API";
 const API: &str = "https://fastapi.metacpan.org/v1";
-/// Dependency lines listed before the rest are elided.
-const DEPENDENCIES: usize = 20;
+const NOTE: &str = "Fetched via MetaCPAN API";
 
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	if !matches!(url.host_str()?, "metacpan.org" | "www.metacpan.org") {
-		return None;
-	}
-	let path = url.path();
-	if let Some(rest) = path.strip_prefix("/pod/") {
-		let name = rest.split('/').next().filter(|name| !name.is_empty())?;
-		return module(decode(name));
-	}
-	if let Some(rest) = path.strip_prefix("/release/") {
-		let mut segments = rest.split('/');
-		let first = segments.next().filter(|name| !name.is_empty())?;
-		let distribution = match segments.next() {
-			Some(second) if !second.is_empty() => decode(second),
-			Some(_) => return None,
-			None => decode(first),
-		};
-		return release(distribution);
-	}
-	None
-}
-
-fn module(name: String) -> Option<Action> {
-	fetch(Fetch::get(format!("{API}/module/{name}")), move |reply, _| {
-		let module = reply.json_value()?;
-		let distribution = str_of(&module, "distribution")
-			.unwrap_or("undefined")
-			.to_owned();
-		fetch(Fetch::get(format!("{API}/release/{distribution}")), move |reply, _| {
-			let release = reply.json_value();
-			let title = str_of(&module, "name").unwrap_or("undefined").to_owned();
-			Done::new(module_markdown(&module, release.as_ref()), METHOD)
-				.title(title)
-				.note(NOTE)
-				.finish()
-		})
-	})
-}
-
-fn release(distribution: String) -> Option<Action> {
-	fetch(Fetch::get(format!("{API}/release/{distribution}")), move |reply, _| {
-		let release = reply.json_value()?;
-		let title = str_of(&release, "distribution")
-			.unwrap_or(distribution.as_str())
-			.to_owned();
-		Done::new(release_markdown(&release), METHOD)
-			.title(title)
-			.note(NOTE)
-			.finish()
-	})
-}
-
-fn module_markdown(module: &Value, release: Option<&Value>) -> String {
-	let name = str_of(module, "name").unwrap_or("undefined");
-	let mut md = format!("# {name}\n\n");
-	if let Some(abstract_) = str_of(module, "abstract") {
-		let _ = write!(md, "{abstract_}\n\n");
-	}
-	let author = str_of(module, "author").unwrap_or("undefined");
-	let _ = writeln!(
-		md,
-		"**Version:** {} · **Distribution:** {} · **Author:** [{author}](https://metacpan.org/author/{author})",
-		str_of(module, "version").unwrap_or("undefined"),
-		str_of(module, "distribution").unwrap_or("undefined"),
-	);
-	if let Some(release) = release {
-		if let Some(licenses) = license_line(release) {
-			let _ = writeln!(md, "{licenses}");
-		}
-		md.push_str(&resource_lines(release));
-		md.push_str(&dependency_section(release));
-	}
-	let _ = write!(md, "\n## Installation\n\n```bash\ncpanm {name}\n```\n");
-	md
-}
-
-fn release_markdown(release: &Value) -> String {
-	let distribution = str_of(release, "distribution").unwrap_or("undefined");
-	let mut md = format!("# {distribution}\n\n");
-	if let Some(abstract_) = str_of(release, "abstract") {
-		let _ = write!(md, "{abstract_}\n\n");
-	}
-	let author = str_of(release, "author").unwrap_or("undefined");
-	let _ = writeln!(
-		md,
-		"**Version:** {} · **Author:** [{author}](https://metacpan.org/author/{author})",
-		str_of(release, "version").unwrap_or("undefined"),
-	);
-	if let Some(licenses) = license_line(release) {
-		let _ = writeln!(md, "{licenses}");
-	}
-	if let Some(mtime) = release
-		.get("stat")
-		.and_then(|stat| i64_of(stat, "mtime"))
-		.filter(|mtime| *mtime != 0)
-	{
-		let _ = writeln!(md, "**Released:** {}", unix_date(mtime));
-	}
-	md.push_str(&resource_lines(release));
-	md.push_str(&dependency_section(release));
-	let _ = write!(md, "\n## Installation\n\n```bash\ncpanm {distribution}\n```\n");
-	md
-}
-
-fn license_line(release: &Value) -> Option<String> {
-	let licenses = strs_of(release, "license");
-	(!licenses.is_empty()).then(|| format!("**License:** {}", licenses.join(", ")))
-}
-
-/// Repository, homepage and issue-tracker lines of a release.
-fn resource_lines(release: &Value) -> String {
-	let mut md = String::new();
-	let Some(resources) = release
-		.get("metadata")
-		.and_then(|metadata| metadata.get("resources"))
-	else {
-		return md;
-	};
-	if let Some(repository) = resources
-		.get("repository")
-		.and_then(|repository| str_of(repository, "web").or_else(|| str_of(repository, "url")))
-	{
-		let _ = writeln!(md, "**Repository:** {repository}");
-	}
-	if let Some(homepage) = str_of(resources, "homepage") {
-		let _ = writeln!(md, "**Homepage:** {homepage}");
-	}
-	if let Some(issues) = resources
-		.get("bugtracker")
-		.and_then(|tracker| str_of(tracker, "web"))
-	{
-		let _ = writeln!(md, "**Issues:** {issues}");
-	}
-	md
-}
-
-/// `## Dependencies` section: up to 20 runtime requirements, perl itself
-/// excluded.
-fn dependency_section(release: &Value) -> String {
-	let dependencies: Vec<&Value> = arr_of(release, "dependency")
-		.iter()
-		.filter(|dependency| {
-			str_of(dependency, "phase") == Some("runtime")
-				&& str_of(dependency, "relationship") == Some("requires")
-				&& str_of(dependency, "module") != Some("perl")
-		})
-		.collect();
-	if dependencies.is_empty() {
-		return String::new();
-	}
-	let mut md = String::from("\n## Dependencies\n\n");
-	for dependency in dependencies.iter().take(DEPENDENCIES) {
-		let _ = write!(md, "- **{}**", str_of(dependency, "module").unwrap_or_default());
-		if let Some(version) = str_of(dependency, "version").filter(|version| *version != "0") {
-			let _ = write!(md, " >= {version}");
-		}
-		md.push('\n');
-	}
-	if dependencies.len() > DEPENDENCIES {
-		let _ = write!(md, "\n[…{} dependencies elided…]\n", dependencies.len() - DEPENDENCIES);
-	}
-	md
-}
-
-/// Percent-decode a path segment, as `decodeURIComponent` does.
-fn decode(text: &str) -> String {
-	let bytes = text.as_bytes();
-	let mut out = Vec::with_capacity(bytes.len());
-	let mut index = 0;
-	while index < bytes.len() {
-		if bytes[index] == b'%'
-			&& index + 2 < bytes.len()
-			&& let (Some(high), Some(low)) = (hex(bytes[index + 1]), hex(bytes[index + 2]))
-		{
-			out.push(high << 4 | low);
-			index += 3;
-			continue;
-		}
-		out.push(bytes[index]);
-		index += 1;
-	}
-	String::from_utf8_lossy(&out).into_owned()
-}
-
-const fn hex(byte: u8) -> Option<u8> {
-	match byte {
-		b'0'..=b'9' => Some(byte - b'0'),
-		b'a'..=b'f' => Some(byte - b'a' + 10),
-		b'A'..=b'F' => Some(byte - b'A' + 10),
+	let segs = host_segs(url, &["metacpan.org", "www.metacpan.org"])?;
+	match segs.as_slice() {
+		["pod", name, ..] => {
+			let name = decode_lossy(name);
+			fetch(Fetch::get(format!("{API}/module/{name}")), move |reply, _| {
+				let module = reply.json_value()?;
+				let dist = str_of(&module, "distribution")
+					.unwrap_or("undefined")
+					.to_owned();
+				fetch(Fetch::get(format!("{API}/release/{dist}")), move |reply, _| {
+					let title = str_of(&module, "name").unwrap_or("undefined").to_owned();
+					let mut md = render(&module, reply.json_value().as_ref(), true);
+					md.done("metacpan", title, NOTE)
+				})
+			})
+		},
+		["release", first, rest @ ..] => {
+			if url
+				.path()
+				.strip_prefix("/release/")
+				.is_some_and(|r| r.contains("//"))
+			{
+				return None;
+			}
+			let dist = decode_lossy(rest.first().copied().unwrap_or(first));
+			fetch(Fetch::get(format!("{API}/release/{dist}")), move |reply, _| {
+				let release = reply.json_value()?;
+				let title = str_of(&release, "distribution").unwrap_or(&dist).to_owned();
+				render(&release, Some(&release), false).done("metacpan", title, NOTE)
+			})
+		},
 		_ => None,
 	}
+}
+
+fn render(primary: &Value, release: Option<&Value>, is_module: bool) -> Md {
+	let name =
+		str_of(primary, if is_module { "name" } else { "distribution" }).unwrap_or("undefined");
+	let author = str_of(primary, "author").unwrap_or("undefined");
+	let mut md = Md::new(name);
+	md.desc(str_of(primary, "abstract"))
+		.fmt(format_args!("**Version:** {}", str_of(primary, "version").unwrap_or("undefined")));
+	if is_module {
+		md.fmt(format_args!(
+			" · **Distribution:** {}",
+			str_of(primary, "distribution").unwrap_or("undefined")
+		));
+	}
+	md.fmt(format_args!(" · **Author:** [{author}](https://metacpan.org/author/{author})\n"));
+	if let Some(rel) = release {
+		md.list_kv("License", &strs_of(rel, "license"));
+		if !is_module
+			&& let Some(t) = rel
+				.get("stat")
+				.and_then(|s| i64_of(s, "mtime"))
+				.filter(|t| *t != 0)
+		{
+			md.kv_req("Released", unix_date(t));
+		}
+		if let Some(res) = rel.pointer("/metadata/resources") {
+			let repo = res
+				.get("repository")
+				.and_then(|r| str_of(r, "web").or_else(|| str_of(r, "url")));
+			md.kv("Repository", repo)
+				.kv("Homepage", str_of(res, "homepage"))
+				.kv("Issues", res.get("bugtracker").and_then(|b| str_of(b, "web")));
+		}
+		let deps: Vec<_> = arr_of(rel, "dependency")
+			.iter()
+			.filter(|d| {
+				str_of(d, "phase") == Some("runtime")
+					&& str_of(d, "relationship") == Some("requires")
+					&& str_of(d, "module") != Some("perl")
+			})
+			.collect();
+		if !deps.is_empty() {
+			md.h2("Dependencies");
+			for d in deps.iter().take(20) {
+				md.fmt(format_args!("- **{}**", str_of(d, "module").unwrap_or_default()));
+				if let Some(v) = str_of(d, "version").filter(|v| *v != "0") {
+					md.fmt(format_args!(" >= {v}"));
+				}
+				md.nl();
+			}
+			if deps.len() > 20 {
+				md.fmt(format_args!("\n[…{} dependencies elided…]\n", deps.len() - 20));
+			}
+		}
+	}
+	md.fmt(format_args!("\n## Installation\n\n```bash\ncpanm {name}\n```\n"));
+	md
 }
 
 #[cfg(test)]

@@ -1257,3 +1257,259 @@ async fn unlistable_root_fails_the_search() {
 		);
 	}
 }
+
+/// Fault-injecting and read-counting wrapper over [`crate::testing::MemFs`].
+#[derive(Debug, Default)]
+struct ProbeState {
+	bytes_read:    std::collections::BTreeMap<PathBuf, u64>,
+	read_calls:    std::collections::BTreeMap<PathBuf, u64>,
+	open_calls:    std::collections::BTreeMap<PathBuf, u64>,
+	fail_read:     std::collections::BTreeSet<PathBuf>,
+	fail_open:     std::collections::BTreeSet<PathBuf>,
+	zero_size:     std::collections::BTreeSet<PathBuf>,
+	max_read_step: Option<usize>,
+}
+
+#[derive(Debug)]
+struct ProbeFs {
+	inner: Arc<crate::testing::MemFs>,
+	state: Arc<parking_lot::Mutex<ProbeState>>,
+}
+
+impl ProbeFs {
+	fn new(files: &[(&str, Vec<u8>)]) -> (Arc<Self>, Fs) {
+		let mem = Arc::new(crate::testing::MemFs::default());
+		for (path, content) in files {
+			mem.add_file(path, content);
+		}
+		let probe = Arc::new(Self {
+			inner: mem,
+			state: Arc::new(parking_lot::Mutex::new(ProbeState::default())),
+		});
+		let vfs = lina_agent_runtime_vfs::Fs::new(probe.clone());
+		(probe, Fs::Provider(vfs))
+	}
+
+	fn reset_counts(&self) {
+		let mut st = self.state.lock();
+		st.bytes_read.clear();
+		st.read_calls.clear();
+		st.open_calls.clear();
+	}
+
+	fn bytes_read(&self, path: &str) -> u64 {
+		self
+			.state
+			.lock()
+			.bytes_read
+			.get(Path::new(path))
+			.copied()
+			.unwrap_or(0)
+	}
+
+	fn read_calls(&self, path: &str) -> u64 {
+		self
+			.state
+			.lock()
+			.read_calls
+			.get(Path::new(path))
+			.copied()
+			.unwrap_or(0)
+	}
+
+	fn open_calls(&self, path: &str) -> u64 {
+		self
+			.state
+			.lock()
+			.open_calls
+			.get(Path::new(path))
+			.copied()
+			.unwrap_or(0)
+	}
+}
+
+#[derive(Debug)]
+struct ProbeHandle {
+	inner: tokio::sync::Mutex<lina_agent_runtime_vfs::File>,
+	path:  PathBuf,
+	state: Arc<parking_lot::Mutex<ProbeState>>,
+}
+
+#[async_trait::async_trait]
+impl lina_agent_runtime_vfs::FileHandle for ProbeHandle {
+	async fn read(&self, buf: &mut [u8]) -> std::io::Result<usize> {
+		let (fail, step) = {
+			let mut st = self.state.lock();
+			*st.read_calls.entry(self.path.clone()).or_insert(0) += 1;
+			(st.fail_read.contains(&self.path), st.max_read_step)
+		};
+		if fail {
+			return Err(std::io::Error::other("injected read failure"));
+		}
+		let len = step.map_or(buf.len(), |s| buf.len().min(s));
+		let n = self.inner.lock().await.read_async(&mut buf[..len]).await?;
+		*self
+			.state
+			.lock()
+			.bytes_read
+			.entry(self.path.clone())
+			.or_insert(0) += n as u64;
+		Ok(n)
+	}
+
+	async fn write(&self, _buf: &[u8]) -> std::io::Result<usize> {
+		Err(std::io::ErrorKind::ReadOnlyFilesystem.into())
+	}
+
+	async fn seek(&self, seek: std::io::SeekFrom) -> std::io::Result<u64> {
+		self.inner.lock().await.seek_async(seek).await
+	}
+
+	async fn metadata(&self) -> std::io::Result<lina_agent_runtime_vfs::Metadata> {
+		self.inner.lock().await.metadata()
+	}
+}
+
+#[async_trait::async_trait]
+impl lina_agent_runtime_vfs::FileSystem for ProbeFs {
+	async fn open(
+		&self,
+		path: &Path,
+		options: &lina_agent_runtime_vfs::OpenOptions,
+	) -> std::io::Result<lina_agent_runtime_vfs::File> {
+		let fail = {
+			let mut st = self.state.lock();
+			*st.open_calls.entry(path.to_path_buf()).or_insert(0) += 1;
+			st.fail_open.contains(path)
+		};
+		if fail {
+			return Err(std::io::Error::new(
+				std::io::ErrorKind::PermissionDenied,
+				"injected open failure",
+			));
+		}
+		let inner = self.inner.open(path, options).await?;
+		Ok(lina_agent_runtime_vfs::File::from_handle(ProbeHandle {
+			inner: tokio::sync::Mutex::new(inner),
+			path:  path.to_path_buf(),
+			state: Arc::clone(&self.state),
+		}))
+	}
+
+	async fn metadata(&self, path: &Path) -> std::io::Result<lina_agent_runtime_vfs::Metadata> {
+		let meta = self.inner.metadata(path).await?;
+		if self.state.lock().zero_size.contains(path) {
+			return Ok(lina_agent_runtime_vfs::Metadata::new(meta.file_type(), 0, meta.permissions()));
+		}
+		Ok(meta)
+	}
+
+	async fn read_dir(&self, path: &Path) -> std::io::Result<lina_agent_runtime_vfs::ReadDir> {
+		self.inner.read_dir(path).await
+	}
+}
+
+fn oversized_bytes(prefix: &[u8], extra: usize) -> Vec<u8> {
+	let target = MAX_FILE_BYTES as usize + extra;
+	let mut buf = Vec::with_capacity(target);
+	buf.extend_from_slice(prefix);
+	let filler = b"filler line of haystack text\n";
+	while buf.len() < target {
+		let remain = target - buf.len();
+		buf.extend_from_slice(&filler[..remain.min(filler.len())]);
+	}
+	buf
+}
+
+/// Budgeted search defers files with `info.size > MAX_FILE_BYTES` after open
+/// without reading any bytes, reads them once (at most `MAX_FILE_BYTES`) if the
+/// deferred prefix pass runs, and still loops past short reads for `size == 0`
+/// pseudo files.
+#[tokio::test(flavor = "multi_thread")]
+async fn oversized_budgeted_pass_reads_zero_bytes_before_defer() {
+	let big_a = "mem://root/00_big_a.txt";
+	let norm_0 = "mem://root/01_normal_0.txt";
+	let norm_1 = "mem://root/02_normal_1.txt";
+	let big_b = "mem://root/03_big_b.txt";
+	let mut pseudo = vec![b'x'; 80 * 1024];
+	pseudo.extend_from_slice(b"\nneedle pseudo\n");
+	let pseudo_path = "mem://root/04_pseudo.txt";
+	let (probe, fs) = ProbeFs::new(&[
+		(big_a, oversized_bytes(b"needle big a\n", 1024)),
+		(norm_0, b"needle normal 0\n".to_vec()),
+		(norm_1, b"needle normal 1\n".to_vec()),
+		(big_b, oversized_bytes(b"needle big b\n", 2048)),
+		(pseudo_path, pseudo.clone()),
+	]);
+	{
+		let mut st = probe.state.lock();
+		st.zero_size.insert(PathBuf::from(pseudo_path));
+		st.max_read_step = Some(10 * 1024);
+	}
+	let engine = needle();
+	let mut base = options(&engine);
+	base.walk.workers = Some(1);
+
+	let res = grep(&fs, Path::new("mem://root"), GrepOptions { max_count: Some(1), ..base.clone() })
+		.await
+		.expect("settled before deferred pass");
+	assert_eq!(paths(&res), ["01_normal_0.txt"]);
+	assert_eq!(res.files_searched, 1);
+	assert_eq!(probe.open_calls(big_a), 1);
+	assert_eq!((probe.read_calls(big_a), probe.bytes_read(big_a)), (0, 0));
+	assert_eq!((probe.read_calls(big_b), probe.bytes_read(big_b)), (0, 0));
+
+	probe.reset_counts();
+	let res =
+		grep(&fs, Path::new("mem://root"), GrepOptions { max_count: Some(10), ..base.clone() })
+			.await
+			.expect("runs deferred pass");
+	assert_eq!(paths(&res), [
+		"01_normal_0.txt",
+		"02_normal_1.txt",
+		"04_pseudo.txt",
+		"00_big_a.txt",
+		"03_big_b.txt"
+	]);
+	assert_eq!((res.files_searched, res.skipped_oversized), (5, 0));
+	assert_eq!(probe.bytes_read(big_a), MAX_FILE_BYTES);
+	assert_eq!(probe.bytes_read(big_b), MAX_FILE_BYTES);
+	assert_eq!(probe.bytes_read(norm_0), b"needle normal 0\n".len() as u64);
+	assert_eq!(probe.bytes_read(pseudo_path), pseudo.len() as u64);
+	assert!(probe.read_calls(pseudo_path) > 1);
+}
+
+/// A read failure after `open` counts toward `skipped_oversized` only when the
+/// opened file reported `size > MAX_FILE_BYTES`; non-oversized read failures
+/// and `open` failures do not.
+#[tokio::test(flavor = "multi_thread")]
+async fn unbounded_read_error_counts_only_oversized_files() {
+	let big_fail = "mem://root/big_fail.txt";
+	let small_fail = "mem://root/small_fail.txt";
+	let big_open_fail = "mem://root/big_open_fail.txt";
+	let (probe, fs) = ProbeFs::new(&[
+		(big_fail, oversized_bytes(b"needle\n", 1024)),
+		(small_fail, b"needle small fail\n".to_vec()),
+		(big_open_fail, oversized_bytes(b"needle\n", 1024)),
+		("mem://root/big_ok.txt", oversized_bytes(b"needle big ok\n", 1024)),
+		("mem://root/small_ok.txt", b"needle small ok\n".to_vec()),
+	]);
+	{
+		let mut st = probe.state.lock();
+		st.fail_read.insert(PathBuf::from(big_fail));
+		st.fail_read.insert(PathBuf::from(small_fail));
+		st.fail_open.insert(PathBuf::from(big_open_fail));
+	}
+	let engine = needle();
+	for max_count in [None, Some(10)] {
+		let res = grep(&fs, Path::new("mem://root"), GrepOptions { max_count, ..options(&engine) })
+			.await
+			.expect("grep succeeds");
+		assert_eq!(paths(&res), ["small_ok.txt", "big_ok.txt"], "max_count={max_count:?}");
+		assert_eq!(
+			(res.files_searched, res.files_with_matches, res.skipped_oversized),
+			(2, 2, 1),
+			"max_count={max_count:?}"
+		);
+	}
+}

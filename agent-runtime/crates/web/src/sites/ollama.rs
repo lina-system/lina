@@ -1,68 +1,26 @@
 //! Ollama models: combine the public tags index with model-page metadata.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Fetched, Site, decode_segment, fetch, segment, str_of};
-use crate::dom::{self, Node};
+use super::{
+	Action, Context, Done, Fetch, Fetched, Site, decode_segment, fetch,
+	helpers::{Md, host_segs, push_unique},
+	segment, str_of,
+};
+use crate::dom::{self, Doc, Node};
 
 pub const SITE: Site = Site { name: "ollama", open };
 
 const TAGS: &str = "https://ollama.com/api/tags";
 const MAX_TAGS: usize = 40;
-const RESERVED_ROOTS: &[&str] = &[
+const RESERVED: &[&str] = &[
 	"library", "models", "blog", "docs", "download", "cloud", "signin", "signout", "search", "api",
 	"terms", "privacy", "license", "settings", "pricing", "account",
 ];
 
-struct Target {
-	base:      String,
-	tag:       Option<String>,
-	page_url:  String,
-	shorthand: bool,
-}
-
-impl Target {
-	fn parse(url: &Url) -> Option<Self> {
-		if !matches!(url.host_str()?, "ollama.com" | "www.ollama.com") {
-			return None;
-		}
-		let mut parts = url.path_segments()?.filter(|part| !part.is_empty());
-		let first = parts.next()?;
-		let second = parts.next();
-		let (namespace, model, shorthand) = if first == "library" {
-			(None, decode_segment(second?)?, false)
-		} else {
-			if RESERVED_ROOTS.contains(&base_ref(first)) {
-				return None;
-			}
-			match second {
-				Some(model) => (Some(decode_segment(first)?), decode_segment(model)?, false),
-				None => (None, decode_segment(first)?, true),
-			}
-		};
-		let model_base = base_ref(&model);
-		let mut page_url = url.origin().ascii_serialization();
-		let directory = namespace.as_deref().unwrap_or("library");
-		let _ = write!(page_url, "/{}/{}", segment(directory), segment(model_base));
-		let (base, tag) = if let Some(namespace) = namespace {
-			let base = format!("{namespace}/{model_base}");
-			let tag = (namespace.contains(':') || model.contains(':'))
-				.then(|| format!("{namespace}/{model}"));
-			(base, tag)
-		} else {
-			let base = model_base.to_owned();
-			let tag = model.contains(':').then(|| model.into_owned());
-			(base, tag)
-		};
-		Some(Self { base, tag, page_url, shorthand })
-	}
-}
-
 fn base_ref(model: &str) -> &str {
-	model.split_once(':').map_or(model, |(base, _)| base)
+	model.split_once(':').map_or(model, |(b, _)| b)
 }
 
 fn model_name(model: &Value) -> &str {
@@ -72,30 +30,49 @@ fn model_name(model: &Value) -> &str {
 		.unwrap_or_default()
 }
 
-fn matches_base(name: &str, base: &str) -> bool {
-	matches!(name.as_bytes().get(base.len()), None | Some(b':'))
-		&& name
-			.get(..base.len())
-			.is_some_and(|prefix| prefix.eq_ignore_ascii_case(base))
-}
-
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	let Target { base, tag, page_url, shorthand } = Target::parse(url)?;
+	let segs = host_segs(url, &["ollama.com", "www.ollama.com"])?;
+	let (ns, model, shorthand) = match segs.as_slice() {
+		["library", m, ..] => (None, decode_segment(m)?, false),
+		[f, ..] if RESERVED.contains(&base_ref(f)) => return None,
+		[f, m, ..] => (Some(decode_segment(f)?), decode_segment(m)?, false),
+		[f] => (None, decode_segment(f)?, true),
+		_ => return None,
+	};
+	let model_base = base_ref(&model);
+	let page_url = format!(
+		"{}/{}/{}",
+		url.origin().ascii_serialization(),
+		segment(ns.as_deref().unwrap_or("library")),
+		segment(model_base)
+	);
+	let (base, tag) = match ns {
+		Some(ns) => (
+			format!("{ns}/{model_base}"),
+			(ns.contains(':') || model.contains(':')).then(|| format!("{ns}/{model}")),
+		),
+		None => (model_base.to_owned(), model.contains(':').then(|| model.into_owned())),
+	};
 	fetch(Fetch::get(TAGS).accept_json(), move |reply, _| {
-		let models = reply.json_value().and_then(|mut data| {
-			let models = data.get_mut("models")?.as_array_mut()?;
-			Some(std::mem::take(models))
-		});
+		let models = reply
+			.json_value()
+			.and_then(|mut d| Some(std::mem::take(d.get_mut("models")?.as_array_mut()?)));
 		let has_index = models.is_some();
 		let mut matches = models.unwrap_or_default();
-		matches.retain(|model| matches_base(model_name(model), &base));
+		matches.retain(|m| {
+			let n = model_name(m);
+			matches!(n.as_bytes().get(base.len()), None | Some(b':'))
+				&& n
+					.get(..base.len())
+					.is_some_and(|p| p.eq_ignore_ascii_case(&base))
+		});
 		if shorthand
 			&& has_index
 			&& (matches.is_empty()
-				|| tag.as_ref().is_some_and(|tag| {
+				|| tag.as_ref().is_some_and(|t| {
 					!matches
 						.iter()
-						.any(|model| model_name(model).eq_ignore_ascii_case(tag))
+						.any(|m| model_name(m).eq_ignore_ascii_case(t))
 				})) {
 			return None;
 		}
@@ -103,190 +80,140 @@ fn open(url: &Url, _: &Context) -> Option<Action> {
 	})
 }
 
-#[derive(Default)]
-struct Page<'a> {
-	description: Option<&'a str>,
-	parameters:  Vec<String>,
-	tags:        Vec<&'a str>,
-}
-
-fn page_details<'a>(nodes: &'a [Node], base: &str) -> Page<'a> {
-	let mut page = Page::default();
-	let mut descriptions = [None; 3];
-	for node in nodes {
-		let Node::Tag(element) = node else { continue };
-		match element.name() {
+fn page_details<'a>(doc: &'a Doc<'a>, base: &str) -> (Option<&'a str>, Vec<String>, Vec<&'a str>) {
+	let (mut descs, mut params, mut tags) = ([None; 3], Vec::new(), Vec::new());
+	for node in doc {
+		let Node::Tag(el) = node else { continue };
+		match el.name() {
 			"meta" => {
-				let rank = if element
+				let rank = if el
 					.attr("name")
-					.is_some_and(|name| name.eq_ignore_ascii_case("description"))
+					.is_some_and(|n| n.eq_ignore_ascii_case("description"))
 				{
 					Some(0)
 				} else {
-					element.attr("property").and_then(|property| {
+					el.attr("property").and_then(|p| {
 						["og:description", "twitter:description"]
-							.iter()
-							.position(|key| property.eq_ignore_ascii_case(key))
+							.into_iter()
+							.position(|k| p.eq_ignore_ascii_case(k))
 							.map(|i| i + 1)
 					})
 				};
-				if let Some(rank) = rank
-					&& descriptions[rank].is_none()
-					&& let Some(content) = element
-						.attr("content")
-						.map(str::trim)
-						.filter(|s| !s.is_empty())
+				if let Some(r) = rank
+					&& descs[r].is_none()
 				{
-					descriptions[rank] = Some(content);
+					descs[r] = el.attr("content").map(str::trim).filter(|s| !s.is_empty());
 				}
 			},
-			"span" if element.has_attr("x-test-size") => {
-				if let [Node::Text(text)] = &nodes[element.children.clone()]
-					&& !text.trim().is_empty()
+			"span" if el.has_attr("x-test-size") => {
+				if let Some(t) = doc
+					.single_text(el.children())
+					.map(str::trim)
+					.filter(|s| !s.is_empty())
 				{
-					push_unique(&mut page.parameters, text.trim().to_uppercase());
+					push_unique(&mut params, t.to_uppercase());
 				}
 			},
 			_ => {},
 		}
-		if let Some(tag) = element
+		if let Some(tag) = el
 			.attr("href")
-			.and_then(|link| link.strip_prefix("/library/"))
+			.and_then(|l| l.strip_prefix("/library/"))
 			.map(str::trim)
-			&& (tag == base
-				|| tag
-					.strip_prefix(base)
-					.is_some_and(|suffix| suffix.starts_with(':')))
+			&& (tag == base || tag.strip_prefix(base).is_some_and(|s| s.starts_with(':')))
 		{
-			push_unique(&mut page.tags, tag);
+			push_unique(&mut tags, tag);
 		}
 	}
-	page.description = descriptions.into_iter().flatten().next();
-	page
-}
-
-fn push_unique<T: PartialEq>(values: &mut Vec<T>, value: T) {
-	if !values.contains(&value) {
-		values.push(value);
-	}
+	(descs.into_iter().flatten().next(), params, tags)
 }
 
 fn render(base: String, tag: Option<&str>, models: &[Value], page: Fetched) -> Option<Action> {
 	if !page.ok() && models.is_empty() {
 		return None;
 	}
-	let nodes = page
-		.body_text()
-		.and_then(|html| dom::parse(&html).ok())
+	let html = page.body_text();
+	let doc = html
+		.as_deref()
+		.and_then(|h| dom::parse(h).ok())
 		.unwrap_or_default();
-	let details = page_details(&nodes, &base);
-	let selected = tag.and_then(|tag| models.iter().find(|model| model_name(model) == tag));
-	let mut parameters = Vec::new();
-	let detail_models = selected.map_or(models, std::slice::from_ref);
-	for model in detail_models {
-		if let Some(size) = str_of(&model["details"], "parameter_size") {
-			push_unique(&mut parameters, size.to_uppercase());
+	let (desc, page_params, page_tags) = page_details(&doc, &base);
+	let selected = tag.and_then(|t| models.iter().find(|m| model_name(m) == t));
+	let mut params = Vec::new();
+	for m in selected.map_or(models, std::slice::from_ref) {
+		if let Some(s) = str_of(&m["details"], "parameter_size") {
+			push_unique(&mut params, s.to_uppercase());
 		}
 	}
-	for size in details.parameters {
-		push_unique(&mut parameters, size);
+	for s in page_params {
+		push_unique(&mut params, s);
 	}
-
-	let mut md = format!("# {base}\n\n");
-	if let Some(description) = details.description {
-		let _ = write!(md, "{description}\n\n");
-	}
-	let _ = writeln!(md, "**Model:** {base}");
-	if let Some(tag) = tag {
-		let _ = writeln!(md, "**Tag:** {tag}");
-	}
-	if !parameters.is_empty() {
-		md.push_str("**Parameters:** ");
-		for (index, parameter) in parameters.iter().enumerate() {
-			if index > 0 {
-				md.push_str(", ");
+	let mut md = Md::new(&base);
+	md.desc(desc)
+		.kv_req("Model", &base)
+		.kv("Tag", tag)
+		.list_kv("Parameters", &params);
+	if let Some(sz) = selected
+		.and_then(|m| m["size"].as_f64())
+		.filter(|&s| s != 0.0)
+	{
+		md.kv_req("Size", fmt_bytes(sz));
+	} else {
+		let mut sizes = models.iter().filter_map(|m| m["size"].as_f64());
+		if let Some(first) = sizes.next() {
+			let (min, max) = sizes.fold((first, first), |(a, b), s| (a.min(s), b.max(s)));
+			if min == max {
+				md.kv_req("Size", fmt_bytes(min));
+			} else {
+				md.kv_req("Size Range", format_args!("{} - {}", fmt_bytes(min), fmt_bytes(max)));
 			}
-			md.push_str(parameter);
 		}
-		md.push('\n');
 	}
-	write_model_size(&mut md, models, selected);
 	let mut tags = Vec::new();
-	for model in models {
-		let name = model_name(model);
-		if !name.is_empty() {
-			push_unique(&mut tags, name);
+	for m in models {
+		let n = model_name(m);
+		if !n.is_empty() {
+			push_unique(&mut tags, n);
 		}
 	}
 	if tags.is_empty() {
-		tags = details.tags;
+		tags = page_tags;
 	}
 	if !tags.is_empty() {
-		tags.sort_unstable_by_key(|&tag| (!tag.ends_with(":latest"), tag));
-		md.push_str("**Available Tags:** ");
-		for (index, tag) in tags.iter().take(MAX_TAGS).enumerate() {
-			if index > 0 {
-				md.push_str(", ");
-			}
-			let _ = write!(md, "`{tag}`");
-		}
+		tags.sort_unstable_by_key(|&t| (!t.ends_with(":latest"), t));
+		let items: Vec<_> = tags
+			.iter()
+			.take(MAX_TAGS)
+			.map(|t| format!("`{t}`"))
+			.collect();
+		md.fmt(format_args!("**Available Tags:** {}", items.join(", ")));
 		if tags.len() > MAX_TAGS {
-			let _ = write!(md, " […{} tags elided…]", tags.len() - MAX_TAGS);
+			md.fmt(format_args!(" […{} tags elided…]", tags.len() - MAX_TAGS));
 		}
-		md.push('\n');
+		md.nl();
 	}
-	let ok = page.ok();
-	let mut done = Done::new(md, "ollama")
+	let mut done = Done::new(md.finish(), "ollama")
 		.title(base)
 		.note("Fetched via Ollama API");
-	if ok && !page.url.is_empty() {
+	if page.ok() && !page.url.is_empty() {
 		done.url = Some(page.url);
 	}
 	done.finish()
 }
 
-fn write_model_size(md: &mut String, models: &[Value], selected: Option<&Value>) {
-	let selected = selected
-		.and_then(|model| model["size"].as_f64())
-		.filter(|size| *size != 0.0);
-	if let Some(size) = selected {
-		md.push_str("**Size:** ");
-		write_bytes(md, size);
-		md.push('\n');
-		return;
-	}
-	let mut sizes = models.iter().filter_map(|model| model["size"].as_f64());
-	let Some(first) = sizes.next() else { return };
-	let (min, max) = sizes.fold((first, first), |(min, max), size| (size.min(min), size.max(max)));
-	if min == max {
-		md.push_str("**Size:** ");
-		write_bytes(md, min);
-	} else {
-		md.push_str("**Size Range:** ");
-		write_bytes(md, min);
-		md.push_str(" - ");
-		write_bytes(md, max);
-	}
-	md.push('\n');
-}
-
-fn write_bytes(md: &mut String, size: f64) {
+fn fmt_bytes(size: f64) -> String {
 	const KB: f64 = 1024.0;
-	const MB: f64 = KB * KB;
-	const GB: f64 = MB * KB;
 	if size < KB {
-		let _ = write!(md, "{size}B");
-	} else {
-		let (divisor, unit) = if size < MB {
-			(KB, "KB")
-		} else if size < GB {
-			(MB, "MB")
-		} else {
-			(GB, "GB")
-		};
-		let rounded = (size * 10.0 / divisor).round() / 10.0;
-		let _ = write!(md, "{rounded:.1}{unit}");
+		return format!("{size}B");
 	}
+	let (div, unit) = if size < KB * KB {
+		(KB, "KB")
+	} else if size < KB * KB * KB {
+		(KB * KB, "MB")
+	} else {
+		(KB * KB * KB, "GB")
+	};
+	format!("{:.1}{unit}", (size * 10.0 / div).round() / 10.0)
 }
 
 #[cfg(test)]

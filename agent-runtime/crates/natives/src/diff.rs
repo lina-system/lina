@@ -396,17 +396,6 @@ impl DiffStream {
 		Ok(state.progress())
 	}
 
-	/// Mark one side too large and complete without further ingestion.
-	#[napi]
-	pub fn mark_too_large(&self, side: DiffSide) -> DiffStreamProgress {
-		let mut state = self.state.lock();
-		let stream = state.side_mut(side);
-		stream.too_large = true;
-		stream.finish();
-		state.update_stable_common();
-		state.progress()
-	}
-
 	/// Current ingestion state.
 	#[napi]
 	pub fn progress(&self) -> DiffStreamProgress {

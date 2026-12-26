@@ -1,6 +1,6 @@
 //! Model-facing diff rendering and unified-diff hunk parsing.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use lina_agent_runtime_ast::block::{
 	EnclosingBoundaryOptions, LineRange, enclosing_block_boundaries,
@@ -9,15 +9,12 @@ use lina_agent_runtime_diff::HunkLine;
 
 use crate::{
 	error::EditError,
-	modes::hashline::syntax::exceeds_parse_budget,
+	modes::hashline::{format::push_u32, syntax::exceeds_parse_budget},
 	scan::{digits, keyword, space},
 	text::normalize_to_lf,
 };
 
-const DIFF_GAP_ROW: &str = "";
 const EOF_MARKER: &str = "*** End of File";
-const CHANGE_CONTEXT_MARKER: &str = "@@ ";
-const EMPTY_CHANGE_CONTEXT_MARKER: &str = "@@";
 const MULTI_FILE_MARKERS: [&str; 4] =
 	["*** Update File:", "*** Add File:", "*** Delete File:", "diff --git "];
 const DIFF_METADATA_PREFIXES: [&str; 15] = [
@@ -37,31 +34,21 @@ const DIFF_METADATA_PREFIXES: [&str; 15] = [
 	"old mode ",
 	"new mode ",
 ];
-const PATCH_WRAPPER_PREFIXES: [&str; 2] = ["*** Begin Patch", "*** End Patch"];
-const DEFAULT_ADDED_RUN_CONTEXT_LINES: usize = 2;
-/// Marks rows a preview omits. Hunk gaps (blank diff rows) render as it too: a
-/// bare blank row would hide that the lines between hunks were skipped.
 const PREVIEW_ELISION_MARKER: &str = "…";
 
 /// Rendered diff plus the 1-indexed first changed line in the new text.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DiffOutput {
-	/// Numbered diff rows.
 	pub diff:               String,
-	/// First line affected in the new text.
 	pub first_changed_line: Option<u32>,
 }
 
 /// Where the source came from, so tree-sitter can pick a grammar.
 #[derive(Debug, Clone, Default)]
 pub struct BlockContextSource<'a> {
-	/// File path used for language inference.
 	pub path:      Option<&'a str>,
-	/// Explicit language alias.
 	pub lang:      Option<&'a str>,
-	/// Set while the edit is still streaming: block context is skipped, since
-	/// resolving it means a full parse of an edited text that changes on every
-	/// chunk. The final pass computes it.
+	/// Set while streaming to skip full tree-sitter block-context parses.
 	pub streaming: bool,
 }
 
@@ -72,181 +59,189 @@ enum DiffPrefix {
 	Context,
 }
 
-#[derive(Debug)]
-struct ParsedNumberedDiffRow {
-	prefix:      DiffPrefix,
-	line_number: u32,
+impl DiffPrefix {
+	const fn ch(self) -> char {
+		match self {
+			Self::Added => '+',
+			Self::Removed => '-',
+			Self::Context => ' ',
+		}
+	}
 }
 
-fn format_numbered_diff_line(prefix: char, line_number: u32, content: &str) -> String {
-	format!("{prefix}{line_number}|{content}")
+#[derive(Debug, PartialEq, Eq)]
+enum Row<'a> {
+	Line(DiffPrefix, u32, &'a str),
+	Gap,
+	Header(String),
+	NoNewline,
 }
 
-fn parse_numbered_diff_row(row: &str) -> Option<ParsedNumberedDiffRow> {
-	let (prefix, body) = match row.as_bytes().first().copied()? {
-		b'+' => (DiffPrefix::Added, &row[1..]),
-		b'-' => (DiffPrefix::Removed, &row[1..]),
-		b' ' => (DiffPrefix::Context, &row[1..]),
-		_ => return None,
-	};
-	let separator = body.find('|')?;
-	let line_number = body[..separator].parse().ok()?;
-	Some(ParsedNumberedDiffRow { prefix, line_number })
+impl Row<'_> {
+	const fn is_change(&self) -> bool {
+		matches!(self, Self::Line(DiffPrefix::Added | DiffPrefix::Removed, _, _))
+	}
+
+	const fn source_line(&self) -> Option<u32> {
+		match self {
+			Self::Line(DiffPrefix::Removed | DiffPrefix::Context, n, _) => Some(*n),
+			_ => None,
+		}
+	}
 }
 
-fn is_diff_change_row(row: Option<&String>) -> bool {
-	row.is_some_and(|value| value.starts_with('+') || value.starts_with('-'))
+fn render_rows(rows: &[Row<'_>]) -> String {
+	if rows.is_empty() {
+		return String::new();
+	}
+	let cap: usize = rows
+		.iter()
+		.map(|r| match r {
+			Row::Line(_, _, s) => s.len() + 12,
+			Row::Gap => 1,
+			Row::Header(h) => h.len() + 1,
+			Row::NoNewline => 28,
+		})
+		.sum();
+	let mut out = String::with_capacity(cap);
+	for (i, row) in rows.iter().enumerate() {
+		if i > 0 {
+			out.push('\n');
+		}
+		match row {
+			Row::Line(prefix, n, text) => {
+				out.push(prefix.ch());
+				push_u32(&mut out, *n);
+				out.push('|');
+				out.push_str(text);
+			},
+			Row::Gap => {},
+			Row::Header(h) => out.push_str(h),
+			Row::NoNewline => out.push_str("\\ No newline at end of file"),
+		}
+	}
+	out
 }
 
-fn parse_source_row_line_number(row: &str) -> Option<u32> {
-	let parsed = parse_numbered_diff_row(row)?;
-	(parsed.prefix != DiffPrefix::Added).then_some(parsed.line_number)
-}
-
-fn normalize_diff_gap_rows(rows: &mut Vec<String>) {
-	let mut write_idx = 0;
-	for read_idx in 0..rows.len() {
-		if rows[read_idx] != DIFF_GAP_ROW {
-			rows.swap(write_idx, read_idx);
-			write_idx += 1;
+fn normalize_gap_rows(rows: &mut Vec<Row<'_>>) {
+	let mut w = 0;
+	for r in 0..rows.len() {
+		if !matches!(rows[r], Row::Gap) {
+			rows.swap(w, r);
+			w += 1;
 			continue;
 		}
-		if write_idx == 0 || rows[write_idx - 1].is_empty() {
+		if w == 0 || matches!(rows[w - 1], Row::Gap) {
 			continue;
 		}
-		let before = rows[..write_idx]
-			.iter()
-			.rev()
-			.find_map(|candidate| parse_source_row_line_number(candidate));
-		let after = rows[read_idx + 1..]
-			.iter()
-			.filter(|candidate| !candidate.is_empty())
-			.find_map(|candidate| parse_source_row_line_number(candidate));
-		if matches!((before, after), (Some(left), Some(right)) if right > left + 1) {
-			rows[write_idx].clear();
-			write_idx += 1;
+		let before = rows[..w].iter().rev().find_map(Row::source_line);
+		let after = rows[r + 1..].iter().find_map(Row::source_line);
+		if matches!((before, after), (Some(l), Some(r)) if r > l + 1) {
+			rows[w] = Row::Gap;
+			w += 1;
 		}
 	}
-	rows.truncate(write_idx);
+	rows.truncate(w);
 }
 
-fn adjusted_context_insert_index(rows: &[String], index: usize) -> usize {
-	let mut start = index;
-	while start > 0 && is_diff_change_row(rows.get(start - 1)) {
-		start -= 1;
-	}
-	let mut end = index;
-	while end < rows.len() && is_diff_change_row(rows.get(end)) {
-		end += 1;
-	}
-	if index > start && index < end {
-		end
-	} else {
-		index
-	}
-}
-
-fn insert_bracket_context_rows(rows: &mut Vec<String>, context_lines: Vec<(u32, String)>) {
+fn insert_context_rows<'a>(rows: &mut Vec<Row<'a>>, context_lines: Vec<(u32, &'a str)>) {
 	for (line_number, text) in context_lines {
-		let row = format_numbered_diff_line(' ', line_number, &text);
-		// Context lines are few and each one scans the rows below anyway.
+		let row = Row::Line(DiffPrefix::Context, line_number, text);
 		if rows.contains(&row) {
 			continue;
 		}
-
-		let mut insert_index = rows.len();
-		let mut previous_source_line = None;
-		let mut next_source_line = None;
-		for (index, candidate) in rows.iter().enumerate() {
-			let Some(parsed) = parse_numbered_diff_row(candidate) else {
+		let (mut insert_idx, mut prev_src, mut next_src) = (rows.len(), None, None);
+		for (i, cand) in rows.iter().enumerate() {
+			let Some(src) = cand.source_line() else {
 				continue;
 			};
-			if parsed.prefix == DiffPrefix::Added {
-				continue;
+			if src < line_number {
+				prev_src = Some(src);
+			} else {
+				next_src = Some(src);
+				insert_idx = i;
+				break;
 			}
-			if parsed.line_number < line_number {
-				previous_source_line = Some(parsed.line_number);
-				continue;
-			}
-			next_source_line = Some(parsed.line_number);
-			insert_index = index;
-			break;
 		}
-
+		let (mut start, mut end) = (insert_idx, insert_idx);
+		while start > 0 && rows[start - 1].is_change() {
+			start -= 1;
+		}
+		while end < rows.len() && rows[end].is_change() {
+			end += 1;
+		}
+		if insert_idx > start && insert_idx < end {
+			insert_idx = end;
+		}
 		let mut chunk = Vec::with_capacity(3);
-		if previous_source_line.is_some_and(|previous| line_number > previous + 1) {
-			chunk.push(String::new());
+		if prev_src.is_some_and(|p| line_number > p + 1) {
+			chunk.push(Row::Gap);
 		}
 		chunk.push(row);
-		if next_source_line.is_some_and(|next| next > line_number + 1) {
-			chunk.push(String::new());
+		if next_src.is_some_and(|n| n > line_number + 1) {
+			chunk.push(Row::Gap);
 		}
-
-		let insert_index = adjusted_context_insert_index(rows, insert_index);
-		rows.splice(insert_index..insert_index, chunk);
+		rows.splice(insert_idx..insert_idx, chunk);
 	}
 }
 
-fn add_matching_bracket_context_rows(
-	rows: &mut Vec<String>,
-	old: &str,
-	new: &str,
+fn add_block_context<'a>(
+	rows: &mut Vec<Row<'a>>,
+	old: &'a str,
+	new: &'a str,
+	old_rows: &[&'a str],
+	new_rows: &[&'a str],
 	source: &BlockContextSource<'_>,
 ) {
-	if !source.streaming {
-		let old_lines = old.split('\n').collect::<Vec<_>>();
-		let new_lines = new.split('\n').collect::<Vec<_>>();
-		let mut old_visible = Vec::new();
-		let mut new_visible = Vec::new();
-		let mut changes: Vec<(i64, i64)> = Vec::new();
-		let mut offset = 0_i64;
-
+	if !source.streaming && !rows.is_empty() {
+		let (mut old_vis, mut new_vis, mut changes, mut offset) =
+			(BTreeSet::new(), BTreeSet::new(), Vec::new(), 0_i64);
 		for row in rows.iter() {
-			let Some(parsed) = parse_numbered_diff_row(row) else {
-				continue;
-			};
-			match parsed.prefix {
-				DiffPrefix::Removed => {
-					old_visible.push(parsed.line_number);
-					changes.push((i64::from(parsed.line_number) + offset, -1));
+			match *row {
+				Row::Line(DiffPrefix::Removed, n, _) => {
+					old_vis.insert(n);
+					changes.push((i64::from(n) + offset, -1_i64));
 					offset -= 1;
 				},
-				DiffPrefix::Added => {
-					new_visible.push(parsed.line_number);
-					changes.push((i64::from(parsed.line_number), 1));
+				Row::Line(DiffPrefix::Added, n, _) => {
+					new_vis.insert(n);
+					changes.push((i64::from(n), 1_i64));
 					offset += 1;
 				},
-				DiffPrefix::Context => {
-					old_visible.push(parsed.line_number);
-					let shifted = i64::from(parsed.line_number) + offset;
-					if let Ok(line) = u32::try_from(shifted) {
-						new_visible.push(line);
+				Row::Line(DiffPrefix::Context, n, _) => {
+					old_vis.insert(n);
+					if let Ok(line) = u32::try_from(i64::from(n) + offset) {
+						new_vis.insert(line);
 					}
 				},
+				Row::Gap | Row::Header(_) | Row::NoNewline => {},
 			}
 		}
-
-		let to_old_line_number = |new_line_number: u32| {
-			let new_line_number = i64::from(new_line_number);
+		let mut ctx = BTreeMap::<u32, &'a str>::new();
+		for (line, text) in block_context_borrowed(old, old_rows, &old_vis, source) {
+			ctx.insert(line, text);
+		}
+		for (line, text) in block_context_borrowed(new, new_rows, &new_vis, source) {
+			let n = i64::from(line);
 			let shift: i64 = changes
 				.iter()
-				.filter(|(new_position, _)| *new_position <= new_line_number)
-				.map(|(_, delta)| delta)
+				.filter(|(p, _)| *p <= n)
+				.map(|(_, d)| d)
 				.sum();
-			u32::try_from(new_line_number - shift).ok()
-		};
-
-		let mut context_rows = find_block_context_lines(&old_lines, &old_visible, source)
-			.into_iter()
-			.collect::<std::collections::BTreeMap<_, _>>();
-		for (line_number, text) in find_block_context_lines(&new_lines, &new_visible, source) {
-			if let Some(old_line_number) = to_old_line_number(line_number) {
-				context_rows.entry(old_line_number).or_insert(text);
+			if let Ok(old_line) = u32::try_from(n - shift) {
+				ctx.entry(old_line).or_insert(text);
 			}
 		}
-		insert_bracket_context_rows(rows, context_rows.into_iter().collect());
+		insert_context_rows(rows, ctx.into_iter().collect());
 	}
-	normalize_diff_gap_rows(rows);
+	normalize_gap_rows(rows);
+}
+
+fn strip_newlines<'a>(tokens: &[&'a str]) -> Vec<&'a str> {
+	tokens
+		.iter()
+		.map(|t| t.strip_suffix('\n').unwrap_or(t))
+		.collect()
 }
 
 /// Line diff of two texts, computed once and rendered in either format.
@@ -259,7 +254,6 @@ pub struct LineDiff<'a> {
 }
 
 impl<'a> LineDiff<'a> {
-	/// Tokenize both texts and run Myers over their lines.
 	pub fn new(old: &'a str, new: &'a str) -> Self {
 		Self::within(old, new, usize::MAX)
 			.expect("a line diff always finishes within the total number of lines")
@@ -270,6 +264,8 @@ impl<'a> LineDiff<'a> {
 	pub fn within(old: &'a str, new: &'a str, max_edits: usize) -> Option<Self> {
 		let old_tokens = lina_agent_runtime_diff::line_tokens_str(old);
 		let new_tokens = lina_agent_runtime_diff::line_tokens_str(new);
+		// Keep leading/trailing unchanged lines inside Myers so tie-breaking
+		// alignment matches the un-trimmed sequence (blank lines / braces).
 		let (old_ids, new_ids) = lina_agent_runtime_diff::intern(&old_tokens, &new_tokens);
 		let runs = lina_agent_runtime_diff::myers_diff_within(&old_ids, &new_ids, max_edits)?;
 		Some(Self { old, new, old_tokens, new_tokens, runs })
@@ -281,111 +277,76 @@ impl<'a> LineDiff<'a> {
 		context_lines: Option<usize>,
 		source: &BlockContextSource<'_>,
 	) -> DiffOutput {
-		// A run's rows are its line tokens without their `\n` terminators.
-		fn rows<'a>(tokens: &[&'a str]) -> Vec<&'a str> {
-			tokens
-				.iter()
-				.map(|token| token.strip_suffix('\n').unwrap_or(token))
-				.collect()
-		}
-		let (old_rows, new_rows) = (rows(&self.old_tokens), rows(&self.new_tokens));
-		let context_lines = context_lines.unwrap_or(2);
-		let mut output = Vec::new();
-		let mut old_line_number = 1_u32;
-		let mut new_line_number = 1_u32;
-		let mut last_was_change = false;
-		let mut first_changed_line = None;
-		let (mut old_pos, mut new_pos) = (0, 0);
+		let (old_rows, new_rows) =
+			(strip_newlines(&self.old_tokens), strip_newlines(&self.new_tokens));
+		let ctx = context_lines.unwrap_or(2);
+		let mut out = Vec::new();
+		let (mut old_ln, mut new_ln, mut old_pos, mut new_pos) = (1_u32, 1_u32, 0, 0);
+		let (mut last_change, mut first_changed_line) = (false, None);
 
-		for (index, run) in self.runs.iter().enumerate() {
+		for (i, run) in self.runs.iter().enumerate() {
 			let count = run.count as usize;
-			let raw = if run.removed {
-				old_pos += count;
-				&old_rows[old_pos - count..old_pos]
-			} else {
-				new_pos += count;
-				if !run.added {
-					old_pos += count;
-				}
-				&new_rows[new_pos - count..new_pos]
-			};
-
 			if run.added || run.removed {
-				first_changed_line.get_or_insert(new_line_number);
-				for &line in raw {
-					if run.added {
-						output.push(format_numbered_diff_line('+', new_line_number, line));
-						new_line_number += 1;
-					} else {
-						output.push(format_numbered_diff_line('-', old_line_number, line));
-						old_line_number += 1;
-					}
-				}
-				last_was_change = true;
-			} else {
-				let next_part_is_change = self
-					.runs
-					.get(index + 1)
-					.is_some_and(|next| next.added || next.removed);
-				if last_was_change || next_part_is_change {
-					let mut leading_skip = 0;
-					let mut middle_skip = 0;
-					let mut trailing_skip = 0;
-					let lines_to_show;
-
-					if last_was_change && next_part_is_change {
-						if raw.len() > context_lines * 2 {
-							middle_skip = raw.len() - context_lines * 2;
-							lines_to_show = raw[..context_lines]
-								.iter()
-								.chain(&raw[raw.len() - context_lines..])
-								.copied()
-								.collect::<Vec<_>>();
-						} else {
-							lines_to_show = raw.to_vec();
-						}
-					} else if next_part_is_change {
-						leading_skip = raw.len().saturating_sub(context_lines);
-						lines_to_show = raw[leading_skip..].to_vec();
-					} else {
-						trailing_skip = raw.len().saturating_sub(context_lines);
-						lines_to_show = raw[..raw.len().min(context_lines)].to_vec();
-					}
-
-					old_line_number += u32::try_from(leading_skip).unwrap_or(u32::MAX);
-					new_line_number += u32::try_from(leading_skip).unwrap_or(u32::MAX);
-					let first_chunk_length = if middle_skip > 0 {
-						context_lines
-					} else {
-						lines_to_show.len()
-					};
-					for line in &lines_to_show[..first_chunk_length] {
-						output.push(format_numbered_diff_line(' ', old_line_number, line));
-						old_line_number += 1;
-						new_line_number += 1;
-					}
-					if middle_skip > 0 {
-						old_line_number += u32::try_from(middle_skip).unwrap_or(u32::MAX);
-						new_line_number += u32::try_from(middle_skip).unwrap_or(u32::MAX);
-						for line in &lines_to_show[first_chunk_length..] {
-							output.push(format_numbered_diff_line(' ', old_line_number, line));
-							old_line_number += 1;
-							new_line_number += 1;
-						}
-					}
-					old_line_number += u32::try_from(trailing_skip).unwrap_or(u32::MAX);
-					new_line_number += u32::try_from(trailing_skip).unwrap_or(u32::MAX);
+				first_changed_line.get_or_insert(new_ln);
+				let (prefix, slice, ln) = if run.added {
+					new_pos += count;
+					(DiffPrefix::Added, &new_rows[new_pos - count..new_pos], &mut new_ln)
 				} else {
-					let skipped = u32::try_from(raw.len()).unwrap_or(u32::MAX);
-					old_line_number += skipped;
-					new_line_number += skipped;
+					old_pos += count;
+					(DiffPrefix::Removed, &old_rows[old_pos - count..old_pos], &mut old_ln)
+				};
+				for &line in slice {
+					out.push(Row::Line(prefix, *ln, line));
+					*ln += 1;
 				}
-				last_was_change = false;
+				last_change = true;
+			} else {
+				let raw = &new_rows[new_pos..new_pos + count];
+				old_pos += count;
+				new_pos += count;
+				let next_change = self.runs.get(i + 1).is_some_and(|n| n.added || n.removed);
+				if last_change || next_change {
+					let emit = |out: &mut Vec<Row<'a>>, lines: &[&'a str], o: &mut u32, n: &mut u32| {
+						for &line in lines {
+							out.push(Row::Line(DiffPrefix::Context, *o, line));
+							*o += 1;
+							*n += 1;
+						}
+					};
+					let skip = |k: usize, o: &mut u32, n: &mut u32| {
+						let d = u32::try_from(k).unwrap_or(u32::MAX);
+						*o += d;
+						*n += d;
+					};
+					match (last_change, next_change) {
+						(true, true) if raw.len() > ctx * 2 => {
+							emit(&mut out, &raw[..ctx], &mut old_ln, &mut new_ln);
+							skip(raw.len() - ctx * 2, &mut old_ln, &mut new_ln);
+							emit(&mut out, &raw[raw.len() - ctx..], &mut old_ln, &mut new_ln);
+						},
+						(true, true) => emit(&mut out, raw, &mut old_ln, &mut new_ln),
+						(false, true) => {
+							let lead = raw.len().saturating_sub(ctx);
+							skip(lead, &mut old_ln, &mut new_ln);
+							emit(&mut out, &raw[lead..], &mut old_ln, &mut new_ln);
+						},
+						(true, false) => {
+							let show = raw.len().min(ctx);
+							emit(&mut out, &raw[..show], &mut old_ln, &mut new_ln);
+							skip(raw.len() - show, &mut old_ln, &mut new_ln);
+						},
+						(false, false) => unreachable!(),
+					}
+				} else {
+					let d = u32::try_from(count).unwrap_or(u32::MAX);
+					old_ln += d;
+					new_ln += d;
+				}
+				last_change = false;
 			}
 		}
-
-		add_matching_bracket_context_rows(&mut output, self.old, self.new, source);
-		DiffOutput { diff: output.join("\n"), first_changed_line }
+		add_block_context(&mut out, self.old, self.new, &old_rows, &new_rows, source);
+		DiffOutput { diff: render_rows(&out), first_changed_line }
 	}
 
 	/// Numbered unified hunks without file headers.
@@ -394,45 +355,46 @@ impl<'a> LineDiff<'a> {
 		context_lines: Option<usize>,
 		source: &BlockContextSource<'_>,
 	) -> DiffOutput {
-		let context_lines = context_lines.unwrap_or(3);
+		let ctx = u32::try_from(context_lines.unwrap_or(3)).unwrap_or(u32::MAX);
 		let hunks = lina_agent_runtime_diff::structured_patch_hunk_rows(
-			Some(u32::try_from(context_lines).unwrap_or(u32::MAX)),
+			Some(ctx),
 			&self.old_tokens,
 			&self.new_tokens,
 			&self.runs,
 		);
-		let mut output = Vec::new();
+		let mut out = Vec::new();
 		let mut first_changed_line = None;
 		for hunk in hunks {
-			output.push(format!(
+			out.push(Row::Header(format!(
 				"@@ -{},{} +{},{} @@",
 				hunk.old_start, hunk.old_lines, hunk.new_start, hunk.new_lines
-			));
-			let mut old_line = hunk.old_start;
-			let mut new_line = hunk.new_start;
+			)));
+			let (mut o, mut n) = (hunk.old_start, hunk.new_start);
 			for line in hunk.lines {
 				match line {
-					HunkLine::Removed(content) => {
-						first_changed_line.get_or_insert(new_line);
-						output.push(format_numbered_diff_line('-', old_line, content));
-						old_line += 1;
+					HunkLine::Removed(c) => {
+						first_changed_line.get_or_insert(n);
+						out.push(Row::Line(DiffPrefix::Removed, o, c));
+						o += 1;
 					},
-					HunkLine::Added(content) => {
-						first_changed_line.get_or_insert(new_line);
-						output.push(format_numbered_diff_line('+', new_line, content));
-						new_line += 1;
+					HunkLine::Added(c) => {
+						first_changed_line.get_or_insert(n);
+						out.push(Row::Line(DiffPrefix::Added, n, c));
+						n += 1;
 					},
-					HunkLine::Context(content) => {
-						output.push(format_numbered_diff_line(' ', old_line, content));
-						old_line += 1;
-						new_line += 1;
+					HunkLine::Context(c) => {
+						out.push(Row::Line(DiffPrefix::Context, o, c));
+						o += 1;
+						n += 1;
 					},
-					HunkLine::NoNewlineAtEof => output.push("\\ No newline at end of file".to_owned()),
+					HunkLine::NoNewlineAtEof => out.push(Row::NoNewline),
 				}
 			}
 		}
-		add_matching_bracket_context_rows(&mut output, self.old, self.new, source);
-		DiffOutput { diff: output.join("\n"), first_changed_line }
+		let (old_rows, new_rows) =
+			(strip_newlines(&self.old_tokens), strip_newlines(&self.new_tokens));
+		add_block_context(&mut out, self.old, self.new, &old_rows, &new_rows, source);
+		DiffOutput { diff: render_rows(&out), first_changed_line }
 	}
 }
 
@@ -446,67 +408,52 @@ pub fn generate_diff_string(
 	LineDiff::new(old, new).numbered(context_lines, source)
 }
 
-#[derive(Clone, Copy, Debug)]
-struct LineSpan {
-	start_line: u32,
-	end_line:   u32,
-}
-
-fn visible_set_to_spans(visible: &BTreeSet<u32>) -> Vec<LineSpan> {
-	let mut spans: Vec<LineSpan> = Vec::new();
-	for &line in visible {
-		if let Some(previous) = spans.last_mut()
-			&& line <= previous.end_line.saturating_add(1)
-		{
-			previous.end_line = line;
-		} else {
-			spans.push(LineSpan { start_line: line, end_line: line });
-		}
-	}
-	spans
-}
-
-fn native_block_context(
-	full_lines: &[&str],
+fn native_block_context_borrowed<'a>(
+	code: &str,
+	full_lines: &[&'a str],
 	visible: &BTreeSet<u32>,
 	source: &BlockContextSource<'_>,
-) -> Option<Vec<(u32, String)>> {
-	if (source.path.is_none() && source.lang.is_none()) || exceeds_parse_budget(full_lines) {
+) -> Option<Vec<(u32, &'a str)>> {
+	if (source.path.is_none() && source.lang.is_none())
+		|| code.len() > crate::modes::hashline::syntax::MAX_PARSED_SOURCE_BYTES
+	{
 		return None;
 	}
-	let ranges = visible_set_to_spans(visible);
+	let mut ranges: Vec<LineRange> = Vec::new();
+	for &line in visible {
+		match ranges.last_mut() {
+			Some(prev) if line <= prev.end_line.saturating_add(1) => prev.end_line = line,
+			_ => ranges.push(LineRange { start_line: line, end_line: line }),
+		}
+	}
 	if ranges.is_empty() {
 		return Some(Vec::new());
 	}
-	let options = EnclosingBoundaryOptions {
-		code:   full_lines.join("\n"),
-		lang:   source.lang.map(str::to_owned),
-		path:   source.path.map(str::to_owned),
-		ranges: ranges
-			.into_iter()
-			.map(|range| LineRange { start_line: range.start_line, end_line: range.end_line })
-			.collect(),
-	};
-	let boundaries = enclosing_block_boundaries(options).ok()??;
+	let boundaries = enclosing_block_boundaries(EnclosingBoundaryOptions {
+		code: code.to_owned(),
+		lang: source.lang.map(str::to_owned),
+		path: source.path.map(str::to_owned),
+		ranges,
+	})
+	.ok()??;
 	Some(
 		boundaries
 			.into_iter()
-			.filter(|line_number| !visible.contains(line_number))
-			.map(|line_number| {
-				let text = usize::try_from(line_number - 1)
+			.filter(|ln| !visible.contains(ln))
+			.map(|ln| {
+				let text = usize::try_from(ln - 1)
 					.ok()
-					.and_then(|index| full_lines.get(index))
+					.and_then(|i| full_lines.get(i))
 					.copied()
-					.unwrap_or_default()
-					.to_owned();
-				(line_number, text)
+					.unwrap_or_default();
+				(ln, text)
 			})
 			.collect(),
 	)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ScannerMode {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScanMode {
 	Code,
 	Single,
 	Double,
@@ -514,123 +461,106 @@ enum ScannerMode {
 	BlockComment,
 }
 
-#[derive(Debug)]
-struct StackEntry<'a> {
-	opener:      char,
-	line_number: u32,
-	text:        &'a str,
-	visible:     bool,
-}
-
-fn is_hash_comment_start(line: &str, byte_index: usize) -> bool {
-	line.as_bytes().get(byte_index) == Some(&b'#')
-		&& line.as_bytes()[..byte_index]
-			.iter()
-			.all(|byte| matches!(byte, b' ' | b'\t'))
-}
-
-fn lexical_bracket_context(full_lines: &[&str], visible: &BTreeSet<u32>) -> Vec<(u32, String)> {
-	let mut context = std::collections::BTreeMap::new();
-	let mut stack: Vec<StackEntry<'_>> = Vec::new();
-	let mut mode = ScannerMode::Code;
-	let mut escaped = false;
-
-	for (line_index, &line) in full_lines.iter().enumerate() {
-		let line_number = u32::try_from(line_index + 1).unwrap_or(u32::MAX);
-		let line_visible = visible.contains(&line_number);
+fn lexical_bracket_context<'a>(
+	full_lines: &[&'a str],
+	visible: &BTreeSet<u32>,
+) -> Vec<(u32, &'a str)> {
+	let mut context = BTreeMap::new();
+	let mut stack: Vec<(char, u32, &'a str, bool)> = Vec::new();
+	let (mut mode, mut escaped) = (ScanMode::Code, false);
+	for (i, &line) in full_lines.iter().enumerate() {
+		let ln = u32::try_from(i + 1).unwrap_or(u32::MAX);
+		let line_vis = visible.contains(&ln);
 		let mut chars = line.char_indices().peekable();
-		while let Some((byte_index, character)) = chars.next() {
-			let next = chars.peek().map(|(_, value)| *value);
-			if mode == ScannerMode::BlockComment {
-				if character == '*' && next == Some('/') {
-					mode = ScannerMode::Code;
-					chars.next();
-				}
-				continue;
-			}
-			if matches!(mode, ScannerMode::Single | ScannerMode::Double | ScannerMode::Template) {
-				if escaped {
-					escaped = false;
-					continue;
-				}
-				if character == '\\' {
-					escaped = true;
-					continue;
-				}
-				if (mode == ScannerMode::Single && character == '\'')
-					|| (mode == ScannerMode::Double && character == '"')
-					|| (mode == ScannerMode::Template && character == '`')
-				{
-					mode = ScannerMode::Code;
-				}
-				continue;
-			}
-			if character == '/' && next == Some('/') {
-				break;
-			}
-			if character == '/' && next == Some('*') {
-				mode = ScannerMode::BlockComment;
-				chars.next();
-				continue;
-			}
-			if character == '#' && is_hash_comment_start(line, byte_index) {
-				break;
-			}
-			if character == '\'' {
-				mode = ScannerMode::Single;
-				escaped = false;
-				continue;
-			}
-			if character == '"' {
-				mode = ScannerMode::Double;
-				escaped = false;
-				continue;
-			}
-			if character == '`' {
-				mode = ScannerMode::Template;
-				escaped = false;
-				continue;
-			}
-			if matches!(character, '(' | '[' | '{') {
-				stack.push(StackEntry {
-					opener: character,
-					line_number,
-					text: line,
-					visible: line_visible,
-				});
-				continue;
-			}
-			let opener = match character {
-				')' => Some('('),
-				']' => Some('['),
-				'}' => Some('{'),
-				_ => None,
-			};
-			if let Some(opener) = opener
-				&& let Some(match_index) = stack.iter().rposition(|entry| entry.opener == opener)
-			{
-				let matched = stack.remove(match_index);
-				stack.truncate(match_index);
-				if line_visible && !matched.visible {
-					context.insert(matched.line_number, matched.text);
-				}
-				if matched.visible && !line_visible {
-					context.insert(line_number, line);
-				}
+		while let Some((bi, ch)) = chars.next() {
+			let next = chars.peek().map(|(_, v)| *v);
+			match mode {
+				ScanMode::BlockComment => {
+					if ch == '*' && next == Some('/') {
+						mode = ScanMode::Code;
+						chars.next();
+					}
+				},
+				ScanMode::Single | ScanMode::Double | ScanMode::Template => {
+					if escaped {
+						escaped = false;
+					} else if ch == '\\' {
+						escaped = true;
+					} else if matches!(
+						(mode, ch),
+						(ScanMode::Single, '\'') | (ScanMode::Double, '"') | (ScanMode::Template, '`')
+					) {
+						mode = ScanMode::Code;
+					}
+				},
+				ScanMode::Code => match ch {
+					'/' if next == Some('/') => break,
+					'/' if next == Some('*') => {
+						mode = ScanMode::BlockComment;
+						chars.next();
+					},
+					'#' if line.as_bytes()[..bi]
+						.iter()
+						.all(|b| matches!(b, b' ' | b'\t')) =>
+					{
+						break;
+					},
+					'\'' => {
+						mode = ScanMode::Single;
+						escaped = false;
+					},
+					'"' => {
+						mode = ScanMode::Double;
+						escaped = false;
+					},
+					'`' => {
+						mode = ScanMode::Template;
+						escaped = false;
+					},
+					'(' | '[' | '{' => stack.push((ch, ln, line, line_vis)),
+					')' | ']' | '}' => {
+						let opener = match ch {
+							')' => '(',
+							']' => '[',
+							_ => '{',
+						};
+						if let Some(m) = stack.iter().rposition(|e| e.0 == opener) {
+							let (_, mln, mtext, mvis) = stack.remove(m);
+							stack.truncate(m);
+							if line_vis && !mvis {
+								context.insert(mln, mtext);
+							}
+							if mvis && !line_vis {
+								context.insert(ln, line);
+							}
+						}
+					},
+					_ => {},
+				},
 			}
 		}
-		if matches!(mode, ScannerMode::Single | ScannerMode::Double) {
-			mode = ScannerMode::Code;
+		if matches!(mode, ScanMode::Single | ScanMode::Double) {
+			mode = ScanMode::Code;
 			escaped = false;
 		}
 	}
-	for line_number in visible {
-		context.remove(line_number);
+	for ln in visible {
+		context.remove(ln);
 	}
-	context
-		.into_iter()
-		.map(|(line_number, text)| (line_number, text.to_owned()))
-		.collect()
+	context.into_iter().collect()
+}
+
+fn block_context_borrowed<'a>(
+	code: &str,
+	full_lines: &[&'a str],
+	visible: &BTreeSet<u32>,
+	source: &BlockContextSource<'_>,
+) -> Vec<(u32, &'a str)> {
+	if visible.is_empty() || (!full_lines.is_empty() && visible.len() >= full_lines.len()) {
+		return Vec::new();
+	}
+	native_block_context_borrowed(code, full_lines, visible, source)
+		.unwrap_or_else(|| lexical_bracket_context(full_lines, visible))
 }
 
 /// Resolve off-window block-boundary lines for a visible window.
@@ -639,158 +569,127 @@ pub fn find_block_context_lines(
 	visible: &[u32],
 	source: &BlockContextSource<'_>,
 ) -> Vec<(u32, String)> {
-	let visible = visible.iter().copied().collect::<BTreeSet<_>>();
+	let visible: BTreeSet<u32> = visible.iter().copied().collect();
 	if visible.is_empty() || (!full_lines.is_empty() && visible.len() >= full_lines.len()) {
 		return Vec::new();
 	}
-	native_block_context(full_lines, &visible, source)
+	let joined =
+		(source.path.is_some() || source.lang.is_some()) && !exceeds_parse_budget(full_lines);
+	let rows = if joined {
+		native_block_context_borrowed(&full_lines.join("\n"), full_lines, &visible, source)
+	} else {
+		None
+	};
+	rows
 		.unwrap_or_else(|| lexical_bracket_context(full_lines, &visible))
+		.into_iter()
+		.map(|(ln, text)| (ln, text.to_owned()))
+		.collect()
 }
 
 /// Compact preview of a numbered diff for the model-visible result.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CompactDiffPreview {
-	/// Current-file numbered preview.
 	pub preview:       String,
-	/// Number of added rows in the source diff.
 	pub added_lines:   usize,
-	/// Number of removed rows in the source diff.
 	pub removed_lines: usize,
 }
 
-/// Options for [`build_compact_diff_preview`].
 #[derive(Debug, Clone, Default)]
 pub struct CompactDiffOptions {
-	/// Added lines kept on each side of a long added run.
 	pub max_added_run_context: Option<usize>,
-	/// Back-compatible alias for `max_added_run_context`.
 	pub max_unchanged_run:     Option<usize>,
 }
 
-fn append_preview_line(output: &mut Vec<String>, line: &str) {
-	let normalized = if matches!(line, "" | "..." | PREVIEW_ELISION_MARKER | "+…") {
+fn push_preview_line(out: &mut Vec<String>, line: &str) {
+	let norm = if matches!(line, "" | "..." | PREVIEW_ELISION_MARKER | "+…") {
 		PREVIEW_ELISION_MARKER
 	} else {
 		line
 	};
-	if normalized == PREVIEW_ELISION_MARKER
-		&& output
-			.last()
-			.is_none_or(|last| last == PREVIEW_ELISION_MARKER)
+	if norm == PREVIEW_ELISION_MARKER && out.last().is_none_or(|last| last == PREVIEW_ELISION_MARKER)
 	{
 		return;
 	}
-	output.push(normalized.to_owned());
+	out.push(norm.to_owned());
 }
 
-#[derive(Debug)]
-struct ParsedCompactDiffLine<'a> {
-	kind:        DiffPrefix,
-	line_number: i64,
-	content:     &'a str,
-}
-
-fn parse_integer_prefix(value: &str) -> Option<i64> {
-	let value = value.trim_start();
-	let (negative, digits) = if let Some(rest) = value.strip_prefix('-') {
-		(true, rest)
-	} else if let Some(rest) = value.strip_prefix('+') {
-		(false, rest)
-	} else {
-		(false, value)
-	};
-	let digit_count = digits.bytes().take_while(u8::is_ascii_digit).count();
-	if digit_count == 0 {
-		return None;
+fn flush_added(out: &mut Vec<String>, run: &mut Vec<String>, edge: usize) {
+	if run.len() <= edge * 2 + 1 {
+		for line in run.drain(..) {
+			push_preview_line(out, &line);
+		}
+		return;
 	}
-	let magnitude = digits[..digit_count].parse::<i64>().ok()?;
-	if negative {
-		magnitude.checked_neg()
-	} else {
-		Some(magnitude)
+	for line in &run[..edge] {
+		push_preview_line(out, line);
 	}
+	push_preview_line(out, PREVIEW_ELISION_MARKER);
+	for line in &run[run.len() - edge..] {
+		push_preview_line(out, line);
+	}
+	run.clear();
 }
 
-fn parse_compact_diff_line(line: &str) -> Option<ParsedCompactDiffLine<'_>> {
+fn parse_compact_line(line: &str) -> Option<(DiffPrefix, i64, &str)> {
 	let (kind, body) = match line.as_bytes().first().copied()? {
 		b'+' => (DiffPrefix::Added, &line[1..]),
 		b'-' => (DiffPrefix::Removed, &line[1..]),
 		b' ' => (DiffPrefix::Context, &line[1..]),
 		_ => return None,
 	};
-	let separator = body.find('|')?;
-	let line_number = parse_integer_prefix(&body[..separator])?;
-	Some(ParsedCompactDiffLine { kind, line_number, content: &body[separator + 1..] })
-}
-
-fn append_added_run(output: &mut Vec<String>, run: &[String], edge_lines: usize) {
-	if run.is_empty() {
-		return;
-	}
-	let collapse_threshold = edge_lines * 2 + 1;
-	if run.len() <= collapse_threshold {
-		for line in run {
-			append_preview_line(output, line);
-		}
-		return;
-	}
-	for line in &run[..edge_lines] {
-		append_preview_line(output, line);
-	}
-	append_preview_line(output, PREVIEW_ELISION_MARKER);
-	for line in &run[run.len() - edge_lines..] {
-		append_preview_line(output, line);
-	}
+	let (num_str, content) = body.split_once('|')?;
+	let s = num_str.trim_start();
+	let (neg, rest) = match s.as_bytes().first().copied() {
+		Some(b'-') => (true, &s[1..]),
+		Some(b'+') => (false, &s[1..]),
+		_ => (false, s),
+	};
+	let (digits_str, _) = digits(rest)?;
+	let mag = digits_str.parse::<i64>().ok()?;
+	Some((kind, if neg { mag.checked_neg()? } else { mag }, content))
 }
 
 /// Build a compact current-file preview from numbered diff rows.
 pub fn build_compact_diff_preview(diff: &str, options: &CompactDiffOptions) -> CompactDiffPreview {
-	let lines = if diff.is_empty() {
-		Vec::new()
-	} else {
-		diff.split('\n').collect::<Vec<_>>()
-	};
-	let added_run_context = options
+	let edge = options
 		.max_added_run_context
 		.or(options.max_unchanged_run)
-		.unwrap_or(DEFAULT_ADDED_RUN_CONTEXT_LINES)
+		.unwrap_or(2)
 		.max(1);
-	let mut added_lines = 0_usize;
-	let mut removed_lines = 0_usize;
-	let mut formatted = Vec::new();
-	let mut added_run = Vec::new();
-
-	for line in lines {
-		let Some(parsed) = parse_compact_diff_line(line) else {
-			append_added_run(&mut formatted, &added_run, added_run_context);
-			added_run.clear();
-			append_preview_line(&mut formatted, line);
+	let (mut added_lines, mut removed_lines) = (0_usize, 0_usize);
+	let (mut formatted, mut added_run) = (Vec::new(), Vec::new());
+	for line in if diff.is_empty() {
+		Vec::new()
+	} else {
+		diff.split('\n').collect()
+	} {
+		let Some((kind, num, content)) = parse_compact_line(line) else {
+			flush_added(&mut formatted, &mut added_run, edge);
+			push_preview_line(&mut formatted, line);
 			continue;
 		};
-		match parsed.kind {
+		match kind {
 			DiffPrefix::Added => {
 				added_lines += 1;
-				added_run.push(format!("{}:{}", parsed.line_number, parsed.content));
+				added_run.push(format!("{num}:{content}"));
 			},
 			DiffPrefix::Removed => {
-				append_added_run(&mut formatted, &added_run, added_run_context);
-				added_run.clear();
+				flush_added(&mut formatted, &mut added_run, edge);
 				removed_lines += 1;
 			},
 			DiffPrefix::Context => {
-				append_added_run(&mut formatted, &added_run, added_run_context);
-				added_run.clear();
-				let new_line_number = parsed.line_number
-					+ i64::try_from(added_lines).unwrap_or(i64::MAX)
+				flush_added(&mut formatted, &mut added_run, edge);
+				let new_num = num + i64::try_from(added_lines).unwrap_or(i64::MAX)
 					- i64::try_from(removed_lines).unwrap_or(i64::MAX);
-				append_preview_line(&mut formatted, &format!("{new_line_number}:{}", parsed.content));
+				push_preview_line(&mut formatted, &format!("{new_num}:{content}"));
 			},
 		}
 	}
-	append_added_run(&mut formatted, &added_run, added_run_context);
+	flush_added(&mut formatted, &mut added_run, edge);
 	while formatted
 		.last()
-		.is_some_and(|line| line == PREVIEW_ELISION_MARKER)
+		.is_some_and(|l| l == PREVIEW_ELISION_MARKER)
 	{
 		formatted.pop();
 	}
@@ -800,19 +699,12 @@ pub fn build_compact_diff_preview(diff: &str, options: &CompactDiffOptions) -> C
 /// One hunk of a `patch`-mode diff body.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DiffHunk {
-	/// Optional textual or symbolic hunk anchor.
 	pub change_context:    Option<String>,
-	/// Optional 1-indexed old-file line hint.
 	pub old_start_line:    Option<u32>,
-	/// Optional 1-indexed new-file line hint.
 	pub new_start_line:    Option<u32>,
-	/// Whether the hunk contains unchanged context.
 	pub has_context_lines: bool,
-	/// Expected old-file lines.
 	pub old_lines:         Vec<String>,
-	/// Replacement new-file lines.
 	pub new_lines:         Vec<String>,
-	/// Whether the hunk carries an end-of-file marker.
 	pub is_end_of_file:    bool,
 }
 
@@ -825,54 +717,45 @@ fn is_diff_content_line(line: &str) -> bool {
 	}
 }
 
-fn matches_trimmed_prefix(line: &str, prefixes: &[&str]) -> bool {
-	prefixes.iter().any(|prefix| line.starts_with(prefix))
+fn has_prefix(line: &str, prefixes: &[&str]) -> bool {
+	prefixes.iter().any(|p| line.starts_with(p))
 }
 
-fn is_patch_wrapper_line(line: &str) -> bool {
-	line == "***" || matches_trimmed_prefix(line, &PATCH_WRAPPER_PREFIXES)
+fn is_wrapper(line: &str) -> bool {
+	matches!(line, "***" | "*** Begin Patch" | "*** End Patch")
+		|| line.starts_with("*** Begin Patch")
+		|| line.starts_with("*** End Patch")
 }
 
 /// Strip wrapper/metadata lines and trailing blank rows from a diff body.
 pub fn normalize_diff(diff: &str) -> String {
-	let mut lines = diff.split('\n').collect::<Vec<_>>();
+	let mut lines: Vec<&str> = diff.split('\n').collect();
 	while lines
-		.pop_if(|line| line.is_empty() || (line.trim().is_empty() && !is_diff_content_line(line)))
+		.pop_if(|l| l.is_empty() || (l.trim().is_empty() && !is_diff_content_line(l)))
 		.is_some()
 	{}
-	if lines
-		.first()
-		.is_some_and(|line| is_patch_wrapper_line(line.trim()))
-	{
+	if lines.first().is_some_and(|l| is_wrapper(l.trim())) {
 		lines.remove(0);
 	}
-	lines.pop_if(|line| is_patch_wrapper_line(line.trim()));
-	lines.retain(|line| {
-		is_diff_content_line(line) || !matches_trimmed_prefix(line.trim(), &DIFF_METADATA_PREFIXES)
-	});
+	lines.pop_if(|l| is_wrapper(l.trim()));
+	lines.retain(|l| is_diff_content_line(l) || !has_prefix(l.trim(), &DIFF_METADATA_PREFIXES));
 	lines.join("\n")
 }
 
 /// Strip a uniform `+` prefix from create-file content.
 pub fn normalize_create_content(content: &str) -> String {
-	// Authored text reaching any engine is LF-normalized (see `replace`); a
-	// `\r\n`-framed create body must not write carriage returns into the new
-	// file.
 	let normalized = normalize_to_lf(content);
 	let content = normalized.as_ref();
-	let lines = content.split('\n').collect::<Vec<_>>();
-	let non_empty_lines = lines
-		.iter()
-		.filter(|line| !line.is_empty())
-		.collect::<Vec<_>>();
-	if !non_empty_lines.is_empty() && non_empty_lines.iter().all(|line| line.starts_with('+')) {
+	let lines: Vec<&str> = content.split('\n').collect();
+	if lines.iter().any(|l| !l.is_empty())
+		&& lines.iter().all(|l| l.is_empty() || l.starts_with('+'))
+	{
 		return lines
 			.into_iter()
-			.map(|line| {
-				line
-					.strip_prefix("+ ")
-					.or_else(|| line.strip_prefix('+'))
-					.unwrap_or(line)
+			.map(|l| {
+				l.strip_prefix("+ ")
+					.or_else(|| l.strip_prefix('+'))
+					.unwrap_or(l)
 			})
 			.collect::<Vec<_>>()
 			.join("\n");
@@ -880,15 +763,7 @@ pub fn normalize_create_content(content: &str) -> String {
 	content.to_owned()
 }
 
-#[derive(Debug)]
-struct UnifiedHunkHeader {
-	old_start_line: u32,
-	new_start_line: u32,
-	change_context: Option<String>,
-}
-
-/// Splits `12` or `12,3` off the front of `s`: the start line and the rest.
-fn range(s: &str) -> Option<(&str, &str)> {
+fn range_token(s: &str) -> Option<(&str, &str)> {
 	let (start, rest) = digits(s)?;
 	match rest.strip_prefix(',') {
 		Some(count) => Some((start, digits(count)?.1)),
@@ -896,54 +771,41 @@ fn range(s: &str) -> Option<(&str, &str)> {
 	}
 }
 
-/// Parses `@@ -old[,count] +new[,count] @@ [context]`.
-fn parse_unified_hunk_header(line: &str) -> Option<UnifiedHunkHeader> {
-	let (old_start, rest) = range(line.strip_prefix("@@")?.trim_start().strip_prefix('-')?)?;
-	let new = space(rest)?;
-	let (new_start, rest) = range(new.strip_prefix('+')?)?;
-	let context = rest.trim_start().strip_prefix("@@")?.trim();
-	Some(UnifiedHunkHeader {
-		old_start_line: old_start.parse().ok()?,
-		new_start_line: new_start.parse().ok()?,
-		change_context: (!context.is_empty()).then(|| context.to_owned()),
-	})
+fn parse_unified_header(line: &str) -> Option<(u32, u32, Option<String>)> {
+	let (old_s, rest) = range_token(line.strip_prefix("@@")?.trim_start().strip_prefix('-')?)?;
+	let (new_s, rest) = range_token(space(rest)?.strip_prefix('+')?)?;
+	let ctx = rest.trim_start().strip_prefix("@@")?.trim();
+	Some((old_s.parse().ok()?, new_s.parse().ok()?, (!ctx.is_empty()).then(|| ctx.to_owned())))
 }
 
-/// Parses a starting line from `line 12`, `lines 12-15`, or either with a
-/// closing `@@`.
 fn parse_line_hint(line: &str) -> Option<u32> {
 	let rest = keyword(line, "line")?;
 	let rest = keyword(rest, "s").unwrap_or(rest);
 	let (start, rest) = digits(space(rest)?)?;
-	let tail = rest.trim_start();
-	let rest = if let Some(end) = tail.strip_prefix('-') {
-		digits(end.trim_start())?.1
-	} else {
-		rest
+	let rest = match rest.trim_start().strip_prefix('-') {
+		Some(end) => digits(end.trim_start())?.1,
+		None => rest,
 	};
 	(rest.is_empty() || rest.trim_start() == "@@").then(|| start.parse().unwrap_or(0))
 }
 
-/// Recognizes an explicit top-of-file context hint.
 fn is_top_of_file_hint(line: &str) -> bool {
-	["top", "start", "beginning"].iter().any(|word| {
-		keyword(line, word)
+	["top", "start", "beginning"].iter().any(|w| {
+		keyword(line, w)
 			.and_then(space)
-			.and_then(|rest| keyword(rest, "of"))
+			.and_then(|r| keyword(r, "of"))
 			.and_then(space)
-			.is_some_and(|rest| rest.eq_ignore_ascii_case("file"))
+			.is_some_and(|r| r.eq_ignore_ascii_case("file"))
 	})
 }
 
-/// Splits a line number and separator from a numbered diff line.
 fn numbered_line(line: &str) -> Option<(u32, usize)> {
-	let (number, rest) = digits(line.trim_start())?;
-	if number.len() > 6 {
+	let (num, rest) = digits(line.trim_start())?;
+	if num.len() > 6 {
 		return None;
 	}
 	let body = space(rest)?;
 	let offset = if body.is_empty() {
-		// A suffix made entirely of whitespace still needs one body character.
 		let (last, _) = rest.char_indices().next_back()?;
 		if last == 0 {
 			return None;
@@ -952,31 +814,27 @@ fn numbered_line(line: &str) -> Option<(u32, usize)> {
 	} else {
 		line.len() - body.len()
 	};
-	Some((number.parse().ok()?, offset))
+	Some((num.parse().ok()?, offset))
 }
 
-fn parse_error(message: impl AsRef<str>, line_number: u32) -> EditError {
+fn parse_error(msg: impl AsRef<str>, line_number: u32) -> EditError {
 	EditError::Parse {
-		message: format!("Line {line_number}: {}", message.as_ref()),
+		message: format!("Line {line_number}: {}", msg.as_ref()),
 		line:    Some(line_number),
 	}
 }
 
-/// Removes line numbers when most nonempty lines have sequential prefixes.
 fn strip_line_number_prefixes(hunk: &mut DiffHunk) {
-	let mut nonempty = 0_usize;
-	let mut sequential = 0;
-	let mut previous = None;
-	let mut prefixes = Vec::new();
-	for (index, line) in hunk.old_lines.iter().chain(&hunk.new_lines).enumerate() {
+	let (mut nonempty, mut sequential, mut prev, mut prefixes) = (0_usize, 0, None, Vec::new());
+	for (i, line) in hunk.old_lines.iter().chain(&hunk.new_lines).enumerate() {
 		if line.trim().is_empty() {
 			continue;
 		}
 		nonempty += 1;
-		if let Some((number, offset)) = numbered_line(line) {
-			sequential += usize::from(previous.is_some_and(|value| number == value + 1));
-			previous = Some(number);
-			prefixes.push((index, offset));
+		if let Some((num, offset)) = numbered_line(line) {
+			sequential += usize::from(prev.is_some_and(|v| num == v + 1));
+			prev = Some(num);
+			prefixes.push((i, offset));
 		}
 	}
 	let matched = prefixes.len();
@@ -984,19 +842,14 @@ fn strip_line_number_prefixes(hunk: &mut DiffHunk) {
 		return;
 	}
 	let old_len = hunk.old_lines.len();
-	for (index, offset) in prefixes {
-		let line = if index < old_len {
-			&mut hunk.old_lines[index]
+	for (i, offset) in prefixes {
+		let line = if i < old_len {
+			&mut hunk.old_lines[i]
 		} else {
-			&mut hunk.new_lines[index - old_len]
+			&mut hunk.new_lines[i - old_len]
 		};
 		line.replace_range(..offset, "");
 	}
-}
-
-struct ParseHunkResult {
-	hunk:           DiffHunk,
-	lines_consumed: usize,
 }
 
 fn parse_one_hunk(
@@ -1004,119 +857,88 @@ fn parse_one_hunk(
 	line_number: u32,
 	allow_missing_context: bool,
 	recover_line_numbers: bool,
-) -> Result<ParseHunkResult, EditError> {
+) -> Result<(DiffHunk, usize), EditError> {
 	if lines.is_empty() {
 		return Err(parse_error("Diff does not contain any lines", line_number));
 	}
-	let mut change_contexts = Vec::new();
-	let mut old_start_line = None;
-	let mut new_start_line = None;
-	let mut start_index;
-	let header_line = lines[0];
-	let header_trimmed = header_line.trim_end();
-	let is_header_line = header_line.starts_with("@@");
-	let unified_header = is_header_line
-		.then(|| parse_unified_hunk_header(header_trimmed))
-		.flatten();
-	let is_empty_context_marker = header_trimmed
-		.strip_circumfix("@@", "@@")
-		.is_some_and(|middle| middle.trim().is_empty());
-
-	if is_header_line && (header_trimmed == EMPTY_CHANGE_CONTEXT_MARKER || is_empty_context_marker) {
-		start_index = 1;
-	} else if let Some(unified_header) = unified_header {
-		if unified_header.old_start_line < 1 || unified_header.new_start_line < 1 {
+	let mut contexts = Vec::new();
+	let (mut old_start, mut new_start) = (None, None);
+	let mut start_idx = 1;
+	let trimmed = lines[0].trim_end();
+	let is_header = lines[0].starts_with("@@");
+	if is_header
+		&& (trimmed == "@@"
+			|| trimmed
+				.strip_circumfix("@@", "@@")
+				.is_some_and(|m| m.trim().is_empty()))
+	{
+	} else if let Some((o, n, ctx)) = is_header.then(|| parse_unified_header(trimmed)).flatten() {
+		if o < 1 || n < 1 {
 			return Err(parse_error("Line numbers in @@ header must be >= 1", line_number));
 		}
-		if let Some(change_context) = unified_header.change_context {
-			change_contexts.push(change_context);
+		if let Some(c) = ctx {
+			contexts.push(c);
 		}
-		old_start_line = Some(unified_header.old_start_line);
-		new_start_line = Some(unified_header.new_start_line);
-		start_index = 1;
-	} else if is_header_line && header_trimmed.starts_with(CHANGE_CONTEXT_MARKER) {
-		let context_value = &header_trimmed[CHANGE_CONTEXT_MARKER.len()..];
-		let trimmed_context_value = context_value.trim();
-		let normalized_context_value = trimmed_context_value
+		old_start = Some(o);
+		new_start = Some(n);
+	} else if let Some(ctx_val) = is_header.then(|| trimmed.strip_prefix("@@ ")).flatten() {
+		let norm = ctx_val
+			.trim()
 			.strip_prefix("@@")
-			.map_or(trimmed_context_value, str::trim_start);
-		if let Some(value) = parse_line_hint(normalized_context_value) {
-			old_start_line = Some(value);
-			new_start_line = Some(value);
-			if value < 1 {
+			.map_or_else(|| ctx_val.trim(), str::trim_start);
+		if let Some(v) = parse_line_hint(norm) {
+			if v < 1 {
 				return Err(parse_error("Line hint must be >= 1", line_number));
 			}
-		} else if is_top_of_file_hint(normalized_context_value) {
-			old_start_line = Some(1);
-			new_start_line = Some(1);
-		} else if !trimmed_context_value.is_empty() {
-			change_contexts.push(context_value.to_owned());
+			old_start = Some(v);
+			new_start = Some(v);
+		} else if is_top_of_file_hint(norm) {
+			old_start = Some(1);
+			new_start = Some(1);
+		} else if !ctx_val.trim().is_empty() {
+			contexts.push(ctx_val.to_owned());
 		}
-		start_index = 1;
-	} else if is_header_line {
-		let context_value = header_trimmed[2..].trim();
-		if !context_value.is_empty() {
-			change_contexts.push(context_value.to_owned());
+	} else if is_header {
+		let ctx_val = trimmed[2..].trim();
+		if !ctx_val.is_empty() {
+			contexts.push(ctx_val.to_owned());
 		}
-		start_index = 1;
+	} else if allow_missing_context {
+		start_idx = 0;
 	} else {
-		if !allow_missing_context {
-			return Err(parse_error(
-				format!("Expected hunk to start with @@ context marker, got: '{}'", lines[0]),
-				line_number,
-			));
-		}
-		start_index = 0;
-	}
-
-	if old_start_line.is_some_and(|value| value < 1) {
 		return Err(parse_error(
-			format!("Line numbers must be >= 1 (got {})", old_start_line.unwrap_or_default()),
+			format!("Expected hunk to start with @@ context marker, got: '{}'", lines[0]),
 			line_number,
 		));
 	}
-	if new_start_line.is_some_and(|value| value < 1) {
-		return Err(parse_error(
-			format!("Line numbers must be >= 1 (got {})", new_start_line.unwrap_or_default()),
-			line_number,
-		));
-	}
-
-	while start_index < lines.len() {
-		let next_line = lines[start_index];
-		if !next_line.starts_with("@@") {
-			break;
-		}
-		let trimmed = next_line.trim_end();
-		if let Some(nested_context) = trimmed.strip_prefix(CHANGE_CONTEXT_MARKER) {
-			if !nested_context.trim().is_empty() {
-				change_contexts.push(nested_context.to_owned());
+	while start_idx < lines.len() {
+		let next = lines[start_idx].trim_end();
+		if let Some(nested) = next.strip_prefix("@@ ") {
+			if !nested.trim().is_empty() {
+				contexts.push(nested.to_owned());
 			}
-			start_index += 1;
-		} else if trimmed == EMPTY_CHANGE_CONTEXT_MARKER {
-			start_index += 1;
-		} else {
+		} else if next != "@@" {
 			break;
 		}
+		start_idx += 1;
 	}
-	if start_index >= lines.len() {
+	if start_idx >= lines.len() {
 		return Err(parse_error("Hunk does not contain any lines", line_number + 1));
 	}
-
 	let mut hunk = DiffHunk {
-		change_context: (!change_contexts.is_empty()).then(|| change_contexts.join("\n")),
-		old_start_line,
-		new_start_line,
+		change_context: (!contexts.is_empty()).then(|| contexts.join("\n")),
+		old_start_line: old_start,
+		new_start_line: new_start,
 		..DiffHunk::default()
 	};
-	let mut parsed_lines = 0_usize;
-	for index in start_index..lines.len() {
-		let line = lines[index];
-		let trimmed = line.trim();
-		let next_line = lines.get(index + 1).copied();
+	let mut parsed = 0_usize;
+	for i in start_idx..lines.len() {
+		let line = lines[i];
 		if line.is_empty()
-			&& parsed_lines > 0
-			&& next_line.is_some_and(|next| next.trim_start().starts_with("@@"))
+			&& parsed > 0
+			&& lines
+				.get(i + 1)
+				.is_some_and(|n| n.trim_start().starts_with("@@"))
 		{
 			break;
 		}
@@ -1124,16 +946,16 @@ fn parse_one_hunk(
 			&& line.trim_end() == EOF_MARKER
 			&& line.starts_with(EOF_MARKER)
 		{
-			if parsed_lines == 0 {
+			if parsed == 0 {
 				return Err(parse_error("Hunk does not contain any lines", line_number + 1));
 			}
 			hunk.is_end_of_file = true;
-			parsed_lines += 1;
+			parsed += 1;
 			break;
 		}
-		if matches!(trimmed, "..." | "…") {
+		if matches!(line.trim(), "..." | "…") {
 			hunk.has_context_lines = true;
-			parsed_lines += 1;
+			parsed += 1;
 			continue;
 		}
 		match line.as_bytes().first().copied() {
@@ -1154,7 +976,7 @@ fn parse_one_hunk(
 				hunk.old_lines.push(line.to_owned());
 				hunk.new_lines.push(line.to_owned());
 			},
-			_ if parsed_lines == 0 => {
+			_ if parsed == 0 => {
 				return Err(parse_error(
 					format!(
 						"Unexpected line in hunk: '{line}'. Lines must start with ' ' (context), '+' \
@@ -1165,42 +987,22 @@ fn parse_one_hunk(
 			},
 			_ => break,
 		}
-		parsed_lines += 1;
+		parsed += 1;
 	}
-	if parsed_lines == 0 {
+	if parsed == 0 {
 		return Err(parse_error(
 			"Hunk does not contain any lines",
-			line_number + u32::try_from(start_index).unwrap_or(u32::MAX),
+			line_number + u32::try_from(start_idx).unwrap_or(u32::MAX),
 		));
 	}
 	if recover_line_numbers {
 		strip_line_number_prefixes(&mut hunk);
 	}
-	Ok(ParseHunkResult { hunk, lines_consumed: parsed_lines + start_index })
-}
-
-fn extract_marker_path(line: &str) -> Option<String> {
-	if let Some(rest) = line.strip_prefix("diff --git ") {
-		let parts = rest.split_whitespace().collect::<Vec<_>>();
-		let candidate = parts.get(1).or_else(|| parts.first())?;
-		return Some(
-			candidate
-				.strip_prefix("a/")
-				.or_else(|| candidate.strip_prefix("b/"))
-				.unwrap_or(candidate)
-				.to_string(),
-		);
-	}
-	for marker in &MULTI_FILE_MARKERS[..3] {
-		if let Some(path) = line.strip_prefix(marker) {
-			return Some(path.trim().to_owned());
-		}
-	}
-	None
+	Ok((hunk, parsed + start_idx))
 }
 
 fn count_multi_file_markers(diff: &str) -> usize {
-	let mut counts = std::collections::BTreeMap::<&str, usize>::new();
+	let mut counts = BTreeMap::<&str, usize>::new();
 	let mut paths = BTreeSet::new();
 	for line in diff.split('\n') {
 		if is_diff_content_line(line) {
@@ -1208,11 +1010,20 @@ fn count_multi_file_markers(diff: &str) -> usize {
 		}
 		let trimmed = line.trim();
 		for marker in MULTI_FILE_MARKERS {
-			if trimmed.starts_with(marker) {
-				if let Some(path) = extract_marker_path(trimmed)
-					&& !path.is_empty()
-				{
-					paths.insert(path);
+			if let Some(rest) = trimmed.strip_prefix(marker) {
+				let path = if marker == "diff --git " {
+					let mut parts = rest.split_whitespace();
+					let first = parts.next();
+					parts.next().or(first).map(|c| {
+						c.strip_prefix("a/")
+							.or_else(|| c.strip_prefix("b/"))
+							.unwrap_or(c)
+					})
+				} else {
+					Some(rest.trim())
+				};
+				if let Some(p) = path.filter(|p| !p.is_empty()) {
+					paths.insert(p);
 				}
 				*counts.entry(marker).or_default() += 1;
 				break;
@@ -1226,13 +1037,6 @@ fn count_multi_file_markers(diff: &str) -> usize {
 	}
 }
 
-fn is_unified_diff_metadata_line(line: &str) -> bool {
-	DIFF_METADATA_PREFIXES
-		.iter()
-		.filter(|prefix| !prefix.starts_with("*** "))
-		.any(|prefix| line.starts_with(prefix))
-}
-
 /// Parse JSON patch hunks, recovering numbered read output when present.
 pub fn parse_diff_hunks(diff: &str) -> Result<Vec<DiffHunk>, EditError> {
 	parse_hunks(diff, true)
@@ -1244,45 +1048,45 @@ pub(crate) fn parse_apply_patch_hunks(diff: &str) -> Result<Vec<DiffHunk>, EditE
 }
 
 fn parse_hunks(diff: &str, recover_line_numbers: bool) -> Result<Vec<DiffHunk>, EditError> {
-	// A diff written on Windows (or by a model emitting `\r\n`) would otherwise
-	// keep a trailing `\r` on every row: an old line then never matches exactly
-	// and the `\r` is written into the file as content.
+	// Normalize CRLF so rows match LF files and never write `\r` as content.
 	let diff = normalize_to_lf(diff);
-	let diff = diff.as_ref();
-	let multi_file_count = count_multi_file_markers(diff);
-	if multi_file_count > 1 {
+	let multi = count_multi_file_markers(&diff);
+	if multi > 1 {
 		return Err(EditError::Apply(format!(
-			"Diff contains {multi_file_count} file markers. Single-file patches cannot contain \
-			 multi-file markers."
+			"Diff contains {multi} file markers. Single-file patches cannot contain multi-file \
+			 markers."
 		)));
 	}
-	let normalized_diff = normalize_diff(diff);
-	let lines = normalized_diff.split('\n').collect::<Vec<_>>();
-	let mut hunks = Vec::new();
-	let mut index = 0_usize;
-	while index < lines.len() {
-		let line = lines[index];
+	let normalized = normalize_diff(&diff);
+	let lines: Vec<&str> = normalized.split('\n').collect();
+	let (mut hunks, mut i) = (Vec::new(), 0);
+	while i < lines.len() {
+		let line = lines[i];
 		let trimmed = line.trim();
 		if trimmed.is_empty() {
-			index += 1;
+			i += 1;
 			continue;
 		}
-		let is_diff_content = matches!(line.as_bytes().first(), Some(b' ' | b'+' | b'-'));
-		if !is_diff_content && is_unified_diff_metadata_line(trimmed) {
-			index += 1;
+		if !matches!(line.as_bytes().first(), Some(b' ' | b'+' | b'-'))
+			&& DIFF_METADATA_PREFIXES
+				.iter()
+				.filter(|p| !p.starts_with("*** "))
+				.any(|p| trimmed.starts_with(p))
+		{
+			i += 1;
 			continue;
 		}
-		if trimmed.starts_with("@@") && lines[index + 1..].iter().all(|next| next.trim().is_empty()) {
+		if trimmed.starts_with("@@") && lines[i + 1..].iter().all(|n| n.trim().is_empty()) {
 			break;
 		}
-		let parsed = parse_one_hunk(
-			&lines[index..],
-			u32::try_from(index + 1).unwrap_or(u32::MAX),
+		let (hunk, consumed) = parse_one_hunk(
+			&lines[i..],
+			u32::try_from(i + 1).unwrap_or(u32::MAX),
 			true,
 			recover_line_numbers,
 		)?;
-		hunks.push(parsed.hunk);
-		index += parsed.lines_consumed;
+		hunks.push(hunk);
+		i += consumed;
 	}
 	Ok(hunks)
 }

@@ -326,7 +326,6 @@ regex = "1"
 # ──────────────────────────────────────────────────────────────────────────────
 # Data Structures - Collections
 # ──────────────────────────────────────────────────────────────────────────────
-phf = { version = "0.14", features = ["macros"] }
 smallvec = { version = "1.16.6", features = [
    "serde",
    "write",
@@ -384,12 +383,6 @@ ignore = "0.4"
 # ──────────────────────────────────────────────────────────────────────────────
 # Image Processing & Syntax Highlighting
 # ──────────────────────────────────────────────────────────────────────────────
-image = { version = "0.25", default-features = false, features = [
-   "png",
-   "jpeg",
-   "gif",
-   "webp",
-] }
 # Read installed font files instead of mapping user-writable paths.
 resvg = { version = "0.50", default-features = false, features = ["svgz", "text", "system-fonts", "raster-images"] }
 # Not used directly: activates zune-jpeg's non-default `log` feature so image's
@@ -412,7 +405,6 @@ xutf = "2.4"
 zstd = "0.14"
 fancy-regex = "0.19"
 tiktoken-rs = "0.12"
-tokenizers = { version = "=0.23.2", default-features = false, features = ["fancy-regex"] }
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Version Control (in-process git + jujutsu)

@@ -18,8 +18,6 @@ export declare class DiffStream {
   pushBytes(side: DiffSide, chunk: Uint8Array): DiffStreamProgress
   /** Mark one side complete; an unfinished final line then becomes visible. */
   finishSide(side: DiffSide): DiffStreamProgress
-  /** Mark one side too large and complete without further ingestion. */
-  markTooLarge(side: DiffSide): DiffStreamProgress
   /** Current ingestion state. */
   progress(): DiffStreamProgress
   /** Complete display lines from `from`, excluding newline terminators. */
@@ -250,11 +248,6 @@ export declare class Process {
   /** Launch arguments for this process. */
   args(): Array<string>
   /**
-   * Basename of the running process's OS executable image, not `argv[0]`.
-   * Returns null when the image is unreadable or the process has exited.
-   */
-  executableName(): string | null
-  /**
    * Send `signal` to an owned POSIX process group, even after its leader
    * exits. Defaults to hard-kill. Returns false if no signal was delivered
    * or the platform does not support process groups.
@@ -347,11 +340,6 @@ export declare class RunTrace {
    * roundtrip.
    */
   present(options: ShellVizOptions): string
-  /**
-   * Render a finished run off the UI thread. Callers polling snapshots of a
-   * running command use `present` so a poll never waits behind this work.
-   */
-  presentAsync(options: ShellVizOptions): Promise<string>
 }
 
 /** Persistent embedded bash engine shell session. */
@@ -451,8 +439,6 @@ export declare class ShellVisualization {
   /** Decode a persisted trace without blocking the UI thread. */
   static restore(snapshot: string): Promise<ShellVisualization>
   present(options: ShellVizOptions): string
-  /** Reduce and render the stored trace off the UI thread. */
-  presentAsync(options: ShellVizOptions): Promise<string>
 }
 
 /**
@@ -467,11 +453,6 @@ export declare class TouchSession {
   static open(id: string, privacy?: FileChangePrivacy | undefined | null): TouchSession
   /** Snapshot a path before a host-side write, without registering a route. */
   static snapshot(path: string, privacy?: FileChangePrivacy | undefined | null): Promise<TouchSession>
-  /**
-   * Snapshot one write independently, sharing this cell's destination
-   * worktree and privacy policy without draining its pending changes.
-   */
-  beforeWrite(path: string): Promise<TouchSession>
   /**
    * Returns tracked changes so far without closing the route. A path
    * reported again is snapshotted afresh.
@@ -525,14 +506,8 @@ export declare class VcsGitRepo {
   statusSummary(signal?: unknown | undefined | null): Promise<VcsStatusSummary>
   /** Read config. */
   configGet(key: string, signal?: unknown | undefined | null): Promise<string | undefined | null>
-  /** Set config. */
-  configSet(key: string, value: string, signal?: unknown | undefined | null): Promise<undefined>
-  /** List remotes. */
-  remoteList(signal?: unknown | undefined | null): Promise<Array<string>>
   /** Remote URL. */
   remoteUrl(name: string, signal?: unknown | undefined | null): Promise<string | undefined | null>
-  /** Add remote. */
-  remoteAdd(name: string, url: string, signal?: unknown | undefined | null): Promise<undefined>
   /** List worktrees. */
   worktrees(signal?: unknown | undefined | null): Promise<Array<VcsWorktreeEntry>>
   /** Add worktree. */
@@ -541,47 +516,26 @@ export declare class VcsGitRepo {
   worktreeRemove(path: string, force: boolean, signal?: unknown | undefined | null): Promise<boolean>
   /** Prune worktrees. */
   worktreePrune(signal?: unknown | undefined | null): Promise<undefined>
-  /** Recent subjects. */
-  logSubjects(count: number, signal?: unknown | undefined | null): Promise<Array<string>>
   /** Recent one-line commits. */
   logOnelines(count: number, signal?: unknown | undefined | null): Promise<Array<string>>
   /** Commits in a range. */
   revListRange(base: string, head: string, signal?: unknown | undefined | null): Promise<Array<string>>
   /** Best common ancestor of two revisions. */
   mergeBase(a: string, b: string, signal?: unknown | undefined | null): Promise<string | undefined | null>
-  /** Commits touching a file. */
-  revListTouching(rev: string, file: string, limit: number, signal?: unknown | undefined | null): Promise<Array<string>>
   /** Commit details. */
   commitDetails(rev: string, signal?: unknown | undefined | null): Promise<VcsCommitDetails>
   /** List index or untracked paths. */
   lsFiles(others: boolean, excludeStandard: boolean, signal?: unknown | undefined | null): Promise<Array<string>>
-  /** List a tree's blobs and symlinks recursively with their modes. */
-  lsTree(rev: string, paths: Array<string>, signal?: unknown | undefined | null): Promise<Array<VcsTreeEntry>>
   /** List submodule paths. */
   submodulePaths(signal?: unknown | undefined | null): Promise<Array<string>>
   /** Read blob bytes. */
   showBlob(spec: string, maxBytes?: number | undefined | null, signal?: unknown | undefined | null): Promise<VcsShowResult>
-  /** Write bytes as a blob and return its full object id. */
-  writeBlob(data: Uint8Array, signal?: unknown | undefined | null): Promise<string>
-  /**
-   * Convert worktree content to the blob `git add` would store per path
-   * (EOL/`text` attributes, `core.autocrlf`, `ident`, clean filters such as
-   * Git LFS), in input order.
-   */
-  worktreeToGit(entries: Array<VcsWorktreeContent>, signal?: unknown | undefined | null): Promise<Array<Buffer>>
   /** Read commit and patch bytes. */
   showCommit(rev: string, maxBytes?: number | undefined | null, signal?: unknown | undefined | null): Promise<VcsShowResult>
-  /** Local LFS media directory. */
-  lfsMediaDir(signal?: unknown | undefined | null): Promise<string | undefined | null>
   /** Render a patch. */
   diffText(options: VcsDiffOptions, signal?: unknown | undefined | null): Promise<string>
   /** Render a no-index patch between two filesystem paths. */
   diffNoIndex(left: string, right: string, binary: boolean, signal?: unknown | undefined | null): Promise<string>
-  /**
-   * Render a same-path patch between blobs already stored in the object
-   * database.
-   */
-  diffBlobs(change: VcsBlobChange, binary: boolean, signal?: unknown | undefined | null): Promise<string>
   /** Changed paths. */
   changedFiles(options: VcsDiffOptions, signal?: unknown | undefined | null): Promise<Array<string>>
   /** Per-file line counts. */
@@ -598,8 +552,6 @@ export declare class VcsGitRepo {
   stageHunks(selections: Array<VcsHunkSelection>, rawDiff?: string | undefined | null, signal?: unknown | undefined | null): Promise<undefined>
   /** Create commit. */
   commitCreate(message: string, options: VcsCommitOptions, signal?: unknown | undefined | null): Promise<string>
-  /** Publish a private-index commit after preparing the shared index. */
-  commitReconciled(message: string, options: VcsCommitOptions, selection: string, signal?: unknown | undefined | null): Promise<VcsReconciledCommit>
   /**
    * Write a commit object for `tree` on `parents` without moving any ref or
    * touching the index/worktree (`git commit-tree`).
@@ -621,11 +573,6 @@ export declare class VcsGitRepo {
   clean(options: VcsCleanOptions, signal?: unknown | undefined | null): Promise<undefined>
   /** Read tree into index. */
   readTree(treeish: string, indexPath?: string | undefined | null, signal?: unknown | undefined | null): Promise<undefined>
-  /**
-   * Read a tree into a private index while preserving sparse-checkout
-   * exclusions.
-   */
-  readTreeKeepingSparse(treeish: string, indexPath: string, signal?: unknown | undefined | null): Promise<undefined>
   /** Write index tree. */
   writeTree(indexPath?: string | undefined | null, signal?: unknown | undefined | null): Promise<string>
   /** Apply patch. */
@@ -634,10 +581,6 @@ export declare class VcsGitRepo {
   canApplyPatch(patch: string, options: VcsApplyOptions, signal?: unknown | undefined | null): Promise<boolean>
   /** Cherry-pick commit. */
   cherryPick(rev: string, signal?: unknown | undefined | null): Promise<undefined>
-  /** Abort cherry-pick. */
-  cherryPickAbort(signal?: unknown | undefined | null): Promise<undefined>
-  /** Skip cherry-pick. */
-  cherryPickSkip(signal?: unknown | undefined | null): Promise<undefined>
   /** Push stash. */
   stashPush(message?: string | undefined | null, signal?: unknown | undefined | null): Promise<boolean>
   /** Pop stash if cleanly applicable. */
@@ -652,8 +595,6 @@ export declare class VcsGitRepo {
 export declare class VcsJjWorkspace {
   /** Workspace root. */
   root(): string
-  /** Shared store directory. */
-  storeDir(): string
   /** Working-copy label. */
   workingCopyLabel(signal?: unknown | undefined | null): Promise<string | undefined | null>
   /** Status counts. */
@@ -674,8 +615,6 @@ export declare class VcsRepo {
   primaryRoot(): string
   /** Worktree-relative prefix of a directory. */
   prefixOf(dir: string): string | null
-  /** Filesystem target to watch for repository-head changes. */
-  watchTarget(): string
   /** Whether this backend implements a portable feature. */
   supports(feature: string): boolean
   /** Git-specific handle when this repository is backed by Git. */
@@ -684,8 +623,6 @@ export declare class VcsRepo {
   asJj(): VcsJjWorkspace | null
   /** Human label for the working copy. */
   label(signal?: unknown | undefined | null): Promise<string | undefined | null>
-  /** Working-copy commit id. */
-  headId(signal?: unknown | undefined | null): Promise<string | undefined | null>
   /** Status counts. */
   statusSummary(signal?: unknown | undefined | null): Promise<VcsStatusSummary>
   /** Porcelain status. */
@@ -698,8 +635,6 @@ export declare class VcsRepo {
   numstat(options: VcsDiffOptions, signal?: unknown | undefined | null): Promise<Array<VcsNumstatEntry>>
   /** Every working-copy change since the last commit. */
   uncommittedDiff(files: Array<string>, signal?: unknown | undefined | null): Promise<string>
-  /** Recent subjects. */
-  logSubjects(count: number, signal?: unknown | undefined | null): Promise<Array<string>>
   /** Recent one-line commits. */
   logOnelines(count: number, signal?: unknown | undefined | null): Promise<Array<string>>
   /** Commit details. */
@@ -783,39 +718,9 @@ export interface BashApprovalAnalysis {
 }
 
 export interface BlockParseOptions {
-  /** Source code to parse. */
   code: string
-  /** Language alias (e.g. "rust", "typescript") used before path inference. */
   lang?: string
-  /** File path used to infer language by extension when `lang` is omitted. */
   path?: string
-}
-
-export interface BlockRange {
-  /** 1-indexed inclusive first line of the resolved block. */
-  startLine: number
-  /** 1-indexed inclusive last line of the resolved block. */
-  endLine: number
-}
-
-/**
- * Find the outermost named tree-sitter node that begins on `options.line`.
- *
- * Returns its 1-indexed inclusive line span, or `null` when the language is
- * unrecognized, the line is out of range / blank, no node begins on that line,
- * or the resolved subtree contains a syntax error.
- */
-export declare function blockRangeAt(options: BlockRangeOptions): BlockRange | null
-
-export interface BlockRangeOptions {
-  /** Source code to inspect. */
-  code: string
-  /** Language alias (e.g. "rust", "typescript") used before path inference. */
-  lang?: string
-  /** File path used to infer language by extension when `lang` is omitted. */
-  path?: string
-  /** 1-indexed source line the block must begin on. */
-  line: number
 }
 
 /** A context line (before or after a match). */
@@ -841,16 +746,9 @@ export interface ContextLine {
 export declare function countTokens(input: string | string[], encoding?: Encoding | undefined | null): number
 
 /**
- * Decode one complete SIXEL control string into a PNG on the calling thread.
- *
- * Raster declarations, repeats, and row advances are bounded before allocating
- * the decoded RGBA buffer.
- */
-export declare function decodeSixelToPng(bytes: Uint8Array): Uint8Array
-
-/**
- * Same result as [`decode_sixel_to_png`], but the decode runs on the native
- * blocking pool instead of the JS thread.
+ * Decode one complete SIXEL control string into a PNG on the native blocking
+ * pool. Raster declarations, repeats, and row advances are bounded before
+ * allocating the decoded RGBA buffer.
  */
 export declare function decodeSixelToPngAsync(bytes: Uint8Array): Promise<Uint8Array>
 
@@ -1156,56 +1054,15 @@ export declare enum Ellipsis {
   Omit = 2,
 }
 
-/**
- * Matching-bracket context for an arbitrary tree-sitter language.
- *
- * For each multi-line named node whose span crosses the visible window, return
- * the boundary line sitting *outside* that window (the closer when the opener
- * is shown, the opener when the closer is shown). Covers brace and indentation
- * languages alike using real syntactic spans.
- *
- * Returns `null` when the language is unrecognized or the source fails to
- * parse / carries a syntax error (caller should fall back to a lexical scan);
- * a sorted, unique list of 1-indexed boundary lines otherwise.
- */
+/** Matching-bracket context for an arbitrary tree-sitter language. */
 export declare function enclosingBlockBoundaries(options: EnclosingBoundaryOptions): Array<number> | null
 
 export interface EnclosingBoundaryOptions {
-  /** Source code to inspect. */
   code: string
-  /** Language alias (e.g. "rust", "typescript") used before path inference. */
   lang?: string
-  /** File path used to infer language by extension when `lang` is omitted. */
   path?: string
-  /** 1-indexed inclusive visible line ranges (the lines actually shown). */
   ranges: Array<LineRange>
 }
-
-/**
- * Encode image bytes into a SIXEL escape sequence for terminal rendering, on
- * the calling thread.
- *
- * The input image is decoded and resized to the requested pixel dimensions
- * (not resampled when it already has them), then partial alpha is composited
- * against `background_rgb` (packed `0xRRGGBB`). Fully transparent pixels
- * remain transparent. Encoding uses whole 6-pixel bands: a partial last band
- * is dropped, see [`band_rows`]. Prefer
- * [`encode_sixel_async`] unless the caller cannot wait: the decode, resize
- * and dither block the JS thread.
- *
- * # Errors
- * Returns an error if decoding, resizing, or SIXEL encoding fails.
- */
-export declare function encodeSixel(bytes: Uint8Array, targetWidthPx: number, targetHeightPx: number, backgroundRgb: number): string
-
-/**
- * Same result as [`encode_sixel`], but the decode, resize and dither run on
- * the native blocking pool, so they never stall the JavaScript event loop.
- *
- * # Errors
- * Rejects if decoding, resizing, or SIXEL encoding fails.
- */
-export declare function encodeSixelAsync(bytes: Uint8Array, targetWidthPx: number, targetHeightPx: number, backgroundRgb: number): Promise<string>
 
 /** Tokenizer encoding to use. */
 export declare enum Encoding {
@@ -1247,17 +1104,6 @@ export declare enum Encoding {
   /** `TypeSafe` Jev 1.13 judgment `state` (request frame excluded). */
   Jev = 'Jev',
 }
-
-/**
- * execve in place: clears CLOEXEC on keepFds, replaces the image, same PID.
- * Throws ENOSYS on Windows.
- *
- * On success this never returns: no JS or native cleanup runs afterwards, so
- * callers flush logs and restore the terminal first. On failure the
- * `CLOEXEC` flags are restored and a JS error whose `code` is the errno name
- * is thrown.
- */
-export declare function execReplace(path: string, argv: Array<string>, env: Record<string, string>, keepFds: Array<number>): never
 
 /**
  * Execute a command in the embedded bash engine.
@@ -1682,15 +1528,9 @@ export interface InlineSloppyRegion {
  */
 export declare function installSqliteLockShim(): boolean
 
-/** Shared credential basename policy for host change tracking and jfind. */
-export declare function isCredentialFileName(name: string): boolean
-
-/** Kind enum of the backend selected by default for this build target. */
-export declare function isoBackend(): IsoBackendKind
-
 /**
- * Isolation backend identifier. Numeric so the JS side can `switch` on
- * the enum without string comparisons.
+ * Isolation backend identifier. Numeric so JS switches without string
+ * compares.
  */
 export declare enum IsoBackendKind {
   Apfs = 0,
@@ -1703,89 +1543,23 @@ export declare enum IsoBackendKind {
   Rcopy = 7,
 }
 
-/** How a single file changed between `lower` and `merged`. */
-export declare enum IsoChangeKind {
-  Added = 0,
-  Modified = 1,
-  Removed = 2,
-}
-
-/**
- * Capture the changes between `lower` and `merged`.
- *
- * Uses [`lina_agent_runtime_iso::IsolationBackend::diff`]'s default implementation —
- * `git diff` when `merged/.git` exists, otherwise a mtime-skipped tree
- * walk. The backend selection only affects the lifecycle methods; diff
- * behaviour is uniform.
- */
-export declare function isoDiff(lower: string, merged: string): Promise<IsoDiff>
-
-export interface IsoDiff {
-  files: Array<IsoFileChange>
-}
-
-/** One entry in an [`IsoDiff`]. */
-export interface IsoFileChange {
-  /** Path relative to `merged`. */
-  path: string
-  op: IsoChangeKind
-  /**
-   * Unified-diff text. `None` (`null` in JS) means the file is binary;
-   * read it directly from `merged` if you need the bytes.
-   */
-  diff?: string
-}
-
-/**
- * True if `message` is an error message produced by [`IsoError::Unavailable`].
- * Use this to distinguish "this backend isn't installed" from a hard
- * failure when handling caught errors on the JS side.
- */
+/** True if `message` is an error message produced by [`IsoError::Unavailable`]. */
 export declare function isoIsUnavailableError(message: string): boolean
 
-/**
- * Probe whether the requested backend can start on this host. Pass
- * `null`/omit `kind` to probe the platform-native backend.
- */
-export declare function isoProbe(kind?: IsoBackendKind | undefined | null): IsoProbeResult
-
-/** Probe result for a specific isolation backend. */
-export interface IsoProbeResult {
-  /** True when the backend's prerequisites are satisfied. */
-  available: boolean
-  /** Human-readable explanation when `available` is false. */
-  reason?: string
-  /** Resolved backend kind. */
-  kind: IsoBackendKind
-}
-
-/**
- * Pick the best backend available right now.
- *
- * `preferred` is treated as a hint — see [`lina_agent_runtime_iso::resolve`] for the exact
- * priority rules. Backend probes may spawn CLIs, so they run on the native
- * blocking pool.
- */
+/** Pick the best backend available right now; probes run off the JS thread. */
 export declare function isoResolve(preferred?: IsoBackendKind | undefined | null): Promise<IsoResolveResult>
 
 /** Outcome of [`iso_resolve`]. */
 export interface IsoResolveResult {
-  /** Backend that will actually be tried first. */
   kind: IsoBackendKind
-  /** Host-available backends in retry order, starting with `kind`. */
   candidates: Array<IsoBackendKind>
-  /**
-   * True when the resolver fell back from `preferred` (or from the
-   * first automatic candidate) to a different backend.
-   */
   fellBack: boolean
-  /** Human-readable reason for the fallback, if any. */
   reason?: string
 }
 
 /**
  * Materialise `merged` as a writable view of `lower` using the requested
- * backend. `kind` defaults to the native backend.
+ * backend (`kind` defaults to the platform-native backend).
  */
 export declare function isoStart(kind: IsoBackendKind | undefined | null, lower: string, merged: string): Promise<void>
 
@@ -1832,9 +1606,7 @@ export interface LineMatches {
 }
 
 export interface LineRange {
-  /** 1-indexed inclusive first visible line. */
   startLine: number
-  /** 1-indexed inclusive last visible line. */
   endLine: number
 }
 
@@ -2033,26 +1805,6 @@ export interface MinimizerResult {
   outputBytes: number
 }
 
-/**
- * Named-node chain containing `options.line`, innermost-first, excluding the
- * whole-file root.
- *
- * Single-line nodes beginning on the line (attributes, decorators) come
- * first, followed by every enclosing construct. ERROR/MISSING recovery nodes
- * are skipped. Returns `null` when the language is unrecognized, the line is
- * out of range / blank, or the source fails to parse entirely.
- */
-export declare function nodeChainAt(options: BlockRangeOptions): Array<NodeSpan> | null
-
-export interface NodeSpan {
-  /** 1-indexed inclusive first line of the node. */
-  startLine: number
-  /** 1-indexed inclusive last content line of the node. */
-  endLine: number
-  /** Tree-sitter grammar node kind (e.g. `attribute_item`, `function_item`). */
-  kind: string
-}
-
 /** Decode notebook JSON into the editable cell-marker text. */
 export declare function notebookToEditableText(json: string, displayPath: string): string
 
@@ -2176,19 +1928,6 @@ export interface PipeStreamInfo {
  * skipped), from one process-table scan. Empty on Windows.
  */
 export declare function processInfo(pids: Array<number>): Array<TaggedProcess>
-
-/**
- * Regular files a process's stdout/stderr (fd 1/2) point at; a field is
- * undefined when that descriptor is not a regular file (pipe, terminal,
- * socket, deleted file) or unreadable.
- */
-export declare function processOutputFiles(pid: number): ProcessOutputFiles
-
-/** Regular files a process's stdout/stderr point at. */
-export interface ProcessOutputFiles {
-  stdout?: string
-  stderr?: string
-}
 
 /** Current state of a process reference. */
 export declare enum ProcessStatus {
@@ -2435,7 +2174,7 @@ export interface ReaderStep {
   output?: ReaderOutput
 }
 
-/** waitpid for a direct child (also one inherited across execReplace). */
+/** waitpid for a direct child. */
 export declare function reapChild(pid: number): Promise<RawExit>
 
 /** Render HTML as Markdown or plain text on a worker thread. */
@@ -2488,21 +2227,6 @@ export interface ReplayPlan {
 }
 
 /**
- * Run the shell engine as a process shell in this process (`omp zsh`,
- * `omp bash`, `omp sh`).
- *
- * `argv` is the shell's whole command line,
- * `argv[0]` naming it (`zsh`, `bash` or `sh` pick the dialect), as a real
- * shell gets it. Synchronous: blocks the calling thread until the shell
- * exits and returns the status the process should exit with (0–255; 101
- * after a panic). The shell uses the process's own stdin, stdout, stderr,
- * terminal and inherited descriptors (duplicated, never taken over); the
- * job-control and termination signals the runtime handles are reset to
- * their defaults for the run and restored after it.
- */
-export declare function runShellMain(argv: Array<string>): number
-
-/**
  * Search content for a pattern (one-shot, compiles pattern each time).
  * For repeated searches with the same pattern, use [`grep`] with file filters.
  *
@@ -2550,8 +2274,6 @@ export interface SearchResult {
   /** Error message, if any. */
   error?: string
 }
-
-export declare function setHangulCompatJamoWidthOverride(value: number): void
 
 /**
  * The kind of work a command did through the shell's filesystem, least to
@@ -3208,31 +2930,13 @@ export interface SliceResult {
 export declare function sliceWithWidth(line: string, startCol: number, length: number, strict: boolean | undefined | null, tabWidth: number): SliceResult
 
 /**
- * Start a detached Windows process outside this process's job objects.
- *
- * Like Bun's `detached` spawn, the child gets no console (`DETACHED_PROCESS`),
- * its own process group, and null stdio. Unlike it, the child also leaves
- * every job this process belongs to (`CREATE_BREAKAWAY_FROM_JOB`), so a
- * terminal host that terminates its job on close does not take the child
- * down. A job that forbids breakaway makes `CreateProcessW` fail with
- * `ERROR_ACCESS_DENIED`; the child is then started inside the job.
- *
- * Returns the child's pid.
- *
- * # Errors
- * The spawn error, as a JS error whose `code` is errno-style; `ENOSYS` off
- * Windows.
- */
-export declare function spawnBreakaway(options: SpawnRawOptions): number
-
-/**
  * Spawn with three pipes, in its own process group unless `ownProcessGroup` is
  * `false`; parent-side fds are
  * CLOEXEC raw fds owned by the caller.
  */
 export declare function spawnRaw(options: SpawnRawOptions): RawChild
 
-/** Options for `spawnRaw` and `spawnBreakaway`. */
+/** Options for `spawnRaw`. */
 export interface SpawnRawOptions {
   /** Executable name or path (resolved against `env.PATH`). */
   application: string
@@ -3372,19 +3076,6 @@ export declare enum ThinkingReplay {
 }
 
 /**
- * UTF-16 code-unit length of the longest prefix of `input` within
- * `max_tokens` `Jev` tokens (as `countTokens(_, Encoding.Jev)` counts),
- * never ending on half a surrogate pair. `Jev` only.
- *
- * Merging stops at the piece that crosses the budget; the rest of the input
- * is still read for the NFC quick-check.
- *
- * Slice the original JS string with `input.slice(0, len)` (or keep `input`
- * unchanged when `len === input.length`).
- */
-export declare function truncateToTokens(input: string, maxTokens: number): number
-
-/**
  * Truncate text to a visible width, preserving ANSI codes.
  *
  * Pads with spaces when requested.
@@ -3397,15 +3088,6 @@ export interface VcsApplyOptions {
   indexPath?: string
   reverse?: boolean
   threeWay?: boolean
-}
-
-/** One same-path change between blobs already stored in the object database. */
-export interface VcsBlobChange {
-  path: string
-  oldId?: string
-  newId?: string
-  oldMode?: string
-  newMode?: string
 }
 
 /** Clean options. */
@@ -3497,6 +3179,17 @@ export declare function vcsDiscover(dir: string): VcsRepo | null
  */
 export declare function vcsDiscoverForDisplay(dir: string): VcsRepo | null
 
+/** Snapshot process-wide VCS fast-path vs fallback counters. */
+export declare function vcsFastPathStats(): VcsFastPathStats
+
+/** Fast-path vs fallback counters for `statusSummary` and `diffText`. */
+export interface VcsFastPathStats {
+  statusFast: number
+  statusFallback: number
+  diffFast: number
+  diffFallback: number
+}
+
 /** Clone a Git repository. */
 export declare function vcsGitClone(url: string, target: string, options: VcsCloneOptions, signal?: unknown | undefined | null): Promise<void>
 
@@ -3568,14 +3261,6 @@ export interface VcsPushOptions {
   forceWithLease?: boolean
 }
 
-/** Published private-index commit and any shared-index entries left staged. */
-export interface VcsReconciledCommit {
-  /** Published commit's object ID. */
-  sha: string
-  /** Staged changes left in the shared index or publication warnings. */
-  indexNotes: Array<string>
-}
-
 /** Restore options. */
 export interface VcsRestoreOptions {
   source?: string
@@ -3604,16 +3289,6 @@ export interface VcsStatusSummary {
   untracked: number
 }
 
-/** One blob or symlink of a tree listing. */
-export interface VcsTreeEntry {
-  path: string
-  /**
-   * Octal git mode as `git ls-tree` prints it: `100644`, `100755`, or
-   * `120000`.
-   */
-  mode: string
-}
-
 /** Validate hunk selections. */
 export declare function vcsValidateHunkSelections(rawDiff: string, selections: Array<VcsHunkSelection>): Array<VcsHunkSelectionError>
 
@@ -3635,15 +3310,6 @@ export interface VcsWorktreeAddResult {
   cloneError?: string
 }
 
-/**
- * Worktree content of one repo-relative path, for
- * [`VcsGitRepo::worktree_to_git`].
- */
-export interface VcsWorktreeContent {
-  path: string
-  data: Uint8Array
-}
-
 /** One worktree listing row. */
 export interface VcsWorktreeEntry {
   path: string
@@ -3659,16 +3325,7 @@ export interface VcsWorktreeEntry {
  */
 export declare function visibleWidth(text: string, tabWidth: number): number
 
-/**
- * Parse `options.code` into the shared tree cache on the native blocking
- * pool.
- *
- * [`enclosing_block_boundaries`], [`block_range_at`] and [`node_chain_at`]
- * are synchronous and parse on the JS thread when their source is not
- * cached; awaiting this first makes that parse a cache hit. Resolves without
- * parsing when the language is unrecognized or the source is over 2 MiB,
- * where a typical tree would not fit the cache's memory budget.
- */
+/** Parse `options.code` into the shared tree cache on the native blocking pool. */
 export declare function warmBlockParse(options: BlockParseOptions): Promise<undefined>
 
 /**

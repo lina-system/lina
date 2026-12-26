@@ -1,195 +1,135 @@
 //! `MusicBrainz` (`musicbrainz.org`): artists, releases and recordings from the
 //! WS/2 API. One request per entity; a release carries its media and tracks.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, arr_of, fetch, str_of, u64_of};
+use super::{
+	Action, Context, Site, arr_of,
+	helpers::{Md, fetch_json, fmt_duration, host_segs},
+	str_of, u64_of,
+};
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "musicbrainz", open };
 
-const METHOD: &str = "musicbrainz-api";
-/// Tracks listed per medium before eliding.
 const MAX_TRACKS: usize = 50;
 
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	if !matches!(url.host_str()?, "musicbrainz.org" | "www.musicbrainz.org") {
+	let segs = host_segs(url, &["musicbrainz.org", "www.musicbrainz.org"])?;
+	let [entity @ ("artist" | "release" | "recording"), mbid, ..] = segs.as_slice() else {
+		return None;
+	};
+	if mbid.len() != 36 || !mbid.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
 		return None;
 	}
-	let mut segments = url.path_segments()?.filter(|segment| !segment.is_empty());
-	let entity = segments.next()?;
-	let mbid = segments.next()?;
-	if !matches!(entity, "artist" | "release" | "recording") {
-		return None;
-	}
-	if mbid.len() != 36
-		|| !mbid
-			.bytes()
-			.all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
-	{
-		return None;
-	}
-	let entity = entity.to_owned();
+	let entity = (*entity).to_owned();
 	let suffix = match entity.as_str() {
 		"artist" => "&inc=url-rels",
 		"release" => "&inc=recordings",
 		_ => "",
 	};
-	let api = format!("https://musicbrainz.org/ws/2/{entity}/{mbid}?fmt=json{suffix}");
-	fetch(Fetch::get(api).accept_json(), move |reply, _| {
-		let data = reply.json_value()?;
-		let (title, markdown) = match entity.as_str() {
-			"artist" => (str_of(&data, "name").unwrap_or_default().to_owned(), artist_markdown(&data)),
-			"release" => {
-				(str_of(&data, "title").unwrap_or_default().to_owned(), release_markdown(&data))
-			},
-			_ => (str_of(&data, "title").unwrap_or_default().to_owned(), recording_markdown(&data)),
-		};
-		Done::new(markdown, METHOD)
-			.title(title)
-			.note("Fetched via MusicBrainz API")
-			.finish()
-	})
+	fetch_json(
+		format!("https://musicbrainz.org/ws/2/{entity}/{mbid}?fmt=json{suffix}"),
+		move |data, _| {
+			let (title, mut md) = match entity.as_str() {
+				"artist" => (str_of(&data, "name").unwrap_or_default(), artist_md(&data)),
+				"release" => (str_of(&data, "title").unwrap_or_default(), release_md(&data)),
+				_ => (str_of(&data, "title").unwrap_or_default(), recording_md(&data)),
+			};
+			md.done("musicbrainz-api", title, "Fetched via MusicBrainz API")
+		},
+	)
 }
 
-/// Seconds as `H:MM:SS`, or `M:SS` under an hour.
-fn media_duration(total_seconds: u64) -> String {
-	let hours = total_seconds / 3600;
-	let minutes = total_seconds % 3600 / 60;
-	let seconds = total_seconds % 60;
-	if hours > 0 {
-		format!("{hours}:{minutes:02}:{seconds:02}")
-	} else {
-		format!("{minutes}:{seconds:02}")
-	}
+fn duration_ms(ms: Option<u64>) -> Option<String> {
+	Some(fmt_duration((ms.filter(|m| *m > 0)? as f64 / 1000.0).round() as u64))
 }
 
-/// Milliseconds as a duration, ignoring zero and negative lengths.
-fn duration_ms(length_ms: Option<u64>) -> Option<String> {
-	let ms = length_ms.filter(|ms| *ms > 0)?;
-	Some(media_duration((ms as f64 / 1000.0).round() as u64))
-}
-
-/// `begin - end`, `1987 - present`, `? - 1994` or `ended`/`present`.
 fn life_span(life: &Value) -> Option<String> {
-	let begin = str_of(life, "begin");
-	let end = str_of(life, "end");
-	match (begin, end) {
-		(Some(begin), Some(end)) => Some(format!("{begin} - {end}")),
-		(Some(begin), None) => {
-			let tail = if life.get("ended").and_then(Value::as_bool) == Some(true) {
+	let ended = life.get("ended").and_then(Value::as_bool);
+	match (str_of(life, "begin"), str_of(life, "end")) {
+		(Some(a), Some(b)) => Some(format!("{a} - {b}")),
+		(Some(a), None) => Some(format!(
+			"{a} - {}",
+			if ended == Some(true) {
 				"ended"
 			} else {
 				"present"
-			};
-			Some(format!("{begin} - {tail}"))
-		},
-		(None, Some(end)) => Some(format!("? - {end}")),
-		(None, None) => match life.get("ended").and_then(Value::as_bool) {
-			Some(true) => Some("ended".to_owned()),
-			Some(false) => Some("present".to_owned()),
-			None => None,
-		},
+			}
+		)),
+		(None, Some(b)) => Some(format!("? - {b}")),
+		(None, None) => ended.map(|e| if e { "ended" } else { "present" }.to_owned()),
 	}
 }
 
-fn artist_credits(credits: &[Value]) -> Option<String> {
-	let names: Vec<&str> = credits
-		.iter()
-		.filter_map(|credit| {
-			str_of(credit, "name").or_else(|| credit.get("artist").and_then(|a| str_of(a, "name")))
-		})
-		.collect();
-	(!names.is_empty()).then(|| names.join(", "))
+fn meta_line(md: &mut Md, key: &str, val: Option<impl std::fmt::Display>) {
+	if let Some(v) = val {
+		md.fmt(format_args!("**{key}**: {v}\n"));
+	}
 }
 
-fn format_track(track: &Value) -> String {
-	let recording = track.get("recording");
-	let title = str_of(track, "title")
-		.or_else(|| recording.and_then(|r| str_of(r, "title")))
-		.unwrap_or("Untitled");
-	let number = str_of(track, "number").map(str::to_owned).or_else(|| {
-		u64_of(track, "position")
-			.filter(|position| *position > 0)
-			.map(|position| position.to_string())
-	});
-	let mut line = match number {
-		Some(number) => format!("{number}. {title}"),
-		None => format!("- {title}"),
-	};
-	let length = u64_of(track, "length").or_else(|| recording.and_then(|r| u64_of(r, "length")));
-	if let Some(duration) = duration_ms(length) {
-		let _ = write!(line, " ({duration})");
-	}
-	line
-}
-
-/// `Disc 1 - CD` when there is more than one medium.
-fn medium_label(medium: &Value, include_position: bool) -> Option<String> {
-	let mut parts = Vec::new();
-	if include_position
-		&& let Some(position) = u64_of(medium, "position").filter(|position| *position > 0)
-	{
-		parts.push(format!("Disc {position}"));
-	}
-	if let Some(name) = str_of(medium, "format") {
-		parts.push(name.to_owned());
-	}
-	(!parts.is_empty()).then(|| parts.join(" - "))
-}
-
-fn artist_markdown(artist: &Value) -> String {
-	let mut md = format!("# {}\n\n", str_of(artist, "name").unwrap_or_default());
-	let mut meta = Vec::new();
-	if let Some(kind) = str_of(artist, "type") {
-		meta.push(format!("**Type**: {kind}"));
-	}
-	if let Some(country) = str_of(artist, "country") {
-		meta.push(format!("**Country**: {country}"));
-	}
-	if let Some(life) = artist.get("life-span").and_then(life_span) {
-		meta.push(format!("**Life Span**: {life}"));
-	}
-	if !meta.is_empty() {
-		let _ = writeln!(md, "{}", meta.join("\n"));
-	}
+fn artist_md(a: &Value) -> Md {
+	let mut md = Md::new(str_of(a, "name").unwrap_or_default());
+	meta_line(&mut md, "Type", str_of(a, "type"));
+	meta_line(&mut md, "Country", str_of(a, "country"));
+	meta_line(&mut md, "Life Span", a.get("life-span").and_then(life_span));
 	md
 }
 
-fn release_markdown(release: &Value) -> String {
-	let mut md = format!("# {}\n\n", str_of(release, "title").unwrap_or_default());
-	let media = arr_of(release, "media");
-	let total = u64_of(release, "track-count").unwrap_or_else(|| {
+fn release_md(rel: &Value) -> Md {
+	let mut md = Md::new(str_of(rel, "title").unwrap_or_default());
+	let media = arr_of(rel, "media");
+	let total = u64_of(rel, "track-count").unwrap_or_else(|| {
 		media
 			.iter()
-			.map(|medium| {
-				u64_of(medium, "track-count").unwrap_or_else(|| arr_of(medium, "tracks").len() as u64)
-			})
+			.map(|m| u64_of(m, "track-count").unwrap_or_else(|| arr_of(m, "tracks").len() as u64))
 			.sum()
 	});
 	if total > 0 {
-		let _ = write!(md, "**Tracks**: {total}\n\n");
+		md.fmt(format_args!("**Tracks**: {total}\n\n"));
 	}
 	if !media.is_empty() {
-		md.push_str("## Tracks\n\n");
-		let include_position = media.len() > 1;
-		for medium in media {
-			if let Some(label) = medium_label(medium, include_position) {
-				let _ = write!(md, "### {label}\n\n");
+		md.raw("## Tracks\n\n");
+		let multi = media.len() > 1;
+		for m in media {
+			let mut parts = Vec::new();
+			if multi && let Some(pos) = u64_of(m, "position").filter(|p| *p > 0) {
+				parts.push(format!("Disc {pos}"));
 			}
-			let tracks = arr_of(medium, "tracks");
+			if let Some(fmt) = str_of(m, "format") {
+				parts.push(fmt.to_owned());
+			}
+			if !parts.is_empty() {
+				md.fmt(format_args!("### {}\n\n", parts.join(" - ")));
+			}
+			let tracks = arr_of(m, "tracks");
 			if tracks.is_empty() {
-				if let Some(count) = u64_of(medium, "track-count").filter(|count| *count > 0) {
-					let _ = write!(md, "- {count} tracks (details unavailable)\n\n");
+				if let Some(n) = u64_of(m, "track-count").filter(|c| *c > 0) {
+					md.fmt(format_args!("- {n} tracks (details unavailable)\n\n"));
 				}
 			} else {
-				let lines: Vec<String> = tracks.iter().take(MAX_TRACKS).map(format_track).collect();
-				let _ = write!(md, "{}\n\n", lines.join("\n"));
+				for t in tracks.iter().take(MAX_TRACKS) {
+					let rec = t.get("recording");
+					let title = str_of(t, "title")
+						.or_else(|| rec.and_then(|r| str_of(r, "title")))
+						.unwrap_or("Untitled");
+					let num = str_of(t, "number").map(str::to_owned).or_else(|| {
+						u64_of(t, "position")
+							.filter(|p| *p > 0)
+							.map(|p| p.to_string())
+					});
+					let pfx = num.map_or_else(|| "- ".to_owned(), |n| format!("{n}. "));
+					let dur = duration_ms(
+						u64_of(t, "length").or_else(|| rec.and_then(|r| u64_of(r, "length"))),
+					);
+					md.fmt(format_args!(
+						"{pfx}{title}{}\n",
+						dur.map_or_else(String::new, |d| format!(" ({d})"))
+					));
+				}
+				md.nl();
 				if tracks.len() > MAX_TRACKS {
-					let _ = write!(md, "_Showing first {MAX_TRACKS} of {} tracks._\n\n", tracks.len());
+					md.fmt(format_args!("_Showing first {MAX_TRACKS} of {} tracks._\n\n", tracks.len()));
 				}
 			}
 		}
@@ -197,18 +137,14 @@ fn release_markdown(release: &Value) -> String {
 	md
 }
 
-fn recording_markdown(recording: &Value) -> String {
-	let mut md = format!("# {}\n\n", str_of(recording, "title").unwrap_or_default());
-	let mut meta = Vec::new();
-	if let Some(artists) = artist_credits(arr_of(recording, "artist-credit")) {
-		meta.push(format!("**Artists**: {artists}"));
-	}
-	if let Some(length) = duration_ms(u64_of(recording, "length")) {
-		meta.push(format!("**Length**: {length}"));
-	}
-	if !meta.is_empty() {
-		let _ = writeln!(md, "{}", meta.join("\n"));
-	}
+fn recording_md(r: &Value) -> Md {
+	let mut md = Md::new(str_of(r, "title").unwrap_or_default());
+	let artists: Vec<_> = arr_of(r, "artist-credit")
+		.iter()
+		.filter_map(|c| str_of(c, "name").or_else(|| str_of(c.get("artist")?, "name")))
+		.collect();
+	meta_line(&mut md, "Artists", (!artists.is_empty()).then(|| artists.join(", ")));
+	meta_line(&mut md, "Length", duration_ms(u64_of(r, "length")));
 	md
 }
 

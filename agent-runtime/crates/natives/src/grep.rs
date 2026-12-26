@@ -20,7 +20,12 @@ use napi::{
 use napi_derive::napi;
 use tokio::sync::mpsc;
 
-use crate::{shell::vfs::ShellFilesystem, task, utils::clamp_u32};
+use crate::{
+	glob::{js_bool, js_str, js_u32, set_prop},
+	shell::vfs::ShellFilesystem,
+	task,
+	utils::clamp_u32,
+};
 
 /// Maximum batches queued between the search and the `onMatches` forwarder.
 const GREP_STREAM_QUEUE: usize = 4;
@@ -204,7 +209,7 @@ pub struct GrepMatch {
 }
 
 /// Result of searching files.
-#[napi(object)]
+#[napi(object, object_from_js = false, object_to_js = false)]
 pub struct GrepResult {
 	/// Matches or per-file counts, depending on output mode.
 	pub matches:            Vec<GrepMatch>,
@@ -222,6 +227,145 @@ pub struct GrepResult {
 	/// Paths, relative to the search root, of files skipped as binary although
 	/// their content matches; search one as an explicit path to read it as text.
 	pub binary_matches:     Option<Vec<String>>,
+}
+
+impl ToNapiValue for GrepResult {
+	unsafe fn to_napi_value(env: sys::napi_env, val: Self) -> Result<sys::napi_value> {
+		// Pre-create property keys once per result and reuse the `path` JS
+		// string across consecutive matches in the same file; skip `None`
+		// optional fields to match napi-rs `#[napi(object)]` output.
+		// SAFETY: `ToNapiValue::to_napi_value` is called with a valid active
+		// `env`; every created handle lives in `env`'s current handle scope.
+		unsafe {
+			let mut obj = std::ptr::null_mut();
+			napi::check_status!(
+				sys::napi_create_object(env, &mut obj),
+				"Failed to create GrepResult"
+			)?;
+
+			let k_path = js_str(env, "path")?;
+			let k_line_number = js_str(env, "lineNumber")?;
+			let k_line = js_str(env, "line")?;
+			let k_ctx_before = js_str(env, "contextBefore")?;
+			let k_ctx_after = js_str(env, "contextAfter")?;
+			let k_truncated = js_str(env, "truncated")?;
+			let k_column = js_str(env, "column")?;
+			let k_match_count = js_str(env, "matchCount")?;
+
+			let mut arr = std::ptr::null_mut();
+			napi::check_status!(
+				sys::napi_create_array_with_length(env, val.matches.len(), &mut arr),
+				"Failed to create matches array"
+			)?;
+
+			let mut last_path: Option<(&str, sys::napi_value)> = None;
+			for (i, m) in val.matches.iter().enumerate() {
+				let mut entry = std::ptr::null_mut();
+				napi::check_status!(
+					sys::napi_create_object(env, &mut entry),
+					"Failed to create GrepMatch"
+				)?;
+
+				let path_val = match last_path {
+					Some((prev, cached)) if prev == m.path.as_str() => cached,
+					_ => {
+						let created = js_str(env, &m.path)?;
+						last_path = Some((m.path.as_str(), created));
+						created
+					},
+				};
+				set_prop(env, entry, k_path, path_val)?;
+				set_prop(env, entry, k_line_number, js_u32(env, m.line_number)?)?;
+				set_prop(env, entry, k_line, js_str(env, &m.line)?)?;
+				if let Some(before) = &m.context_before {
+					let mut ctx = std::ptr::null_mut();
+					napi::check_status!(
+						sys::napi_create_array_with_length(env, before.len(), &mut ctx),
+						"Failed to create contextBefore"
+					)?;
+					for (j, cl) in before.iter().enumerate() {
+						let mut item = std::ptr::null_mut();
+						napi::check_status!(
+							sys::napi_create_object(env, &mut item),
+							"Failed to create ContextLine"
+						)?;
+						set_prop(env, item, k_line_number, js_u32(env, cl.line_number)?)?;
+						set_prop(env, item, k_line, js_str(env, &cl.line)?)?;
+						napi::check_status!(
+							sys::napi_set_element(env, ctx, j as u32, item),
+							"Failed to set contextBefore element"
+						)?;
+					}
+					set_prop(env, entry, k_ctx_before, ctx)?;
+				}
+				if let Some(after) = &m.context_after {
+					let mut ctx = std::ptr::null_mut();
+					napi::check_status!(
+						sys::napi_create_array_with_length(env, after.len(), &mut ctx),
+						"Failed to create contextAfter"
+					)?;
+					for (j, cl) in after.iter().enumerate() {
+						let mut item = std::ptr::null_mut();
+						napi::check_status!(
+							sys::napi_create_object(env, &mut item),
+							"Failed to create ContextLine"
+						)?;
+						set_prop(env, item, k_line_number, js_u32(env, cl.line_number)?)?;
+						set_prop(env, item, k_line, js_str(env, &cl.line)?)?;
+						napi::check_status!(
+							sys::napi_set_element(env, ctx, j as u32, item),
+							"Failed to set contextAfter element"
+						)?;
+					}
+					set_prop(env, entry, k_ctx_after, ctx)?;
+				}
+				if let Some(truncated) = m.truncated {
+					set_prop(env, entry, k_truncated, js_bool(env, truncated)?)?;
+				}
+				if let Some(column) = m.column {
+					set_prop(env, entry, k_column, js_u32(env, column)?)?;
+				}
+				if let Some(count) = m.match_count {
+					set_prop(env, entry, k_match_count, js_u32(env, count)?)?;
+				}
+				napi::check_status!(
+					sys::napi_set_element(env, arr, i as u32, entry),
+					"Failed to set matches element"
+				)?;
+			}
+
+			set_prop(env, obj, js_str(env, "matches")?, arr)?;
+			set_prop(env, obj, js_str(env, "totalMatches")?, js_u32(env, val.total_matches)?)?;
+			set_prop(
+				env,
+				obj,
+				js_str(env, "filesWithMatches")?,
+				js_u32(env, val.files_with_matches)?,
+			)?;
+			set_prop(env, obj, js_str(env, "filesSearched")?, js_u32(env, val.files_searched)?)?;
+			if let Some(limit_reached) = val.limit_reached {
+				set_prop(env, obj, js_str(env, "limitReached")?, js_bool(env, limit_reached)?)?;
+			}
+			if let Some(skipped_oversized) = val.skipped_oversized {
+				set_prop(env, obj, js_str(env, "skippedOversized")?, js_u32(env, skipped_oversized)?)?;
+			}
+			if let Some(binary_matches) = val.binary_matches {
+				let mut bin = std::ptr::null_mut();
+				napi::check_status!(
+					sys::napi_create_array_with_length(env, binary_matches.len(), &mut bin),
+					"Failed to create binaryMatches"
+				)?;
+				for (i, path) in binary_matches.iter().enumerate() {
+					napi::check_status!(
+						sys::napi_set_element(env, bin, i as u32, js_str(env, path)?),
+						"Failed to set binaryMatches element"
+					)?;
+				}
+				set_prop(env, obj, js_str(env, "binaryMatches")?, bin)?;
+			}
+			Ok(obj)
+		}
+	}
 }
 
 const fn to_mode(mode: Option<GrepOutputMode>) -> lina_agent_runtime_xfs::grep::Mode {
@@ -295,11 +439,14 @@ const fn empty_search_result(error: Option<String>) -> SearchResult {
 
 fn search_sync(content: &[u8], options: SearchOptions) -> SearchResult {
 	let multiline = options.multiline.unwrap_or(false);
-	let engine =
-		match Engine::compile(&options.pattern, options.ignore_case.unwrap_or(false), multiline) {
-			Ok(engine) => engine,
-			Err(err) => return empty_search_result(Some(Error::from_reason(err).to_string())),
-		};
+	let engine = match Engine::compile_cached(
+		&options.pattern,
+		options.ignore_case.unwrap_or(false),
+		multiline,
+	) {
+		Ok(engine) => engine,
+		Err(err) => return empty_search_result(Some(Error::from_reason(err).to_string())),
+	};
 	let (before, after) =
 		resolve_context(options.context, options.context_before, options.context_after);
 	let opts = lina_agent_runtime_xfs::grep::SearchOptions {
@@ -515,7 +662,7 @@ pub fn has_match(
 	};
 
 	let engine =
-		Engine::compile(pattern_ref, ignore_case.unwrap_or(false), multiline.unwrap_or(false))
+		Engine::compile_cached(pattern_ref, ignore_case.unwrap_or(false), multiline.unwrap_or(false))
 			.map_err(Error::from_reason)?;
 	Ok(engine.is_match(content_slice).unwrap_or(false))
 }

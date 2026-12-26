@@ -72,7 +72,7 @@ impl Lists {
 		matches!(self.stack.last(), Some(Kind::Ordered | Kind::Bullet | Kind::Plain))
 	}
 
-	fn number(&mut self, tag: &Element) -> Number {
+	fn number(&mut self, tag: Element<'_>) -> Number {
 		let slot = (self.stack.len() - 1).min(11);
 		let counter = &mut self.counters[slot];
 		if let Some(kind) = number_type(tag) {
@@ -111,7 +111,7 @@ impl Lists {
 	}
 }
 
-fn number_type(tag: &Element) -> Option<u8> {
+fn number_type(tag: Element<'_>) -> Option<u8> {
 	attr(tag, "type")
 		.bytes()
 		.next()
@@ -134,7 +134,7 @@ fn integer(input: &str) -> i32 {
 	}) as i32
 }
 
-fn first_number(tag: &Element) -> Number {
+fn first_number(tag: Element<'_>) -> Number {
 	let mut kind = number_type(tag).unwrap_or(b'1');
 	let value = if flag(tag, "seqnum") || flag(tag, "start") {
 		let value = ["seqnum", "start"]
@@ -242,7 +242,7 @@ impl Reader<'_> {
 		}
 	}
 
-	pub(super) fn list(&mut self, tag: &Element) {
+	pub(super) fn list(&mut self, tag: Element<'_>) {
 		let kind = match tag.name() {
 			"ol" => Kind::Ordered,
 			"ul" if !flag(tag, "plain") && !attr(tag, "type").eq_ignore_ascii_case("plain") => {
@@ -271,7 +271,7 @@ impl Reader<'_> {
 			self.lists.counters[level.min(11)] = first_number(tag);
 		}
 		self.lists.stack.push(kind);
-		self.nodes(tag.children.clone());
+		self.nodes(tag.children());
 		self.lists.stack.pop();
 		if kind == Kind::Ordered {
 			self.lists.counters[level.min(11)] = UNUSED;
@@ -285,7 +285,7 @@ impl Reader<'_> {
 		self.lists.term_line = None;
 	}
 
-	pub(super) fn list_item(&mut self, tag: &Element) {
+	pub(super) fn list_item(&mut self, tag: Element<'_>) {
 		let kind = self.lists.stack.last().copied();
 		let level = self.lists.stack.len().saturating_sub(1);
 		let body_left = self.layout.body().left;
@@ -335,27 +335,27 @@ impl Reader<'_> {
 		// on this line.
 		let outer = self.skip;
 		self.skip = own.or(outer);
-		self.nodes(tag.children.clone());
+		self.nodes(tag.children());
 		self.skip = outer;
 	}
 
-	pub(super) fn list_heading(&mut self, tag: &Element) {
+	pub(super) fn list_heading(&mut self, tag: Element<'_>) {
 		if !self.layout.line.is_empty() && !self.after_marker() {
 			let level = self.lists.stack.len() - 1;
 			let (first, rest) = self.lists.stack[level].margins(level);
 			self.list_boundary(0);
 			self.list_style(first + 1, rest);
 		}
-		self.nodes(tag.children.clone());
+		self.nodes(tag.children());
 	}
 
-	pub(super) fn list_paragraph(&mut self, tag: &Element) {
+	pub(super) fn list_paragraph(&mut self, tag: Element<'_>) {
 		let gap = self.lists.stack.last().copied().map_or(0, Kind::gap);
 		if !self.layout.line.is_empty() && !self.after_marker() {
 			self.list_boundary(gap);
 			self.layout.style = align(tag, self.layout.style);
 		}
-		self.nodes(tag.children.clone());
+		self.nodes(tag.children());
 		if !self.layout.line.is_empty() && !self.after_marker() {
 			self.list_boundary(if tag.name() == "p" { gap } else { 0 });
 		}

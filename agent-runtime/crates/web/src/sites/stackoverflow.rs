@@ -2,24 +2,18 @@
 //! `*.stackexchange.com`, ...). The question and its answers come from the
 //! Stack Exchange API in two requests.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
 use super::{
-	Action, Context, Done, Fetch, Site, arr_of, fetch, html_to_markdown, i64_of, str_of, strs_of,
-	u64_of, unix_date,
+	Action, Context, Fetch, Site, arr_of, fetch,
+	helpers::{Md, fetch_json, flag},
+	html_to_markdown, i64_of, str_of, strs_of, u64_of, unix_date,
 };
 
 /// Registry entry.
 pub const SITE: Site = Site { name: "stackoverflow", open };
 
-const METHOD: &str = "stackexchange";
-/// Answers rendered under the question.
-const MAX_ANSWERS: usize = 5;
-
-/// Standalone Stack Exchange sites (not `*.stackexchange.com` subdomains).
 const STANDALONE: &[(&str, &str)] = &[
 	("stackoverflow.com", "stackoverflow"),
 	("superuser.com", "superuser"),
@@ -32,92 +26,77 @@ const STANDALONE: &[(&str, &str)] = &[
 fn open(url: &Url, _: &Context) -> Option<Action> {
 	let site = site_param(url.host_str()?)?;
 	let id = question_id(url.path())?.to_owned();
-	let api = format!("https://api.stackexchange.com/2.3/questions/{id}?order=desc&sort=votes&site={site}&filter=withbody");
-	fetch(Fetch::get(api).accept_json(), move |reply, _| {
-		let data = reply.json_value()?;
-		let question = arr_of(&data, "items").first()?;
-		let title = str_of(question, "title").unwrap_or("Untitled").to_owned();
-		let mut md = question_markdown(question);
-		let api = format!("https://api.stackexchange.com/2.3/questions/{id}/answers?order=desc&sort=votes&site={site}&filter=withbody");
-		fetch(Fetch::get(api).accept_json(), move |reply, _| {
+	let base = format!("https://api.stackexchange.com/2.3/questions/{id}");
+	let qs = format!("?order=desc&sort=votes&site={site}&filter=withbody");
+	fetch_json(format!("{base}{qs}"), move |data, _| {
+		let q = arr_of(&data, "items").first()?;
+		let title = str_of(q, "title").unwrap_or("Untitled").to_owned();
+		let mut md = question_markdown(q);
+		fetch(Fetch::get(format!("{base}/answers{qs}")).accept_json(), move |reply, _| {
 			if let Some(answers) = reply.json_value() {
 				let items = arr_of(&answers, "items");
 				if !items.is_empty() {
-					md.push_str("---\n\n## Answers\n\n");
-					for answer in items.iter().take(MAX_ANSWERS) {
-						write_answer(&mut md, answer);
+					md.raw("---\n\n## Answers\n\n");
+					for a in items.iter().take(5) {
+						let acc = if flag(a, "is_accepted") {
+							" (Accepted)"
+						} else {
+							""
+						};
+						md.fmt(format_args!(
+							"### Score: {}{acc} · by {}\n\n{}\n\n---\n\n",
+							i64_of(a, "score").unwrap_or(0),
+							owner_name(a),
+							body(a)
+						));
 					}
 				}
 			}
-			Done::new(md, METHOD)
-				.title(title)
-				.note(format!("Fetched via Stack Exchange API (site={site})"))
-				.finish()
+			md.done("stackexchange", title, format!("Fetched via Stack Exchange API (site={site})"))
 		})
 	})
 }
 
-/// The API's `site` parameter for a hostname, or `None` for a non-SE site.
 fn site_param(hostname: &str) -> Option<String> {
 	let host = hostname.strip_prefix("www.").unwrap_or(hostname);
 	if let Some((_, site)) = STANDALONE.iter().find(|(name, _)| *name == host) {
 		return Some((*site).to_owned());
 	}
-	let subdomain = host.strip_suffix(".stackexchange.com")?;
-	let valid = !subdomain.is_empty()
-		&& subdomain
+	let sub = host.strip_suffix(".stackexchange.com")?;
+	(!sub.is_empty()
+		&& sub
 			.bytes()
-			.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
-	valid.then(|| subdomain.to_owned())
+			.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
+	.then(|| sub.to_owned())
 }
 
-/// The id of the first `/questions/<id>` in a path.
 fn question_id(path: &str) -> Option<&str> {
-	for rest in path.split("/questions/").skip(1) {
+	path.split("/questions/").skip(1).find_map(|rest| {
 		let end = rest
 			.find(|c: char| !c.is_ascii_digit())
 			.unwrap_or(rest.len());
-		if end > 0 {
-			return Some(&rest[..end]);
-		}
-	}
-	None
+		(end > 0).then_some(&rest[..end])
+	})
 }
 
-/// Title, score, tags and body of the question.
-fn question_markdown(question: &Value) -> String {
-	let mut md = format!("# {}\n\n", str_of(question, "title").unwrap_or("Untitled"));
-	let _ = write!(
-		md,
-		"**Score:** {} · **Answers:** {}",
-		i64_of(question, "score").unwrap_or(0),
-		u64_of(question, "answer_count").unwrap_or(0)
-	);
-	if is_true(question, "is_answered") {
-		md.push_str(" (Answered)");
-	}
-	let _ = write!(md, "\n**Tags:** {}\n", strs_of(question, "tags").join(", "));
-	let _ = write!(md, "**Asked by:** {} · {}\n\n", owner_name(question), timestamp(question));
-	md.push_str("---\n\n## Question\n\n");
-	md.push_str(&body(question));
-	md.push_str("\n\n");
-	md
-}
-
-fn write_answer(md: &mut String, answer: &Value) {
-	let accepted = if is_true(answer, "is_accepted") {
-		" (Accepted)"
+fn question_markdown(q: &Value) -> Md {
+	let mut md = Md::new(str_of(q, "title").unwrap_or("Untitled"));
+	let answered = if flag(q, "is_answered") {
+		" (Answered)"
 	} else {
 		""
 	};
-	let _ = write!(
-		md,
-		"### Score: {}{accepted} · by {}\n\n",
-		i64_of(answer, "score").unwrap_or(0),
-		owner_name(answer)
-	);
-	md.push_str(&body(answer));
-	md.push_str("\n\n---\n\n");
+	md.fmt(format_args!(
+		"**Score:** {} · **Answers:** {}{answered}\n**Tags:** {}\n**Asked by:** {} · \
+		 {}\n\n---\n\n## Question\n\n{}\n\n",
+		i64_of(q, "score").unwrap_or(0),
+		u64_of(q, "answer_count").unwrap_or(0),
+		strs_of(q, "tags").join(", "),
+		owner_name(q),
+		i64_of(q, "creation_date").map_or_else(String::new, unix_date),
+		body(q)
+	));
+	md
 }
 
 fn body(item: &Value) -> String {
@@ -127,16 +106,8 @@ fn body(item: &Value) -> String {
 fn owner_name(item: &Value) -> &str {
 	item
 		.get("owner")
-		.and_then(|owner| str_of(owner, "display_name"))
+		.and_then(|o| str_of(o, "display_name"))
 		.unwrap_or("[unknown]")
-}
-
-fn timestamp(item: &Value) -> String {
-	i64_of(item, "creation_date").map_or_else(String::new, unix_date)
-}
-
-fn is_true(item: &Value, key: &str) -> bool {
-	item.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
 
 #[cfg(test)]

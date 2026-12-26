@@ -1,7 +1,7 @@
 //! Mastodon statuses and profiles via their instance's public API. The generic
 //! `/@user` path does not identify the platform, so probe the instance first.
 
-use std::fmt::{self, Write as _};
+use std::fmt;
 
 use jiff::{Timestamp, tz::TimeZone};
 use serde_json::Value;
@@ -9,7 +9,9 @@ use url::Url;
 
 use super::{
 	Action, Context, Done, Fetch, NEGATIVE_PROBE_TTL_SECS, Site, arr_of, f64_of, fetch,
-	format_number, html_to_markdown, is_conclusive_probe_status, segment, str_of, u64_of,
+	format_number,
+	helpers::{Md, fetch_json, flag, is_digits},
+	html_to_markdown, is_conclusive_probe_status, segment, str_of, u64_of,
 };
 
 /// Registry entry.
@@ -27,10 +29,8 @@ fn open(url: &Url, context: &Context) -> Option<Action> {
 		return None;
 	}
 	let path = url.path().strip_prefix("/@")?;
-	let (name, status) = match path.split_once('/') {
-		Some((name, id)) if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) => {
-			(name, Some(id))
-		},
+	let (name, status_id) = match path.split_once('/') {
+		Some((name, id)) if is_digits(id) => (name, Some(id)),
 		None => (path, None),
 		_ => return None,
 	};
@@ -43,11 +43,11 @@ fn open(url: &Url, context: &Context) -> Option<Action> {
 		return None;
 	}
 	let instance = url.host_str()?.to_owned();
-	let target = match status {
+	let target = match status_id {
 		Some(id) => Target::Status(format!("https://{instance}/api/v1/statuses/{id}")),
 		None => Target::Profile(format!(
 			"https://{instance}/api/v1/accounts/lookup?acct={}",
-			segment(name),
+			segment(name)
 		)),
 	};
 	if cached.as_deref() == Some("yes") {
@@ -55,13 +55,13 @@ fn open(url: &Url, context: &Context) -> Option<Action> {
 	}
 	fetch(
 		Fetch::get(format!("https://{instance}/api/v1/instance")).accept_json(),
-		move |reply, context| {
+		move |reply, ctx| {
 			let verdict = if reply.ok() {
-				reply.json_value().is_some_and(|data| {
+				reply.json_value().is_some_and(|d| {
 					["uri", "domain", "title"]
 						.into_iter()
-						.filter_map(|key| data.get(key))
-						.any(|field| match field {
+						.filter_map(|k| d.get(k))
+						.any(|f| match f {
 							Value::Null => false,
 							Value::Bool(b) => *b,
 							Value::Number(n) => n.as_f64() != Some(0.0),
@@ -75,10 +75,10 @@ fn open(url: &Url, context: &Context) -> Option<Action> {
 				return None;
 			};
 			if verdict {
-				context.cache_put(&key, "yes".to_owned(), u64::MAX);
+				ctx.cache_put(&key, "yes".to_owned(), u64::MAX);
 				read(instance, target)
 			} else {
-				context.cache_put(&key, "no".to_owned(), NEGATIVE_PROBE_TTL_SECS);
+				ctx.cache_put(&key, "no".to_owned(), NEGATIVE_PROBE_TTL_SECS);
 				None
 			}
 		},
@@ -87,161 +87,154 @@ fn open(url: &Url, context: &Context) -> Option<Action> {
 
 fn read(instance: String, target: Target) -> Option<Action> {
 	match target {
-		Target::Status(url) => status(instance, url),
-		Target::Profile(url) => profile(instance, url),
-	}
-}
-
-fn status(instance: String, url: String) -> Option<Action> {
-	fetch(Fetch::get(url).accept_json(), move |reply, _| {
-		let status = reply.json_value()?;
-		let name = display_name(status.get("account")?)?;
-		let title = format!("Post by {name}");
-		let mut md = String::new();
-		if let Some(boosted) = status.get("reblog").filter(|value| !value.is_null()) {
-			let _ = write!(md, "🔁 **{name}** boosted:\n\n");
-			write_status(&mut md, boosted)?;
-		} else {
-			let _ = write!(md, "# {title}\n\n");
-			write_status(&mut md, &status)?;
-		}
-		mastodon_done(md, &instance, &status).title(title).finish()
-	})
-}
-
-fn write_status(md: &mut String, status: &Value) -> Option<()> {
-	let account = status.get("account")?;
-	let acct = str_of(account, "acct")?;
-	let content = status.get("content")?.as_str()?;
-	let bot = if flag(account, "bot") { " 🤖" } else { "" };
-	let _ = write!(md, "**@{acct}**{bot} · {}", date(status));
-	if let Some(visibility) =
-		str_of(status, "visibility").filter(|&visibility| visibility != "public")
-	{
-		let _ = write!(md, " · {visibility}");
-	}
-	md.push_str("\n\n");
-	if let Some(spoiler) = str_of(status, "spoiler_text") {
-		let _ = write!(md, "> ⚠️ **CW:** {spoiler}\n\n");
-	}
-	let _ = write!(md, "{}\n\n", html_to_markdown(content, None));
-
-	if let Some(poll) = status.get("poll").filter(|poll| poll.is_object()) {
-		let total = count(poll, "votes_count");
-		md.push_str("**Poll:**\n");
-		for option in arr_of(poll, "options") {
-			let votes = count(option, "votes_count");
-			let title = str_of(option, "title").unwrap_or_default();
-			if total == 0 {
-				let _ = writeln!(md, "- {title} (0%, {votes} votes)");
+		Target::Status(url) => fetch_json(url, move |st, _| {
+			let name = display_name(st.get("account")?)?;
+			let title = format!("Post by {name}");
+			let mut md = Md::empty();
+			if let Some(boosted) = st.get("reblog").filter(|v| !v.is_null()) {
+				md.fmt(format_args!("🔁 **{name}** boosted:\n\n"));
+				write_status(&mut md, boosted)?;
 			} else {
-				let percent = votes as f64 / total as f64 * 100.0;
-				let _ = writeln!(md, "- {title} ({percent:.1}%, {votes} votes)");
+				md.fmt(format_args!("# {title}\n\n"));
+				write_status(&mut md, &st)?;
+			}
+			mastodon_done(md.finish(), &instance, &st)
+				.title(title)
+				.finish()
+		}),
+		Target::Profile(url) => fetch_json(url, move |acct, _| {
+			let id = segment(str_of(&acct, "id")?);
+			let title = display_name(&acct)?;
+			let mut done = mastodon_done(account_md(&acct, title)?, &instance, &acct).title(title);
+			let recent = format!("https://{instance}/api/v1/accounts/{id}/statuses?limit={RECENT_POSTS}&exclude_replies=true");
+			fetch(Fetch::get(recent).accept_json(), move |reply, _| {
+				if let Some(posts) = reply
+					.json_value()
+					.and_then(|d| d.as_array().cloned())
+					.filter(|p| !p.is_empty())
+				{
+					done.markdown.push_str("\n---\n\n## Recent Posts\n\n");
+					for st in posts.iter().take(RECENT_POSTS) {
+						let content = html_to_markdown(st.get("content")?.as_str()?, None);
+						let _ = fmt::Write::write_fmt(
+							&mut done.markdown,
+							format_args!(
+								"### {}\n\n{content}\n\n💬 {} · 🔁 {} · ⭐ {}\n\n",
+								date(st),
+								count(st, "replies_count"),
+								count(st, "reblogs_count"),
+								count(st, "favourites_count")
+							),
+						);
+					}
+				}
+				done.finish()
+			})
+		}),
+	}
+}
+
+fn write_status(md: &mut Md, st: &Value) -> Option<()> {
+	let acct = st.get("account")?;
+	let bot = if flag(acct, "bot") { " 🤖" } else { "" };
+	md.fmt(format_args!("**@{}**{bot} · {}", str_of(acct, "acct")?, date(st)));
+	if let Some(vis) = str_of(st, "visibility").filter(|&v| v != "public") {
+		md.fmt(format_args!(" · {vis}"));
+	}
+	md.raw("\n\n");
+	if let Some(cw) = str_of(st, "spoiler_text") {
+		md.fmt(format_args!("> ⚠️ **CW:** {cw}\n\n"));
+	}
+	md.fmt(format_args!("{}\n\n", html_to_markdown(st.get("content")?.as_str()?, None)));
+	if let Some(poll) = st.get("poll").filter(|p| p.is_object()) {
+		let total = count(poll, "votes_count");
+		md.raw("**Poll:**\n");
+		for opt in arr_of(poll, "options") {
+			let v = count(opt, "votes_count");
+			let pct = if total == 0 {
+				0.0
+			} else {
+				v as f64 / total as f64 * 100.0
+			};
+			let title = str_of(opt, "title").unwrap_or_default();
+			if total == 0 {
+				md.fmt(format_args!("- {title} (0%, {v} votes)\n"));
+			} else {
+				md.fmt(format_args!("- {title} ({pct:.1}%, {v} votes)\n"));
 			}
 		}
-		let closed = if flag(poll, "expired") {
-			" (closed)"
-		} else {
-			""
-		};
-		let _ = write!(md, "Total: {total} votes{closed}\n\n");
-	}
-	let attachments = status.get("media_attachments")?.as_array()?;
-	if !attachments.is_empty() {
-		md.push_str("**Attachments:**\n");
-		for media in attachments {
-			let kind = str_of(media, "type").unwrap_or_default();
-			let url = str_of(media, "url").unwrap_or_default();
-			let _ = write!(md, "- [{kind}]({url})");
-			if let Some(description) = str_of(media, "description") {
-				let _ = write!(md, " - {description}");
+		md.fmt(format_args!(
+			"Total: {total} votes{}\n\n",
+			if flag(poll, "expired") {
+				" (closed)"
+			} else {
+				""
 			}
-			md.push('\n');
-		}
-		md.push('\n');
+		));
 	}
-	let _ = writeln!(
-		md,
-		"---\n💬 {} replies · 🔁 {} boosts · ⭐ {} favorites",
-		compact(status, "replies_count"),
-		compact(status, "reblogs_count"),
-		compact(status, "favourites_count"),
-	);
+	let media = st.get("media_attachments")?.as_array()?;
+	if !media.is_empty() {
+		md.raw("**Attachments:**\n");
+		for m in media {
+			md.fmt(format_args!(
+				"- [{}]({})",
+				str_of(m, "type").unwrap_or_default(),
+				str_of(m, "url").unwrap_or_default()
+			));
+			if let Some(d) = str_of(m, "description") {
+				md.fmt(format_args!(" - {d}"));
+			}
+			md.nl();
+		}
+		md.nl();
+	}
+	md.fmt(format_args!(
+		"---\n💬 {} replies · 🔁 {} boosts · ⭐ {} favorites\n",
+		compact(st, "replies_count"),
+		compact(st, "reblogs_count"),
+		compact(st, "favourites_count")
+	));
 	Some(())
 }
 
-fn profile(instance: String, url: String) -> Option<Action> {
-	fetch(Fetch::get(url).accept_json(), move |reply, _| {
-		let account = reply.json_value()?;
-		let id = segment(str_of(&account, "id")?);
-		let title = display_name(&account)?;
-		let mut done =
-			mastodon_done(account_markdown(&account, title)?, &instance, &account).title(title);
-		let recent = format!(
-				"https://{instance}/api/v1/accounts/{id}/statuses?limit={RECENT_POSTS}&exclude_replies=true"
-			);
-		fetch(Fetch::get(recent).accept_json(), move |reply, _| {
-			if let Some(data) = reply.json_value()
-				&& let Some(posts) = data.as_array().filter(|posts| !posts.is_empty())
-			{
-				done.markdown.push_str("\n---\n\n## Recent Posts\n\n");
-				for status in posts.iter().take(RECENT_POSTS) {
-					let content = html_to_markdown(status.get("content")?.as_str()?, None);
-					let _ = write!(
-						done.markdown,
-						"### {}\n\n{content}\n\n💬 {} · 🔁 {} · ⭐ {}\n\n",
-						date(status),
-						count(status, "replies_count"),
-						count(status, "reblogs_count"),
-						count(status, "favourites_count"),
-					);
-				}
-			}
-			done.finish()
-		})
-	})
-}
-
-fn account_markdown(account: &Value, name: &str) -> Option<String> {
-	let acct = str_of(account, "acct")?;
-	let bot = if flag(account, "bot") {
-		" 🤖 Bot"
-	} else {
-		""
-	};
-	let mut md = format!("# {name}\n\n**@{acct}**{bot}\n\n");
-	if let Some(note) = str_of(account, "note") {
-		let bio = html_to_markdown(note, None);
-		if !bio.is_empty() && Some(bio.as_str()) != str_of(account, "display_name") {
-			let _ = write!(md, "{bio}\n\n");
-		}
+fn account_md(acct: &Value, name: &str) -> Option<String> {
+	let bot = if flag(acct, "bot") { " 🤖 Bot" } else { "" };
+	let mut md = Md::new(name);
+	md.fmt(format_args!("**@{}**{bot}\n\n", str_of(acct, "acct")?));
+	if let Some(bio) = str_of(acct, "note").map(|n| html_to_markdown(n, None))
+		&& !bio.is_empty()
+		&& Some(bio.as_str()) != str_of(acct, "display_name")
+	{
+		md.fmt(format_args!("{bio}\n\n"));
 	}
-	let _ = write!(
-		md,
+	md.fmt(format_args!(
 		"**Followers:** {} · **Following:** {} · **Posts:** {}\n\n**Joined:** {}\n**Profile:** {}\n",
-		compact(account, "followers_count"),
-		compact(account, "following_count"),
-		compact(account, "statuses_count"),
-		date(account),
-		str_of(account, "url").unwrap_or_default(),
-	);
-	let fields = arr_of(account, "fields");
+		compact(acct, "followers_count"),
+		compact(acct, "following_count"),
+		compact(acct, "statuses_count"),
+		date(acct),
+		str_of(acct, "url").unwrap_or_default()
+	));
+	let fields = arr_of(acct, "fields");
 	if !fields.is_empty() {
-		md.push_str("\n**Profile Fields:**\n");
-		for field in fields {
-			let name = str_of(field, "name").unwrap_or_default();
-			let value = html_to_markdown(field.get("value")?.as_str()?, None);
-			let _ = writeln!(md, "- **{name}:** {value}");
+		md.raw("\n**Profile Fields:**\n");
+		for f in fields {
+			md.fmt(format_args!(
+				"- **{}:** {}\n",
+				str_of(f, "name").unwrap_or_default(),
+				html_to_markdown(f.get("value")?.as_str()?, None)
+			));
 		}
 	}
-	Some(md)
+	Some(md.finish())
 }
 
 fn mastodon_done(md: String, instance: &str, data: &Value) -> Done {
 	let done = Done::new(md, "mastodon").note(format!("Fetched via Mastodon API ({instance})"));
-	match str_of(data, "url") {
-		Some(url) => done.url(url),
-		None => done,
+	if let Some(u) = str_of(data, "url") {
+		done.url(u)
+	} else {
+		done
 	}
 }
 
@@ -251,23 +244,12 @@ fn display_name(account: &Value) -> Option<&str> {
 
 fn date(data: &Value) -> impl fmt::Display + '_ {
 	fmt::from_fn(move |f| {
-		if let Some(stamp) = str_of(data, "created_at").and_then(|s| s.parse::<Timestamp>().ok()) {
-			// The reader has no local time zone; keep the API's dates in UTC.
-			write!(
-				f,
-				"{}",
-				stamp
-					.to_zoned(TimeZone::UTC)
-					.strftime("%b %-d, %Y, %I:%M %p")
-			)
-		} else {
-			f.write_str("Invalid Date")
+		match str_of(data, "created_at").and_then(|s| s.parse::<Timestamp>().ok()) {
+			// The reader has no local time zone; keep API dates in UTC.
+			Some(ts) => write!(f, "{}", ts.to_zoned(TimeZone::UTC).strftime("%b %-d, %Y, %I:%M %p")),
+			None => f.write_str("Invalid Date"),
 		}
 	})
-}
-
-fn flag(data: &Value, key: &str) -> bool {
-	data.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
 
 fn count(data: &Value, key: &str) -> u64 {

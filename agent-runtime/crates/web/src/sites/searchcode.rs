@@ -1,261 +1,188 @@
 //! searchcode.com. A `/codesearch/view/<id>` page is one snippet from the
 //! `result` API; a search page is one query against the `codesearch_I` API.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, arr_of, fetch, format_number, segment, str_of};
+use super::{
+	Action, Context, Site, arr_of, format_number,
+	helpers::{Md, fetch_json, host_is, leading_int, query_param},
+	segment, str_of,
+};
 
 /// Registry entry.
 pub const SITE: Site = Site { name: "searchcode", open };
 
 const METHOD: &str = "searchcode";
-/// Results rendered on a search page.
+const NOTE: &str = "Fetched via searchcode API";
 const MAX_RESULTS: usize = 10;
-/// Line numbers listed before they collapse to a range.
-const MAX_LISTED_LINES: usize = 10;
 
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	if !matches!(url.host_str()?, "searchcode.com" | "www.searchcode.com") {
+	if !host_is(url, &["searchcode.com", "www.searchcode.com"]) {
 		return None;
 	}
 	let path = url.path();
 	if let Some(id) = path
 		.strip_prefix("/codesearch/view/")
-		.and_then(|rest| rest.split('/').next())
+		.and_then(|r| r.split('/').next())
 		.filter(|id| !id.is_empty())
 	{
-		return snippet(id);
+		let id = id.to_owned();
+		return fetch_json(
+			format!("https://searchcode.com/api/result/{}/", segment(&id)),
+			move |d, _| {
+				let title = str_of(&d, "filename")
+					.or_else(|| str_of(&d, "location"))
+					.map_or_else(|| format!("Result {id}"), str::to_owned);
+				let lines = parse_lines(d.get("lines"));
+				let view = str_of(&d, "url").map_or_else(
+					|| format!("https://searchcode.com/codesearch/view/{id}"),
+					str::to_owned,
+				);
+				let mut md = Md::new(&title);
+				md.raw("## Description\n\nCode snippet from searchcode.com.\n\n## Metadata\n\n");
+				write_item_meta(&mut md, &d, &lines);
+				md.kv_req("Result ID", &id)
+					.kv_req("URL", view)
+					.raw("\n## Snippet");
+				md.raw(
+					&code_block(&d, &lines)
+						.unwrap_or_else(|| "\n\n_No snippet available._\n".to_owned()),
+				);
+				md.done(METHOD, title, NOTE)
+			},
+		);
 	}
-	let query = url
-		.query_pairs()
-		.find(|(key, _)| key == "q")
-		.map(|(_, value)| value.into_owned())?;
+	let query = query_param(url, "q")?.into_owned();
 	if query.is_empty() || !matches!(path, "/" | "/codesearch" | "/codesearch/") {
 		return None;
 	}
 	let page = ["p", "page"]
-		.iter()
-		.find_map(|key| {
-			url.query_pairs()
-				.find(|(name, _)| name == *key)
-				.map(|(_, value)| value.into_owned())
-		})
-		.filter(|value| !value.is_empty())
-		.and_then(|value| leading_int(&value))
-		.filter(|page| *page >= 0)
-		.map_or(0, |page| page as u64);
+		.into_iter()
+		.find_map(|k| query_param(url, k))
+		.filter(|v| !v.is_empty())
+		.and_then(|v| leading_int(&v))
+		.filter(|&p| p >= 0)
+		.map_or(0, |p| p as u64);
 	let api = format!("https://searchcode.com/api/codesearch_I/?q={}&p={page}", segment(&query));
-	fetch(Fetch::get(api).accept_json(), move |reply, _| {
-		let data = reply.json_value()?;
+	fetch_json(api, move |data, _| {
 		let results = arr_of(&data, "results");
-		let total = number(&data, "total").or_else(|| number(&data, "total_results"));
-		let mut md = format!(
-			"# Searchcode Results\n\n## Description\n\nSearch results for `{query}` on \
-			 searchcode.com.\n\n## Metadata\n\n**Query:** `{query}`\n**Page:** {page}\n"
-		);
-		if let Some(total) = total {
-			let _ = writeln!(md, "**Total Results:** {}", format_number(total));
-		}
-		let _ = writeln!(md, "**Result Count:** {}", results.len());
-		if let Some(next) = number(&data, "nextpage") {
-			let _ = writeln!(md, "**Next Page:** {}", count_text(next));
-		}
-		md.push_str("\n## Results\n\n");
+		let mut md = Md::new("Searchcode Results");
+		md.fmt(format_args!(
+			"## Description\n\nSearch results for `{query}` on searchcode.com.\n\n## \
+			 Metadata\n\n**Query:** `{query}`\n**Page:** {page}\n"
+		));
+		let total = data
+			.get("total")
+			.or_else(|| data.get("total_results"))
+			.and_then(Value::as_f64);
+		md.kv("Total Results", total.map(format_number))
+			.kv_req("Result Count", results.len())
+			.kv(
+				"Next Page",
+				data.get("nextpage").and_then(Value::as_f64).map(|v| {
+					if v.fract() == 0.0 {
+						format!("{}", v as i64)
+					} else {
+						v.to_string()
+					}
+				}),
+			)
+			.raw("\n## Results\n\n");
 		if results.is_empty() {
-			md.push_str("_No results found._\n");
+			md.raw("_No results found._\n");
 		} else {
-			for result in results.iter().take(MAX_RESULTS) {
-				write_result(&mut md, result);
+			for r in results.iter().take(MAX_RESULTS) {
+				let title = str_of(r, "filename")
+					.or_else(|| str_of(r, "location"))
+					.unwrap_or("Result");
+				let lines = parse_lines(r.get("lines"));
+				let id = match r.get("id") {
+					Some(Value::String(s)) => Some(s.clone()),
+					Some(Value::Number(n)) => Some(n.to_string()),
+					_ => None,
+				};
+				let view = str_of(r, "url")
+					.map(str::to_owned)
+					.or_else(|| id.map(|i| format!("https://searchcode.com/codesearch/view/{i}")));
+				md.fmt(format_args!("### {title}\n\n"));
+				write_item_meta(&mut md, r, &lines);
+				md.kv("URL", view);
+				if let Some(block) = code_block(r, &lines) {
+					md.fmt(format_args!("{block}\n"));
+				}
+				md.nl();
 			}
 			if results.len() > MAX_RESULTS {
-				let _ = writeln!(md, "\n_Only showing first {MAX_RESULTS} results._");
+				md.fmt(format_args!("\n_Only showing first {MAX_RESULTS} results._\n"));
 			}
 		}
-		Done::new(md, METHOD)
-			.title("Searchcode Results")
-			.note("Fetched via searchcode API")
-			.finish()
+		md.done(METHOD, "Searchcode Results", NOTE)
 	})
 }
 
-/// A single snippet from the `result` API.
-fn snippet(id: &str) -> Option<Action> {
-	let request =
-		Fetch::get(format!("https://searchcode.com/api/result/{}/", segment(id))).accept_json();
-	let id = id.to_owned();
-	fetch(request, move |reply, _| {
-		let data = reply.json_value()?;
-		let filename = str_of(&data, "filename")
-			.or_else(|| str_of(&data, "location"))
-			.map_or_else(|| format!("Result {id}"), str::to_owned);
-		let lines = parse_lines(data.get("lines"));
-		let view_url = str_of(&data, "url")
-			.map_or_else(|| format!("https://searchcode.com/codesearch/view/{id}"), str::to_owned);
-		let mut md = format!(
-			"# {filename}\n\n## Description\n\nCode snippet from searchcode.com.\n\n## Metadata\n\n"
-		);
-		for (label, value) in [
-			("Repository", str_of(&data, "repo")),
-			("Language", str_of(&data, "language")),
-			("File", str_of(&data, "filename")),
-			("Location", str_of(&data, "location")),
-		] {
-			if let Some(value) = value {
-				let _ = writeln!(md, "**{label}:** {value}");
-			}
-		}
-		if let Some(formatted) = format_lines(&lines) {
-			let _ = writeln!(md, "**Lines:** {formatted}");
-		}
-		let _ = writeln!(md, "**Result ID:** {id}");
-		let _ = writeln!(md, "**URL:** {view_url}");
-		md.push_str("\n## Snippet");
-		match code_block(&data, &lines) {
-			Some(block) => md.push_str(&block),
-			None => md.push_str("\n\n_No snippet available._\n"),
-		}
-		Done::new(md, METHOD)
-			.title(filename)
-			.note("Fetched via searchcode API")
-			.finish()
-	})
-}
-
-/// One result of a search page.
-fn write_result(md: &mut String, result: &Value) {
-	let filename = str_of(result, "filename")
-		.or_else(|| str_of(result, "location"))
-		.unwrap_or("Result");
-	let lines = parse_lines(result.get("lines"));
-	let id = result_id(result);
-	let view_url = str_of(result, "url").map(str::to_owned).or_else(|| {
-		id.as_ref()
-			.map(|id| format!("https://searchcode.com/codesearch/view/{id}"))
-	});
-	let _ = writeln!(md, "### {filename}\n");
-	for (label, value) in [
-		("Repository", str_of(result, "repo")),
-		("Language", str_of(result, "language")),
-		("File", str_of(result, "filename")),
-		("Location", str_of(result, "location")),
-	] {
-		if let Some(value) = value {
-			let _ = writeln!(md, "**{label}:** {value}");
-		}
-	}
-	if let Some(formatted) = format_lines(&lines) {
-		let _ = writeln!(md, "**Lines:** {formatted}");
-	}
-	if let Some(view_url) = view_url {
-		let _ = writeln!(md, "**URL:** {view_url}");
-	}
-	if let Some(block) = code_block(result, &lines) {
-		let _ = writeln!(md, "{block}");
-	}
-	md.push('\n');
-}
-
-/// The id of a result, whether the API sent it as a number or a string.
-fn result_id(result: &Value) -> Option<String> {
-	match result.get("id")? {
-		Value::String(text) => Some(text.clone()),
-		Value::Number(number) => Some(number.to_string()),
-		_ => None,
-	}
-}
-
-/// The number at `key` (`null` and non-numbers are absent).
-fn number(value: &Value, key: &str) -> Option<f64> {
-	value.get(key)?.as_f64()
-}
-
-/// A number rendered without a thousands suffix (page numbers, not counts).
-fn count_text(value: f64) -> String {
-	if value.fract() == 0.0 {
-		format!("{}", value as i64)
-	} else {
-		value.to_string()
-	}
-}
-
-/// The integer at the start of `text`, like `Number.parseInt(text, 10)`.
-fn leading_int(text: &str) -> Option<i64> {
-	let trimmed = text.trim_start();
-	let (negative, digits) = match trimmed.strip_prefix('-') {
-		Some(rest) => (true, rest),
-		None => (false, trimmed),
-	};
-	let digits: String = digits.chars().take_while(|c| c.is_ascii_digit()).collect();
-	let value: i64 = digits.parse().ok()?;
-	Some(if negative { -value } else { value })
-}
-
-/// The line numbers the API sent as a number, a string or an array.
-fn parse_lines(value: Option<&Value>) -> Vec<i64> {
-	let Some(value) = value else {
-		return Vec::new();
-	};
-	let entry = |item: &Value| {
-		item
-			.as_i64()
-			.or_else(|| item.as_f64().map(|number| number as i64))
-			.or_else(|| item.as_str().and_then(leading_int))
-	};
-	let mut lines = Vec::new();
-	match value {
-		Value::Array(items) => lines.extend(items.iter().filter_map(entry)),
-		Value::String(text) => {
-			lines.extend(
-				text
-					.split(|c: char| c == ',' || c.is_whitespace())
-					.filter(|part| !part.is_empty())
-					.filter_map(leading_int),
-			);
-		},
-		_ => lines.extend(entry(value)),
-	}
-	lines
-}
-
-fn format_lines(lines: &[i64]) -> Option<String> {
-	match lines.len() {
+fn write_item_meta(md: &mut Md, d: &Value, lines: &[i64]) {
+	md.kvs(d, &[
+		("Repository", "repo"),
+		("Language", "language"),
+		("File", "filename"),
+		("Location", "location"),
+	]);
+	let formatted = match lines.len() {
 		0 => None,
-		len if len <= MAX_LISTED_LINES => Some(
+		1..=10 => Some(
 			lines
 				.iter()
 				.map(i64::to_string)
 				.collect::<Vec<_>>()
 				.join(", "),
 		),
-		len => Some(format!("{}-{} ({len} lines)", lines.iter().min()?, lines.iter().max()?)),
+		n => Some(format!(
+			"{}-{} ({n} lines)",
+			lines.iter().min().unwrap(),
+			lines.iter().max().unwrap()
+		)),
+	};
+	md.kv("Lines", formatted);
+}
+
+fn parse_lines(value: Option<&Value>) -> Vec<i64> {
+	let Some(value) = value else {
+		return Vec::new();
+	};
+	let entry = |v: &Value| {
+		v.as_i64()
+			.or_else(|| v.as_f64().map(|n| n as i64))
+			.or_else(|| v.as_str().and_then(leading_int))
+	};
+	match value {
+		Value::Array(items) => items.iter().filter_map(entry).collect(),
+		Value::String(text) => text
+			.split(|c: char| c == ',' || c.is_whitespace())
+			.filter(|p| !p.is_empty())
+			.filter_map(leading_int)
+			.collect(),
+		_ => entry(value).into_iter().collect(),
 	}
 }
 
-/// A fenced code block, with each line prefixed by its number when the API
-/// sent one number per line.
 fn code_block(data: &Value, lines: &[i64]) -> Option<String> {
-	let code = str_of(data, "code")?;
-	let code_lines: Vec<&str> = code
+	let raw: Vec<&str> = str_of(data, "code")?
 		.trim_end()
 		.split('\n')
-		.map(|line| line.trim_end_matches('\r'))
+		.map(|l| l.trim_end_matches('\r'))
 		.collect();
-	let language =
-		str_of(data, "language").map_or_default(|language| language.trim().to_lowercase());
-	let body = if lines.len() == code_lines.len() {
-		code_lines
-			.iter()
+	let lang = str_of(data, "language").map_or_default(|l| l.trim().to_lowercase());
+	let body = if lines.len() == raw.len() {
+		raw.iter()
 			.zip(lines)
-			.map(|(line, number)| format!("{number}: {line}"))
+			.map(|(l, n)| format!("{n}: {l}"))
 			.collect::<Vec<_>>()
 			.join("\n")
 	} else {
-		code_lines.join("\n")
+		raw.join("\n")
 	};
-	Some(format!("\n\n```{language}\n{body}\n```\n"))
+	Some(format!("\n\n```{lang}\n{body}\n```\n"))
 }
 
 #[cfg(test)]

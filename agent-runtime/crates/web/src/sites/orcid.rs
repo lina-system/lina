@@ -1,241 +1,179 @@
 //! ORCID (`orcid.org/<id>`): the public record API gives the person's name,
 //! biography, affiliations and up to 50 work titles in one request.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, arr_of, fetch, str_of};
+use super::{
+	Action, Context, Site, arr_of,
+	helpers::{Md, fetch_json, host_is, push_unique},
+	str_of,
+};
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "orcid", open };
 
-const METHOD: &str = "orcid-api";
-/// Work titles listed.
-const MAX_WORKS: usize = 50;
-
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	if !matches!(url.host_str()?, "orcid.org" | "www.orcid.org") {
+	if !host_is(url, &["orcid.org", "www.orcid.org"]) {
 		return None;
 	}
-	let orcid = orcid_id(url.path())?;
-	fetch(
-		Fetch::get(format!("https://pub.orcid.org/v3.0/{orcid}/record")).accept_json(),
-		move |reply, _| {
-			let record = reply.json_value()?;
-			let title = name_of(&record).unwrap_or_else(|| "ORCID Profile".to_owned());
-			Done::new(record_markdown(&orcid, &record, &title), METHOD)
-				.title(title)
-				.note("Fetched via ORCID Public API")
-				.finish()
-		},
-	)
-}
-
-/// The iD of a path segment shaped `<4>-<4>-<4>-<3><digit|X>`.
-fn orcid_id(path: &str) -> Option<String> {
-	path
+	let orcid = url
+		.path()
 		.split('/')
-		.find(|segment| is_orcid(segment))
-		.map(str::to_owned)
-}
-
-fn is_orcid(segment: &str) -> bool {
-	let bytes = segment.as_bytes();
-	if bytes.len() != 19 {
-		return false;
-	}
-	bytes.iter().enumerate().all(|(index, byte)| match index {
-		4 | 9 | 14 => *byte == b'-',
-		18 => byte.is_ascii_digit() || byte.eq_ignore_ascii_case(&b'x'),
-		_ => byte.is_ascii_digit(),
+		.find(|s| {
+			let b = s.as_bytes();
+			b.len() == 19
+				&& b.iter().enumerate().all(|(i, &c)| match i {
+					4 | 9 | 14 => c == b'-',
+					18 => c.is_ascii_digit() || c.eq_ignore_ascii_case(&b'x'),
+					_ => c.is_ascii_digit(),
+				})
+		})?
+		.to_owned();
+	fetch_json(format!("https://pub.orcid.org/v3.0/{orcid}/record"), move |rec, _| {
+		let title = name_of(&rec).unwrap_or_else(|| "ORCID Profile".to_owned());
+		let act = rec.get("activities-summary");
+		let emp = affiliations(act, "employments", "employment-summary");
+		let edu = affiliations(act, "educations", "education-summary");
+		let mut md = Md::new(&title);
+		md.kv_req("ORCID", &orcid)
+			.kv_req("ORCID Profile", format_args!("https://orcid.org/{orcid}"))
+			.section(
+				"Biography",
+				Some(
+					rec.pointer("/person/biography")
+						.and_then(|b| str_of(b, "content"))
+						.unwrap_or("No biography available."),
+				),
+			)
+			.h2("Affiliations");
+		if emp.is_empty() && edu.is_empty() {
+			md.raw("No affiliations available.\n");
+		}
+		let mut wrote = false;
+		for (heading, list) in [("Employment", emp), ("Education", edu)] {
+			if !list.is_empty() {
+				if wrote {
+					md.nl();
+				}
+				wrote = true;
+				md.fmt(format_args!("### {heading}\n\n"));
+				for line in list {
+					md.fmt(format_args!("- {line}\n"));
+				}
+			}
+		}
+		let works = work_titles(act);
+		if works.is_empty() {
+			md.section("Works", Some("No works available."));
+		} else {
+			md.bullets("Works", &works);
+		}
+		md.done("orcid-api", title, "Fetched via ORCID Public API")
 	})
 }
 
-/// Trimmed, non-empty string at `first.second`.
-fn nested_str<'a>(value: &'a Value, first: &str, second: &str) -> Option<&'a str> {
-	str_of(value.get(first)?, second)
+fn nested<'a>(val: &'a Value, a: &str, b: &str) -> Option<&'a str> {
+	str_of(val.get(a)?, b)
 }
 
-/// The display name: credit name, else given and family names, else either one.
-fn name_of(record: &Value) -> Option<String> {
-	let name = record.get("person")?.get("name")?;
-	if let Some(credit) = nested_str(name, "credit-name", "value") {
-		return Some(credit.to_owned());
+fn name_of(rec: &Value) -> Option<String> {
+	let n = rec.pointer("/person/name")?;
+	if let Some(c) = nested(n, "credit-name", "value") {
+		return Some(c.to_owned());
 	}
-	let given = nested_str(name, "given-names", "value");
-	let family = nested_str(name, "family-name", "value");
-	match (given, family) {
-		(Some(given), Some(family)) => Some(format!("{given} {family}")),
-		(Some(given), None) => Some(given.to_owned()),
-		(None, Some(family)) => Some(family.to_owned()),
-		(None, None) => None,
+	match (nested(n, "given-names", "value"), nested(n, "family-name", "value")) {
+		(Some(g), Some(f)) => Some(format!("{g} {f}")),
+		(g, f) => g.or(f).map(str::to_owned),
 	}
 }
 
-fn biography(record: &Value) -> Option<&str> {
-	str_of(record.get("person")?.get("biography")?, "content")
-}
-
-fn record_markdown(orcid: &str, record: &Value, title: &str) -> String {
-	let activities = record.get("activities-summary");
-	let employments = affiliations(activities, "employments", "employment-summary");
-	let educations = affiliations(activities, "educations", "education-summary");
-	let works = work_titles(activities);
-
-	let mut md = format!("# {title}\n\n");
-	let _ = writeln!(md, "**ORCID:** {orcid}");
-	let _ = write!(md, "**ORCID Profile:** https://orcid.org/{orcid}\n\n");
-	md.push_str("## Biography\n\n");
-	match biography(record) {
-		Some(text) => {
-			md.push_str(text);
-			md.push_str("\n\n");
-		},
-		None => md.push_str("No biography available.\n\n"),
-	}
-
-	md.push_str("## Affiliations\n\n");
-	let mut has_affiliations = false;
-	if !employments.is_empty() {
-		has_affiliations = true;
-		md.push_str("### Employment\n\n");
-		for summary in &employments {
-			if let Some(line) = affiliation(summary) {
-				let _ = writeln!(md, "- {line}");
-			}
-		}
-		md.push('\n');
-	}
-	if !educations.is_empty() {
-		has_affiliations = true;
-		md.push_str("### Education\n\n");
-		for summary in &educations {
-			if let Some(line) = affiliation(summary) {
-				let _ = writeln!(md, "- {line}");
-			}
-		}
-		md.push('\n');
-	}
-	if !has_affiliations {
-		md.push_str("No affiliations available.\n\n");
-	}
-
-	md.push_str("## Works\n\n");
-	if works.is_empty() {
-		md.push_str("No works available.\n");
-	} else {
-		for title in &works {
-			let _ = writeln!(md, "- {title}");
-		}
-	}
-	md
-}
-
-/// Affiliation summaries of one container: its direct list plus its groups.
-fn affiliations<'a>(activities: Option<&'a Value>, container: &str, key: &str) -> Vec<&'a Value> {
-	let Some(container) = activities.and_then(|activities| activities.get(container)) else {
+fn affiliations(act: Option<&Value>, container: &str, key: &str) -> Vec<String> {
+	let Some(c) = act.and_then(|a| a.get(container)) else {
 		return Vec::new();
 	};
-	let mut summaries: Vec<&Value> = arr_of(container, key).iter().collect();
-	for group in arr_of(container, "affiliation-group") {
-		for summary in arr_of(group, "summaries") {
-			if let Some(entry) = summary.get(key) {
-				summaries.push(entry);
+	let mut out: Vec<_> = arr_of(c, key)
+		.iter()
+		.filter_map(format_affiliation)
+		.collect();
+	for g in arr_of(c, "affiliation-group") {
+		for s in arr_of(g, "summaries") {
+			if let Some(formatted) = s.get(key).and_then(format_affiliation) {
+				out.push(formatted);
 			}
 		}
 	}
-	summaries
+	out
 }
 
-/// One `- Label (details)` line for an affiliation summary.
-fn affiliation(summary: &Value) -> Option<String> {
-	let organization = summary
-		.get("organization")
-		.and_then(|organization| str_of(organization, "name"));
+fn format_affiliation(summary: &Value) -> Option<String> {
+	let org = nested(summary, "organization", "name");
 	let role = str_of(summary, "role-title");
-	let department = str_of(summary, "department-name");
-	let address = summary
-		.get("organization")
-		.and_then(|organization| organization.get("address"));
-	let location_parts: Vec<&str> = ["city", "region", "country"]
-		.iter()
-		.filter_map(|key| address.and_then(|address| str_of(address, key)))
-		.collect();
-	let location = (!location_parts.is_empty()).then(|| location_parts.join(", "));
-	let dates =
-		match (summary.get("start-date").and_then(date), summary.get("end-date").and_then(date)) {
-			(Some(start), Some(end)) => Some(format!("{start} - {end}")),
-			(Some(start), None) => Some(format!("{start} - Present")),
-			(None, Some(end)) => Some(format!("Until {end}")),
-			(None, None) => None,
-		};
-
-	let label = organization.or(role).or(department)?;
-	let mut details: Vec<String> = Vec::new();
-	match (organization, role) {
-		(Some(_), Some(role)) => details.push(role.to_owned()),
-		(None, Some(_)) => {
-			if let Some(department) = department {
-				details.push(department.to_owned());
-			}
-		},
+	let dept = str_of(summary, "department-name");
+	let label = org.or(role).or(dept)?;
+	let mut details = Vec::new();
+	if let Some(r) = role
+		&& org.is_some()
+	{
+		details.push(r.to_owned());
+	}
+	if let Some(d) = dept {
+		details.push(if org.is_some() {
+			format!("Dept: {d}")
+		} else if role.is_some() {
+			d.to_owned()
+		} else {
+			String::new()
+		});
+	}
+	details.retain(|d| !d.is_empty());
+	if let Some(addr) = summary.pointer("/organization/address") {
+		let loc: Vec<_> = ["city", "region", "country"]
+			.into_iter()
+			.filter_map(|k| str_of(addr, k))
+			.collect();
+		if !loc.is_empty() {
+			details.push(format!("Location: {}", loc.join(", ")));
+		}
+	}
+	let fmt_date = |field: &str| {
+		let val = summary.get(field)?;
+		let year = nested(val, "year", "value")?;
+		Some(match (nested(val, "month", "value"), nested(val, "day", "value")) {
+			(Some(month), Some(day)) => format!("{year}-{month:0>2}-{day:0>2}"),
+			(Some(month), None) => format!("{year}-{month:0>2}"),
+			_ => year.to_owned(),
+		})
+	};
+	match (fmt_date("start-date"), fmt_date("end-date")) {
+		(Some(a), Some(b)) => details.push(format!("Dates: {a} - {b}")),
+		(Some(a), None) => details.push(format!("Dates: {a} - Present")),
+		(None, Some(b)) => details.push(format!("Dates: Until {b}")),
 		_ => {},
 	}
-	if let (Some(_), Some(department)) = (organization, department) {
-		details.push(format!("Dept: {department}"));
-	}
-	if let Some(location) = location {
-		details.push(format!("Location: {location}"));
-	}
-	if let Some(dates) = dates {
-		details.push(format!("Dates: {dates}"));
-	}
-
-	if details.is_empty() {
-		Some(label.to_owned())
+	Some(if details.is_empty() {
+		label.to_owned()
 	} else {
-		Some(format!("{label} ({})", details.join("; ")))
-	}
+		format!("{label} ({})", details.join("; "))
+	})
 }
 
-/// `YYYY[-MM[-DD]]` of an ORCID date object.
-fn date(value: &Value) -> Option<String> {
-	let year = nested_str(value, "year", "value")?;
-	let month = nested_str(value, "month", "value");
-	let day = nested_str(value, "day", "value");
-	match (month, day) {
-		(Some(month), Some(day)) => Some(format!("{year}-{month:0>2}-{day:0>2}")),
-		(Some(month), None) => Some(format!("{year}-{month:0>2}")),
-		(None, _) => Some(year.to_owned()),
-	}
-}
-
-/// Up to `MAX_WORKS` distinct work titles from the works container.
-fn work_titles(activities: Option<&Value>) -> Vec<String> {
-	let Some(groups) = activities
-		.and_then(|activities| activities.get("works"))
-		.map(|works| arr_of(works, "group"))
-	else {
+fn work_titles(act: Option<&Value>) -> Vec<&str> {
+	let Some(groups) = act.and_then(|a| a.get("works")).map(|w| arr_of(w, "group")) else {
 		return Vec::new();
 	};
-	let mut titles: Vec<String> = Vec::new();
-	for group in groups {
-		for summary in arr_of(group, "work-summary") {
-			let Some(title) = summary
-				.get("title")
-				.and_then(|title| title.get("title"))
-				.and_then(|title| str_of(title, "value"))
-			else {
-				continue;
-			};
-			if titles.iter().any(|existing| existing.as_str() == title) {
-				continue;
-			}
-			titles.push(title.to_owned());
-			if titles.len() >= MAX_WORKS {
-				return titles;
+	let mut titles = Vec::new();
+	for g in groups {
+		for s in arr_of(g, "work-summary") {
+			if let Some(t) = s
+				.pointer("/title/title/value")
+				.and_then(Value::as_str)
+				.map(str::trim)
+				.filter(|s| !s.is_empty())
+			{
+				push_unique(&mut titles, t);
+				if titles.len() >= 50 {
+					return titles;
+				}
 			}
 		}
 	}

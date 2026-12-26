@@ -1,188 +1,128 @@
 //! NVD (`nvd.nist.gov/vuln/detail/<CVE>`): the CVE record from the NVD 2.0 API,
 //! with scores, weaknesses, affected CPEs and references.
 
-use std::{fmt::Write as _, sync::LazyLock};
-
-use regex::Regex;
 use serde_json::Value;
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, arr_of, f64_of, fetch, iso_date, str_of, strs_of};
+use super::{
+	Action, Context, Site, arr_of, f64_of,
+	helpers::{Md, fetch_json, flag, is_digits, push_unique, strip_prefix_icase},
+	iso_date, str_of, strs_of,
+};
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "nvd", open };
-
-const METHOD: &str = "nvd";
-/// Affected CPEs listed before eliding.
-const MAX_CPES: usize = 20;
-/// References listed before eliding.
-const MAX_REFERENCES: usize = 15;
-
-static CVE: LazyLock<Regex> =
-	LazyLock::new(|| Regex::new(r"(?i)/vuln/detail/(CVE-\d{4}-\d+)").expect("valid CVE pattern"));
 
 fn open(url: &Url, _: &Context) -> Option<Action> {
 	if !url.host_str()?.contains("nvd.nist.gov") {
 		return None;
 	}
-	let cve = CVE
-		.captures(url.path())?
-		.get(1)?
-		.as_str()
-		.to_ascii_uppercase();
+	let path = url.path();
+	let rest = path
+		.char_indices()
+		.find_map(|(i, _)| strip_prefix_icase(&path[i..], "/vuln/detail/"))?;
+	let after_cve = strip_prefix_icase(rest, "CVE-")?;
+	let (yr, seq_rest) = after_cve.split_once('-')?;
+	let seq_len = seq_rest.bytes().take_while(u8::is_ascii_digit).count();
+	if yr.len() != 4 || !is_digits(yr) || seq_len == 0 {
+		return None;
+	}
+	let cve = format!("CVE-{yr}-{}", &seq_rest[..seq_len]);
 	let api = format!("https://services.nvd.nist.gov/rest/json/cves/2.0?cveId={cve}");
-	fetch(Fetch::get(api).accept_json(), move |reply, _| {
-		let data = reply.json_value()?;
+	fetch_json(api, move |data, _| {
 		let vuln = arr_of(&data, "vulnerabilities").first()?.get("cve")?;
-		let markdown = render(vuln)?;
-		Done::new(markdown, METHOD)
-			.title(str_of(vuln, "id").unwrap_or_default())
-			.note("Fetched via NVD API")
-			.finish()
+		render(vuln)?.done("nvd", str_of(vuln, "id").unwrap_or_default(), "Fetched via NVD API")
 	})
 }
 
-/// The `YYYY-MM-DD` of a date field, empty when absent or malformed.
-fn date<'a>(cve: &'a Value, key: &str) -> &'a str {
-	str_of(cve, key).and_then(iso_date).unwrap_or("")
-}
-
-fn render(vuln: &Value) -> Option<String> {
-	let mut md = format!("# {}\n\n", str_of(vuln, "id").unwrap_or_default());
-	if let Some(status) = str_of(vuln, "vulnStatus") {
-		let _ = writeln!(md, "**Status:** {status}");
-	}
-	let _ = write!(md, "**Published:** {}", date(vuln, "published"));
-	let _ = write!(md, " · **Modified:** {}\n\n", date(vuln, "lastModified"));
-
-	let description = arr_of(vuln, "descriptions")
+fn render(vuln: &Value) -> Option<Md> {
+	let date = |k| str_of(vuln, k).and_then(iso_date).unwrap_or("");
+	let mut md = Md::new(str_of(vuln, "id").unwrap_or_default());
+	md.kv("Status", str_of(vuln, "vulnStatus"))
+		.fmt(format_args!(
+			"**Published:** {} · **Modified:** {}\n",
+			date("published"),
+			date("lastModified")
+		));
+	let desc = arr_of(vuln, "descriptions")
 		.iter()
-		.find(|entry| str_of(entry, "lang") == Some("en"))
-		.and_then(|entry| str_of(entry, "value"));
-	if let Some(description) = description {
-		let _ = write!(md, "## Description\n\n{description}\n\n");
-	}
-
+		.find(|e| str_of(e, "lang") == Some("en"))
+		.and_then(|e| str_of(e, "value"));
+	md.section("Description", desc);
 	let metrics = vuln.get("metrics");
-	let v31 = metrics.and_then(|metrics| arr_of(metrics, "cvssMetricV31").first());
-	let v30 = metrics.and_then(|metrics| arr_of(metrics, "cvssMetricV30").first());
-	let v2 = metrics.and_then(|metrics| arr_of(metrics, "cvssMetricV2").first());
+	let v31 = metrics.and_then(|m| arr_of(m, "cvssMetricV31").first());
+	let v30 = metrics.and_then(|m| arr_of(m, "cvssMetricV30").first());
+	let v2 = metrics.and_then(|m| arr_of(m, "cvssMetricV2").first());
 	if v31.is_some() || v30.is_some() || v2.is_some() {
-		md.push_str("## CVSS Scores\n\n");
+		md.h2("CVSS Scores");
 	}
-	if let Some(metric) = v31 {
-		let data = metric.get("cvssData")?;
-		md.push_str("### CVSS 3.1\n\n");
-		let _ = writeln!(
-			md,
-			"- **Base Score:** {} ({})",
-			number(data, "baseScore"),
-			str_of(data, "baseSeverity").unwrap_or_default()
-		);
-		let _ = writeln!(md, "- **Vector:** `{}`", str_of(data, "vectorString").unwrap_or_default());
-		if let Some(score) = metric.get("exploitabilityScore").and_then(Value::as_f64) {
-			let _ = writeln!(md, "- **Exploitability:** {score}");
-		}
-		if let Some(score) = metric.get("impactScore").and_then(Value::as_f64) {
-			let _ = writeln!(md, "- **Impact:** {score}");
-		}
-		md.push('\n');
-	}
-	if let Some(metric) = v30
-		&& v31.is_none()
-	{
-		let data = metric.get("cvssData")?;
-		md.push_str("### CVSS 3.0\n\n");
-		let _ = writeln!(
-			md,
-			"- **Base Score:** {} ({})",
-			number(data, "baseScore"),
-			str_of(data, "baseSeverity").unwrap_or_default()
-		);
-		let _ =
-			write!(md, "- **Vector:** `{}`\n\n", str_of(data, "vectorString").unwrap_or_default());
-	}
-	if let Some(metric) = v2 {
-		let data = metric.get("cvssData")?;
-		md.push_str("### CVSS 2.0\n\n");
-		let _ = write!(md, "- **Base Score:** {}", number(data, "baseScore"));
-		if let Some(severity) = str_of(data, "severity") {
-			let _ = write!(md, " ({severity})");
-		}
-		let _ =
-			write!(md, "\n- **Vector:** `{}`\n\n", str_of(data, "vectorString").unwrap_or_default());
-	}
-
-	let mut weaknesses = Vec::new();
-	for weakness in arr_of(vuln, "weaknesses") {
-		for entry in arr_of(weakness, "description") {
-			if str_of(entry, "lang") == Some("en")
-				&& let Some(value) = str_of(entry, "value")
-				&& value != "NVD-CWE-Other"
-				&& value != "NVD-CWE-noinfo"
-			{
-				weaknesses.push(value);
+	for (lbl, metric, sev_key, full) in [
+		("CVSS 3.1", v31, "baseSeverity", true),
+		("CVSS 3.0", v30.filter(|_| v31.is_none()), "baseSeverity", false),
+		("CVSS 2.0", v2, "severity", false),
+	] {
+		let Some(m) = metric else { continue };
+		let d = m.get("cvssData")?;
+		let sev = str_of(d, sev_key).map_or_else(String::new, |s| format!(" ({s})"));
+		let score = f64_of(d, "baseScore").map_or_else(String::new, |v| format!("{v}"));
+		md.fmt(format_args!(
+			"### {lbl}\n\n- **Base Score:** {score}{sev}\n- **Vector:** `{}`\n",
+			str_of(d, "vectorString").unwrap_or_default()
+		));
+		if full {
+			for (l, k) in [("Exploitability", "exploitabilityScore"), ("Impact", "impactScore")] {
+				if let Some(s) = m.get(k).and_then(Value::as_f64) {
+					md.fmt(format_args!("- **{l}:** {s}\n"));
+				}
 			}
 		}
+		md.nl();
 	}
-	if !weaknesses.is_empty() {
-		md.push_str("## Weaknesses\n\n");
-		for weakness in &weaknesses {
-			let _ = writeln!(md, "- {weakness}");
-		}
-		md.push('\n');
-	}
-
-	let cpes = extract_cpes(arr_of(vuln, "configurations"));
-	if !cpes.is_empty() {
-		md.push_str("## Affected Products\n\n");
-		for cpe in cpes.iter().take(MAX_CPES) {
-			let _ = writeln!(md, "- `{cpe}`");
-		}
-		if cpes.len() > MAX_CPES {
-			let _ = write!(md, "\n[…{} CPEs elided…]\n", cpes.len() - MAX_CPES);
-		}
-		md.push('\n');
-	}
-
-	let references = arr_of(vuln, "references");
-	if !references.is_empty() {
-		md.push_str("## References\n\n");
-		for reference in references.iter().take(MAX_REFERENCES) {
-			let _ = write!(md, "- {}", str_of(reference, "url").unwrap_or_default());
-			let tags = strs_of(reference, "tags");
-			if !tags.is_empty() {
-				let _ = write!(md, " ({})", tags.join(", "));
-			}
-			md.push('\n');
-		}
-		if references.len() > MAX_REFERENCES {
-			let _ = write!(md, "\n[…{} references elided…]\n", references.len() - MAX_REFERENCES);
-		}
-	}
-	Some(md)
-}
-
-/// A CVSS number as written by the API (`10`, `9.8`).
-fn number(data: &Value, key: &str) -> String {
-	f64_of(data, key).map_or_else(String::new, |value| format!("{value}"))
-}
-
-fn extract_cpes(configurations: &[Value]) -> Vec<String> {
-	let mut cpes: Vec<String> = Vec::new();
-	for configuration in configurations {
-		for node in arr_of(configuration, "nodes") {
-			for matched in arr_of(node, "cpeMatch") {
-				if matched.get("vulnerable").and_then(Value::as_bool) == Some(true)
-					&& let Some(criteria) = str_of(matched, "criteria")
-					&& !cpes.iter().any(|cpe| cpe == criteria)
+	let weaknesses: Vec<_> = arr_of(vuln, "weaknesses")
+		.iter()
+		.flat_map(|w| arr_of(w, "description"))
+		.filter(|e| str_of(e, "lang") == Some("en"))
+		.filter_map(|e| str_of(e, "value"))
+		.filter(|v| !matches!(*v, "NVD-CWE-Other" | "NVD-CWE-noinfo"))
+		.collect();
+	md.bullets("Weaknesses", &weaknesses);
+	let mut cpes = Vec::new();
+	for cfg in arr_of(vuln, "configurations") {
+		for node in arr_of(cfg, "nodes") {
+			for m in arr_of(node, "cpeMatch") {
+				if flag(m, "vulnerable")
+					&& let Some(c) = str_of(m, "criteria")
 				{
-					cpes.push(criteria.to_owned());
+					push_unique(&mut cpes, format!("`{c}`"));
 				}
 			}
 		}
 	}
-	cpes
+	if !cpes.is_empty() {
+		md.h2("Affected Products");
+		for c in cpes.iter().take(20) {
+			md.fmt(format_args!("- {c}\n"));
+		}
+		if cpes.len() > 20 {
+			md.fmt(format_args!("\n[…{} CPEs elided…]\n", cpes.len() - 20));
+		}
+	}
+	let refs = arr_of(vuln, "references");
+	if !refs.is_empty() {
+		md.h2("References");
+		for r in refs.iter().take(15) {
+			let tags = strs_of(r, "tags");
+			let tail = if tags.is_empty() {
+				String::new()
+			} else {
+				format!(" ({})", tags.join(", "))
+			};
+			md.fmt(format_args!("- {}{tail}\n", str_of(r, "url").unwrap_or_default()));
+		}
+		if refs.len() > 15 {
+			md.fmt(format_args!("\n[…{} references elided…]\n", refs.len() - 15));
+		}
+	}
+	Some(md)
 }
 
 #[cfg(test)]

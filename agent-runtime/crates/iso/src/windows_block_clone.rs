@@ -8,73 +8,14 @@
 //! file. There is no mount/session state to undo, so
 //! [`stop`](IsolationBackend::stop) is a recursive remove.
 
-use std::path::Path;
-
-use async_trait::async_trait;
-
-#[cfg(not(windows))]
-use crate::IsoError;
-use crate::{BackendKind, IsoResult, IsolationBackend, ProbeResult};
-
-pub struct WindowsBlockCloneBackend;
-
-pub fn backend() -> &'static dyn IsolationBackend {
-	&WindowsBlockCloneBackend
-}
-
-#[async_trait]
-impl IsolationBackend for WindowsBlockCloneBackend {
-	fn kind(&self) -> BackendKind {
-		BackendKind::WindowsBlockClone
-	}
-
-	fn probe(&self) -> ProbeResult {
-		#[cfg(windows)]
-		{
-			ProbeResult::available()
-		}
-		#[cfg(not(windows))]
-		{
-			ProbeResult::unavailable("Windows block-clone isolation is only available on Windows")
-		}
-	}
-
-	fn start(&self, lower: &Path, merged: &Path) -> IsoResult<()> {
-		#[cfg(windows)]
-		{
-			imp::start(lower, merged)
-		}
-		#[cfg(not(windows))]
-		{
-			let _ = (lower, merged);
-			Err(IsoError::unavailable("Windows block-clone isolation is only available on Windows"))
-		}
-	}
-
-	fn clone_tree(&self, lower: &Path, merged: &Path, skip: &[&std::ffi::OsStr]) -> IsoResult<()> {
-		#[cfg(windows)]
-		{
-			imp::clone_tree(lower, merged, skip)
-		}
-		#[cfg(not(windows))]
-		{
-			let _ = (lower, merged, skip);
-			Err(IsoError::unavailable("Windows block-clone isolation is only available on Windows"))
-		}
-	}
-
-	fn stop(&self, merged: &Path) -> IsoResult<()> {
-		#[cfg(windows)]
-		{
-			imp::stop(merged)
-		}
-		#[cfg(not(windows))]
-		{
-			let _ = merged;
-			Ok(())
-		}
-	}
-}
+iso_backend!(
+	WindowsBlockCloneBackend, WindowsBlockClone, #[cfg(windows)],
+	"Windows block-clone isolation is only available on Windows",
+	probe: crate::ProbeResult::available(),
+	start: |lower, merged| imp::start(lower, merged),
+	stop: |merged| imp::stop(merged),
+	clone_tree: |lower, merged, skip| imp::clone_tree(lower, merged, skip),
+);
 
 #[cfg(windows)]
 mod imp {

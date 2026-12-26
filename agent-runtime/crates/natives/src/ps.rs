@@ -110,13 +110,6 @@ impl Process {
 		self.inner.args()
 	}
 
-	/// Basename of the running process's OS executable image, not `argv[0]`.
-	/// Returns null when the image is unreadable or the process has exited.
-	#[napi]
-	pub fn executable_name(&self) -> Option<String> {
-		self.inner.executable_name()
-	}
-
 	/// Send `signal` to an owned POSIX process group, even after its leader
 	/// exits. Defaults to hard-kill. Returns false if no signal was delivered
 	/// or the platform does not support process groups.
@@ -334,13 +327,6 @@ pub struct TaggedProcess {
 	pub env_value:      Option<String>,
 }
 
-/// Regular files a process's stdout/stderr point at.
-#[napi(object)]
-pub struct ProcessOutputFiles {
-	pub stdout: Option<String>,
-	pub stderr: Option<String>,
-}
-
 /// Options for [`kill_process_family`].
 #[derive(Default)]
 #[napi(object)]
@@ -368,14 +354,6 @@ pub fn list_processes_with_env_prefix(name: String, prefix: String) -> Result<Ve
 #[napi]
 pub fn process_info(pids: Vec<i32>) -> Result<Vec<TaggedProcess>> {
 	scan::info(&pids).map_err(|err| napi::Error::from_reason(err.to_string()))
-}
-
-/// Regular files a process's stdout/stderr (fd 1/2) point at; a field is
-/// undefined when that descriptor is not a regular file (pipe, terminal,
-/// socket, deleted file) or unreadable.
-#[napi]
-pub fn process_output_files(pid: i32) -> ProcessOutputFiles {
-	ProcessOutputFiles { stdout: scan::output_file(pid, 1), stderr: scan::output_file(pid, 2) }
 }
 
 /// SIGKILL every process of the family of `pids`; returns the number
@@ -462,13 +440,6 @@ mod scan {
 		}
 	}
 
-	pub fn output_file(pid: i32, fd: i32) -> Option<String> {
-		proc_sys::output_file(pid, fd)?
-			.into_os_string()
-			.into_string()
-			.ok()
-	}
-
 	pub fn kill_family(pids: &[i32], spare_hangup_ignoring: bool) -> io::Result<u32> {
 		let table = proc::list()?;
 		let roots: Vec<ProcInfo> = table
@@ -532,15 +503,6 @@ mod scan {
 		Ok(Vec::new())
 	}
 
-	#[allow(
-		clippy::missing_const_for_fn,
-		reason = "the Unix version reads /proc; const here would make the #[napi] caller const off \
-		          Unix only"
-	)]
-	pub fn output_file(_pid: i32, _fd: i32) -> Option<String> {
-		None
-	}
-
 	#[allow(clippy::unnecessary_wraps, reason = "matches the Unix kill, which can fail")]
 	pub fn kill_family(pids: &[i32], _spare_hangup_ignoring: bool) -> io::Result<u32> {
 		Ok(pids
@@ -564,7 +526,7 @@ mod tests {
 
 	use super::{
 		KillProcessFamilyOptions, TaggedProcess, kill_process_family, list_processes_with_env_prefix,
-		process_info, process_output_files,
+		process_info,
 	};
 
 	const TAG: &str = "OMP_PS_TEST_TAG";
@@ -818,23 +780,6 @@ wait"#,
 		assert!(!gone_now(spared_parent) && !gone_now(spared_child), "nohup'd subtree spared");
 		assert_eq!(kill_process_family(vec![spared_parent], None).unwrap(), 2);
 		assert!(gone(spared_parent) && gone(spared_child));
-	}
-
-	#[test]
-	fn output_files_name_a_regular_stdout_only() {
-		let dir = tempfile::tempdir().expect("temp dir");
-		let log = dir.path().join("nohup.out");
-		let file = std::fs::File::create(&log).expect("create log");
-		let mut tagged = Tagged::new();
-		let pid = tagged.sleeper("output", libc::SIG_DFL, Stdio::from(file));
-		let files = process_output_files(pid);
-		assert_eq!(
-			files
-				.stdout
-				.map(|path| std::fs::canonicalize(path).unwrap()),
-			Some(std::fs::canonicalize(&log).unwrap())
-		);
-		assert_eq!(files.stderr, None, "/dev/null is no regular file");
 	}
 
 	/// The clock fallback used where `/proc/stat` is denied (#20984) names the

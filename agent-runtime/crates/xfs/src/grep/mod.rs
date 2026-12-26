@@ -252,12 +252,8 @@ impl GrepOptions {
 	/// # Errors
 	/// See [`Engine::compile`].
 	pub fn compile(pattern: String, ignore_case: bool, multiline: bool) -> Result<Self, String> {
-		let engine = Engine::compile(&pattern, ignore_case, multiline)?;
-		Ok(Self {
-			source: Some(Source { pattern, ignore_case }),
-			multiline,
-			..Self::new(Arc::new(engine))
-		})
+		let engine = Engine::compile_cached(&pattern, ignore_case, multiline)?;
+		Ok(Self { source: Some(Source { pattern, ignore_case }), multiline, ..Self::new(engine) })
 	}
 }
 

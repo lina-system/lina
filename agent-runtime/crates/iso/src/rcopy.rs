@@ -26,8 +26,6 @@ use std::{
 	time::{Duration, Instant},
 };
 
-use async_trait::async_trait;
-
 use crate::{
 	BackendKind, IsoError, IsoResult, IsolationBackend, ProbeResult, command_failed,
 	tree::{self, TreeCopy},
@@ -35,7 +33,6 @@ use crate::{
 
 pub struct RcopyBackend;
 
-#[async_trait]
 impl IsolationBackend for RcopyBackend {
 	fn kind(&self) -> BackendKind {
 		BackendKind::Rcopy
@@ -74,11 +71,7 @@ impl IsolationBackend for RcopyBackend {
 		if is_git_worktree(merged) {
 			let _ = git_worktree_remove(merged);
 		}
-		match std::fs::remove_dir_all(merged) {
-			Ok(()) => Ok(()),
-			Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-			Err(err) => Err(IsoError::other(format!("unable to remove {}: {err}", merged.display()))),
-		}
+		crate::remove_dir_if_exists(merged, "merged tree")
 	}
 }
 

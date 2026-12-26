@@ -110,7 +110,57 @@ enum TimeField {
 	Changed,
 }
 
+macro_rules! unix_opt_field {
+	($( $(#[$meta:meta])* $name:ident -> $ty:ty ),* $(,)?) => {
+		$(
+			$(#[$meta])*
+			#[cfg_attr(not(unix), allow(clippy::missing_const_for_fn, reason = "const only off Unix"))]
+			pub fn $name(&self) -> Option<$ty> {
+				match &self.repr {
+					#[cfg(unix)]
+					Repr::Native(native) => Some(std::os::unix::fs::MetadataExt::$name(&native.meta)),
+					#[cfg(not(unix))]
+					Repr::Native(_) => None,
+					Repr::Virtual(meta) => meta.$name,
+				}
+			}
+		)*
+	};
+}
+
+macro_rules! time_getters {
+	($( $secs:ident, $nsec:ident => $field:ident );* $(;)?) => {
+		$(
+			/// `st_` timestamp seconds.
+			pub fn $secs(&self) -> Option<i64> {
+				self.time_parts(TimeField::$field).map(|(secs, _)| secs)
+			}
+
+			/// `st_` timestamp nanoseconds.
+			pub fn $nsec(&self) -> Option<i64> {
+				self.time_parts(TimeField::$field).map(|(_, nsec)| nsec)
+			}
+		)*
+	};
+}
+
 impl Metadata {
+	unix_opt_field!(
+		uid -> u32,
+		gid -> u32,
+		rdev -> u64,
+		/// Preferred I/O block size (`st_blksize`).
+		blksize -> u64,
+		/// Allocated 512-byte blocks (`st_blocks`).
+		blocks -> u64,
+	);
+
+	time_getters!(
+		atime, atime_nsec => Accessed;
+		mtime, mtime_nsec => Modified;
+		ctime, ctime_nsec => Changed;
+	);
+
 	/// Provider constructor; refine with the `with_*` builders.
 	pub const fn new(file_type: FileType, len: u64, permissions: Permissions) -> Self {
 		Self {
@@ -353,63 +403,6 @@ impl Metadata {
 		}
 	}
 
-	#[cfg_attr(not(unix), allow(clippy::missing_const_for_fn, reason = "const only off Unix"))]
-	pub fn uid(&self) -> Option<u32> {
-		match &self.repr {
-			#[cfg(unix)]
-			Repr::Native(native) => Some(std::os::unix::fs::MetadataExt::uid(&native.meta)),
-			#[cfg(not(unix))]
-			Repr::Native(_) => None,
-			Repr::Virtual(meta) => meta.uid,
-		}
-	}
-
-	#[cfg_attr(not(unix), allow(clippy::missing_const_for_fn, reason = "const only off Unix"))]
-	pub fn gid(&self) -> Option<u32> {
-		match &self.repr {
-			#[cfg(unix)]
-			Repr::Native(native) => Some(std::os::unix::fs::MetadataExt::gid(&native.meta)),
-			#[cfg(not(unix))]
-			Repr::Native(_) => None,
-			Repr::Virtual(meta) => meta.gid,
-		}
-	}
-
-	#[cfg_attr(not(unix), allow(clippy::missing_const_for_fn, reason = "const only off Unix"))]
-	pub fn rdev(&self) -> Option<u64> {
-		match &self.repr {
-			#[cfg(unix)]
-			Repr::Native(native) => Some(std::os::unix::fs::MetadataExt::rdev(&native.meta)),
-			#[cfg(not(unix))]
-			Repr::Native(_) => None,
-			Repr::Virtual(meta) => meta.rdev,
-		}
-	}
-
-	/// Preferred I/O block size (`st_blksize`).
-	#[cfg_attr(not(unix), allow(clippy::missing_const_for_fn, reason = "const only off Unix"))]
-	pub fn blksize(&self) -> Option<u64> {
-		match &self.repr {
-			#[cfg(unix)]
-			Repr::Native(native) => Some(std::os::unix::fs::MetadataExt::blksize(&native.meta)),
-			#[cfg(not(unix))]
-			Repr::Native(_) => None,
-			Repr::Virtual(meta) => meta.blksize,
-		}
-	}
-
-	/// Allocated 512-byte blocks (`st_blocks`).
-	#[cfg_attr(not(unix), allow(clippy::missing_const_for_fn, reason = "const only off Unix"))]
-	pub fn blocks(&self) -> Option<u64> {
-		match &self.repr {
-			#[cfg(unix)]
-			Repr::Native(native) => Some(std::os::unix::fs::MetadataExt::blocks(&native.meta)),
-			#[cfg(not(unix))]
-			Repr::Native(_) => None,
-			Repr::Virtual(meta) => meta.blocks,
-		}
-	}
-
 	/// `(seconds, nanoseconds)` of a timestamp; host Unix values come straight
 	/// from `stat`, everything else is derived from the `SystemTime`.
 	fn time_parts(&self, field: TimeField) -> Option<(i64, i64)> {
@@ -429,36 +422,6 @@ impl Metadata {
 			TimeField::Changed => self.changed(),
 		};
 		time.ok().map(split_time)
-	}
-
-	/// `st_atime` seconds.
-	pub fn atime(&self) -> Option<i64> {
-		self.time_parts(TimeField::Accessed).map(|(secs, _)| secs)
-	}
-
-	/// `st_atime` nanoseconds.
-	pub fn atime_nsec(&self) -> Option<i64> {
-		self.time_parts(TimeField::Accessed).map(|(_, nsec)| nsec)
-	}
-
-	/// `st_mtime` seconds.
-	pub fn mtime(&self) -> Option<i64> {
-		self.time_parts(TimeField::Modified).map(|(secs, _)| secs)
-	}
-
-	/// `st_mtime` nanoseconds.
-	pub fn mtime_nsec(&self) -> Option<i64> {
-		self.time_parts(TimeField::Modified).map(|(_, nsec)| nsec)
-	}
-
-	/// `st_ctime` seconds.
-	pub fn ctime(&self) -> Option<i64> {
-		self.time_parts(TimeField::Changed).map(|(secs, _)| secs)
-	}
-
-	/// `st_ctime` nanoseconds.
-	pub fn ctime_nsec(&self) -> Option<i64> {
-		self.time_parts(TimeField::Changed).map(|(_, nsec)| nsec)
 	}
 
 	/// Windows `FILE_ATTRIBUTE_*` bits of a host object.

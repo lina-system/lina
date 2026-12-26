@@ -629,6 +629,11 @@ impl Session {
 		Ok((File { repr, size: info.size, pos: 0 }, info))
 	}
 
+	/// Whether this session reads the native host filesystem directly.
+	pub(crate) const fn is_native(&self) -> bool {
+		matches!(self.imp, Imp::Native(_))
+	}
+
 	/// Describes the file or directory at an absolute path, following a final
 	/// symlink only when `follow` is set.
 	pub async fn stat(&mut self, path: &Path, follow: bool) -> io::Result<FileInfo> {

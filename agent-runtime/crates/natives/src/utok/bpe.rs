@@ -54,7 +54,7 @@ const SHORT_MAX: usize = 15;
 /// rank table holds one bucket per short token, ~6 MB of padding on o200k
 /// and Qwen3 combined.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct ShortKey([u32; 4]);
+pub(super) struct ShortKey([u32; 4]);
 
 impl Hash for ShortKey {
 	/// Two word-sized writes: the same Fx mixing a `u128` key got.
@@ -77,7 +77,7 @@ impl Hash for ShortKey {
 	clippy::cast_possible_truncation,
 	reason = "splits the packed u128 into its four u32 words"
 )]
-fn pack(key: &[u8]) -> Option<ShortKey> {
+pub(super) fn pack(key: &[u8]) -> Option<ShortKey> {
 	let n = key.len();
 	if n > SHORT_MAX {
 		return None;
@@ -479,6 +479,7 @@ impl BpeEncoding {
 
 /// Step `pos` backward by one UTF-16 scalar boundary (2 units for a valid
 /// surrogate pair, 1 unit otherwise), clamped to `0`.
+#[cfg(test)]
 #[inline]
 pub(crate) fn prev_u16_boundary(units: &[u16], pos: usize) -> usize {
 	if pos == 0 {

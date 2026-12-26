@@ -4,41 +4,32 @@
 
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, fetch};
+use super::{Action, Context, Done, Fetch, Site, fetch, helpers::host_is};
 
 /// Registry entry.
 pub const SITE: Site = Site { name: "tldr", open };
 
 const BASE: &str = "https://raw.githubusercontent.com/tldr-pages/tldr/main/pages";
-const METHOD: &str = "tldr";
 const PLATFORMS: &[&str] = &["common", "linux", "osx"];
 
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	if !matches!(url.host_str()?, "tldr.sh" | "tldr.ostera.io") {
+	if !host_is(url, &["tldr.sh", "tldr.ostera.io"]) {
 		return None;
 	}
 	let path = url.path().strip_prefix('/')?;
 	let command = path.strip_suffix(".md").unwrap_or(path);
-	if command.is_empty() || command.contains('/') {
-		return None;
-	}
-	attempt(command.to_owned(), 0)
+	(!command.is_empty() && !command.contains('/')).then(|| attempt(command.to_owned(), 0))?
 }
 
-/// Fetch the page from platform `index`, falling through to the next one while
-/// the reply is not a non-empty body.
 fn attempt(command: String, index: usize) -> Option<Action> {
 	let platform = *PLATFORMS.get(index)?;
 	let raw = format!("{BASE}/{platform}/{command}.md");
-	let raw_url = raw.clone();
-	fetch(Fetch::get(raw), move |reply, _| {
-		if let Some(text) = reply.body_text().filter(|text| !text.trim().is_empty()) {
-			let mut done = Done::new(text, METHOD);
-			done.url = Some(raw_url);
-			done
-				.notes
-				.push(format!("Fetched from tldr-pages ({platform})"));
-			return done.finish();
+	fetch(Fetch::get(raw.clone()), move |reply, _| {
+		if let Some(text) = reply.body_text().filter(|t| !t.trim().is_empty()) {
+			return Done::new(text, "tldr")
+				.url(raw)
+				.note(format!("Fetched from tldr-pages ({platform})"))
+				.finish();
 		}
 		attempt(command, index + 1)
 	})

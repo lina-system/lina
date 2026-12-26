@@ -912,8 +912,12 @@ export function loadNative() {
 			// "other builds" include the binary now on disk. Workers would also
 			// repeat the in-use probes (an `lsof` spawn per stale version on macOS).
 			if (Bun.isMainThread) {
-				cleanupStaleNativeVersions({ nativesDir: ctx.nativesDir, currentVersion: ctx.packageVersion });
-				if (embeddedFile) pruneStaleEmbeddedAddons({ targetDir: ctx.versionedDir, keepHash: embeddedFile.hash });
+				// Defer `/proc` / `lsof` cache scans off synchronous startup.
+				const timer = setTimeout(() => {
+					cleanupStaleNativeVersions({ nativesDir: ctx.nativesDir, currentVersion: ctx.packageVersion });
+					if (embeddedFile) pruneStaleEmbeddedAddons({ targetDir: ctx.versionedDir, keepHash: embeddedFile.hash });
+				}, 5_000);
+				timer.unref?.();
 			}
 			startupMarker("native:loadNative:done");
 			return bindings;

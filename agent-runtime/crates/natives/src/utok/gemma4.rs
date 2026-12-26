@@ -9,31 +9,36 @@
 //! BPE with byte fallback. Literal added tokens (e.g. `<bos>` or `<|turn>`)
 //! retain their IDs. We never insert framing tokens or apply a chat template.
 
-use std::sync::LazyLock;
+use std::{borrow::Cow, sync::LazyLock};
 
-use tokenizers::{Encoding, Tokenizer};
+use super::spm::Spm;
 
-static TOKENIZER: LazyLock<Tokenizer> = LazyLock::new(|| {
-	let json = zstd::bulk::decompress(include_bytes!("../../data/gemma4.bin.zst"), 32_156_428)
-		.expect("invalid embedded Gemma 4 zstd frame");
-	Tokenizer::from_bytes(json).expect("invalid embedded Gemma 4 tokenizer.json")
-});
+static MODEL: LazyLock<Spm> =
+	LazyLock::new(|| Spm::load_hf_bpe(include_bytes!("../../data/gemma4.bin.zst")));
 
-fn tokenize(text: &str) -> Encoding {
+fn for_each_id(text: &str, emit: impl FnMut(u32)) {
 	if text.is_empty() {
-		return Encoding::default();
+		return;
 	}
-	TOKENIZER
-		.encode_fast(text, false)
-		.expect("Gemma 4 encoding failed")
+	// Literal ▁ and ASCII space share the same normalized form.
+	let text = if text.contains('▁') {
+		Cow::Owned(text.replace('▁', " "))
+	} else {
+		Cow::Borrowed(text)
+	};
+	MODEL.for_each_id(&text, emit);
 }
 
 pub(super) fn count(text: &str) -> u32 {
-	u32::try_from(tokenize(text).len()).expect("Gemma 4 token count exceeds u32")
+	let mut n = 0;
+	for_each_id(text, |_| n += 1);
+	n
 }
 
 pub(super) fn encode(text: &str) -> Vec<u32> {
-	tokenize(text).get_ids().to_vec()
+	let mut ids = Vec::new();
+	for_each_id(text, |id| ids.push(id));
+	ids
 }
 
 #[cfg(test)]

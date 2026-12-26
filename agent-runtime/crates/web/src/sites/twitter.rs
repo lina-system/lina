@@ -5,7 +5,11 @@ use std::{borrow::Cow, ptr};
 use serde_json::{Value, json};
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, arr_of, fetch, str_of, u64_of};
+use super::{
+	Action, Context, Done, Fetch, Site, arr_of, fetch,
+	helpers::{host_is, is_digits, query_param},
+	str_of, u64_of,
+};
 
 /// Registry entry.
 pub const SITE: Site = Site { name: "twitter", open };
@@ -13,7 +17,6 @@ pub const SITE: Site = Site { name: "twitter", open };
 const PROMPT: &str = include_str!("x-read.md");
 const DEFAULT_MODEL: &str = "grok-4.5";
 const DEFAULT_BASE: &str = "https://api.x.ai/v1";
-const METHOD: &str = "x-search";
 const APP_ROUTES: &[&str] = &[
 	"about",
 	"account",
@@ -38,6 +41,8 @@ const APP_ROUTES: &[&str] = &[
 	"signup",
 	"tos",
 ];
+const HOSTS: &[&str] =
+	&["x.com", "twitter.com", "www.x.com", "www.twitter.com", "mobile.x.com", "mobile.twitter.com"];
 
 enum Target<'a> {
 	Post(&'a str),
@@ -47,54 +52,29 @@ enum Target<'a> {
 }
 
 fn target(url: &Url) -> Option<Target<'_>> {
-	if !matches!(url.scheme(), "http" | "https")
-		|| !matches!(
-			url.host_str()?,
-			"x.com"
-				| "twitter.com"
-				| "www.x.com"
-				| "www.twitter.com"
-				| "mobile.x.com"
-				| "mobile.twitter.com"
-		) {
+	if !matches!(url.scheme(), "http" | "https") || !host_is(url, HOSTS) {
 		return None;
 	}
-	let mut path = url.path_segments()?.filter(|part| !part.is_empty());
-	let first = path.next()?;
-	let second = path.next();
+	let mut path = url.path_segments()?.filter(|p| !p.is_empty());
+	let (first, second) = (path.next()?, path.next());
 	if first == "search" {
-		let mut query = None;
-		let mut filter = None;
-		for (key, value) in url.query_pairs() {
-			match key.as_ref() {
-				"q" if query.is_none() => query = Some(value),
-				"f" if filter.is_none() => filter = Some(value),
-				_ => (),
-			}
-			if query.is_some() && filter.is_some() {
-				break;
-			}
-		}
-		let query = query.filter(|q| !q.trim().is_empty())?;
-		return Some(match filter.as_deref() {
+		let query = query_param(url, "q").filter(|q| !q.trim().is_empty())?;
+		return Some(match query_param(url, "f").as_deref() {
 			Some("user") => Target::Users(query),
 			Some("media") => {
 				Target::Search { query: format!("{} filter:media", query.trim()).into(), latest: true }
 			},
-			filter => Target::Search { query, latest: filter == Some("live") },
+			f => Target::Search { query, latest: f == Some("live") },
 		});
 	}
 	if first == "hashtag"
 		&& let Some(tag) = second
 	{
-		let latest = url
-			.query_pairs()
-			.find(|(key, _)| key == "f")
-			.is_some_and(|(_, f)| f == "live");
-		return Some(Target::Search { query: format!("#{tag}").into(), latest });
+		return Some(Target::Search {
+			query:  format!("#{tag}").into(),
+			latest: query_param(url, "f").as_deref() == Some("live"),
+		});
 	}
-
-	// `<handle>/status/<id>[/photo/1]`, `i/status/<id>`, or `i/web/status/<id>`.
 	let status = if first == "i" && second == Some("web") {
 		path.next()
 	} else {
@@ -102,16 +82,13 @@ fn target(url: &Url) -> Option<Target<'_>> {
 	};
 	if status == Some("status") {
 		let id = path.next()?;
-		return (id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit()))
-			.then_some(Target::Post(id));
+		return (id.len() <= 20 && is_digits(id)).then_some(Target::Post(id));
 	}
 	if first.len() > 15
 		|| !first
 			.bytes()
 			.all(|b| b.is_ascii_alphanumeric() || b == b'_')
-		|| APP_ROUTES
-			.iter()
-			.any(|route| route.eq_ignore_ascii_case(first))
+		|| APP_ROUTES.iter().any(|r| r.eq_ignore_ascii_case(first))
 		|| path.next().is_some()
 	{
 		return None;
@@ -125,8 +102,6 @@ fn target(url: &Url) -> Option<Target<'_>> {
 	Some(Target::Profile { handle: first, filter })
 }
 
-/// Expand the copied template's standalone conditionals and JSON string
-/// helpers.
 fn system_prompt(target: &Target<'_>) -> Option<String> {
 	let profile_query;
 	let (block, fields) = match target {
@@ -145,20 +120,20 @@ fn system_prompt(target: &Target<'_>) -> Option<String> {
 	let mut enabled = true;
 	for line in PROMPT.split_inclusive('\n') {
 		let marker = line.trim_end();
-		if let Some(condition) = marker
+		if let Some(cond) = marker
 			.strip_prefix("{{#if ")
 			.and_then(|s| s.strip_suffix("}}"))
 		{
-			enabled = condition == block;
+			enabled = cond == block;
 		} else if marker == "{{/if}}" {
 			enabled = true;
 		} else if enabled {
 			let mut rest = line;
-			while let Some((literal, helper)) = rest.split_once("{{jsonStringify ") {
-				out.push_str(literal);
+			while let Some((lit, helper)) = rest.split_once("{{jsonStringify ") {
+				out.push_str(lit);
 				let (key, tail) = helper.split_once("}}")?;
-				let (_, value) = fields.iter().flatten().find(|(field, _)| *field == key)?;
-				out.push_str(&serde_json::to_string(value).ok()?);
+				let (_, val) = fields.iter().flatten().find(|(f, _)| *f == key)?;
+				out.push_str(&serde_json::to_string(val).ok()?);
 				rest = tail;
 			}
 			out.push_str(rest);
@@ -192,111 +167,95 @@ fn open(url: &Url, context: &Context) -> Option<Action> {
 		"max_turns": 2,
 		"reasoning": { "effort": "low" },
 	});
-	let mut request = Fetch::post_json(format!("{}/responses", base.trim_end_matches('/')), &body)
+	let mut req = Fetch::post_json(format!("{}/responses", base.trim_end_matches('/')), &body)
 		.bearer(Some(key));
 	for (name, value) in context.settings_with_prefix("x.header.") {
 		if name.eq_ignore_ascii_case("authorization") || name.eq_ignore_ascii_case("content-type") {
 			continue;
 		}
 		if name.eq_ignore_ascii_case("accept") {
-			request
-				.headers
+			req.headers
 				.retain(|(k, _)| !k.eq_ignore_ascii_case("accept"));
 		}
-		request = request.header(name, value);
+		req = req.header(name, value);
 	}
-	fetch(request, |reply, context| {
+	fetch(req, |reply, ctx| {
 		if reply.truncated || !reply.ok() {
 			return None;
 		}
 		let data = reply.json_value()?;
 		let content = answer(&data)?;
 		let usage = data.pointer("/usage/server_side_tool_usage_details");
-		let count = |key| {
-			usage
-				.and_then(|usage| u64_of(usage, key))
-				.unwrap_or_default()
-		};
-		let provider = context.setting("x.provider").unwrap_or("xai");
-		Done::new(content, METHOD)
+		let cnt = |k| usage.and_then(|u| u64_of(u, k)).unwrap_or_default();
+		Done::new(content, "x-search")
 			.note(format!(
-				"Read by {provider}/{} via x_search ({} posts, {} profiles fetched); the model relays \
-				 the text",
-				model(context),
-				count("x_posts_fetched"),
-				count("x_users_fetched"),
+				"Read by {}/{} via x_search ({} posts, {} profiles fetched); the model relays the text",
+				ctx.setting("x.provider").unwrap_or("xai"),
+				model(ctx),
+				cnt("x_posts_fetched"),
+				cnt("x_users_fetched")
 			))
 			.finish()
 	})
 }
 
-fn texts(message: &Value) -> impl Iterator<Item = &str> {
-	arr_of(message, "content").iter().filter_map(|part| {
-		part
-			.get("output_text")
-			.filter(|value| !value.is_null())
-			.or_else(|| part.get("text"))?
+fn texts(msg: &Value) -> impl Iterator<Item = &str> {
+	arr_of(msg, "content").iter().filter_map(|p| {
+		p.get("output_text")
+			.filter(|v| !v.is_null())
+			.or_else(|| p.get("text"))?
 			.as_str()
 			.map(str::trim)
-			.filter(|text| !text.is_empty())
+			.filter(|t| !t.is_empty())
 	})
 }
 
-fn phase(message: &Value) -> Option<&str> {
-	message
-		.get("phase")?
+fn phase(msg: &Value) -> Option<&str> {
+	msg.get("phase")?
 		.as_str()
-		.filter(|phase| matches!(*phase, "commentary" | "final_answer"))
+		.filter(|p| matches!(*p, "commentary" | "final_answer"))
 }
 
-fn cited(message: &Value) -> bool {
-	fn has_citation(value: &Value) -> bool {
-		arr_of(value, "annotations").iter().any(|annotation| {
-			annotation.get("type").and_then(Value::as_str) == Some("url_citation")
-				&& str_of(annotation, "url").is_some()
+fn cited(msg: &Value) -> bool {
+	let has = |v: &Value| {
+		arr_of(v, "annotations").iter().any(|a| {
+			a.get("type").and_then(Value::as_str) == Some("url_citation") && str_of(a, "url").is_some()
 		})
-	}
-	has_citation(message) || arr_of(message, "content").iter().any(has_citation)
+	};
+	has(msg) || arr_of(msg, "content").iter().any(has)
 }
 
-/// Keep the final answer, not the hosted tool's relay narration.
 fn answer(response: &Value) -> Option<String> {
-	let messages = arr_of(response, "output").iter().filter(|item| {
-		match item.get("type").filter(|kind| !kind.is_null()) {
-			Some(kind) => kind.as_str() == Some("message"),
+	let msgs = arr_of(response, "output").iter().filter(|item| {
+		match item.get("type").filter(|k| !k.is_null()) {
+			Some(k) => k.as_str() == Some("message"),
 			None => item.get("content").is_some_and(Value::is_array),
 		}
 	});
-	let Some(last) = messages.clone().next_back() else {
+	let Some(last) = msgs.clone().next_back() else {
 		return str_of(response, "output_text").map(str::to_owned);
 	};
-	let phased = messages
-		.clone()
-		.any(|item| phase(item) == Some("final_answer"));
+	let phased = msgs.clone().any(|m| phase(m) == Some("final_answer"));
 	if !phased && phase(last) != Some("commentary") && texts(last).next().is_none() {
 		return None;
 	}
-
 	let mut out = String::new();
-	for item in messages {
-		let phase = phase(item);
+	for m in msgs {
+		let p = phase(m);
 		let keep = if phased {
-			phase == Some("final_answer")
+			p == Some("final_answer")
 		} else {
-			phase.is_none()
-				&& (ptr::eq(item, last)
-					|| cited(item)
-					|| texts(item)
-						.map(|text| text.encode_utf16().count())
-						.sum::<usize>()
-						>= 300)
+			p.is_none()
+				&& (ptr::eq(m, last)
+					|| cited(m)
+					|| texts(m).map(|t| t.encode_utf16().count()).sum::<usize>() >= 300)
 		};
 		if keep {
-			for text in texts(item) {
+			for t in texts(m) {
 				if !out.is_empty() {
 					out.push('\n');
 				}
-				out.push_str(text);
+				out.push_str(t);
 			}
 		}
 	}

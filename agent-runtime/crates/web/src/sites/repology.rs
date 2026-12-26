@@ -1,241 +1,181 @@
 //! Repology (`repology.org/project/<name>`): packaging status across
 //! distributions from the Repology API.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, fetch, segment, str_of, strs_of};
+use super::{
+	Action, Context, Fetch, Site, fetch,
+	helpers::{Md, host_segs, push_unique},
+	segment, str_of, strs_of,
+};
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "repology", open };
 
-const METHOD: &str = "repology";
-/// Repositories listed in the table before eliding the rest.
 const SHOWN_REPOS: usize = 15;
-
-/// Version statuses, richest first; also the table's sort order.
-const STATUS_ORDER: [&str; 10] = [
-	"newest",
-	"unique",
-	"devel",
-	"rolling",
-	"outdated",
-	"legacy",
-	"noscheme",
-	"incorrect",
-	"untrusted",
-	"ignored",
+const STATUSES: [(&str, &str); 10] = [
+	("newest", "✅"),
+	("unique", "🔵"),
+	("devel", "🚧"),
+	("rolling", "🔄"),
+	("outdated", "🔴"),
+	("legacy", "⚠️"),
+	("noscheme", "➖"),
+	("incorrect", "➖"),
+	("untrusted", "➖"),
+	("ignored", "➖"),
+];
+const REPO_NAMES: [(&str, &str); 29] = [
+	("arch", "Arch Linux"),
+	("aur", "AUR"),
+	("debian_unstable", "Debian Unstable"),
+	("debian_stable", "Debian Stable"),
+	("ubuntu_24_04", "Ubuntu 24.04"),
+	("ubuntu_22_04", "Ubuntu 22.04"),
+	("fedora_rawhide", "Fedora Rawhide"),
+	("fedora_40", "Fedora 40"),
+	("gentoo", "Gentoo"),
+	("nix_unstable", "Nixpkgs Unstable"),
+	("nix_stable", "Nixpkgs Stable"),
+	("homebrew", "Homebrew"),
+	("macports", "MacPorts"),
+	("alpine_edge", "Alpine Edge"),
+	("freebsd", "FreeBSD"),
+	("openbsd", "OpenBSD"),
+	("void_x86_64", "Void Linux"),
+	("opensuse_tumbleweed", "openSUSE Tumbleweed"),
+	("msys2_mingw", "MSYS2"),
+	("chocolatey", "Chocolatey"),
+	("winget", "Winget"),
+	("scoop", "Scoop"),
+	("conda_main", "Conda"),
+	("pypi", "PyPI"),
+	("crates_io", "Crates.io"),
+	("npm", "npm"),
+	("rubygems", "RubyGems"),
+	("cpan", "CPAN"),
+	("hackage", "Hackage"),
 ];
 
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	if !matches!(url.host_str()?, "repology.org" | "www.repology.org") {
+	let segs = host_segs(url, &["repology.org", "www.repology.org"])?;
+	let ["project", name, ..] = segs.as_slice() else {
 		return None;
-	}
-	let mut segments = url.path_segments()?;
-	if segments.next()? != "project" {
-		return None;
-	}
-	let name = segments.next().filter(|name| !name.is_empty())?.to_owned();
+	};
+	let name = (*name).to_owned();
 	let page_url = url.as_str().to_owned();
-	let request = Fetch::get(format!("https://repology.org/api/v1/project/{}", segment(&name)))
+	let req = Fetch::get(format!("https://repology.org/api/v1/project/{}", segment(&name)))
 		.accept_json()
 		.header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
-	fetch(request, move |reply, _| {
-		let packages = reply.json_value()?;
-		let packages = packages.as_array()?;
-		if packages.is_empty() {
-			return None;
-		}
-		summary(&name, packages, &page_url).finish()
+	fetch(req, move |reply, _| {
+		let data = reply.json_value()?;
+		let pkgs = data.as_array().filter(|a| !a.is_empty())?;
+		render(&name, pkgs, &page_url).done("repology", name, "Fetched via Repology API")
 	})
 }
 
-/// The status's emoji indicator.
 fn indicator(status: &str) -> &'static str {
-	match status {
-		"newest" => "✅",
-		"devel" => "🚧",
-		"unique" => "🔵",
-		"outdated" => "🔴",
-		"legacy" => "⚠️",
-		"rolling" => "🔄",
-		_ => "➖",
-	}
+	STATUSES
+		.iter()
+		.find(|&&(k, _)| k == status)
+		.map_or("➖", |&(_, e)| e)
 }
 
-/// A human-readable repository name.
 fn prettify_repo(repo: &str) -> String {
-	const MAPPING: [(&str, &str); 29] = [
-		("arch", "Arch Linux"),
-		("aur", "AUR"),
-		("debian_unstable", "Debian Unstable"),
-		("debian_stable", "Debian Stable"),
-		("ubuntu_24_04", "Ubuntu 24.04"),
-		("ubuntu_22_04", "Ubuntu 22.04"),
-		("fedora_rawhide", "Fedora Rawhide"),
-		("fedora_40", "Fedora 40"),
-		("gentoo", "Gentoo"),
-		("nix_unstable", "Nixpkgs Unstable"),
-		("nix_stable", "Nixpkgs Stable"),
-		("homebrew", "Homebrew"),
-		("macports", "MacPorts"),
-		("alpine_edge", "Alpine Edge"),
-		("freebsd", "FreeBSD"),
-		("openbsd", "OpenBSD"),
-		("void_x86_64", "Void Linux"),
-		("opensuse_tumbleweed", "openSUSE Tumbleweed"),
-		("msys2_mingw", "MSYS2"),
-		("chocolatey", "Chocolatey"),
-		("winget", "Winget"),
-		("scoop", "Scoop"),
-		("conda_main", "Conda"),
-		("pypi", "PyPI"),
-		("crates_io", "Crates.io"),
-		("npm", "npm"),
-		("rubygems", "RubyGems"),
-		("cpan", "CPAN"),
-		("hackage", "Hackage"),
-	];
-	if let Some((_, name)) = MAPPING.iter().find(|(key, _)| *key == repo) {
-		return (*name).to_owned();
-	}
-	if let Some((_, name)) = MAPPING.iter().find(|(key, _)| repo.starts_with(key)) {
-		return (*name).to_owned();
+	if let Some(&(_, n)) = REPO_NAMES
+		.iter()
+		.find(|&&(k, _)| k == repo)
+		.or_else(|| REPO_NAMES.iter().find(|&&(k, _)| repo.starts_with(k)))
+	{
+		return n.to_owned();
 	}
 	repo
 		.split('_')
-		.map(|word| {
-			let mut chars = word.chars();
-			chars.next().map_or_else(String::new, |first| {
-				first.to_uppercase().collect::<String>() + chars.as_str()
-			})
+		.map(|w| {
+			let mut c = w.chars();
+			c.next()
+				.map_or_else(String::new, |f| f.to_uppercase().collect::<String>() + c.as_str())
 		})
 		.collect::<Vec<_>>()
 		.join(" ")
 }
 
-fn priority(package: &Value) -> u8 {
-	let status = str_of(package, "status").unwrap_or("");
-	STATUS_ORDER
-		.iter()
-		.position(|candidate| *candidate == status)
-		.map_or(10, |index| index as u8)
-}
-
-fn summary(name: &str, packages: &[Value], page_url: &str) -> Done {
-	let mut newest_versions: Vec<String> = Vec::new();
-	let mut summary: Option<&str> = None;
-	let mut licenses: Vec<String> = Vec::new();
-	let mut categories: Vec<&str> = Vec::new();
-
-	for package in packages {
-		let status = str_of(package, "status").unwrap_or("");
-		if matches!(status, "newest" | "unique")
-			&& let Some(version) = str_of(package, "version")
-			&& !newest_versions.iter().any(|seen| seen == version)
+fn render(name: &str, pkgs: &[Value], page_url: &str) -> Md {
+	let (mut newest, mut summary, mut licenses, mut cats) =
+		(Vec::new(), None, Vec::new(), Vec::new());
+	for p in pkgs {
+		if matches!(str_of(p, "status"), Some("newest" | "unique"))
+			&& let Some(v) = str_of(p, "version")
 		{
-			newest_versions.push(version.to_owned());
+			push_unique(&mut newest, v);
 		}
-		if summary.is_none() {
-			summary = str_of(package, "summary");
-		}
+		summary = summary.or_else(|| str_of(p, "summary"));
 		if licenses.is_empty() {
-			licenses = strs_of(package, "licenses")
-				.into_iter()
-				.map(str::to_owned)
-				.collect();
+			licenses = strs_of(p, "licenses");
 		}
-		for category in strs_of(package, "categories") {
-			if !categories.contains(&category) {
-				categories.push(category);
-			}
+		for c in strs_of(p, "categories") {
+			push_unique(&mut cats, c);
 		}
 	}
-	if newest_versions.is_empty()
-		&& let Some(version) = packages
-			.first()
-			.and_then(|package| str_of(package, "version"))
+	if newest.is_empty()
+		&& let Some(v) = pkgs.first().and_then(|p| str_of(p, "version"))
 	{
-		newest_versions.push(version.to_owned());
+		newest.push(v);
 	}
-
-	let mut md = format!("# {name}\n\n");
-	if let Some(summary) = summary {
-		let _ = write!(md, "{summary}\n\n");
-	}
-	let newest = if newest_versions.is_empty() {
-		"unknown".to_owned()
-	} else {
-		newest_versions.join(", ")
-	};
-	let _ = writeln!(md, "**Newest Version:** {newest}");
-	let _ = writeln!(md, "**Repositories:** {}", packages.len());
-	if !licenses.is_empty() {
-		let _ = writeln!(md, "**License:** {}", licenses.join(", "));
-	}
-	if !categories.is_empty() {
-		let _ = writeln!(md, "**Categories:** {}", categories.join(", "));
-	}
-	md.push('\n');
-
-	md.push_str("## Version Status Summary\n\n");
-	for status in STATUS_ORDER {
-		let count = packages
+	let mut md = Md::new(name);
+	md.desc(summary)
+		.kv_req(
+			"Newest Version",
+			if newest.is_empty() {
+				"unknown".to_owned()
+			} else {
+				newest.join(", ")
+			},
+		)
+		.kv_req("Repositories", pkgs.len())
+		.list_kv("License", &licenses)
+		.list_kv("Categories", &cats)
+		.h2("Version Status Summary");
+	for &(st, emoji) in &STATUSES {
+		let count = pkgs
 			.iter()
-			.filter(|package| str_of(package, "status") == Some(status))
+			.filter(|p| str_of(p, "status") == Some(st))
 			.count();
 		if count > 0 {
-			let _ = writeln!(md, "- {} **{status}**: {count} repos", indicator(status));
+			md.fmt(format_args!("- {emoji} **{st}**: {count} repos\n"));
 		}
 	}
-	md.push('\n');
-
-	let mut sorted: Vec<&Value> = packages.iter().collect();
-	sorted.sort_by(|a, b| {
-		priority(a).cmp(&priority(b)).then_with(|| {
-			str_of(a, "repo")
-				.unwrap_or("")
-				.cmp(str_of(b, "repo").unwrap_or(""))
-		})
+	let mut sorted: Vec<_> = pkgs.iter().collect();
+	sorted.sort_by_key(|p| {
+		let st = str_of(p, "status").unwrap_or("");
+		(STATUSES.iter().position(|&(k, _)| k == st).unwrap_or(10), str_of(p, "repo").unwrap_or(""))
 	});
-
-	md.push_str("## Package Versions by Repository\n\n");
-	md.push_str("| Repository | Version | Status |\n");
-	md.push_str("|------------|---------|--------|\n");
-	let mut shown: Vec<String> = Vec::new();
-	let mut count = 0;
-	for package in sorted {
-		let repo = str_of(package, "repo").unwrap_or("");
-		let key = match str_of(package, "subrepo") {
-			Some(subrepo) => format!("{repo}/{subrepo}"),
-			None => repo.to_owned(),
-		};
+	md.raw(
+		"\n## Package Versions by Repository\n\n| Repository | Version | Status \
+		 |\n|------------|---------|--------|\n",
+	);
+	let mut shown = Vec::new();
+	for p in sorted {
+		let repo = str_of(p, "repo").unwrap_or("");
+		let key = str_of(p, "subrepo").map_or_else(|| repo.to_owned(), |s| format!("{repo}/{s}"));
 		if shown.contains(&key) {
 			continue;
 		}
 		shown.push(key);
-		let version = str_of(package, "origversion")
-			.or_else(|| str_of(package, "version"))
+		let st = str_of(p, "status").unwrap_or("");
+		let ver = str_of(p, "origversion")
+			.or_else(|| str_of(p, "version"))
 			.unwrap_or("");
-		let status = str_of(package, "status").unwrap_or("");
-		let _ =
-			writeln!(md, "| {} | `{version}` | {} {status} |", prettify_repo(repo), indicator(status));
-		count += 1;
-		if count >= SHOWN_REPOS {
+		md.fmt(format_args!("| {} | `{ver}` | {} {st} |\n", prettify_repo(repo), indicator(st)));
+		if shown.len() >= SHOWN_REPOS {
 			break;
 		}
 	}
-	if packages.len() > SHOWN_REPOS {
-		let _ = write!(md, "\n[…{} repositories elided…]\n", packages.len() - SHOWN_REPOS);
+	if pkgs.len() > SHOWN_REPOS {
+		md.fmt(format_args!("\n[…{} repositories elided…]\n", pkgs.len() - SHOWN_REPOS));
 	}
-
-	let _ = write!(md, "\n---\n\n[View on Repology]({page_url})\n");
-
-	Done::new(md, METHOD)
-		.title(name)
-		.note("Fetched via Repology API")
+	md.fmt(format_args!("\n---\n\n[View on Repology]({page_url})\n"));
+	md
 }
 
 #[cfg(test)]

@@ -19,11 +19,12 @@ mod patch;
 mod read;
 use std::{
 	path::{Path, PathBuf},
-	sync::OnceLock,
+	sync::{Mutex, OnceLock},
 };
 
 pub use cli::{COMMAND_TIMEOUT, NETWORK_TIMEOUT, OUTPUT_LIMIT_BYTES, SYNC_TIMEOUT, clone};
 pub use mutate::detach_git_dir;
+pub use open::{FastPathStats, fast_path_stats};
 pub use patch::{join_patches, validate_hunk_selections};
 
 use crate::{
@@ -36,11 +37,11 @@ use crate::{
 /// Construction is filesystem-only; the gitoxide handle is opened lazily on
 /// first object/index access and shared across threads.
 pub struct GitRepo {
-	info:           GitRepoInfo,
-	/// Lazily opened gitoxide repository. `None` until an operation needs
-	/// object database, index, or config access. Never populated for reftable
-	/// repositories (operations route through the CLI fallback instead).
-	pub(crate) gix: OnceLock<gix::ThreadSafeRepository>,
+	info:             GitRepoInfo,
+	/// Lazily opened gitoxide repository. Never populated for reftable repos.
+	pub(crate) gix:   OnceLock<gix::ThreadSafeRepository>,
+	/// Stamp-validated caches (index, HEAD^{tree}, config/excludes).
+	pub(crate) cache: Mutex<open::RepoCache>,
 }
 
 impl std::fmt::Debug for GitRepo {
@@ -64,7 +65,7 @@ impl GitRepo {
 		let Some(info) = discover_info(dir)? else {
 			return Ok(None);
 		};
-		Ok(Some(Self { info, gix: OnceLock::new() }))
+		Ok(Some(Self { info, gix: OnceLock::new(), cache: Mutex::new(open::RepoCache::default()) }))
 	}
 
 	/// Like [`GitRepo::discover`], but errors with [`Error::NotARepository`]
@@ -292,6 +293,14 @@ pub(crate) fn normalize_path(path: &Path) -> PathBuf {
 	out
 }
 /// Return `dir` relative to `root` with a trailing slash.
+pub(crate) fn path_matches(path: &str, wanted: &str) -> bool {
+	let wanted = wanted.trim_end_matches('/');
+	path == wanted
+		|| path
+			.strip_prefix(wanted)
+			.is_some_and(|r| r.starts_with('/'))
+}
+
 pub(crate) fn relative_prefix(root: &Path, dir: &Path) -> Option<String> {
 	let absolute = std::path::absolute(dir).ok()?;
 	let relative = absolute.strip_prefix(root).ok()?;

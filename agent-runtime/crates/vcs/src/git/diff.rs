@@ -1,6 +1,8 @@
 //! Git-compatible patch generation.
 
 use std::{
+	borrow::Cow,
+	collections::BTreeMap,
 	fmt::{NumBuffer, Write as _},
 	io::Write as _,
 	path::Path,
@@ -8,20 +10,27 @@ use std::{
 
 use gix::{
 	bstr::{BStr, BString, ByteSlice},
-	diff::blob::platform::prepare_diff::Operation,
+	diff::blob::{self, platform::prepare_diff::Operation, unified_diff},
 	error::ResultExt as _,
+	objs::tree::{EntryKind, EntryMode},
 };
 
 use super::{
 	GitRepo, cli,
-	open::{load_index_or_empty, status_with_fresh_index},
+	open::{
+		CachedIndex, FastWorktreeDelta, fast_worktree_deltas, load_index_or_empty,
+		record_diff_fallback, record_diff_fast, status_with_fresh_index,
+	},
 	patch::{path_needs_quoting, split_unquoted_paths, write_quoted_path},
 	read::literal_pathspec,
 };
 use crate::{
-	error::{Error, Result},
+	error::{Error, Result, be},
 	types::{BlobChange, DiffOptions, NumstatEntry, ShowResult},
 };
+
+const BASE85: &[u8; 85] =
+	b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~";
 
 #[derive(Clone)]
 struct FileChange {
@@ -29,32 +38,76 @@ struct FileChange {
 	new_path:     String,
 	old_id:       gix::ObjectId,
 	new_id:       gix::ObjectId,
-	old_mode:     Option<gix::objs::tree::EntryMode>,
-	new_mode:     Option<gix::objs::tree::EntryMode>,
+	old_mode:     Option<EntryMode>,
+	new_mode:     Option<EntryMode>,
 	similarity:   Option<u8>,
 	worktree_new: bool,
 }
 
+impl FileChange {
+	fn same_path(
+		path: String,
+		old_id: gix::ObjectId,
+		new_id: gix::ObjectId,
+		old_mode: Option<EntryMode>,
+		new_mode: Option<EntryMode>,
+		worktree_new: bool,
+	) -> Self {
+		Self {
+			old_path: path.clone(),
+			new_path: path,
+			old_id,
+			new_id,
+			old_mode,
+			new_mode,
+			similarity: None,
+			worktree_new,
+		}
+	}
+}
+
 struct Rendered {
-	text:    String,
 	added:   Option<u32>,
 	removed: Option<u32>,
+}
+
+#[derive(Clone, Copy)]
+struct RenderOpts {
+	context:      u32,
+	binary_patch: bool,
+	budget:       Option<RenderBudget>,
+}
+
+impl RenderOpts {
+	fn new(context: u32, binary_patch: bool, max_bytes: Option<usize>) -> Self {
+		Self {
+			context,
+			binary_patch,
+			budget: max_bytes.map(|limit| RenderBudget { limit, already: 0 }),
+		}
+	}
+}
+
+struct DiffContent<'a> {
+	is_binary: bool,
+	algorithm: blob::Algorithm,
+	old_data:  &'a [u8],
+	new_data:  &'a [u8],
 }
 
 impl GitRepo {
 	/// Render changes as a git patch.
 	pub fn diff_text(&self, options: &DiffOptions) -> Result<String> {
 		if self.is_reftable() {
-			// Pin the `a/`/`b/` headers callers parse against `diff.noprefix` and
-			// friends.
-			let mut args = vec![
-				"diff".to_owned(),
-				"--no-ext-diff".to_owned(),
-				"--no-textconv".to_owned(),
-				"--no-color".to_owned(),
-				"--src-prefix=a/".to_owned(),
-				"--dst-prefix=b/".to_owned(),
-			];
+			record_diff_fallback();
+			let mut args = vec_owned(&[
+				"diff",
+				"--no-ext-diff",
+				"--no-textconv",
+				"--no-color",
+				"--src-prefix=a/",
+				"--dst-prefix=b/",
+			]);
 			if options.binary {
 				args.push("--binary".to_owned());
 			}
@@ -62,78 +115,111 @@ impl GitRepo {
 				args.push(format!("--unified={context}"));
 			}
 			if let Some(base) = &options.base {
-				args.push("--end-of-options".to_owned());
-				args.push(base.clone());
-				if let Some(head) = &options.head {
-					args.push(head.clone());
-				}
+				args.extend(["--end-of-options".to_owned(), base.clone()]);
+				args.extend(options.head.clone());
 			} else if options.cached {
 				args.push("--cached".to_owned());
 			}
-			// Always end the revisions, so a branch named like a path is not
-			// ambiguous.
 			args.push("--".to_owned());
-			args.extend(options.files.iter().map(|file| literal_pathspec(file)));
-			let limit = options.max_bytes.unwrap_or(cli::OUTPUT_LIMIT_BYTES);
-			let output = cli::run_sync_capped(self.root(), &args, cli::COMMAND_TIMEOUT, limit)?
-				.into_checked(&args)?;
-			if cli::is_truncated(&output.stdout) {
-				return Err(Error::OutputTooLarge { operation: "diffText", limit });
+			args.extend(options.files.iter().map(|f| literal_pathspec(f)));
+			let (stdout, truncated, limit) = self.run_reftable_capped(&args, options.max_bytes)?;
+			return if truncated {
+				Err(too_large(limit))
+			} else {
+				Ok(stdout)
+			};
+		}
+		// Fast worktree diff: stat cached index and stream same-size checks
+		// without retaining file contents across files; read one file at a time
+		// during rendering after checking `maxBytes`.
+		if !options.cached
+			&& options.base.is_none()
+			&& options.head.is_none()
+			&& let Some((deltas, algorithm, big_file_threshold)) =
+				fast_worktree_deltas(self, &options.files)?
+		{
+			if deltas.is_empty() {
+				record_diff_fast();
+				return Ok(String::new());
 			}
-			return Ok(output.stdout);
+			let repo = self.gix()?;
+			let mut out = String::new();
+			let opts =
+				RenderOpts::new(options.context.unwrap_or(3), options.binary, options.max_bytes);
+			match render_fast_deltas(
+				self,
+				&repo,
+				&mut out,
+				&deltas,
+				algorithm,
+				big_file_threshold,
+				opts,
+				options.max_bytes,
+			) {
+				Ok(true) => {
+					record_diff_fast();
+					return Ok(out);
+				},
+				Ok(false) => {},
+				Err(err) => {
+					record_diff_fast();
+					return Err(err);
+				},
+			}
 		}
-		let repo = self.gix()?;
-		let changes = collect_changes(&repo, options)?;
-		let rendered = render_changes(
-			&repo,
-			&changes,
-			options.context.unwrap_or(3),
-			options.binary,
-			options.max_bytes,
-		)?;
-		// Reuse the first patch's allocation; single-file requests need no
-		// joining copy. Reserve the remaining bytes once for multi-file patches.
-		let mut rendered = rendered.into_iter();
-		let Some(first) = rendered.next() else {
-			return Ok(String::new());
+		// Reuse one index parse across the O(1) clean TREE-ext check and the
+		// fallback `index_changes` walk (a racily-clean index misses cache).
+		let cached_idx = if options.cached && options.base.is_none() && options.head.is_none() {
+			let cidx = self.cached_index()?;
+			if options.files.is_empty()
+				&& let Some(cidx) = &cidx
+				&& !cidx.has_unsafe_path
+				&& let Ok((_head_sha, head_tree_id)) = self.cached_head_tree()
+				&& cidx.tree_root_oid == Some(head_tree_id)
+			{
+				record_diff_fast();
+				return Ok(String::new());
+			}
+			cidx
+		} else {
+			None
 		};
-		let mut text = first.text;
-		text.reserve_exact(rendered.as_slice().iter().map(|item| item.text.len()).sum());
-		for item in rendered {
-			text.push_str(&item.text);
-		}
-		Ok(text)
+		record_diff_fallback();
+		let repo = self.gix()?;
+		let changes = collect_changes(self, &repo, options, cached_idx.as_deref())?;
+		let mut out = String::new();
+		let opts = RenderOpts::new(options.context.unwrap_or(3), options.binary, options.max_bytes);
+		render_changes(&repo, &mut out, &changes, opts, options.max_bytes)?;
+		Ok(out)
 	}
 
 	/// Return changed paths, using the destination path for renames.
 	pub fn changed_files(&self, options: &DiffOptions) -> Result<Vec<String>> {
 		let repo = self.gix()?;
-		Ok(collect_changes(&repo, options)?
+		Ok(collect_changes(self, &repo, options, None)?
 			.into_iter()
-			.map(|change| change.new_path)
+			.map(|c| c.new_path)
 			.collect())
 	}
 
 	/// Return per-file line counts, with no counts for binary files.
 	pub fn numstat(&self, options: &DiffOptions) -> Result<Vec<NumstatEntry>> {
 		let repo = self.gix()?;
-		let changes = collect_changes(&repo, options)?;
-		let rendered = render_changes(&repo, &changes, 0, false, None)?;
+		let changes = collect_changes(self, &repo, options, None)?;
+		let mut scratch = String::new();
+		let stats =
+			render_changes(&repo, &mut scratch, &changes, RenderOpts::new(0, false, None), None)?;
 		Ok(changes
 			.into_iter()
-			.zip(rendered)
-			.map(|(change, rendered)| NumstatEntry {
-				path:    change.new_path,
-				added:   rendered.added,
-				removed: rendered.removed,
-			})
+			.zip(stats)
+			.map(|(c, r)| NumstatEntry { path: c.new_path, added: r.added, removed: r.removed })
 			.collect())
 	}
 
 	/// Return whether the selected comparison contains at least one change.
 	pub fn has_diff(&self, options: &DiffOptions) -> Result<bool> {
 		let repo = self.gix()?;
-		Ok(!collect_changes(&repo, options)?.is_empty())
+		Ok(!collect_changes(self, &repo, options, None)?.is_empty())
 	}
 
 	/// Render the recursive patch between two revisions.
@@ -154,46 +240,38 @@ impl GitRepo {
 		if left_file.is_none() && right_file.is_none() {
 			return Ok(String::new());
 		}
-		let old_path = left_file
-			.as_ref()
-			.map_or_else(|| no_index_label(self.root(), right), |_| no_index_label(self.root(), left));
-		let new_path = right_file
-			.as_ref()
-			.map_or_else(|| no_index_label(self.root(), left), |_| no_index_label(self.root(), right));
-		let old_id = write_no_index_blob(&repo, left_file.as_ref())?;
-		let new_id = write_no_index_blob(&repo, right_file.as_ref())?;
+		let label = |present: bool, p: &Path, other: &Path| {
+			no_index_label(self.root(), if present { p } else { other })
+		};
 		let null = repo.object_hash().null();
 		let change = FileChange {
-			old_path,
-			new_path,
-			old_id: old_id.unwrap_or(null),
-			new_id: new_id.unwrap_or(null),
-			old_mode: left_file.as_ref().map(|file| file.mode),
-			new_mode: right_file.as_ref().map(|file| file.mode),
-			similarity: None,
+			old_path:     label(left_file.is_some(), left, right),
+			new_path:     label(right_file.is_some(), right, left),
+			old_id:       write_no_index_blob(&repo, left_file.as_ref())?.unwrap_or(null),
+			new_id:       write_no_index_blob(&repo, right_file.as_ref())?.unwrap_or(null),
+			old_mode:     left_file.as_ref().map(|f| f.mode),
+			new_mode:     right_file.as_ref().map(|f| f.mode),
+			similarity:   None,
 			worktree_new: false,
 		};
 		render_blob_change(&repo, &change, binary)
 	}
 
-	/// Render a same-path patch between blobs already stored in the object
-	/// database.
+	/// Render a same-path patch between blobs already in the object database.
 	pub fn diff_blobs(&self, change: &BlobChange, binary: bool) -> Result<String> {
 		let repo = self.gix()?;
 		if change.old_id.is_none() && change.new_id.is_none() {
 			return Ok(String::new());
 		}
 		let null = repo.object_hash().null();
-		let change = FileChange {
-			old_path:     change.path.clone(),
-			new_path:     change.path.clone(),
-			old_id:       parse_blob_id(change.old_id.as_deref())?.unwrap_or(null),
-			new_id:       parse_blob_id(change.new_id.as_deref())?.unwrap_or(null),
-			old_mode:     parse_blob_mode(change.old_mode.as_deref())?,
-			new_mode:     parse_blob_mode(change.new_mode.as_deref())?,
-			similarity:   None,
-			worktree_new: false,
-		};
+		let change = FileChange::same_path(
+			change.path.clone(),
+			parse_blob_id(change.old_id.as_deref())?.unwrap_or(null),
+			parse_blob_id(change.new_id.as_deref())?.unwrap_or(null),
+			parse_blob_mode(change.old_mode.as_deref())?,
+			parse_blob_mode(change.new_mode.as_deref())?,
+			false,
+		);
 		if change.old_id == change.new_id && change.old_mode == change.new_mode {
 			return Ok(String::new());
 		}
@@ -203,84 +281,68 @@ impl GitRepo {
 	/// Render a commit header and its patch against its first parent.
 	pub fn show_commit(&self, rev: &str, max_bytes: Option<usize>) -> Result<ShowResult> {
 		if self.is_reftable() {
-			let args = vec![
-				"show".to_owned(),
-				"--format=medium".to_owned(),
-				"-m".to_owned(),
-				"--first-parent".to_owned(),
-				"--no-ext-diff".to_owned(),
-				"--no-textconv".to_owned(),
-				"--no-color".to_owned(),
-				"--src-prefix=a/".to_owned(),
-				"--dst-prefix=b/".to_owned(),
-				"--end-of-options".to_owned(),
-				rev.to_owned(),
-				"--".to_owned(),
-			];
-			let limit = max_bytes.unwrap_or(cli::OUTPUT_LIMIT_BYTES);
-			let output = cli::run_sync_capped(self.root(), &args, cli::COMMAND_TIMEOUT, limit)?
-				.into_checked(&args)?;
-			let truncated = cli::is_truncated(&output.stdout);
+			let args = vec_owned(&[
+				"show",
+				"--format=medium",
+				"-m",
+				"--first-parent",
+				"--no-ext-diff",
+				"--no-textconv",
+				"--no-color",
+				"--src-prefix=a/",
+				"--dst-prefix=b/",
+				"--end-of-options",
+				rev,
+				"--",
+			]);
+			let (stdout, truncated, limit) = self.run_reftable_capped(&args, max_bytes)?;
 			if truncated && max_bytes.is_none() {
 				return Err(Error::OutputTooLarge { operation: "showCommit", limit });
 			}
-			let mut bytes = output.stdout.into_bytes();
+			let mut bytes = stdout.into_bytes();
 			if truncated {
 				bytes.truncate(bytes.len() - cli::TRUNCATION_MARKER.len());
 			}
 			return Ok(ShowResult { bytes, truncated });
 		}
 		let repo = self.gix()?;
-		let id = repo
+		let commit = repo
 			.rev_parse_single(rev)
-			.map_err(|err| Error::backend("git show", err))?;
-		let object = id.object().map_err(|err| Error::backend("git show", err))?;
-		let commit = object
+			.map_err(be("git show"))?
+			.object()
+			.map_err(be("git show"))?
 			.peel_to_commit()
-			.map_err(|err| Error::backend("git show", err))?;
-		let decoded = commit
-			.decode()
-			.map_err(|err| Error::backend("git show", err))?;
-		let author = commit
-			.author()
-			.map_err(|err| Error::backend("git show", err))?;
-		let author_time = author
+			.map_err(be("git show"))?;
+		let decoded = commit.decode().map_err(be("git show"))?;
+		let author = commit.author().map_err(be("git show"))?;
+		let date = author
 			.time()
-			.map_err(|err| Error::backend("git show", err))?;
+			.map_err(be("git show"))?
+			.format_or_unix(gix::date::time::format::DEFAULT);
 		let mut text = format!(
-			"commit {}\nAuthor: {} <{}>\nDate:   {}\n\n",
-			commit.id,
-			author.name,
-			author.email,
-			author_time.format_or_unix(gix::date::time::format::DEFAULT)
+			"commit {}\nAuthor: {} <{}>\nDate:   {date}\n\n",
+			commit.id, author.name, author.email
 		);
 		for line in decoded.message.as_bstr().lines() {
-			text.push_str("    ");
-			text.push_str(&String::from_utf8_lossy(line));
-			text.push('\n');
+			let _ = writeln!(text, "    {}", String::from_utf8_lossy(line));
 		}
 		text.push('\n');
 
-		let tree = commit
-			.tree()
-			.map_err(|err| Error::backend("git show", err))?;
-		let parent_tree = if let Some(id) = commit.parent_ids().next() {
-			let object = id.object().map_err(|err| Error::backend("git show", err))?;
-			let parent = object
-				.peel_to_commit()
-				.map_err(|err| Error::backend("git show", err))?;
-			Some(
-				parent
+		let tree = commit.tree().map_err(be("git show"))?;
+		let parent_tree = commit
+			.parent_ids()
+			.next()
+			.map(|id| {
+				id.object()
+					.map_err(be("git show"))?
+					.peel_to_commit()
+					.map_err(be("git show"))?
 					.tree()
-					.map_err(|err| Error::backend("git show", err))?,
-			)
-		} else {
-			None
-		};
+					.map_err(be("git show"))
+			})
+			.transpose()?;
 		let changes = tree_changes(&repo, parent_tree.as_ref(), Some(&tree), &[])?;
-		for rendered in render_changes(&repo, &changes, 3, false, None)? {
-			text.push_str(&rendered.text);
-		}
+		render_changes(&repo, &mut text, &changes, RenderOpts::new(3, false, None), None)?;
 
 		let mut bytes = text.into_bytes();
 		let truncated = max_bytes.is_some_and(|limit| bytes.len() > limit);
@@ -289,6 +351,26 @@ impl GitRepo {
 		}
 		Ok(ShowResult { bytes, truncated })
 	}
+
+	fn run_reftable_capped(
+		&self,
+		args: &[String],
+		max_bytes: Option<usize>,
+	) -> Result<(String, bool, usize)> {
+		let limit = max_bytes.unwrap_or(cli::OUTPUT_LIMIT_BYTES);
+		let output = cli::run_sync_capped(self.root(), args, cli::COMMAND_TIMEOUT, limit)?
+			.into_checked(args)?;
+		let truncated = cli::is_truncated(&output.stdout);
+		Ok((output.stdout, truncated, limit))
+	}
+}
+
+fn vec_owned(args: &[&str]) -> Vec<String> {
+	args.iter().map(|s| (*s).to_owned()).collect()
+}
+
+const fn too_large(limit: usize) -> Error {
+	Error::OutputTooLarge { operation: "diffText", limit }
 }
 
 fn parse_blob_id(id: Option<&str>) -> Result<Option<gix::ObjectId>> {
@@ -299,13 +381,13 @@ fn parse_blob_id(id: Option<&str>) -> Result<Option<gix::ObjectId>> {
 	.transpose()
 }
 
-fn parse_blob_mode(mode: Option<&str>) -> Result<Option<gix::objs::tree::EntryMode>> {
+fn parse_blob_mode(mode: Option<&str>) -> Result<Option<EntryMode>> {
 	mode
 		.map(|mode| {
 			let bits = u32::from_str_radix(mode, 8).map_err(|err| {
 				Error::backend("git diff blobs", format!("invalid mode {mode}: {err}"))
 			})?;
-			gix::objs::tree::EntryMode::try_from(bits)
+			EntryMode::try_from(bits)
 				.map_err(|_| Error::backend("git diff blobs", format!("invalid mode {mode}")))
 		})
 		.transpose()
@@ -314,35 +396,41 @@ fn parse_blob_mode(mode: Option<&str>) -> Result<Option<gix::objs::tree::EntryMo
 fn render_blob_change(repo: &gix::Repository, change: &FileChange, binary: bool) -> Result<String> {
 	let mut cache = repo
 		.diff_resource_cache_for_tree_diff()
-		.map_err(|err| Error::backend("git diff blobs", err))?;
-	render_change(repo, &mut cache, change, 3, binary, None).map(|rendered| rendered.text)
+		.map_err(be("git diff blobs"))?;
+	let mut out = String::new();
+	render_change(repo, &mut cache, &mut out, change, RenderOpts::new(3, binary, None))?;
+	Ok(out)
 }
 
-fn collect_changes(repo: &gix::Repository, options: &DiffOptions) -> Result<Vec<FileChange>> {
+fn collect_changes(
+	owner: &GitRepo,
+	repo: &gix::Repository,
+	options: &DiffOptions,
+	cached_idx: Option<&CachedIndex>,
+) -> Result<Vec<FileChange>> {
 	if let Some(base) = options.base.as_deref() {
 		let old = revision_tree(repo, base)?;
 		if let Some(head) = options.head.as_deref() {
 			let new = revision_tree(repo, head)?;
 			return tree_changes(repo, Some(&old), Some(&new), &options.files);
 		}
-		return base_worktree_changes(repo, old.id, &options.files);
+		return base_worktree_changes(owner, repo, old.id, &options.files);
 	}
 	if options.cached {
-		return cached_changes(repo, &options.files);
+		let (_head_sha, tree_id) = owner.cached_head_tree()?;
+		return index_changes(owner, repo, tree_id, &options.files, cached_idx);
 	}
 	worktree_changes(repo, &options.files)
 }
 
 fn revision_tree<'repo>(repo: &'repo gix::Repository, rev: &str) -> Result<gix::Tree<'repo>> {
-	let id = repo
+	repo
 		.rev_parse_single(rev)
-		.map_err(|err| Error::backend("git diff revision", err))?;
-	let object = id
+		.map_err(be("git diff revision"))?
 		.object()
-		.map_err(|err| Error::backend("git diff revision", err))?;
-	object
+		.map_err(be("git diff revision"))?
 		.peel_to_tree()
-		.map_err(|err| Error::backend("git diff revision", err))
+		.map_err(be("git diff revision"))
 }
 
 fn tree_changes(
@@ -351,51 +439,45 @@ fn tree_changes(
 	new: Option<&gix::Tree<'_>>,
 	files: &[String],
 ) -> Result<Vec<FileChange>> {
+	use gix::object::tree::diff::ChangeDetached;
 	let changes = repo
 		.diff_tree_to_tree(old, new, None)
-		.map_err(|err| Error::backend("git diff-tree", err))?;
+		.map_err(be("git diff-tree"))?;
 	let mut pathspec = make_pathspec(repo, files, false)?;
 	let null = repo.object_hash().null();
 	let mut out = Vec::with_capacity(changes.len());
 	for change in changes {
-		use gix::object::tree::diff::ChangeDetached;
 		let item = match change {
-			ChangeDetached::Addition { location, entry_mode, id, .. } => FileChange {
-				old_path:     path_string(location.as_ref()),
-				new_path:     path_string(location.as_ref()),
-				old_id:       null,
-				new_id:       id,
-				old_mode:     None,
-				new_mode:     Some(entry_mode),
-				similarity:   None,
-				worktree_new: false,
-			},
-			ChangeDetached::Deletion { location, entry_mode, id, .. } => FileChange {
-				old_path:     path_string(location.as_ref()),
-				new_path:     path_string(location.as_ref()),
-				old_id:       id,
-				new_id:       null,
-				old_mode:     Some(entry_mode),
-				new_mode:     None,
-				similarity:   None,
-				worktree_new: false,
-			},
+			ChangeDetached::Addition { location, entry_mode, id, .. } => FileChange::same_path(
+				path_string(location.as_ref()),
+				null,
+				id,
+				None,
+				Some(entry_mode),
+				false,
+			),
+			ChangeDetached::Deletion { location, entry_mode, id, .. } => FileChange::same_path(
+				path_string(location.as_ref()),
+				id,
+				null,
+				Some(entry_mode),
+				None,
+				false,
+			),
 			ChangeDetached::Modification {
 				location,
 				previous_entry_mode,
 				previous_id,
 				entry_mode,
 				id,
-			} => FileChange {
-				old_path:     path_string(location.as_ref()),
-				new_path:     path_string(location.as_ref()),
-				old_id:       previous_id,
-				new_id:       id,
-				old_mode:     Some(previous_entry_mode),
-				new_mode:     Some(entry_mode),
-				similarity:   None,
-				worktree_new: false,
-			},
+			} => FileChange::same_path(
+				path_string(location.as_ref()),
+				previous_id,
+				id,
+				Some(previous_entry_mode),
+				Some(entry_mode),
+				false,
+			),
 			ChangeDetached::Rewrite {
 				source_location,
 				source_entry_mode,
@@ -417,9 +499,7 @@ fn tree_changes(
 					new_id:       id,
 					old_mode:     Some(source_entry_mode),
 					new_mode:     Some(entry_mode),
-					similarity:   Some(
-						diff.map_or(100, |stats| (stats.similarity * 100.0).floor() as u8),
-					),
+					similarity:   Some(diff.map_or(100, |s| (s.similarity * 100.0).floor() as u8)),
 					worktree_new: false,
 				}
 			},
@@ -427,7 +507,7 @@ fn tree_changes(
 		if item
 			.old_mode
 			.or(item.new_mode)
-			.is_some_and(|mode| mode.kind() == gix::objs::tree::EntryKind::Tree)
+			.is_some_and(|m| m.kind() == EntryKind::Tree)
 		{
 			continue;
 		}
@@ -443,24 +523,30 @@ fn tree_changes(
 	Ok(out)
 }
 
-fn cached_changes(repo: &gix::Repository, files: &[String]) -> Result<Vec<FileChange>> {
-	let tree_id = repo
-		.head_tree_id_or_empty()
-		.map_err(|err| Error::backend("git diff --cached", err))?;
-	index_changes(repo, tree_id.detach(), files)
-}
-
 fn index_changes(
+	owner: &GitRepo,
 	repo: &gix::Repository,
 	tree_id: gix::ObjectId,
 	files: &[String],
+	preloaded: Option<&CachedIndex>,
 ) -> Result<Vec<FileChange>> {
-	let index = load_index_or_empty(repo, "git diff --cached")?;
+	let cached = if preloaded.is_some() {
+		None
+	} else {
+		owner.cached_index()?
+	};
+	let empty;
+	let index: &gix::index::File = if let Some(c) = preloaded.or(cached.as_deref()) {
+		&c.index
+	} else {
+		empty = load_index_or_empty(repo, "git diff --cached")?;
+		&empty
+	};
 	let expanded = index
 		.is_sparse()
-		.then(|| expand_sparse_index(repo, &index))
+		.then(|| expand_sparse_index(repo, index))
 		.transpose()?;
-	let index = expanded.as_ref().unwrap_or(&index);
+	let index = expanded.as_ref().unwrap_or(index);
 	let mut pathspec = make_pathspec(repo, files, false)?;
 	let mut out = Vec::new();
 	repo
@@ -474,37 +560,31 @@ fn index_changes(
 				Ok(std::ops::ControlFlow::Continue(()))
 			},
 		)
-		.map_err(|err| Error::backend("git diff --cached", err))?;
+		.map_err(be("git diff --cached"))?;
 	pair_gitlink_renames(&mut out);
 	sort_changes(&mut out);
 	Ok(out)
 }
 
 /// gix's tree/index diff does not accept sparse-directory entries; expand only
-/// for this comparison.
+/// for this diff.
 fn expand_sparse_index(
 	repo: &gix::Repository,
 	index: &gix::index::File,
 ) -> Result<gix::index::File> {
 	use gix::index::entry::{Flags, Mode, Stat};
-
 	let mut state = gix::index::State::new(repo.object_hash());
 	for entry in index.entries() {
 		let path = entry.path(index);
 		if entry.mode == Mode::DIR {
 			let subtree = repo
 				.index_from_tree(&entry.id)
-				.map_err(|err| Error::backend("git diff --cached", err))?;
+				.map_err(be("git diff --cached"))?;
 			for leaf in subtree.entries() {
-				let mut full_path = path.to_owned();
-				full_path.extend_from_slice(leaf.path(&subtree));
-				state.dangerously_push_entry(
-					Stat::default(),
-					leaf.id,
-					Flags::EXTENDED | Flags::SKIP_WORKTREE,
-					leaf.mode,
-					full_path.as_ref(),
-				);
+				let mut full = path.to_owned();
+				full.extend_from_slice(leaf.path(&subtree));
+				let flags = Flags::EXTENDED | Flags::SKIP_WORKTREE;
+				state.dangerously_push_entry(Stat::default(), leaf.id, flags, leaf.mode, full.as_ref());
 			}
 		} else {
 			state.dangerously_push_entry(entry.stat, entry.id, entry.flags, entry.mode, path);
@@ -514,67 +594,60 @@ fn expand_sparse_index(
 	Ok(gix::index::File::from_state(state, repo.index_path()))
 }
 
-/// gix's rename tracker only considers blobs, but git pairs a deleted and an
-/// added gitlink with the same commit id as a 100% rename. Changed-id gitlinks
-/// have no content to score, so git (and this) leaves them as delete + add.
+/// Pair deleted and added gitlinks sharing a commit id as a 100% rename,
+/// matching git.
 fn pair_gitlink_renames(changes: &mut Vec<FileChange>) {
-	let is_gitlink = |mode: Option<gix::objs::tree::EntryMode>| {
-		mode.is_some_and(|mode| mode.kind() == gix::objs::tree::EntryKind::Commit)
-	};
+	let is_gitlink = |mode: Option<EntryMode>| mode.is_some_and(|m| m.kind() == EntryKind::Commit);
 	let mut index = 0;
 	while index < changes.len() {
 		let deletion = &changes[index];
-		if !(deletion.new_mode.is_none() && is_gitlink(deletion.old_mode)) {
+		if deletion.new_mode.is_some() || !is_gitlink(deletion.old_mode) {
 			index += 1;
 			continue;
 		}
 		let old_id = deletion.old_id;
-		let Some(addition) = changes.iter().position(|change| {
-			change.old_mode.is_none() && is_gitlink(change.new_mode) && change.new_id == old_id
-		}) else {
+		let Some(addition) = changes
+			.iter()
+			.position(|c| c.old_mode.is_none() && is_gitlink(c.new_mode) && c.new_id == old_id)
+		else {
 			index += 1;
 			continue;
 		};
 		let added = changes.swap_remove(addition);
 		// `swap_remove` may have moved the deletion into `addition`'s slot.
-		let index_now = if index == changes.len() {
+		let slot = if index == changes.len() {
 			addition
 		} else {
 			index
 		};
-		let deletion = &mut changes[index_now];
-		deletion.new_path = added.new_path;
-		deletion.new_id = added.new_id;
-		deletion.new_mode = added.new_mode;
-		deletion.similarity = Some(100);
+		let d = &mut changes[slot];
+		(d.new_path, d.new_id, d.new_mode, d.similarity) =
+			(added.new_path, added.new_id, added.new_mode, Some(100));
 		index = 0;
 	}
 }
 
 fn base_worktree_changes(
+	owner: &GitRepo,
 	repo: &gix::Repository,
 	base_tree: gix::ObjectId,
 	files: &[String],
 ) -> Result<Vec<FileChange>> {
-	let staged = index_changes(repo, base_tree, files)?;
-	let worktree = worktree_changes(repo, files)?;
-	let mut combined = std::collections::BTreeMap::new();
-	for change in staged {
+	let mut combined = BTreeMap::new();
+	for change in index_changes(owner, repo, base_tree, files, None)? {
 		combined.insert(change.new_path.clone(), change);
 	}
-	for change in worktree {
-		if let Some(previous) = combined.get_mut(&change.old_path) {
-			previous.new_id = change.new_id;
-			previous.new_mode = change.new_mode;
-			previous.new_path = change.new_path;
-			previous.worktree_new = true;
+	for change in worktree_changes(repo, files)? {
+		if let Some(prev) = combined.get_mut(&change.old_path) {
+			(prev.new_id, prev.new_mode, prev.new_path, prev.worktree_new) =
+				(change.new_id, change.new_mode, change.new_path, true);
 		} else {
 			combined.insert(change.new_path.clone(), change);
 		}
 	}
 	let mut out = combined
 		.into_values()
-		.filter(|change| change.old_id != change.new_id || change.old_mode != change.new_mode)
+		.filter(|c| c.old_id != c.new_id || c.old_mode != c.new_mode)
 		.collect::<Vec<_>>();
 	sort_changes(&mut out);
 	Ok(out)
@@ -583,27 +656,23 @@ fn base_worktree_changes(
 fn index_change(repo: &gix::Repository, change: gix::diff::index::Change) -> Result<FileChange> {
 	use gix::diff::index::ChangeRef;
 	let null = repo.object_hash().null();
-	let result = match change {
-		ChangeRef::Addition { location, entry_mode, id, .. } => FileChange {
-			old_path:     path_string(location.as_ref()),
-			new_path:     path_string(location.as_ref()),
-			old_id:       null,
-			new_id:       id.into_owned(),
-			old_mode:     None,
-			new_mode:     index_mode(entry_mode)?,
-			similarity:   None,
-			worktree_new: false,
-		},
-		ChangeRef::Deletion { location, entry_mode, id, .. } => FileChange {
-			old_path:     path_string(location.as_ref()),
-			new_path:     path_string(location.as_ref()),
-			old_id:       id.into_owned(),
-			new_id:       null,
-			old_mode:     index_mode(entry_mode)?,
-			new_mode:     None,
-			similarity:   None,
-			worktree_new: false,
-		},
+	Ok(match change {
+		ChangeRef::Addition { location, entry_mode, id, .. } => FileChange::same_path(
+			path_string(location.as_ref()),
+			null,
+			id.into_owned(),
+			None,
+			index_mode(entry_mode)?,
+			false,
+		),
+		ChangeRef::Deletion { location, entry_mode, id, .. } => FileChange::same_path(
+			path_string(location.as_ref()),
+			id.into_owned(),
+			null,
+			index_mode(entry_mode)?,
+			None,
+			false,
+		),
 		ChangeRef::Modification {
 			location,
 			previous_entry_mode,
@@ -611,16 +680,14 @@ fn index_change(repo: &gix::Repository, change: gix::diff::index::Change) -> Res
 			entry_mode,
 			id,
 			..
-		} => FileChange {
-			old_path:     path_string(location.as_ref()),
-			new_path:     path_string(location.as_ref()),
-			old_id:       previous_id.into_owned(),
-			new_id:       id.into_owned(),
-			old_mode:     index_mode(previous_entry_mode)?,
-			new_mode:     index_mode(entry_mode)?,
-			similarity:   None,
-			worktree_new: false,
-		},
+		} => FileChange::same_path(
+			path_string(location.as_ref()),
+			previous_id.into_owned(),
+			id.into_owned(),
+			index_mode(previous_entry_mode)?,
+			index_mode(entry_mode)?,
+			false,
+		),
 		ChangeRef::Rewrite {
 			source_location,
 			source_entry_mode,
@@ -634,7 +701,7 @@ fn index_change(repo: &gix::Repository, change: gix::diff::index::Change) -> Res
 			if copy {
 				return Err(Error::backend("git diff --cached", "unexpected copy tracking"));
 			}
-			let identical = source_id == id;
+			let similarity = if source_id == id { 100 } else { u8::MAX };
 			FileChange {
 				old_path:     path_string(source_location.as_ref()),
 				new_path:     path_string(location.as_ref()),
@@ -642,61 +709,46 @@ fn index_change(repo: &gix::Repository, change: gix::diff::index::Change) -> Res
 				new_id:       id.into_owned(),
 				old_mode:     index_mode(source_entry_mode)?,
 				new_mode:     index_mode(entry_mode)?,
-				similarity:   Some(if identical { 100 } else { u8::MAX }),
+				similarity:   Some(similarity),
 				worktree_new: false,
 			}
 		},
-	};
-	Ok(result)
+	})
 }
 
 fn worktree_changes(repo: &gix::Repository, files: &[String]) -> Result<Vec<FileChange>> {
-	let patterns = bstring_patterns(files);
-	let mut iter = status_with_fresh_index(repo, "git diff")?
+	use gix::status::plumbing::index_as_worktree::{Change, EntryStatus};
+	let iter = status_with_fresh_index(repo, "git diff")?
 		.untracked_files(gix::status::UntrackedFiles::None)
 		.index_worktree_options_mut(|options| options.dirwalk_options = None)
-		.into_index_worktree_iter(patterns)
-		.map_err(|err| Error::backend("git diff", err))?;
+		.into_index_worktree_iter(bstring_patterns(files))
+		.map_err(be("git diff"))?;
 	let mut pending = Vec::new();
-	for item in &mut iter {
-		let item = item.map_err(|err| Error::backend("git diff", err))?;
-		if let gix::status::index_worktree::Item::Modification { entry, rela_path, status, .. } = item
+	for item in iter {
+		if let gix::status::index_worktree::Item::Modification { entry, rela_path, status, .. } =
+			item.map_err(be("git diff"))?
 		{
 			pending.push((entry, rela_path, status));
 		}
 	}
-
-	let (mut filter, filter_index) = repo
-		.filter_pipeline(None)
-		.map_err(|err| Error::backend("git diff filter", err))?;
+	let (mut filter, filter_index) = repo.filter_pipeline(None).map_err(be("git diff filter"))?;
 	let null = repo.object_hash().null();
 	let mut out = Vec::with_capacity(pending.len());
 	for (entry, path, status) in pending {
-		use gix::status::plumbing::index_as_worktree::{Change, EntryStatus};
-		let mut old_id = entry.id;
-		let mut old_mode = index_mode(entry.mode)?;
-		let mut new_id = null;
-		let mut new_mode = None;
+		let (mut old_id, mut old_mode) = (entry.id, index_mode(entry.mode)?);
+		let (mut new_id, mut new_mode) = (null, None);
 		match status {
 			EntryStatus::Change(Change::Removed) => {},
-			EntryStatus::Change(Change::Type { .. } | Change::Modification { .. }) => {
-				if let Some((id, kind, _)) = filter
-					.worktree_file_to_object(path.as_ref(), &filter_index)
-					.map_err(|err| Error::backend("git diff filter", err))?
-				{
-					new_id = id;
-					new_mode = Some(kind.into());
+			EntryStatus::Change(Change::Type { .. } | Change::Modification { .. })
+			| EntryStatus::IntentToAdd => {
+				if matches!(status, EntryStatus::IntentToAdd) {
+					(old_id, old_mode) = (null, None);
 				}
-			},
-			EntryStatus::IntentToAdd => {
-				old_id = null;
-				old_mode = None;
 				if let Some((id, kind, _)) = filter
 					.worktree_file_to_object(path.as_ref(), &filter_index)
-					.map_err(|err| Error::backend("git diff filter", err))?
+					.map_err(be("git diff filter"))?
 				{
-					new_id = id;
-					new_mode = Some(kind.into());
+					(new_id, new_mode) = (id, Some(kind.into()));
 				}
 			},
 			EntryStatus::Conflict { .. }
@@ -707,47 +759,27 @@ fn worktree_changes(repo: &gix::Repository, files: &[String]) -> Result<Vec<File
 			continue;
 		}
 		let path = path_string(path.as_ref());
-		out.push(FileChange {
-			old_path: path.clone(),
-			new_path: path,
-			old_id,
-			new_id,
-			old_mode,
-			new_mode,
-			similarity: None,
-			worktree_new: true,
-		});
+		out.push(FileChange::same_path(path, old_id, new_id, old_mode, new_mode, true));
 	}
 	sort_changes(&mut out);
 	Ok(out)
 }
 
-/// The byte cap threaded into a single change's render so its hunk and
-/// binary writers can stop as soon as this change's own growth crosses what
-/// remains of the total budget, instead of only noticing after the whole
-/// change has been built. Closes the gap where a single oversized rendered
-/// change — a base85 body that expands past its compressed input, or a hunk
-/// of many short lines — could overshoot `max_bytes` by the whole change's
-/// size before `render_changes`' post-render check ever ran.
+/// Byte cap threaded into a single change's render so hunk and binary writers
+/// stop before allocating past `limit`.
 #[derive(Clone, Copy)]
 struct RenderBudget {
-	/// The full cap from `DiffOptions::max_bytes`, kept for error messages.
 	limit:   usize,
-	/// Bytes already produced by earlier changes in this `diff_text` call.
 	already: usize,
 }
 
 impl RenderBudget {
-	/// How much further this change's own output may grow before crossing
-	/// `limit`, given what earlier changes already produced.
 	const fn remaining(self) -> usize {
 		self.limit.saturating_sub(self.already)
 	}
 }
 
-/// Sentinel wrapped in the `io::Error` that `GitHunks::consume_hunk` returns
-/// once a hunk's growth crosses the remaining budget, so `render_change` can
-/// tell a budget breach apart from a genuine I/O or backend failure.
+/// Sentinel wrapped in `io::Error` when a hunk crosses its remaining budget.
 #[derive(Debug)]
 struct BudgetExceeded;
 
@@ -759,66 +791,153 @@ impl std::fmt::Display for BudgetExceeded {
 
 impl std::error::Error for BudgetExceeded {}
 
-/// Translate the `io::Error` a unified-diff `.consume()` call can return:
-/// `BudgetExceeded` becomes the same `OutputTooLarge` the pre- and
-/// post-render checks in `render_changes` raise, anything else is a genuine
-/// backend failure.
 fn map_hunk_error(err: std::io::Error, budget: Option<RenderBudget>) -> Error {
 	if err
 		.get_ref()
 		.is_some_and(|inner| inner.downcast_ref::<BudgetExceeded>().is_some())
 	{
-		Error::OutputTooLarge {
-			operation: "diffText",
-			limit:     budget.map_or(0, |budget| budget.limit),
-		}
+		too_large(budget.map_or(0, |b| b.limit))
 	} else {
 		Error::backend("git diff", err)
 	}
 }
 
+const fn check_cap(len: usize, extra: usize, max_bytes: Option<usize>) -> Result<()> {
+	if let Some(limit) = max_bytes
+		&& len.saturating_add(extra) > limit
+	{
+		return Err(too_large(limit));
+	}
+	Ok(())
+}
+
+fn blob_size(repo: &gix::Repository, id: gix::ObjectId) -> usize {
+	if id.is_null() {
+		return 0;
+	}
+	repo
+		.try_find_header(id)
+		.ok()
+		.flatten()
+		.map_or(0, |h| usize::try_from(h.size()).unwrap_or(usize::MAX))
+}
+
+/// Render fast worktree deltas one file at a time, enforcing `max_bytes`
+/// before reading each file so peak memory never scales with the sum of all
+/// changed files. Returns `Ok(false)` when a file changed or failed fast-path
+/// validation between scanning and rendering so the caller falls back cleanly.
+#[allow(
+	clippy::too_many_arguments,
+	reason = "fast diff renderer threads repo handle, gix handle, output, metadata, limits, and \
+	          config without an extra wrapper struct"
+)]
+fn render_fast_deltas(
+	repo_handle: &GitRepo,
+	repo: &gix::Repository,
+	out: &mut String,
+	deltas: &[FastWorktreeDelta],
+	algorithm: blob::Algorithm,
+	big_file_threshold: u64,
+	opts: RenderOpts,
+	max_bytes: Option<usize>,
+) -> Result<bool> {
+	let mut attr_cache = None;
+	for delta in deltas {
+		let input = blob_size(repo, delta.old_id)
+			.saturating_add(usize::try_from(delta.new_size).unwrap_or(usize::MAX));
+		check_cap(out.len(), input, max_bytes)?;
+		let new_bytes = match (delta.new_mode, delta.stamp) {
+			(Some(new_mode), Some(stamp)) => {
+				let Some(bytes) = super::open::read_delta_bytes(
+					repo_handle.root(),
+					&delta.path,
+					new_mode,
+					stamp,
+					big_file_threshold,
+				) else {
+					return Ok(false);
+				};
+				Some(bytes)
+			},
+			(Some(_), None) => return Ok(false),
+			(None, _) => None,
+		};
+		#[cfg(test)]
+		let _new_guard = super::open::LiveBytesGuard::track(new_bytes.as_ref().map_or(0, Vec::len));
+		let new_id = if let Some(id) = delta.new_id {
+			id
+		} else {
+			let bytes = new_bytes.as_deref().unwrap_or(&[]);
+			super::open::hash_blob_bytes(repo.object_hash(), bytes)?
+		};
+		if delta.new_mode == Some(delta.old_mode) && new_id == delta.old_id {
+			continue;
+		}
+		let change = FileChange::same_path(
+			delta.path.clone(),
+			delta.old_id,
+			new_id,
+			Some(delta.old_mode),
+			delta.new_mode,
+			true,
+		);
+		if delta.check_diff_attr {
+			if attr_cache.is_none() {
+				let roots = blob::pipeline::WorktreeRoots {
+					old_root: None,
+					new_root: repo.workdir().map(Path::to_owned),
+				};
+				attr_cache = Some(
+					repo
+						.diff_resource_cache(blob::pipeline::Mode::ToGit, roots)
+						.map_err(be("git diff"))?,
+				);
+			}
+			let cache = attr_cache.as_mut().expect("initialized above");
+			render_change_with_new(repo, cache, out, &change, opts, new_bytes.as_deref())?;
+			cache.clear_resource_cache_keep_allocation();
+			check_cap(out.len(), 0, max_bytes)?;
+			continue;
+		}
+		let old_bytes = object_bytes(repo, delta.old_id)?;
+		#[cfg(test)]
+		let _old_guard = super::open::LiveBytesGuard::track(old_bytes.len());
+		let new_slice = new_bytes.as_deref().unwrap_or(&[]);
+		let is_binary = old_bytes.iter().take(8000).any(|&b| b == 0)
+			|| new_slice.iter().take(8000).any(|&b| b == 0);
+		let content = DiffContent { is_binary, algorithm, old_data: &old_bytes, new_data: new_slice };
+		render_file_diff(out, &change, opts, None, content, || {
+			Ok((Cow::Borrowed(old_bytes.as_slice()), Cow::Borrowed(new_slice)))
+		})?;
+		check_cap(out.len(), 0, max_bytes)?;
+	}
+	Ok(true)
+}
+
 fn render_changes(
 	repo: &gix::Repository,
+	out: &mut String,
 	changes: &[FileChange],
-	context: u32,
-	binary_patch: bool,
+	opts: RenderOpts,
 	max_bytes: Option<usize>,
 ) -> Result<Vec<Rendered>> {
-	let roots = if changes.iter().any(|change| change.worktree_new) {
-		gix::diff::blob::pipeline::WorktreeRoots {
-			old_root: None,
-			new_root: repo.workdir().map(std::path::Path::to_owned),
-		}
+	let roots = if changes.iter().any(|c| c.worktree_new) {
+		blob::pipeline::WorktreeRoots { old_root: None, new_root: repo.workdir().map(Path::to_owned) }
 	} else {
 		Default::default()
 	};
 	let mut cache = repo
-		.diff_resource_cache(gix::diff::blob::pipeline::Mode::ToGit, roots)
-		.map_err(|err| Error::backend("git diff", err))?;
-	let mut out = Vec::with_capacity(changes.len());
-	let mut total = 0usize;
+		.diff_resource_cache(blob::pipeline::Mode::ToGit, roots)
+		.map_err(be("git diff"))?;
+	let mut stats = Vec::with_capacity(changes.len());
 	for change in changes {
-		// Rendering loads both sides of a change into memory, so a single file
-		// larger than what is left of the cap would breach it before the
-		// post-render check below could see the output. Refuse it up front from
-		// object headers and file metadata, which cost no content reads.
-		if let Some(limit) = max_bytes
-			&& total.saturating_add(change_input_bytes(repo, change)) > limit
-		{
-			return Err(Error::OutputTooLarge { operation: "diffText", limit });
-		}
-		let budget = max_bytes.map(|limit| RenderBudget { limit, already: total });
-		let rendered = render_change(repo, &mut cache, change, context, binary_patch, budget)?;
+		check_cap(out.len(), change_input_bytes(repo, change), max_bytes)?;
+		let rendered = render_change(repo, &mut cache, out, change, opts)?;
 		cache.clear_resource_cache_keep_allocation();
-		total += rendered.text.len();
-		if let Some(limit) = max_bytes
-			&& total > limit
-		{
-			return Err(Error::OutputTooLarge { operation: "diffText", limit });
-		}
-		out.push(rendered);
+		check_cap(out.len(), 0, max_bytes)?;
+		stats.push(rendered);
 	}
-	Ok(out)
+	Ok(stats)
 }
 
 /// Bytes `render_change` holds in memory for `change`: both blob sizes read
@@ -826,208 +945,179 @@ fn render_changes(
 /// there. Best effort — a side that cannot be sized counts as zero and is left
 /// to the post-render check.
 fn change_input_bytes(repo: &gix::Repository, change: &FileChange) -> usize {
-	let blob_bytes = |id: gix::ObjectId| -> usize {
-		if id.is_null() {
-			return 0;
-		}
-		repo
-			.try_find_header(id)
-			.ok()
-			.flatten()
-			.map_or(0, |header| usize::try_from(header.size()).unwrap_or(usize::MAX))
-	};
 	let new_bytes = if change.worktree_new {
 		repo
 			.workdir()
 			.and_then(|dir| std::fs::symlink_metadata(dir.join(&change.new_path)).ok())
 			.map_or(0, |meta| usize::try_from(meta.len()).unwrap_or(usize::MAX))
 	} else {
-		blob_bytes(change.new_id)
+		blob_size(repo, change.new_id)
 	};
-	blob_bytes(change.old_id).saturating_add(new_bytes)
+	blob_size(repo, change.old_id).saturating_add(new_bytes)
 }
 
 fn render_change(
 	repo: &gix::Repository,
-	cache: &mut gix::diff::blob::Platform,
+	cache: &mut blob::Platform,
+	text: &mut String,
 	change: &FileChange,
-	context: u32,
-	binary_patch: bool,
-	budget: Option<RenderBudget>,
+	opts: RenderOpts,
+) -> Result<Rendered> {
+	render_change_with_new(repo, cache, text, change, opts, None)
+}
+
+fn render_change_with_new(
+	repo: &gix::Repository,
+	cache: &mut blob::Platform,
+	text: &mut String,
+	change: &FileChange,
+	opts: RenderOpts,
+	worktree_bytes: Option<&[u8]>,
 ) -> Result<Rendered> {
 	if change
 		.old_mode
-		.iter()
-		.chain(change.new_mode.iter())
-		.all(|mode| mode.kind() == gix::objs::tree::EntryKind::Commit)
+		.into_iter()
+		.chain(change.new_mode)
+		.all(|m| m.kind() == EntryKind::Commit)
 	{
-		return Ok(render_gitlink(change));
+		return Ok(render_gitlink(text, change));
 	}
-	let old_kind = change
+	let fallback = change
 		.old_mode
 		.or(change.new_mode)
-		.ok_or_else(|| Error::backend("git diff", "change has no file mode"))?
-		.kind();
-	let new_kind = change
-		.new_mode
-		.or(change.old_mode)
-		.ok_or_else(|| Error::backend("git diff", "change has no file mode"))?
-		.kind();
+		.ok_or_else(|| Error::backend("git diff", "change has no file mode"))?;
+	let old_kind = fallback.kind();
+	let new_kind = change.new_mode.unwrap_or(fallback).kind();
+	let (old_path, new_path) =
+		(change.old_path.as_bytes().as_bstr(), change.new_path.as_bytes().as_bstr());
 	cache
-		.set_resource(
-			change.old_id,
-			old_kind,
-			change.old_path.as_bytes().as_bstr(),
-			gix::diff::blob::ResourceKind::OldOrSource,
-			repo,
-		)
-		.map_err(|err| Error::backend("git diff", err))?;
+		.set_resource(change.old_id, old_kind, old_path, blob::ResourceKind::OldOrSource, repo)
+		.map_err(be("git diff"))?;
 	cache
-		.set_resource(
-			change.new_id,
-			new_kind,
-			change.new_path.as_bytes().as_bstr(),
-			gix::diff::blob::ResourceKind::NewOrDestination,
-			repo,
-		)
-		.map_err(|err| Error::backend("git diff", err))?;
-	let prepared = cache
-		.prepare_diff()
-		.map_err(|err| Error::backend("git diff", err))?;
-
-	let mut text = String::new();
-	push_diff_header(&mut text, &change.old_path, &change.new_path);
-	// Callers receive the patch as a `String`, which cannot hold a text hunk of
-	// bytes that are not UTF-8. An appliable (`binary_patch`) render carries
-	// such content as a binary block instead; `git apply` takes either form.
-	let not_utf8 =
-		|data: Option<&[u8]>| data.is_some_and(|bytes| std::str::from_utf8(bytes).is_err());
-	let is_binary = match prepared.operation {
-		Operation::SourceOrDestinationIsBinary => true,
-		Operation::InternalDiff { .. } => {
-			binary_patch
-				&& (not_utf8(prepared.old.data.as_slice()) || not_utf8(prepared.new.data.as_slice()))
+		.set_resource(change.new_id, new_kind, new_path, blob::ResourceKind::NewOrDestination, repo)
+		.map_err(be("git diff"))?;
+	let prepared = cache.prepare_diff().map_err(be("git diff"))?;
+	let (is_binary, algorithm) = match prepared.operation {
+		Operation::SourceOrDestinationIsBinary => (true, blob::Algorithm::default()),
+		Operation::InternalDiff { algorithm } => (false, algorithm),
+		Operation::ExternalCommand { .. } => {
+			return Err(Error::backend(
+				"git diff",
+				"external diff drivers cannot be rendered in-process",
+			));
 		},
-		Operation::ExternalCommand { .. } => false,
 	};
 	let similarity = if change.similarity == Some(u8::MAX) {
 		compute_similarity(&prepared)
 	} else {
 		change.similarity
 	};
-	append_metadata(&mut text, change, similarity, binary_patch && is_binary);
-
-	if is_binary {
-		if binary_patch {
-			text.push_str("GIT binary patch\n");
-			let old = object_bytes(repo, change.old_id)?;
-			let new = object_bytes(repo, change.new_id)?;
-			append_binary_body(&mut text, &old, &new, budget)?;
-			append_binary_body(&mut text, &new, &old, budget)?;
-		} else {
-			text.push_str("Binary files ");
-			push_old_path(&mut text, change);
-			text.push_str(" and ");
-			push_new_path(&mut text, change);
-			text.push_str(" differ\n");
-		}
-		return Ok(Rendered { text, added: None, removed: None });
-	}
-	match prepared.operation {
-		Operation::SourceOrDestinationIsBinary => unreachable!("binary content is rendered above"),
-		Operation::InternalDiff { algorithm } => {
-			// Tokenize with line terminators kept: git's xdiff treats the
-			// terminator as part of the line, so CRLF content diffs with
-			// literal `\r` bytes and a final line without a newline is a
-			// different line than the same text with one. The convenience
-			// `prepared.interned_input()` strips LF/CRLF and would lose both.
-			let input = gix::diff::blob::InternedInput::new(
-				prepared.old.intern_source(),
-				prepared.new.intern_source(),
-			);
-			let diff = gix::diff::blob::diff_with_slider_heuristics(algorithm, &input);
-			let added = diff.count_additions();
-			let removed = diff.count_removals();
-			if added != 0 || removed != 0 {
-				text.push_str("--- ");
-				push_old_path(&mut text, change);
-				text.push('\n');
-				text.push_str("+++ ");
-				push_new_path(&mut text, change);
-				text.push('\n');
-				let old_data = prepared.old.data.as_slice().unwrap_or_default();
-				let sink = GitHunks::new(&mut text, old_data, budget);
-				gix::diff::blob::UnifiedDiff::new(
-					&diff,
-					&input,
-					sink,
-					gix::diff::blob::unified_diff::ContextSize::symmetrical(context),
-				)
-				.consume()
-				.map_err(|err| map_hunk_error(err, budget))?;
-			}
-			Ok(Rendered { text, added: Some(added), removed: Some(removed) })
-		},
-		Operation::ExternalCommand { .. } => {
-			Err(Error::backend("git diff", "external diff drivers cannot be rendered in-process"))
-		},
-	}
+	let content = DiffContent {
+		is_binary,
+		algorithm,
+		old_data: prepared.old.data.as_slice().unwrap_or_default(),
+		new_data: prepared.new.data.as_slice().unwrap_or_default(),
+	};
+	render_file_diff(text, change, opts, similarity, content, || {
+		let old = Cow::Owned(object_bytes(repo, change.old_id)?);
+		let new = match worktree_bytes {
+			Some(bytes) => Cow::Borrowed(bytes),
+			None => Cow::Owned(object_bytes(repo, change.new_id)?),
+		};
+		Ok((old, new))
+	})
 }
 
-fn render_gitlink(change: &FileChange) -> Rendered {
-	let mut text = String::new();
-	push_diff_header(&mut text, &change.old_path, &change.new_path);
-	// Gitlinks have no content to score, so only an exact-id rename carries a
-	// meaningful similarity; the "compute later" sentinel has nothing to
-	// compute.
-	let similarity = change
-		.similarity
-		.filter(|&similarity| similarity != u8::MAX);
-	append_metadata(&mut text, change, similarity, false);
+fn render_file_diff<'a>(
+	out: &mut String,
+	change: &FileChange,
+	opts: RenderOpts,
+	similarity: Option<u8>,
+	content: DiffContent<'_>,
+	raw_binary: impl FnOnce() -> Result<(Cow<'a, [u8]>, Cow<'a, [u8]>)>,
+) -> Result<Rendered> {
+	let is_binary = content.is_binary
+		|| (opts.binary_patch
+			&& (std::str::from_utf8(content.old_data).is_err()
+				|| std::str::from_utf8(content.new_data).is_err()));
+	push_diff_header(out, &change.old_path, &change.new_path);
+	append_metadata(out, change, similarity, opts.binary_patch && is_binary);
+	if is_binary {
+		if opts.binary_patch {
+			out.push_str("GIT binary patch\n");
+			let (old, new) = raw_binary()?;
+			append_binary_body(out, &old, &new, opts.budget)?;
+			append_binary_body(out, &new, &old, opts.budget)?;
+		} else {
+			out.push_str("Binary files ");
+			push_side(out, change.old_mode.is_some(), "a/", &change.old_path);
+			out.push_str(" and ");
+			push_side(out, change.new_mode.is_some(), "b/", &change.new_path);
+			out.push_str(" differ\n");
+		}
+		return Ok(Rendered { added: None, removed: None });
+	}
+	// Keep line terminators: git's xdiff treats them as part of each line.
+	let input = blob::InternedInput::new(
+		blob::sources::byte_lines(content.old_data),
+		blob::sources::byte_lines(content.new_data),
+	);
+	let diff = blob::diff_with_slider_heuristics(content.algorithm, &input);
+	let (added, removed) = (diff.count_additions(), diff.count_removals());
+	if added != 0 || removed != 0 {
+		push_diff_markers(out, change);
+		blob::UnifiedDiff::new(
+			&diff,
+			&input,
+			GitHunks::new(out, content.old_data, opts.budget),
+			unified_diff::ContextSize::symmetrical(opts.context),
+		)
+		.consume()
+		.map_err(|err| map_hunk_error(err, opts.budget))?;
+	}
+	Ok(Rendered { added: Some(added), removed: Some(removed) })
+}
+
+fn render_gitlink(text: &mut String, change: &FileChange) -> Rendered {
+	push_diff_header(text, &change.old_path, &change.new_path);
+	append_metadata(text, change, change.similarity.filter(|&s| s != u8::MAX), false);
 	if change.old_id == change.new_id {
-		// Pure rename: git emits only the rename header and counts 0/0.
-		return Rendered { text, added: Some(0), removed: Some(0) };
+		return Rendered { added: Some(0), removed: Some(0) };
 	}
-	text.push_str("--- ");
-	push_old_path(&mut text, change);
-	text.push_str("\n+++ ");
-	push_new_path(&mut text, change);
-	text.push('\n');
-	match (change.old_mode, change.new_mode) {
-		(Some(_), Some(_)) => text.push_str("@@ -1 +1 @@\n"),
-		(None, Some(_)) => text.push_str("@@ -0,0 +1 @@\n"),
-		(Some(_), None) => text.push_str("@@ -1 +0,0 @@\n"),
+	push_diff_markers(text, change);
+	text.push_str(match (change.old_mode, change.new_mode) {
+		(Some(_), Some(_)) => "@@ -1 +1 @@\n",
+		(None, Some(_)) => "@@ -0,0 +1 @@\n",
+		(Some(_), None) => "@@ -1 +0,0 @@\n",
 		(None, None) => unreachable!("a change has at least one mode"),
-	}
+	});
 	if change.old_mode.is_some() {
 		let _ = writeln!(text, "-Subproject commit {}", change.old_id);
 	}
 	if change.new_mode.is_some() {
 		let _ = writeln!(text, "+Subproject commit {}", change.new_id);
 	}
-	Rendered { text, added: change.new_mode.map(|_| 1), removed: change.old_mode.map(|_| 1) }
+	Rendered { added: change.new_mode.map(|_| 1), removed: change.old_mode.map(|_| 1) }
 }
 
 fn append_metadata(out: &mut String, change: &FileChange, similarity: Option<u8>, full_ids: bool) {
 	if let Some(similarity) = similarity {
 		let _ = writeln!(out, "similarity index {similarity}%");
 		out.push_str("rename from ");
-		push_record_path(out, "", &change.old_path);
-		out.push('\n');
-		out.push_str("rename to ");
-		push_record_path(out, "", &change.new_path);
+		push_path(out, "", &change.old_path, false);
+		out.push_str("\nrename to ");
+		push_path(out, "", &change.new_path, false);
 		out.push('\n');
 	}
 	match (change.old_mode, change.new_mode) {
-		(None, Some(mode)) => {
-			let _ = writeln!(out, "new file mode {:06o}", mode.value());
+		(None, Some(m)) => {
+			let _ = writeln!(out, "new file mode {:06o}", m.value());
 		},
-		(Some(mode), None) => {
-			let _ = writeln!(out, "deleted file mode {:06o}", mode.value());
+		(Some(m), None) => {
+			let _ = writeln!(out, "deleted file mode {:06o}", m.value());
 		},
 		(Some(old), Some(new)) if old != new => {
-			let _ = writeln!(out, "old mode {:06o}", old.value());
-			let _ = writeln!(out, "new mode {:06o}", new.value());
+			let _ = writeln!(out, "old mode {:06o}\nnew mode {:06o}", old.value(), new.value());
 		},
 		_ => {},
 	}
@@ -1035,12 +1125,10 @@ fn append_metadata(out: &mut String, change: &FileChange, similarity: Option<u8>
 	// mode-only change). `git apply` rejects a binary patch without that line,
 	// and the applier compares it with the blob it is about to replace.
 	if change.old_id != change.new_id || full_ids {
-		let old = display_id(change.old_id, full_ids);
-		let new = display_id(change.new_id, full_ids);
 		out.push_str("index ");
-		out.push_str(&old);
+		push_display_id(out, change.old_id, full_ids);
 		out.push_str("..");
-		out.push_str(&new);
+		push_display_id(out, change.new_id, full_ids);
 		if let (true, Some(mode)) = (change.old_mode == change.new_mode, change.old_mode) {
 			let _ = write!(out, " {:06o}", mode.value());
 		}
@@ -1048,35 +1136,29 @@ fn append_metadata(out: &mut String, change: &FileChange, similarity: Option<u8>
 	}
 }
 
-fn compute_similarity(
-	prepared: &gix::diff::blob::platform::prepare_diff::Outcome<'_>,
-) -> Option<u8> {
+fn compute_similarity(prepared: &blob::platform::prepare_diff::Outcome<'_>) -> Option<u8> {
 	let Operation::InternalDiff { algorithm } = prepared.operation else {
 		return Some(50);
 	};
-	let input = gix::diff::blob::InternedInput::new(
-		prepared.old.intern_source(),
-		prepared.new.intern_source(),
-	);
-	let diff = gix::diff::blob::Diff::compute(algorithm, &input);
+	let input = blob::InternedInput::new(prepared.old.intern_source(), prepared.new.intern_source());
+	let diff = blob::Diff::compute(algorithm, &input);
 	let removed_bytes = diff
 		.hunks()
-		.flat_map(|hunk| &input.before[hunk.before.start as usize..hunk.before.end as usize])
+		.flat_map(|h| &input.before[h.before.start as usize..h.before.end as usize])
 		.map(|token| input.interner[*token].len())
 		.sum::<usize>();
 	let old_len = prepared.old.data.as_slice()?.len();
-	let new_len = prepared.new.data.as_slice()?.len();
-	if old_len.max(new_len) == 0 {
-		return Some(100);
-	}
-	Some((((old_len.saturating_sub(removed_bytes)) * 100) / old_len.max(new_len)) as u8)
+	let max_len = old_len.max(prepared.new.data.as_slice()?.len());
+	Some(
+		(old_len.saturating_sub(removed_bytes) * 100)
+			.checked_div(max_len)
+			.map_or(100, |pct| pct as u8),
+	)
 }
 
 struct GitHunks<'a> {
 	out:      &'a mut String,
 	old_data: &'a [u8],
-	/// Remaining-budget check threaded from `render_change`; `None` when the
-	/// caller set no `max_bytes`.
 	budget:   Option<RenderBudget>,
 	context:  FunctionContext<'a>,
 }
@@ -1085,23 +1167,49 @@ impl<'a> GitHunks<'a> {
 	fn new(out: &'a mut String, old_data: &'a [u8], budget: Option<RenderBudget>) -> Self {
 		Self { out, old_data, budget, context: FunctionContext::default() }
 	}
+
+	fn check_budget(&self) -> std::io::Result<()> {
+		if let Some(budget) = self.budget
+			&& self.out.len() > budget.remaining()
+		{
+			return Err(std::io::Error::other(BudgetExceeded));
+		}
+		Ok(())
+	}
+
+	/// Single-pass UTF-8 check + pre-conversion budget guard (3x worst case for
+	/// invalid bytes becoming U+FFFD) + append without allocating on valid
+	/// UTF-8.
+	fn push_bytes_budgeted(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+		let within = |extra: usize| {
+			self
+				.budget
+				.is_none_or(|b| self.out.len().saturating_add(extra) <= b.remaining())
+		};
+		if let Ok(text) = std::str::from_utf8(bytes) {
+			if !within(text.len()) {
+				return Err(std::io::Error::other(BudgetExceeded));
+			}
+			self.out.push_str(text);
+		} else {
+			if !within(bytes.len().saturating_mul(3)) {
+				return Err(std::io::Error::other(BudgetExceeded));
+			}
+			self.out.push_str(&String::from_utf8_lossy(bytes));
+		}
+		Ok(())
+	}
 }
 
-/// Funcname scan state for hunk headers. Hunks arrive in ascending order, so
-/// each lookup resumes where the previous one stopped and keeps the last
-/// match, like git's xemit, instead of rescanning from the top per hunk.
+/// Incremental funcname scanner: hunks arrive ascending, matching git's xemit.
 #[derive(Default)]
 struct FunctionContext<'a> {
-	/// Lines of `old_data` scanned so far.
 	lines:  usize,
-	/// Byte offset of the next unscanned line; past the end once exhausted.
 	offset: usize,
 	last:   Option<&'a [u8]>,
 }
 
 impl<'a> FunctionContext<'a> {
-	/// The funcname for a hunk starting at 1-based line `hunk_start`: the last
-	/// earlier line accepted by git's default rule.
 	fn before(&mut self, data: &'a [u8], hunk_start: u32) -> Option<&'a [u8]> {
 		let wanted = usize::try_from(hunk_start.saturating_sub(1)).ok()?;
 		if wanted < self.lines {
@@ -1109,10 +1217,7 @@ impl<'a> FunctionContext<'a> {
 		}
 		while self.lines < wanted && self.offset <= data.len() {
 			let rest = &data[self.offset..];
-			let len = rest
-				.iter()
-				.position(|&byte| byte == b'\n')
-				.unwrap_or(rest.len());
+			let len = rest.iter().position(|&b| b == b'\n').unwrap_or(rest.len());
 			if let Some(name) = git_funcname(&rest[..len]) {
 				self.last = Some(name);
 			}
@@ -1123,9 +1228,8 @@ impl<'a> FunctionContext<'a> {
 	}
 }
 
-/// git's default funcname rule (xemit's `def_ff`): the line starts with an
-/// ASCII letter, `_` or `$`; it is cut to 80 bytes, then trailing whitespace
-/// is trimmed.
+/// git's default `def_ff`: starts with ASCII letter, `_`, or `$`; capped to
+/// 80 bytes with trailing whitespace trimmed.
 fn git_funcname(line: &[u8]) -> Option<&[u8]> {
 	let first = *line.first()?;
 	if !(first.is_ascii_alphabetic() || first == b'_' || first == b'$') {
@@ -1134,98 +1238,38 @@ fn git_funcname(line: &[u8]) -> Option<&[u8]> {
 	let line = &line[..line.len().min(80)];
 	let end = line
 		.iter()
-		.rposition(|byte| !matches!(byte, b' ' | b'\t' | b'\n' | b'\x0b' | b'\x0c' | b'\r'))
-		.map_or(0, |index| index + 1);
+		.rposition(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\x0b' | b'\x0c' | b'\r'))
+		.map_or(0, |i| i + 1);
 	Some(&line[..end])
 }
 
-/// Conservative worst-case byte length `bytes` will occupy in `self.out`
-/// once `String::from_utf8_lossy` converts it: the exact length when
-/// `bytes` is already valid UTF-8 (no allocation needed to know that), or
-/// 3x its length otherwise, since `from_utf8_lossy` replaces each maximal
-/// invalid UTF-8 subsequence with one 3-byte U+FFFD. Computed before the
-/// (potentially huge) lossy conversion runs, so a budget check can refuse
-/// an oversized append without ever performing it.
-const fn lossy_conversion_bound(bytes: &[u8]) -> usize {
-	match std::str::from_utf8(bytes) {
-		Ok(text) => text.len(),
-		Err(_) => bytes.len().saturating_mul(3),
-	}
-}
-
-impl GitHunks<'_> {
-	/// `Err` once `self.out` has grown past what the budget leaves for this
-	/// change; checked after every write below so a hunk (or a single very
-	/// long line within one) stops as soon as it crosses the remaining cap
-	/// instead of finishing unconditionally.
-	fn check_budget(&self) -> std::io::Result<()> {
-		if let Some(budget) = self.budget
-			&& self.out.len() > budget.remaining()
-		{
-			return Err(std::io::Error::other(BudgetExceeded));
-		}
-		Ok(())
-	}
-
-	/// `Err` once appending `bytes` lossy-converted would grow `self.out`
-	/// past what the budget leaves, using `lossy_conversion_bound` computed
-	/// before the conversion runs — the same guard `check_budget` performs
-	/// after the fact, but early enough to refuse the append itself instead
-	/// of performing it first. Every site that lossy-converts caller-sized
-	/// bytes onto `self.out` (the function-context line, an ordinary hunk
-	/// line) must call this before converting, not only `check_budget` after.
-	fn check_budget_for(&self, bytes: &[u8]) -> std::io::Result<()> {
-		if let Some(budget) = self.budget
-			&& self.out.len().saturating_add(lossy_conversion_bound(bytes)) > budget.remaining()
-		{
-			return Err(std::io::Error::other(BudgetExceeded));
-		}
-		Ok(())
-	}
-}
-
-impl gix::diff::blob::unified_diff::ConsumeHunk for GitHunks<'_> {
+impl unified_diff::ConsumeHunk for GitHunks<'_> {
 	type Out = ();
 
 	fn consume_hunk(
 		&mut self,
-		header: gix::diff::blob::unified_diff::HunkHeader,
-		lines: &[(gix::diff::blob::unified_diff::DiffLineKind, &[u8])],
+		header: unified_diff::HunkHeader,
+		lines: &[(unified_diff::DiffLineKind, &[u8])],
 	) -> std::io::Result<()> {
-		let old_start = zero_start(header.before_hunk_start, header.before_hunk_len);
-		let new_start = zero_start(header.after_hunk_start, header.after_hunk_len);
+		let (old_s, old_l) = (header.before_hunk_start, header.before_hunk_len);
+		let (new_s, new_l) = (header.after_hunk_start, header.after_hunk_len);
 		self.out.push_str("@@ -");
-		push_range(self.out, old_start, header.before_hunk_len);
+		push_range(self.out, zero_start(old_s, old_l), old_l);
 		self.out.push_str(" +");
-		push_range(self.out, new_start, header.after_hunk_len);
+		push_range(self.out, zero_start(new_s, new_l), new_l);
 		self.out.push_str(" @@");
-		if let Some(function) = self.context.before(self.old_data, header.before_hunk_start) {
+		if let Some(function) = self.context.before(self.old_data, old_s) {
 			self.out.push(' ');
-			self.check_budget_for(function)?;
-			self.out.push_str(&String::from_utf8_lossy(function));
+			self.push_bytes_budgeted(function)?;
 		}
 		self.out.push('\n');
 		self.check_budget()?;
 		for &(kind, content) in lines {
 			self.out.push(kind.to_prefix());
-			// `String::from_utf8_lossy` replaces each maximal invalid UTF-8
-			// subsequence with one 3-byte U+FFFD, so a run of invalid bytes
-			// can expand this line up to 3x. Bound that worst case (or the
-			// exact cost when `content` is already valid UTF-8) before
-			// converting: computing the lossy string first would already
-			// have performed the oversized allocation this check exists to
-			// prevent, on a single line with no embedded newline to stop it.
-			self.check_budget_for(content)?;
-			self.out.push_str(&String::from_utf8_lossy(content));
-			// Tokens carry their terminator; a token without one is the
-			// final line of a file that does not end in a newline.
+			self.push_bytes_budgeted(content)?;
 			if content.last() != Some(&b'\n') {
-				self.out.push('\n');
-				self.out.push_str("\\ No newline at end of file\n");
+				self.out.push_str("\n\\ No newline at end of file\n");
 			}
-			// Stop as soon as this hunk's own growth crosses what remains of
-			// the budget, rather than finishing every line of a hunk (or every
-			// hunk of a change) that could by itself be many times the cap.
 			self.check_budget()?;
 		}
 		Ok(())
@@ -1245,18 +1289,12 @@ fn append_binary_body(
 		None
 	} else {
 		git_delta(source, target, literal.len())
-			.map(|delta| {
-				let size = delta.len();
-				zlib_compress(&delta).map(|compressed| (size, compressed))
-			})
+			.map(|d| zlib_compress(&d).map(|c| (d.len(), c)))
 			.transpose()?
 	};
-	if let Some((size, compressed)) =
-		delta.filter(|(_, compressed)| compressed.len() < literal.len())
-	{
-		append_binary_block(out, "delta", size, &compressed, budget)
-	} else {
-		append_binary_block(out, "literal", target.len(), &literal, budget)
+	match delta.filter(|(_, c)| c.len() < literal.len()) {
+		Some((size, compressed)) => append_binary_block(out, "delta", size, &compressed, budget),
+		None => append_binary_block(out, "literal", target.len(), &literal, budget),
 	}
 }
 
@@ -1270,11 +1308,12 @@ fn append_binary_block(
 	let _ = writeln!(out, "{kind} {size}");
 	for line in compressed.chunks(52) {
 		let len = line.len();
-		out.push(if len <= 26 {
-			char::from(b'A' + u8::try_from(len - 1).unwrap_or(0))
+		let count = if len <= 26 {
+			b'A' + u8::try_from(len - 1).unwrap_or(0)
 		} else {
-			char::from(b'a' + u8::try_from(len - 27).unwrap_or(0))
-		});
+			b'a' + u8::try_from(len - 27).unwrap_or(0)
+		};
+		out.push(char::from(count));
 		for chunk in line.chunks(4) {
 			let mut bytes = [0_u8; 4];
 			bytes[..chunk.len()].copy_from_slice(chunk);
@@ -1284,20 +1323,15 @@ fn append_binary_block(
 				*byte = BASE85[(value % 85) as usize];
 				value /= 85;
 			}
-			out.push_str(
-				std::str::from_utf8(&encoded).map_err(|err| Error::backend("git binary patch", err))?,
-			);
+			out.push_str(std::str::from_utf8(&encoded).map_err(be("git binary patch"))?);
 		}
 		out.push('\n');
-		// Stop encoding further lines once this block alone has crossed what
-		// remains of the budget: the base85 body can be built from an input
-		// already inside the cap yet still expand past it (roughly 5/4 the
-		// zlib-compressed size), so the pre-render input check alone is not
-		// enough to bound it.
+		// Base85 expands compressed bytes (~5/4x), so stop per line once over
+		// cap.
 		if let Some(budget) = budget
 			&& out.len() > budget.remaining()
 		{
-			return Err(Error::OutputTooLarge { operation: "diffText", limit: budget.limit });
+			return Err(too_large(budget.limit));
 		}
 	}
 	out.push('\n');
@@ -1314,6 +1348,7 @@ fn git_delta(source: &[u8], target: &[u8], max_size: usize) -> Option<Vec<u8>> {
 	const WINDOW: usize = 16;
 	let table = rabin_table();
 	let remove = rabin_remove_table(&table);
+	let hash_slice = |s: &[u8]| s.iter().fold(0_u32, |v, &b| rabin_update(v, b, &table));
 	let entry_count = source.len().saturating_sub(1) / WINDOW;
 	if entry_count == 0 || source.len() > u32::MAX as usize {
 		return None;
@@ -1328,10 +1363,7 @@ fn git_delta(source: &[u8], target: &[u8], max_size: usize) -> Option<Vec<u8>> {
 	let mut previous = u32::MAX;
 	for block in (1..=entry_count).rev() {
 		let end = block * WINDOW;
-		let mut hash = 0_u32;
-		for &byte in &source[end - WINDOW + 1..=end] {
-			hash = rabin_update(hash, byte, &table);
-		}
+		let hash = hash_slice(&source[end - WINDOW + 1..=end]);
 		if hash == previous {
 			if let Some(entry) = raw.last_mut() {
 				entry.offset = end;
@@ -1358,18 +1390,20 @@ fn git_delta(source: &[u8], target: &[u8], max_size: usize) -> Option<Vec<u8>> {
 	out.push(0);
 	let initial = target.len().min(WINDOW);
 	out.extend_from_slice(&target[..initial]);
-	let mut insert_count = initial;
-	let mut position = initial;
-	let mut hash = target[..initial]
-		.iter()
-		.fold(0_u32, |value, &byte| rabin_update(value, byte, &table));
-	let mut match_offset = 0_usize;
-	let mut match_size = 0_usize;
+	let (mut insert_count, mut position) = (initial, initial);
+	let mut hash = hash_slice(&target[..initial]);
+	let (mut match_offset, mut match_size) = (0_usize, 0_usize);
+	let finish_insert = |buf: &mut Vec<u8>, count: &mut usize| -> Option<()> {
+		let slot = buf.len() - *count - 1;
+		buf[slot] = u8::try_from(*count).ok()?;
+		*count = 0;
+		Some(())
+	};
 
 	while position < target.len() {
 		if match_size < 4096 {
-			hash ^= remove[target[position - WINDOW] as usize];
-			hash = rabin_update(hash, target[position], &table);
+			let rolled = hash ^ remove[target[position - WINDOW] as usize];
+			hash = rabin_update(rolled, target[position], &table);
 			for entry in &buckets[hash as usize & mask] {
 				if entry.hash != hash {
 					continue;
@@ -1383,15 +1417,13 @@ fn git_delta(source: &[u8], target: &[u8], max_size: usize) -> Option<Vec<u8>> {
 					length += 1;
 				}
 				if length > match_size {
-					match_size = length;
-					match_offset = entry.offset;
+					(match_size, match_offset) = (length, entry.offset);
 					if match_size >= 4096 {
 						break;
 					}
 				}
 			}
 		}
-
 		if match_size < 4 {
 			if insert_count == 0 {
 				out.push(0);
@@ -1400,9 +1432,7 @@ fn git_delta(source: &[u8], target: &[u8], max_size: usize) -> Option<Vec<u8>> {
 			position += 1;
 			insert_count += 1;
 			if insert_count == 0x7f {
-				let slot = out.len() - insert_count - 1;
-				out[slot] = u8::try_from(insert_count).ok()?;
-				insert_count = 0;
+				finish_insert(&mut out, &mut insert_count)?;
 			}
 			match_size = 0;
 		} else {
@@ -1422,12 +1452,9 @@ fn git_delta(source: &[u8], target: &[u8], max_size: usize) -> Option<Vec<u8>> {
 					}
 				}
 				if insert_count != 0 {
-					let slot = out.len() - insert_count - 1;
-					out[slot] = u8::try_from(insert_count).ok()?;
+					finish_insert(&mut out, &mut insert_count)?;
 				}
-				insert_count = 0;
 			}
-
 			let leftover = match_size.saturating_sub(0x10000);
 			match_size -= leftover;
 			push_delta_copy(&mut out, match_offset, match_size);
@@ -1439,9 +1466,7 @@ fn git_delta(source: &[u8], target: &[u8], max_size: usize) -> Option<Vec<u8>> {
 				leftover
 			};
 			if match_size < 4096 && position >= WINDOW {
-				hash = target[position - WINDOW..position]
-					.iter()
-					.fold(0_u32, |value, &byte| rabin_update(value, byte, &table));
+				hash = hash_slice(&target[position - WINDOW..position]);
 			}
 		}
 		if out.len() > max_size {
@@ -1449,8 +1474,7 @@ fn git_delta(source: &[u8], target: &[u8], max_size: usize) -> Option<Vec<u8>> {
 		}
 	}
 	if insert_count != 0 {
-		let slot = out.len() - insert_count - 1;
-		out[slot] = u8::try_from(insert_count).ok()?;
+		finish_insert(&mut out, &mut insert_count)?;
 	}
 	Some(out)
 }
@@ -1459,10 +1483,10 @@ fn rabin_table() -> [u32; 256] {
 	const POLYNOMIAL: u32 = 0xab59_b4d1;
 	let mut basis = [0_u32; 8];
 	basis[0] = POLYNOMIAL;
-	for index in 1..basis.len() {
-		let previous = basis[index - 1];
-		basis[index] = (previous << 1)
-			^ if previous & 0x4000_0000 != 0 {
+	for i in 1..basis.len() {
+		let prev = basis[i - 1];
+		basis[i] = (prev << 1)
+			^ if prev & 0x4000_0000 != 0 {
 				POLYNOMIAL
 			} else {
 				0
@@ -1470,9 +1494,9 @@ fn rabin_table() -> [u32; 256] {
 	}
 	let mut table = [0_u32; 256];
 	for (value, slot) in table.iter_mut().enumerate() {
-		for (bit, basis) in basis.iter().enumerate() {
+		for (bit, b) in basis.iter().enumerate() {
 			if value & (1 << bit) != 0 {
-				*slot ^= basis;
+				*slot ^= b;
 			}
 		}
 	}
@@ -1482,31 +1506,26 @@ fn rabin_table() -> [u32; 256] {
 fn rabin_remove_table(table: &[u32; 256]) -> [u32; 256] {
 	let mut remove = [0_u32; 256];
 	for (byte, slot) in remove.iter_mut().enumerate() {
-		let mut value = byte as u32;
-		for _ in 0..15 {
-			value = rabin_update(value, 0, table);
-		}
-		*slot = value;
+		*slot = (0..15).fold(byte as u32, |v, _| rabin_update(v, 0, table));
 	}
 	remove
 }
 
-fn rabin_update(value: u32, byte: u8, table: &[u32; 256]) -> u32 {
-	(value << 8 | u32::from(byte)) ^ table[(value >> 23) as u8 as usize]
+const fn rabin_update(value: u32, byte: u8, table: &[u32; 256]) -> u32 {
+	(value << 8 | byte as u32) ^ table[(value >> 23) as u8 as usize]
 }
 
 fn cull_delta_bucket(bucket: &mut Vec<DeltaEntry>) {
 	let original_len = bucket.len();
 	let mut kept = Vec::with_capacity(64);
-	let mut accumulator = 0_isize;
-	let mut index = 0;
-	while index < original_len && kept.len() < 64 {
-		accumulator += (original_len - 64) as isize;
-		kept.push(bucket[index]);
-		index += 1;
-		while accumulator > 0 && index < original_len {
-			index += 1;
-			accumulator -= 64;
+	let (mut acc, mut i) = (0_isize, 0);
+	while i < original_len && kept.len() < 64 {
+		acc += (original_len - 64) as isize;
+		kept.push(bucket[i]);
+		i += 1;
+		while acc > 0 && i < original_len {
+			i += 1;
+			acc -= 64;
 		}
 	}
 	*bucket = kept;
@@ -1524,25 +1543,17 @@ fn push_delta_copy(out: &mut Vec<u8>, offset: usize, size: usize) {
 	let mut opcode = 0x80_u8;
 	let slot = out.len();
 	out.push(0);
-	for index in 0..4 {
-		let byte = ((offset >> (index * 8)) & 0xff) as u8;
-		if byte != 0 {
-			opcode |= 1 << index;
-			out.push(byte);
-		}
-	}
-	for index in 0..2 {
-		let byte = ((size >> (index * 8)) & 0xff) as u8;
-		if byte != 0 {
-			opcode |= 0x10 << index;
-			out.push(byte);
+	for (count, val, bit_base) in [(4, offset, 1_u8), (2, size, 0x10_u8)] {
+		for index in 0..count {
+			let byte = ((val >> (index * 8)) & 0xff) as u8;
+			if byte != 0 {
+				opcode |= bit_base << index;
+				out.push(byte);
+			}
 		}
 	}
 	out[slot] = opcode;
 }
-
-const BASE85: &[u8; 85] =
-	b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~";
 
 fn zlib_compress(data: &[u8]) -> Result<Vec<u8>> {
 	let mut writer =
@@ -1550,7 +1561,7 @@ fn zlib_compress(data: &[u8]) -> Result<Vec<u8>> {
 	writer
 		.write_all(data)
 		.and_then(|()| writer.flush())
-		.map_err(|err| Error::backend("git binary patch", err))?;
+		.map_err(be("git binary patch"))?;
 	Ok(writer.into_inner())
 }
 
@@ -1560,17 +1571,17 @@ fn object_bytes(repo: &gix::Repository, id: gix::ObjectId) -> Result<Vec<u8>> {
 	}
 	repo
 		.find_object(id)
-		.map(|object| object.detach().data)
-		.map_err(|err| Error::backend("git diff object", err))
+		.map(|o| o.detach().data)
+		.map_err(be("git diff object"))
 }
 
 struct NoIndexFile {
 	data: Vec<u8>,
-	mode: gix::objs::tree::EntryMode,
+	mode: EntryMode,
 }
 
 fn read_no_index_file(root: &Path, path: &Path) -> Result<Option<NoIndexFile>> {
-	if is_null_device(path) {
+	if path == "/dev/null" || path.to_string_lossy().eq_ignore_ascii_case("NUL") {
 		return Ok(None);
 	}
 	let resolved = if path.is_absolute() {
@@ -1585,20 +1596,17 @@ fn read_no_index_file(root: &Path, path: &Path) -> Result<Option<NoIndexFile>> {
 	};
 	let file_type = metadata.file_type();
 	let (data, kind) = if file_type.is_symlink() {
-		let target = std::fs::read_link(&resolved)?;
-		(os_path_bytes(&target), gix::objs::tree::EntryKind::Link)
+		(os_path_bytes(&std::fs::read_link(&resolved)?), EntryKind::Link)
 	} else if file_type.is_file() {
 		let kind = if is_executable(&metadata) {
-			gix::objs::tree::EntryKind::BlobExecutable
+			EntryKind::BlobExecutable
 		} else {
-			gix::objs::tree::EntryKind::Blob
+			EntryKind::Blob
 		};
 		(std::fs::read(&resolved)?, kind)
 	} else {
-		return Err(Error::backend(
-			"git diff --no-index",
-			format!("unsupported filesystem entry: {}", resolved.display()),
-		));
+		let msg = format!("unsupported filesystem entry: {}", resolved.display());
+		return Err(Error::backend("git diff --no-index", msg));
 	};
 	Ok(Some(NoIndexFile { data, mode: kind.into() }))
 }
@@ -1608,11 +1616,11 @@ fn write_no_index_blob(
 	file: Option<&NoIndexFile>,
 ) -> Result<Option<gix::ObjectId>> {
 	file
-		.map(|file| {
+		.map(|f| {
 			repo
-				.write_blob(&file.data)
+				.write_blob(&f.data)
 				.map(gix::Id::detach)
-				.map_err(|err| Error::backend("git diff --no-index", err))
+				.map_err(be("git diff --no-index"))
 		})
 		.transpose()
 }
@@ -1624,10 +1632,6 @@ fn no_index_label(root: &Path, path: &Path) -> String {
 		path
 	};
 	path.to_string_lossy().replace('\\', "/")
-}
-
-fn is_null_device(path: &Path) -> bool {
-	path == "/dev/null" || path.to_string_lossy().eq_ignore_ascii_case("NUL")
 }
 
 #[cfg(unix)]
@@ -1662,20 +1666,15 @@ fn make_pathspec<'repo>(
 		return Ok(None);
 	}
 	let index = load_index_or_empty(repo, "git diff pathspec")?;
+	let source = if worktree {
+		gix::worktree::stack::state::attributes::Source::WorktreeThenIdMapping
+	} else {
+		gix::worktree::stack::state::attributes::Source::IdMapping
+	};
 	repo
-		.pathspec(
-			false,
-			bstring_patterns(files),
-			worktree,
-			&index,
-			if worktree {
-				gix::worktree::stack::state::attributes::Source::WorktreeThenIdMapping
-			} else {
-				gix::worktree::stack::state::attributes::Source::IdMapping
-			},
-		)
+		.pathspec(false, bstring_patterns(files), worktree, &index, source)
 		.map(Some)
-		.map_err(|err| Error::backend("git diff pathspec", err))
+		.map_err(be("git diff pathspec"))
 }
 
 fn bstring_patterns(files: &[String]) -> Vec<BString> {
@@ -1685,7 +1684,7 @@ fn bstring_patterns(files: &[String]) -> Vec<BString> {
 		.collect()
 }
 
-fn index_mode(mode: gix::index::entry::Mode) -> Result<Option<gix::objs::tree::EntryMode>> {
+fn index_mode(mode: gix::index::entry::Mode) -> Result<Option<EntryMode>> {
 	mode
 		.to_tree_entry_mode()
 		.map(Some)
@@ -1696,17 +1695,14 @@ fn path_string(path: &BStr) -> String {
 	String::from_utf8_lossy(path).into_owned()
 }
 
-fn display_id(id: gix::ObjectId, full: bool) -> String {
+fn push_display_id(out: &mut String, id: gix::ObjectId, full: bool) {
 	if id.is_null() {
-		if full {
-			"0".repeat(id.kind().len_in_hex())
-		} else {
-			"0000000".to_owned()
-		}
+		out.extend(std::iter::repeat_n('0', if full { id.kind().len_in_hex() } else { 7 }));
 	} else if full {
-		id.to_string()
+		let _ = write!(out, "{id}");
 	} else {
-		id.to_string().chars().take(7).collect()
+		let hex = id.to_string();
+		out.push_str(&hex[..hex.len().min(7)]);
 	}
 }
 
@@ -1728,36 +1724,23 @@ fn push_range(out: &mut String, start: u32, len: u32) {
 }
 
 fn push_diff_header(out: &mut String, old_path: &str, new_path: &str) {
-	// Paths with spaces stay verbatim whenever that header parses back to
-	// the same paths; anything ambiguous or corrupting is C-quoted instead.
-	// No spaces means the single separator parses back to these paths, so
-	// skip the verbatim allocation on the common path.
-	let resolvable = if old_path.contains(' ') || new_path.contains(' ') {
+	// Spaces stay verbatim when `split_unquoted_paths` recovers both paths;
+	// ambiguous or corrupting paths are C-quoted.
+	let force_quote = if old_path.contains(' ') || new_path.contains(' ') {
 		let verbatim = format!("a/{old_path} b/{new_path}");
-		split_unquoted_paths(&verbatim).is_some_and(|(old, new)| old == old_path && new == new_path)
+		!split_unquoted_paths(&verbatim).is_some_and(|(old, new)| old == old_path && new == new_path)
 	} else {
-		true
+		false
 	};
 	out.push_str("diff --git ");
-	push_header_side(out, "a/", old_path, resolvable);
+	push_path(out, "a/", old_path, force_quote);
 	out.push(' ');
-	push_header_side(out, "b/", new_path, resolvable);
+	push_path(out, "b/", new_path, force_quote);
 	out.push('\n');
 }
 
-fn push_header_side(out: &mut String, prefix: &str, path: &str, resolvable: bool) {
-	if resolvable && !path_needs_quoting(path) {
-		out.push_str(prefix);
-		out.push_str(path);
-	} else {
-		write_quoted_path(out, prefix, path);
-	}
-}
-
-/// Write a `---`/`+++`/`rename` path, quoting it only when verbatim output
-/// would corrupt the record (quotes, backslashes, control bytes).
-fn push_record_path(out: &mut String, prefix: &str, path: &str) {
-	if path_needs_quoting(path) {
+fn push_path(out: &mut String, prefix: &str, path: &str, force_quote: bool) {
+	if force_quote || path_needs_quoting(path) {
 		write_quoted_path(out, prefix, path);
 	} else {
 		out.push_str(prefix);
@@ -1765,31 +1748,31 @@ fn push_record_path(out: &mut String, prefix: &str, path: &str) {
 	}
 }
 
-fn push_old_path(out: &mut String, change: &FileChange) {
-	if change.old_mode.is_some() {
-		push_record_path(out, "a/", &change.old_path);
+fn push_side(out: &mut String, present: bool, prefix: &str, path: &str) {
+	if present {
+		push_path(out, prefix, path, false);
 	} else {
 		out.push_str("/dev/null");
 	}
 }
 
-fn push_new_path(out: &mut String, change: &FileChange) {
-	if change.new_mode.is_some() {
-		push_record_path(out, "b/", &change.new_path);
-	} else {
-		out.push_str("/dev/null");
-	}
+fn push_diff_markers(out: &mut String, change: &FileChange) {
+	out.push_str("--- ");
+	push_side(out, change.old_mode.is_some(), "a/", &change.old_path);
+	out.push_str("\n+++ ");
+	push_side(out, change.new_mode.is_some(), "b/", &change.new_path);
+	out.push('\n');
 }
 
 fn sort_changes(changes: &mut [FileChange]) {
-	changes.sort_unstable_by(|left, right| {
-		left
-			.new_path
+	changes.sort_unstable_by(|l, r| {
+		l.new_path
 			.as_bytes()
-			.cmp(right.new_path.as_bytes())
-			.then_with(|| left.old_path.as_bytes().cmp(right.old_path.as_bytes()))
+			.cmp(r.new_path.as_bytes())
+			.then_with(|| l.old_path.as_bytes().cmp(r.old_path.as_bytes()))
 	});
 }
+
 #[cfg(test)]
 mod tests {
 	use std::{fs, path::Path, process::Command};

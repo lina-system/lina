@@ -700,9 +700,14 @@ impl Reader {
 		} else {
 			decode::decode(&response.body, content_type_opt, is_html)
 		};
-		let mut blocked = wall::http(status, &response.headers, &text);
-		let rendered = (ok && is_html && !self.options.raw && blocked.is_none())
-			.then(|| render::render(&text, Some(&page_url), &self.options.render));
+		// Parse HTML once and reuse across wall check, rendering, and refresh
+		// scan.
+		let parsed_doc = is_html.then(|| dom::parse(&text).unwrap_or_default());
+		let mut blocked = wall::http_with_doc(status, &response.headers, &text, parsed_doc.as_ref());
+		let rendered = (ok && is_html && !self.options.raw && blocked.is_none()).then(|| {
+			let doc = parsed_doc.as_ref().expect("is_html");
+			render::render_doc(doc, Some(&page_url), &self.options.render)
+		});
 		if let Some(Rendered { verdict: Verdict::Wall(name), .. }) = &rendered {
 			blocked = Some(name.clone());
 		}
@@ -785,9 +790,9 @@ impl Reader {
 			.and_then(|value| facts::parse_refresh(value, &page_url))
 			.or_else(|| match &rendered {
 				Some(rendered) => rendered.facts.refresh.clone(),
-				None if is_html && mentions_refresh(&text) => dom::parse(&text)
-					.ok()
-					.and_then(|nodes| facts::collect(&nodes, &page_url).refresh),
+				None if is_html && mentions_refresh(&text) => parsed_doc
+					.as_ref()
+					.and_then(|doc| facts::collect_refresh(doc, &page_url)),
 				None => None,
 			});
 		if let Some(refresh) = refresh
@@ -831,8 +836,10 @@ impl Reader {
 			});
 		}
 		if kind == Kind::Html {
-			let rendered = rendered
-				.unwrap_or_else(|| render::render(&text, Some(&page_url), &self.options.render));
+			let rendered = rendered.unwrap_or_else(|| {
+				let doc = parsed_doc.as_ref().expect("is_html");
+				render::render_doc(doc, Some(&page_url), &self.options.render)
+			});
 			return self.html(Html {
 				url: page_url,
 				status,
@@ -1110,15 +1117,18 @@ impl Reader {
 	) -> Option<Page> {
 		let url = Url::parse(url).ok()?;
 		let prefix = &response.body[..response.body.len().min(SNIFF_BYTES)];
-		let text = decode::decode(&response.body, content_type, true);
 		if sniff::classify(content_type, &url, prefix) != Kind::Html
 			|| url.host() != page.host()
 			|| wall::is_login_url(&url)
-			|| wall::http(response.status, &response.headers, &text).is_some()
 		{
 			return None;
 		}
-		let rendered = render::render(&text, Some(&url), &self.options.render);
+		let text = decode::decode(&response.body, content_type, true);
+		let doc = dom::parse(&text).unwrap_or_default();
+		if wall::http_with_doc(response.status, &response.headers, &text, Some(&doc)).is_some() {
+			return None;
+		}
+		let rendered = render::render_doc(&doc, Some(&url), &self.options.render);
 		if renders_to_nothing(&rendered) {
 			return None;
 		}

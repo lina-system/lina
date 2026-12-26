@@ -2,18 +2,20 @@
 
 use std::{
 	collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
+	fmt::Write as _,
 	path::{Path, PathBuf},
 };
 
 use gix::bstr::ByteSlice;
 
 use super::{
-	GitRepo,
+	GitRepo, cli,
 	filter::WorktreeFilter,
-	open::{load_index_or_empty, status_with_fresh_index},
+	open::{fast_status_summary, load_index_or_empty, status_with_fresh_index},
+	path_matches,
 };
 use crate::{
-	error::{Error, Result},
+	error::{Error, Result, be},
 	types::{
 		CommitAuthor, CommitDetails, HeadState, ShowResult, StatusOptions, StatusSummary, TreeEntry,
 		UntrackedMode, WorktreeEntry,
@@ -21,7 +23,7 @@ use crate::{
 };
 
 /// Bytes retained from a porcelain capture that only has to answer "any change
-/// at all?". One status entry is enough; a few KiB leaves room for long paths.
+/// at all?".
 const DIRTY_PROBE_CAPTURE_LIMIT: usize = 4 * 1024;
 
 impl GitRepo {
@@ -40,15 +42,14 @@ impl GitRepo {
 			});
 		}
 		let content = std::fs::read_to_string(&self.info().head_path)?;
-		let value = content.trim();
-		if let Some(ref_name) = value.strip_prefix("ref:").map(str::trim) {
-			return Ok(HeadState::Ref {
+		match parse_head_target(&content) {
+			Ok(ref_name) => Ok(HeadState::Ref {
 				ref_name: ref_name.to_owned(),
 				branch:   ref_name.strip_prefix("refs/heads/").map(str::to_owned),
 				commit:   self.peel_symbolic(self.read_ref(ref_name)?)?,
-			});
+			}),
+			Err(commit) => Ok(HeadState::Detached { commit }),
 		}
-		Ok(HeadState::Detached { commit: nonempty(value) })
 	}
 
 	/// Return the commit currently named by HEAD, if HEAD is born.
@@ -67,15 +68,12 @@ impl GitRepo {
 	/// Return the default branch advertised by origin or upstream.
 	pub fn default_branch(&self) -> Result<Option<String>> {
 		for remote in ["origin", "upstream"] {
-			let name = format!("refs/remotes/{remote}/HEAD");
-			let Some(value) = self.read_ref(&name)? else {
-				continue;
-			};
-			let Some(target) = value.strip_prefix("ref:").map(str::trim) else {
-				continue;
-			};
-			let prefix = format!("refs/remotes/{remote}/");
-			if let Some(branch) = target.strip_prefix(&prefix).filter(|v| !v.is_empty()) {
+			if let Some(value) = self.read_ref(&format!("refs/remotes/{remote}/HEAD"))?
+				&& let Some(target) = value.strip_prefix("ref:").map(str::trim)
+				&& let Some(branch) = target
+					.strip_prefix(&format!("refs/remotes/{remote}/"))
+					.filter(|v| !v.is_empty())
+			{
 				return Ok(Some(branch.to_owned()));
 			}
 		}
@@ -91,19 +89,16 @@ impl GitRepo {
 			return cli_try(self.root(), &["rev-parse", "--verify", name]);
 		}
 		if name.starts_with("refs/") {
-			return self
-				.read_ref(name)
-				.and_then(|value| self.peel_symbolic(value));
+			return self.read_ref(name).and_then(|v| self.peel_symbolic(v));
 		}
 		let repo = self.gix()?;
-		match repo.rev_parse_single(name) {
-			Ok(id) => Ok(Some(id.detach().to_string())),
-			Err(_) => Ok(None),
-		}
+		Ok(repo
+			.rev_parse_single(name)
+			.ok()
+			.map(|id| id.detach().to_string()))
 	}
 
-	/// Abbreviate the object `rev` names to its shortest unambiguous id
-	/// (honoring `core.abbrev`), as `git rev-parse --short` does.
+	/// Abbreviate `rev` to its shortest unambiguous id (honoring `core.abbrev`).
 	pub fn short_id(&self, rev: &str) -> Result<String> {
 		if self.is_reftable() {
 			return Ok(cli_text(self.root(), &["rev-parse", "--short", rev])?
@@ -111,16 +106,10 @@ impl GitRepo {
 				.to_owned());
 		}
 		let repo = self.gix()?;
-		let id = repo
-			.rev_parse_single(rev)
-			.map_err(|err| Error::backend("git rev-parse", err))?;
-		Ok(id
-			.shorten()
-			.map_err(|err| Error::backend("git rev-parse", err))?
-			.to_string())
+		let id = repo.rev_parse_single(rev).map_err(be("git rev-parse"))?;
+		Ok(id.shorten().map_err(be("git rev-parse"))?.to_string())
 	}
 
-	/// Test whether a ref or revision resolves.
 	pub fn ref_exists(&self, name: &str) -> Result<bool> {
 		Ok(self.resolve_ref(name)?.is_some())
 	}
@@ -141,17 +130,11 @@ impl GitRepo {
 			return Ok(Vec::new());
 		};
 		let repo = self.gix()?;
-		let refs = repo
-			.references()
-			.map_err(|err| Error::backend("git tags", err))?;
-		let iter = refs.tags().map_err(|err| Error::backend("git tags", err))?;
+		let refs = repo.references().map_err(be("git tags"))?;
 		let mut tags = Vec::new();
-		for reference in iter {
-			let mut reference = reference.map_err(|err| Error::backend("git tags", err))?;
-			let id = reference
-				.peel_to_id()
-				.map_err(|err| Error::backend("git tags", err))?;
-			if id == target
+		for reference in refs.tags().map_err(be("git tags"))? {
+			let mut reference = reference.map_err(be("git tags"))?;
+			if reference.peel_to_id().map_err(be("git tags"))? == target
 				&& let Some(name) = reference
 					.name()
 					.as_bstr()
@@ -162,7 +145,7 @@ impl GitRepo {
 				tags.push(name.to_owned());
 			}
 		}
-		version_sort_desc(&mut tags);
+		tags.sort_by(|a, b| version_key(b).cmp(&version_key(a)).then_with(|| b.cmp(a)));
 		Ok(tags)
 	}
 
@@ -177,20 +160,15 @@ impl GitRepo {
 			return cli_lines(self.root(), &args);
 		}
 		let repo = self.gix()?;
-		let refs = repo
-			.references()
-			.map_err(|err| Error::backend("git branch", err))?;
-		let iter = refs
-			.all()
-			.map_err(|err| Error::backend("git branch", err))?;
+		let refs = repo.references().map_err(be("git branch"))?;
 		let mut out = Vec::new();
-		for reference in iter {
-			let reference = reference.map_err(|err| Error::backend("git branch", err))?;
+		for reference in refs.all().map_err(be("git branch"))? {
+			let reference = reference.map_err(be("git branch"))?;
 			let name = reference
 				.name()
 				.as_bstr()
 				.to_str()
-				.map_err(|err| Error::backend("git branch", err))?;
+				.map_err(be("git branch"))?;
 			if let Some(short) = name.strip_prefix("refs/heads/") {
 				out.push(short.to_owned());
 			} else if all && let Some(short) = name.strip_prefix("refs/remotes/") {
@@ -201,114 +179,73 @@ impl GitRepo {
 		Ok(out)
 	}
 
-	/// Whether default porcelain status reports a staged, unstaged, or untracked
-	/// change.
-	///
-	/// Runs the same subprocess as [`Self::status_porcelain`] rather than its
-	/// own in-process walk: this is a whole-worktree status with no pathspec,
-	/// the exact shape whose peak memory and worker-thread spawn failures
-	/// belong out of process (see [`Self::status_porcelain`]). Measured on a
-	/// clean 4 GiB worktree the subprocess is also faster than the in-process
-	/// walk, which no longer gets to stop at the first change.
-	///
-	/// The answer is a boolean, so the capture is capped at the first entries
-	/// and the rest of the output is dropped as it arrives — a worktree with
-	/// 100k untracked paths cannot make this allocate megabytes to decide
-	/// `true`.
+	/// Whether default porcelain status reports any change; capped so huge
+	/// untracked trees cannot allocate megabytes to decide `true`.
 	pub fn is_dirty(&self) -> Result<bool> {
 		self
 			.status_porcelain_capped(&StatusOptions::default(), DIRTY_PROBE_CAPTURE_LIMIT)
 			.map(|status| !status.is_empty())
 	}
 
-	/// Whether a merge, rebase, cherry-pick, revert, or `am` is underway in
-	/// this checkout: the index holds unmerged entries, or the operation's
-	/// state files remain because it is resolved but not yet committed or
-	/// aborted (a phase `git ls-files --unmerged` no longer reports). A rebase
-	/// is underway while its state directory exists; git leaves `REBASE_HEAD`
-	/// behind after one finishes.
+	/// Whether a merge, rebase, cherry-pick, revert, `am`, or unmerged index
+	/// is active in this checkout.
 	pub fn operation_in_progress(&self) -> Result<bool> {
 		Ok(self.operation_kind()?.is_some())
 	}
 
-	/// Name the operation underway in this checkout, or `unmerged-index` for
-	/// unresolved index entries without an operation's state files.
-	///
-	/// Rebase state takes precedence over individual replayed commits. The
-	/// `applying` marker distinguishes `git am` from the apply rebase backend.
+	/// Name the operation underway, or `unmerged-index` for bare conflicts.
 	pub fn operation_kind(&self) -> Result<Option<&'static str>> {
 		let git_dir = &self.info.git_dir;
 		if git_dir.join("rebase-merge").exists() {
 			return Ok(Some("rebase"));
 		}
 		if git_dir.join("rebase-apply").exists() {
-			return Ok(Some(if git_dir.join("rebase-apply/applying").exists() {
-				"am"
-			} else {
-				"rebase"
-			}));
+			let am = git_dir.join("rebase-apply/applying").exists();
+			return Ok(Some(if am { "am" } else { "rebase" }));
 		}
-		for (marker, kind) in
-			[("MERGE_HEAD", "merge"), ("CHERRY_PICK_HEAD", "cherry-pick"), ("REVERT_HEAD", "revert")]
-		{
+		let markers =
+			[("MERGE_HEAD", "merge"), ("CHERRY_PICK_HEAD", "cherry-pick"), ("REVERT_HEAD", "revert")];
+		for (marker, kind) in markers {
 			if git_dir.join(marker).exists() {
 				return Ok(Some(kind));
 			}
 		}
-		if let Ok(todo) = std::fs::read_to_string(git_dir.join("sequencer/todo")) {
-			for line in todo.lines().map(str::trim) {
-				if line.is_empty() || line.starts_with('#') {
-					continue;
-				}
-				if line.starts_with("revert ") {
-					return Ok(Some("revert"));
-				}
-				if line.starts_with("pick ") {
-					return Ok(Some("cherry-pick"));
-				}
-				break;
+		if let Ok(todo) = std::fs::read_to_string(git_dir.join("sequencer/todo"))
+			&& let Some(line) = todo
+				.lines()
+				.map(str::trim)
+				.find(|l| !l.is_empty() && !l.starts_with('#'))
+		{
+			if line.starts_with("revert ") {
+				return Ok(Some("revert"));
+			}
+			if line.starts_with("pick ") {
+				return Ok(Some("cherry-pick"));
 			}
 		}
 		if self.is_reftable() {
-			return Ok((!cli_text(self.root(), &["ls-files", "--unmerged"])?.is_empty())
-				.then_some("unmerged-index"));
+			let unmerged = !cli_text(self.root(), &["ls-files", "--unmerged"])?.is_empty();
+			return Ok(unmerged.then_some("unmerged-index"));
 		}
-		let repo = self.gix()?;
-		let index = load_index_or_empty(&repo, "git ls-files")?;
-		Ok(index
-			.entries()
-			.iter()
-			.any(|entry| entry.stage() != gix::index::entry::Stage::Unconflicted)
+		Ok(self
+			.cached_index()?
+			.is_some_and(|c| c.has_unmerged)
 			.then_some("unmerged-index"))
 	}
 
-	/// Render git status in porcelain-v1 form.
-	///
-	/// Prefers the git CLI: whole-worktree status is the one read whose peak
-	/// memory scales with worktree pathology. Tens of thousands of untracked
-	/// files drove gitoxide's parallel walk into the Windows commit limit
-	/// (os error 1455, `ERROR_COMMITMENT_LIMIT`), which panics in gix's
-	/// worker-thread spawn (`.expect("valid name")`) and pins gigabytes of
-	/// committed memory until process exit. A subprocess bounds that blast
-	/// radius: its memory returns to the OS when it exits and failure is an
-	/// exit code, not a panic. Hosts without a git binary — and checkouts git
-	/// refuses under its `safe.directory` ownership check, which gitoxide opens
-	/// with `Trust::Full` regardless — fall back to the in-process walk (never
-	/// for reftable repos, which are unreadable in-process).
+	/// Render git status in porcelain-v1 form, preferring the git CLI so
+	/// whole-worktree memory and worker failures stay out of process.
 	pub fn status_porcelain(&self, options: &StatusOptions) -> Result<String> {
-		self.status_porcelain_capped(options, super::cli::OUTPUT_LIMIT_BYTES)
+		self.status_porcelain_capped(options, cli::OUTPUT_LIMIT_BYTES)
 	}
 
-	/// [`Self::status_porcelain`] with an explicit retention cap for the
-	/// subprocess capture. The in-process fallback ignores the cap: it builds
-	/// the rendering itself and has nothing to drain.
 	fn status_porcelain_capped(&self, options: &StatusOptions, limit: usize) -> Result<String> {
-		let mut args = vec!["status".to_owned(), "--porcelain".to_owned()];
-		args.push(match options.untracked {
-			UntrackedMode::No => "--untracked-files=no".to_owned(),
-			UntrackedMode::Normal => "--untracked-files=normal".to_owned(),
-			UntrackedMode::All => "--untracked-files=all".to_owned(),
-		});
+		let untracked = match options.untracked {
+			UntrackedMode::No => "--untracked-files=no",
+			UntrackedMode::Normal => "--untracked-files=normal",
+			UntrackedMode::All => "--untracked-files=all",
+		};
+		let mut args = vec!["status".to_owned(), "--porcelain".to_owned(), untracked.to_owned()];
 		if options.nul_terminated {
 			args.push("-z".to_owned());
 		}
@@ -316,62 +253,59 @@ impl GitRepo {
 			args.push("--".to_owned());
 			args.extend(options.pathspecs.iter().cloned());
 		}
-		match cli_text_owned_capped(self.root(), &args, super::cli::COMMAND_TIMEOUT, limit) {
-			Err(err) if !self.is_reftable() && super::cli::prefers_in_process(&err) => {
+		match cli_text_owned_capped(self.root(), &args, cli::COMMAND_TIMEOUT, limit) {
+			Err(err) if !self.is_reftable() && cli::prefers_in_process(&err) => {
 				self.status_porcelain_gix(options)
 			},
 			result => result,
 		}
 	}
 
-	/// In-process porcelain rendering via gitoxide; fallback for hosts
-	/// without a git binary. Must stay byte-identical to `git status
-	/// --porcelain` — the oracle test compares both against the real CLI.
+	/// In-process porcelain fallback (missing git or dubious ownership); must
+	/// match `git status --porcelain` byte-for-byte.
 	fn status_porcelain_gix(&self, options: &StatusOptions) -> Result<String> {
+		use gix::{
+			diff::index::ChangeRef,
+			status::{
+				Item, index_worktree,
+				plumbing::index_as_worktree::{Change, EntryStatus},
+			},
+		};
 		let repo = self.gix()?;
 		let untracked = match options.untracked {
 			UntrackedMode::No => gix::status::UntrackedFiles::None,
 			UntrackedMode::Normal => gix::status::UntrackedFiles::Collapsed,
 			UntrackedMode::All => gix::status::UntrackedFiles::Files,
 		};
-		let platform = status_with_fresh_index(&repo, "git status")?.untracked_files(untracked);
-		let iter = platform
+		let iter = status_with_fresh_index(&repo, "git status")?
+			.untracked_files(untracked)
 			.into_iter(options.pathspecs.iter().map(|path| path.as_bytes().into()))
-			.map_err(|err| Error::backend("git status", err))?;
+			.map_err(be("git status"))?;
 		let mut states: BTreeMap<String, (char, char, Option<String>)> = BTreeMap::new();
-		// git emits tracked changes first, then untracked entries, each block
-		// sorted by path — not one merged sort.
-		let mut untracked_paths: std::collections::BTreeSet<String> =
-			std::collections::BTreeSet::new();
+		// git emits tracked changes first, then untracked entries, each sorted
+		// separately.
+		let mut untracked_paths = BTreeSet::new();
 		for item in iter {
-			let item = item.map_err(|err| Error::backend("git status", err))?;
-			use gix::status::{Item, index_worktree};
-			match item {
+			match item.map_err(be("git status"))? {
 				Item::TreeIndex(change) => {
-					use gix::diff::index::ChangeRef;
-					match change {
-						ChangeRef::Addition { location, .. } => {
-							set_index(&mut states, &location, 'A', None);
-						},
-						ChangeRef::Deletion { location, .. } => {
-							set_index(&mut states, &location, 'D', None);
-						},
-						ChangeRef::Modification { location, .. } => {
-							set_index(&mut states, &location, 'M', None);
-						},
+					let (location, code, old) = match change {
+						ChangeRef::Addition { location, .. } => (location, 'A', None),
+						ChangeRef::Deletion { location, .. } => (location, 'D', None),
+						ChangeRef::Modification { location, .. } => (location, 'M', None),
 						ChangeRef::Rewrite { source_location, location, copy, .. } => {
-							set_index(
-								&mut states,
-								&location,
-								if copy { 'C' } else { 'R' },
-								Some(bytes_to_path(&source_location)),
-							);
+							(location, if copy { 'C' } else { 'R' }, Some(bytes_to_path(&source_location)))
 						},
-					}
+					};
+					states
+						.entry(bytes_to_path(&location))
+						.and_modify(|s| {
+							s.0 = code;
+							s.2.clone_from(&old);
+						})
+						.or_insert((code, ' ', old));
 				},
 				Item::IndexWorktree(change) => match change {
 					index_worktree::Item::Modification { rela_path, status, .. } => {
-						use gix::status::plumbing::index_as_worktree::{Change, EntryStatus};
 						let code = match status {
 							EntryStatus::Conflict { .. } => 'U',
 							EntryStatus::Change(Change::Removed) => 'D',
@@ -379,23 +313,20 @@ impl GitRepo {
 							EntryStatus::Change(
 								Change::Modification { .. } | Change::SubmoduleModification(_),
 							) => 'M',
-							// git reports `git add -N` entries as worktree-side
-							// additions (` A`); the index side stays clean.
+							// `git add -N` shows as worktree-side addition (` A`).
 							EntryStatus::IntentToAdd => 'A',
 							EntryStatus::NeedsUpdate(_) => continue,
 						};
-						set_worktree(&mut states, rela_path.as_bstr(), code);
+						states
+							.entry(bytes_to_path(rela_path.as_bstr()))
+							.and_modify(|s| s.1 = code)
+							.or_insert((' ', code, None));
 					},
 					index_worktree::Item::DirectoryContents { entry, .. }
 						if entry.status == gix::dir::entry::Status::Untracked =>
 					{
 						let mut path = bytes_to_path(entry.rela_path.as_bstr());
-						// A collapsed untracked directory renders with a
-						// trailing slash (`?? newdir/`).
 						if entry.disk_kind == Some(gix::dir::entry::Kind::Directory) {
-							// git only lists an untracked directory when at
-							// least one file exists beneath it; a tree of
-							// empty directories is invisible to status.
 							if !dir_contains_file(&self.info().repo_root.join(&path)) {
 								continue;
 							}
@@ -407,112 +338,96 @@ impl GitRepo {
 						let old = match source {
 							index_worktree::RewriteSource::RewriteFromIndex {
 								source_rela_path, ..
-							} => bytes_to_path(source_rela_path.as_bstr()),
+							} => source_rela_path,
 							index_worktree::RewriteSource::CopyFromDirectoryEntry {
 								source_dirwalk_entry,
 								..
-							} => bytes_to_path(source_dirwalk_entry.rela_path.as_bstr()),
+							} => source_dirwalk_entry.rela_path,
 						};
 						let new = bytes_to_path(dirwalk_entry.rela_path.as_bstr());
-						states.insert(new, (' ', if copy { 'C' } else { 'R' }, Some(old)));
+						let code = if copy { 'C' } else { 'R' };
+						states.insert(new, (' ', code, Some(bytes_to_path(old.as_bstr()))));
 					},
 					_ => {},
 				},
 			}
 		}
-		let separator = if options.nul_terminated { '\0' } else { '\n' };
+		let sep = if options.nul_terminated { '\0' } else { '\n' };
 		let mut out = String::new();
-		for (path, (x, y, old)) in states.into_iter().chain(
-			untracked_paths
-				.into_iter()
-				.map(|path| (path, ('?', '?', None))),
-		) {
-			out.push(x);
-			out.push(y);
-			out.push(' ');
+		for (path, (x, y, old)) in states
+			.into_iter()
+			.chain(untracked_paths.into_iter().map(|p| (p, ('?', '?', None))))
+		{
+			let _ = write!(out, "{x}{y} ");
 			if options.nul_terminated {
-				out.push_str(&path);
-				out.push(separator);
+				let _ = write!(out, "{path}{sep}");
 				if let Some(old) = old {
-					out.push_str(&old);
-					out.push(separator);
+					let _ = write!(out, "{old}{sep}");
 				}
 			} else {
 				if let Some(old) = old {
-					out.push_str(&quote_path(&old));
-					out.push_str(" -> ");
+					let _ = write!(out, "{} -> ", quote_path(&old));
 				}
-				out.push_str(&quote_path(&path));
-				out.push(separator);
+				let _ = write!(out, "{}{sep}", quote_path(&path));
 			}
 		}
 		Ok(out)
 	}
 
-	/// Count staged, unstaged, and untracked status entries.
+	/// Count staged, unstaged, and untracked entries via fast scan or CLI
+	/// fallback.
 	pub fn status_summary(&self) -> Result<StatusSummary> {
-		let text = self.status_porcelain(&StatusOptions {
-			untracked: UntrackedMode::Normal,
-			..Default::default()
-		})?;
+		if let Some(summary) = fast_status_summary(self)? {
+			return Ok(summary);
+		}
+		let opts = StatusOptions { untracked: UntrackedMode::Normal, ..Default::default() };
+		let text = self.status_porcelain(&opts)?;
 		let mut summary = StatusSummary::default();
-		for line in text.lines().filter(|line| line.len() >= 2) {
-			let bytes = line.as_bytes();
-			if bytes[0] == b'?' && bytes[1] == b'?' {
+		for b in text.lines().filter(|l| l.len() >= 2).map(str::as_bytes) {
+			if b[0] == b'?' && b[1] == b'?' {
 				summary.untracked += 1;
 			} else {
-				if bytes[0] != b' ' {
-					summary.staged += 1;
-				}
-				if bytes[1] != b' ' {
-					summary.unstaged += 1;
-				}
+				summary.staged += u32::from(b[0] != b' ');
+				summary.unstaged += u32::from(b[1] != b' ');
 			}
 		}
 		Ok(summary)
 	}
 
-	/// Whether the repository's own config file contains `key`, without
-	/// includes, global configuration, or environment overrides. Never invokes
-	/// git.
+	/// Whether the repo's own config file contains `key` (no
+	/// includes/global/env).
 	pub fn config_has_local(&self, key: &str) -> Result<bool> {
 		let path = self.info().common_dir.join("config");
 		if !path.exists() {
 			return Ok(false);
 		}
 		let config = gix::config::File::from_path_no_includes(path, gix::config::Source::Local)
-			.map_err(|e| Error::backend("git config", e))?;
+			.map_err(be("git config"))?;
 		Ok(config.string(key).is_some())
 	}
 
-	/// Whether the repository's common git directory is configured as bare
-	/// (`core.bare = true`), resolving repository-local includes and
-	/// `config.worktree` without global/system configuration or environment
-	/// overrides. Never invokes git.
+	/// Whether the common git dir is configured as bare, honoring local includes
+	/// and `config.worktree` without global/system config or env overrides.
 	pub fn is_common_repo_bare(&self) -> Result<bool> {
 		let common_dir = &self.info().common_dir;
+		let default_bare = || common_dir.file_name().is_none_or(|n| n != ".git");
 		let Some(config) = load_local_config(common_dir.join("config"), common_dir)? else {
-			return Ok(common_dir.file_name().is_none_or(|n| n != ".git"));
+			return Ok(default_bare());
 		};
 		let wt_has_worktree = if matches!(config.boolean("extensions.worktreeConfig"), Ok(Some(true)))
 			&& let Some(wt) = load_local_config(common_dir.join("config.worktree"), common_dir)?
 		{
-			match wt.boolean("core.bare") {
-				Ok(Some(bare)) => return Ok(bare),
-				Err(err) => return Err(Error::backend("git config", err)),
-				Ok(None) => {},
+			if let Some(bare) = wt.boolean("core.bare").map_err(be("git config"))? {
+				return Ok(bare);
 			}
 			wt.string("core.worktree").is_some()
 		} else {
 			false
 		};
-		match config.boolean("core.bare") {
-			Ok(Some(bare)) => Ok(bare),
-			Err(err) => Err(Error::backend("git config", err)),
-			Ok(None) => Ok(!wt_has_worktree
-				&& config.string("core.worktree").is_none()
-				&& common_dir.file_name().is_none_or(|n| n != ".git")),
-		}
+		Ok(match config.boolean("core.bare").map_err(be("git config"))? {
+			Some(bare) => bare,
+			None => !wt_has_worktree && config.string("core.worktree").is_none() && default_bare(),
+		})
 	}
 
 	/// Read a scalar git config value.
@@ -533,21 +448,19 @@ impl GitRepo {
 			return cli_lines(self.root(), &["remote"]);
 		}
 		let repo = self.gix_fresh()?;
-		let mut names = BTreeSet::new();
-		for section in repo
+		let names: BTreeSet<_> = repo
 			.config_snapshot()
 			.sections_by_name("remote")
 			.into_iter()
 			.flatten()
-		{
-			if let Some(name) = section
-				.header()
-				.subsection_name()
-				.and_then(|v| v.to_str().ok())
-			{
-				names.insert(name.to_owned());
-			}
-		}
+			.filter_map(|s| {
+				s.header()
+					.subsection_name()?
+					.to_str()
+					.ok()
+					.map(str::to_owned)
+			})
+			.collect();
 		Ok(names.into_iter().collect())
 	}
 
@@ -560,39 +473,28 @@ impl GitRepo {
 		let Some(remote) = repo.try_find_remote(name.as_bytes().as_bstr()) else {
 			return Ok(None);
 		};
-		let remote = remote.map_err(|err| Error::backend("git remote", err))?;
-		Ok(remote
+		let url = remote
+			.map_err(be("git remote"))?
 			.url(gix::remote::Direction::Fetch)
-			.map(|url| url.to_bstring().to_str_lossy().into_owned()))
+			.map(|u| u.to_bstring().to_str_lossy().into_owned());
+		Ok(url)
 	}
 
 	/// List the primary and linked worktrees.
 	pub fn worktrees(&self) -> Result<Vec<WorktreeEntry>> {
 		if self.is_reftable() {
-			return Ok(parse_worktree_cli(&cli_text(self.root(), &[
-				"worktree",
-				"list",
-				"--porcelain",
-			])?));
+			let raw = cli_text(self.root(), &["worktree", "list", "--porcelain"])?;
+			return Ok(parse_worktree_cli(&raw));
 		}
-		let primary_root = self
-			.info()
-			.common_dir
+		let common = &self.info().common_dir;
+		let primary_root = common
 			.parent()
-			.filter(|_| {
-				self
-					.info()
-					.common_dir
-					.file_name()
-					.is_some_and(|name| name == ".git")
-			})
+			.filter(|_| common.file_name().is_some_and(|n| n == ".git"))
 			.unwrap_or_else(|| self.root())
 			.to_owned();
-		let primary_head =
-			parse_head_with_refs(&self.info().common_dir.join("HEAD"), &self.info().common_dir)?;
-		let mut out = vec![entry_from_head(primary_root, &primary_head)];
-		let admin_root = self.info().common_dir.join("worktrees");
-		let Ok(admins) = std::fs::read_dir(admin_root) else {
+		let head = parse_head_with_refs(&common.join("HEAD"), common)?;
+		let mut out = vec![entry_from_head(primary_root, &head)];
+		let Ok(admins) = std::fs::read_dir(common.join("worktrees")) else {
 			return Ok(out);
 		};
 		let mut admins: Vec<_> = admins.filter_map(std::result::Result::ok).collect();
@@ -602,12 +504,10 @@ impl GitRepo {
 			let Ok(pointer) = std::fs::read_to_string(dir.join("gitdir")) else {
 				continue;
 			};
-			let dotgit = PathBuf::from(pointer.trim());
-			let Some(root) = dotgit.parent().map(Path::to_owned) else {
+			let Some(root) = PathBuf::from(pointer.trim()).parent().map(Path::to_owned) else {
 				continue;
 			};
-			let head = parse_head_with_refs(&dir.join("HEAD"), &self.info().common_dir)?;
-			out.push(entry_from_head(root, &head));
+			out.push(entry_from_head(root, &parse_head_with_refs(&dir.join("HEAD"), common)?));
 		}
 		Ok(out)
 	}
@@ -618,18 +518,17 @@ impl GitRepo {
 			return cli_lines(self.root(), &["log", &format!("-n{count}"), "--pretty=format:%s"]);
 		}
 		let repo = self.gix()?;
-		let mut out = Vec::new();
-		for id in self.walk_commit_ids("HEAD", count)? {
-			let commit = repo
-				.find_commit(id)
-				.map_err(|err| Error::backend("git log", err))?;
-			out.push(commit_subject(&commit).map_err(|err| Error::backend("git log", err))?);
-		}
-		Ok(out)
+		self
+			.walk_commit_ids("HEAD", count)?
+			.into_iter()
+			.map(|id| {
+				let commit = repo.find_commit(id).map_err(be("git log"))?;
+				commit_subject(&commit).map_err(be("git log"))
+			})
+			.collect()
 	}
 
-	/// Return each stash entry's commit subject, `stash@{0}` first: git's
-	/// `WIP on <branch>: …` or `On <branch>: <message>`.
+	/// Return each stash entry's commit subject, `stash@{0}` first.
 	pub fn stash_subjects(&self) -> Result<Vec<String>> {
 		if !self.ref_exists("refs/stash")? {
 			return Ok(Vec::new());
@@ -643,29 +542,19 @@ impl GitRepo {
 	/// Return recent commits as `<short-sha> <subject>` lines.
 	pub fn log_onelines(&self, count: usize) -> Result<Vec<String>> {
 		if self.is_reftable() {
-			return cli_lines(self.root(), &[
-				"log",
-				&format!("-{count}"),
-				"--oneline",
-				"--no-decorate",
-			]);
+			let count = format!("-{count}");
+			return cli_lines(self.root(), &["log", &count, "--oneline", "--no-decorate"]);
 		}
-		let mut out = Vec::new();
 		let repo = self.gix()?;
-		for id in self.walk_commit_ids("HEAD", count)? {
-			let commit = repo
-				.find_commit(id)
-				.map_err(|err| Error::backend("git log", err))?;
-			let short = commit
-				.short_id()
-				.map_err(|err| Error::backend("git log", err))?;
-			out.push(format!(
-				"{} {}",
-				short,
-				commit_subject(&commit).map_err(|err| Error::backend("git log", err))?
-			));
-		}
-		Ok(out)
+		self
+			.walk_commit_ids("HEAD", count)?
+			.into_iter()
+			.map(|id| {
+				let commit = repo.find_commit(id).map_err(be("git log"))?;
+				let short = commit.short_id().map_err(be("git log"))?;
+				Ok(format!("{short} {}", commit_subject(&commit).map_err(be("git log"))?))
+			})
+			.collect()
 	}
 
 	/// List commits in `base..head`, oldest first.
@@ -674,41 +563,28 @@ impl GitRepo {
 			return cli_lines(self.root(), &["rev-list", "--reverse", &format!("{base}..{head}")]);
 		}
 		let repo = self.gix()?;
-		let base_id = repo
-			.rev_parse_single(base)
-			.map_err(|err| Error::backend("git rev-list", err))?
-			.detach();
-		let head_id = repo
-			.rev_parse_single(head)
-			.map_err(|err| Error::backend("git rev-list", err))?
-			.detach();
-		let walk = repo
+		let base_id = rev_id(&repo, base, "git rev-list")?;
+		let head_id = rev_id(&repo, head, "git rev-list")?;
+		let sorting = gix::revision::walk::Sorting::ByCommitTime(
+			gix::traverse::commit::simple::CommitTimeOrder::NewestFirst,
+		);
+		let mut out = repo
 			.rev_walk([head_id])
 			.with_hidden([base_id])
-			.sorting(gix::revision::walk::Sorting::ByCommitTime(
-				gix::traverse::commit::simple::CommitTimeOrder::NewestFirst,
-			))
+			.sorting(sorting)
 			.all()
-			.map_err(|err| Error::backend("git rev-list", err))?;
-		let mut out = walk
-			.map(|r| {
-				r.map(|i| i.id.to_string())
-					.map_err(|e| Error::backend("git rev-list", e))
-			})
+			.map_err(be("git rev-list"))?
+			.map(|r| r.map(|i| i.id.to_string()).map_err(be("git rev-list")))
 			.collect::<Result<Vec<_>>>()?;
 		out.reverse();
 		Ok(out)
 	}
 
-	/// Return the best common ancestor of `a` and `b` (`git merge-base a b`),
-	/// or `None` when their histories are unrelated. Used for PR-style diffs,
-	/// which compare the merge base against the head rather than the two tips.
+	/// Return the best common ancestor of `a` and `b`, or `None` when unrelated.
 	pub fn merge_base(&self, a: &str, b: &str) -> Result<Option<String>> {
 		if self.is_reftable() {
-			// `git merge-base` exits 1 for unrelated histories but 128 for fatal
-			// failures (missing ref, corrupt object); only the former is `None`.
 			let args = ["merge-base".to_owned(), a.to_owned(), b.to_owned()];
-			let out = super::cli::run_sync(self.root(), &args, super::cli::SYNC_TIMEOUT)?;
+			let out = cli::run_sync(self.root(), &args, cli::SYNC_TIMEOUT)?;
 			return match out.exit_code {
 				0 => Ok(nonempty(out.stdout.trim())),
 				1 => Ok(None),
@@ -716,54 +592,38 @@ impl GitRepo {
 			};
 		}
 		let repo = self.gix()?;
-		let a_id = repo
-			.rev_parse_single(a)
-			.map_err(|err| Error::backend("git merge-base", err))?
-			.detach();
-		let b_id = repo
-			.rev_parse_single(b)
-			.map_err(|err| Error::backend("git merge-base", err))?
-			.detach();
+		let (a_id, b_id) = (rev_id(&repo, a, "git merge-base")?, rev_id(&repo, b, "git merge-base")?);
 		repo
 			.merge_base(a_id, b_id)
 			.map(|id| id.map(|id| id.detach().to_string()))
-			.map_err(|err| Error::backend("git merge-base", err))
+			.map_err(be("git merge-base"))
 	}
 
 	/// List commits touching `file`, newest first.
 	pub fn rev_list_touching(&self, rev: &str, file: &str, limit: usize) -> Result<Vec<String>> {
 		if self.is_reftable() {
-			return cli_lines(self.root(), &[
-				"rev-list",
-				&format!("--max-count={limit}"),
-				rev,
-				"--",
-				file,
-			]);
+			let max = format!("--max-count={limit}");
+			return cli_lines(self.root(), &["rev-list", &max, rev, "--", file]);
 		}
 		let mut out = Vec::new();
 		let repo = self.gix()?;
 		for id in self.walk_commit_ids(rev, usize::MAX)? {
-			let commit = repo
-				.find_commit(id)
-				.map_err(|err| Error::backend("git rev-list", err))?;
-			let current = tree_entry_id(
-				&commit
-					.tree()
-					.map_err(|e| Error::backend("git rev-list", e))?,
-				file,
-			)?;
-			let parent = match commit.parent_ids().next() {
-				Some(id) => tree_entry_id(
-					&id.object()
-						.map_err(|e| Error::backend("git rev-list", e))?
+			let commit = repo.find_commit(id).map_err(be("git rev-list"))?;
+			let current = tree_entry_id(&commit.tree().map_err(be("git rev-list"))?, file)?;
+			let parent = commit
+				.parent_ids()
+				.next()
+				.map(|p| {
+					let tree = p
+						.object()
+						.map_err(be("git rev-list"))?
 						.into_commit()
 						.tree()
-						.map_err(|e| Error::backend("git rev-list", e))?,
-					file,
-				)?,
-				None => None,
-			};
+						.map_err(be("git rev-list"))?;
+					tree_entry_id(&tree, file)
+				})
+				.transpose()?
+				.flatten();
 			if current != parent {
 				out.push(id.to_string());
 				if out.len() == limit {
@@ -786,42 +646,35 @@ impl GitRepo {
 			return Ok(parse_commit_details(&raw));
 		}
 		let repo = self.gix()?;
-		let id = repo
+		let commit = repo
 			.rev_parse_single(rev)
-			.map_err(|err| Error::backend("git show", err))?;
-		let commit = id
+			.map_err(be("git show"))?
 			.object()
-			.map_err(|err| Error::backend("git show", err))?
+			.map_err(be("git show"))?
 			.peel_to_commit()
-			.map_err(|err| Error::backend("git show", err))?;
-		let author = commit
-			.author()
-			.map_err(|err| Error::backend("git show", err))?;
+			.map_err(be("git show"))?;
+		let author = commit.author().map_err(be("git show"))?;
 		let date = author
 			.time()
-			.map_err(|err| Error::backend("git show", err))?
+			.map_err(be("git show"))?
 			.format(gix::date::time::format::ISO8601_STRICT)
-			.map_err(|err| Error::backend("git show", err))?;
-		let raw_message = commit
-			.message_raw()
-			.map_err(|err| Error::backend("git show", err))?
-			.to_str_lossy();
-		let message = raw_message
-			.strip_suffix('\n')
-			.unwrap_or_else(|| raw_message.as_ref())
-			.to_owned();
+			.map_err(be("git show"))?;
+		let raw = commit.message_raw().map_err(be("git show"))?.to_str_lossy();
 		Ok(CommitDetails {
-			sha: commit.id.to_string(),
+			sha:     commit.id.to_string(),
 			parents: commit
 				.parent_ids()
-				.map(|parent| parent.detach().to_string())
+				.map(|p| p.detach().to_string())
 				.collect(),
-			author: CommitAuthor {
+			author:  CommitAuthor {
 				name:  author.name.to_str_lossy().into_owned(),
 				email: author.email.to_str_lossy().into_owned(),
 				date:  Some(date),
 			},
-			message,
+			message: raw
+				.strip_suffix('\n')
+				.unwrap_or_else(|| raw.as_ref())
+				.to_owned(),
 		})
 	}
 
@@ -830,16 +683,9 @@ impl GitRepo {
 		self.ls_files_at_paths(others, exclude_standard, &BTreeSet::new())
 	}
 
-	/// Untracked listing (`others`) is a whole-worktree walk, the same shape
-	/// [`Self::status_porcelain`] moved into a subprocess so its peak memory and
-	/// worker-thread spawn failures stay outside this process. The in-process
-	/// gitoxide walk below covers the three cases the subprocess cannot: no git
-	/// binary, a checkout git refuses under its `safe.directory` ownership check
-	/// that gitoxide opens with `Trust::Full`, and output too large to capture.
-	/// Tracked listing is a bounded index read and stays in-process (reftable
-	/// repos excepted: unreadable in-process).
-	/// `-z` keeps paths raw — the newline form quotes non-ASCII names, which the
-	/// gitoxide path does not.
+	/// Untracked walks run out of process (falling back on missing git, dubious
+	/// ownership, or truncated capture); tracked reads stay in process except
+	/// reftable.
 	pub(crate) fn ls_files_at_paths(
 		&self,
 		others: bool,
@@ -856,101 +702,85 @@ impl GitRepo {
 			}
 			if !paths.is_empty() {
 				args.push("--".to_owned());
-				args.extend(paths.iter().map(|path| literal_pathspec(path)));
+				args.extend(paths.iter().map(|p| literal_pathspec(p)));
 			}
-			// A whole-worktree walk legitimately outlives the interactive
-			// deadline; the index read does not.
 			let timeout = if others {
-				super::cli::COMMAND_TIMEOUT
+				cli::COMMAND_TIMEOUT
 			} else {
-				super::cli::SYNC_TIMEOUT
+				cli::SYNC_TIMEOUT
 			};
 			match cli_text_owned_capped(self.root(), &args, timeout, path_list_capture_limit()) {
-				// The subprocess capture is capped, and this output is the
-				// return value rather than a diagnostic: a short list would
-				// silently hide paths, so re-run the walk in-process. Reftable
-				Ok(text) if super::cli::is_truncated(&text) => {
+				// Never return a truncated prefix; re-run in-process, or error on
+				// reftable.
+				Ok(text) if cli::is_truncated(&text) => {
 					if self.is_reftable() {
-						return Err(Error::backend(
-							"git ls-files",
-							"path list exceeded the subprocess capture limit",
-						));
+						let msg = "path list exceeded the subprocess capture limit";
+						return Err(Error::backend("git ls-files", msg));
 					}
 				},
 				Ok(text) => {
 					return Ok(text
 						.split('\0')
-						.filter(|path| !path.is_empty())
+						.filter(|p| !p.is_empty())
 						.map(str::to_owned)
 						.collect());
 				},
-				Err(err) if self.is_reftable() || !super::cli::prefers_in_process(&err) => {
-					return Err(err);
-				},
+				Err(err) if self.is_reftable() || !cli::prefers_in_process(&err) => return Err(err),
 				Err(_) => {},
 			}
 		}
+		let repo = self.gix()?;
 		if !others {
-			let repo = self.gix()?;
 			let index = load_index_or_empty(&repo, "git ls-files")?;
 			let mut out: Vec<_> = index
 				.entries()
 				.iter()
 				.filter(|e| e.stage() == gix::index::entry::Stage::Unconflicted)
 				.map(|e| bytes_to_path(e.path(&index)))
-				.filter(|path| {
-					paths.is_empty() || paths.iter().any(|wanted| path_matches(path, wanted))
-				})
+				.filter(|p| paths.is_empty() || paths.iter().any(|w| path_matches(p, w)))
 				.collect();
 			out.sort();
 			out.dedup();
 			return Ok(out);
 		}
-		let repo = self.gix()?;
 		let mut platform = status_with_fresh_index(&repo, "git ls-files")?
 			.untracked_files(gix::status::UntrackedFiles::Files);
 		if !exclude_standard {
-			platform = platform.dirwalk_options(|opts| {
-				opts.emit_ignored(Some(gix::dir::walk::EmissionMode::Matching))
-			});
+			platform = platform
+				.dirwalk_options(|o| o.emit_ignored(Some(gix::dir::walk::EmissionMode::Matching)));
 		}
 		let iter = platform
 			.into_index_worktree_iter(
 				paths
 					.iter()
-					.map(|path| literal_pathspec(path).into_bytes().into()),
+					.map(|p| literal_pathspec(p).into_bytes().into()),
 			)
-			.map_err(|e| Error::backend("git ls-files", e))?;
+			.map_err(be("git ls-files"))?;
 		let mut out = Vec::new();
 		for item in iter {
 			if let gix::status::index_worktree::Item::DirectoryContents { entry, .. } =
-				item.map_err(|e| Error::backend("git ls-files", e))?
-			{
-				let wanted = entry.status == gix::dir::entry::Status::Untracked
+				item.map_err(be("git ls-files"))?
+				&& (entry.status == gix::dir::entry::Status::Untracked
 					|| (!exclude_standard
-						&& matches!(entry.status, gix::dir::entry::Status::Ignored(_)));
-				if wanted {
-					out.push(bytes_to_path(entry.rela_path.as_bstr()));
-				}
+						&& matches!(entry.status, gix::dir::entry::Status::Ignored(_))))
+			{
+				out.push(bytes_to_path(entry.rela_path.as_bstr()));
 			}
 		}
 		out.sort();
 		Ok(out)
 	}
 
-	/// List the blobs and symlinks of a tree recursively with their modes,
-	/// sorted by path, optionally filtered by pathspec-like prefixes.
+	/// List blobs, symlinks, and gitlinks of a tree recursively, sorted by path.
 	pub fn ls_tree(&self, rev: &str, paths: &[String]) -> Result<Vec<TreeEntry>> {
 		if self.is_reftable() {
-			let mut owned =
+			let mut args =
 				vec!["ls-tree".to_owned(), "-r".to_owned(), "-z".to_owned(), rev.to_owned()];
 			if !paths.is_empty() {
-				owned.push("--".to_owned());
-				owned.extend(paths.iter().cloned());
+				args.push("--".to_owned());
+				args.extend(paths.iter().cloned());
 			}
-			// Records are `<mode> SP <type> SP <id> TAB <path>`; gitlinks have
-			// type `commit`.
-			return Ok(cli_text_owned(self.root(), &owned, super::cli::SYNC_TIMEOUT)?
+			return Ok(cli_text_owned(self.root(), &args, cli::SYNC_TIMEOUT)?
 				.split('\0')
 				.filter_map(|record| {
 					let (meta, path) = record.split_once('\t')?;
@@ -964,23 +794,23 @@ impl GitRepo {
 		let repo = self.gix()?;
 		let tree = repo
 			.rev_parse_single(rev)
-			.map_err(|e| Error::backend("git ls-tree", e))?
+			.map_err(be("git ls-tree"))?
 			.object()
-			.map_err(|e| Error::backend("git ls-tree", e))?
+			.map_err(be("git ls-tree"))?
 			.peel_to_tree()
-			.map_err(|e| Error::backend("git ls-tree", e))?;
+			.map_err(be("git ls-tree"))?;
 		let mut out: Vec<_> = tree
 			.traverse()
 			.breadthfirst
 			.files()
-			.map_err(|e| Error::backend("git ls-tree", e))?
+			.map_err(be("git ls-tree"))?
 			.into_iter()
 			.filter(|e| e.mode.is_blob() || e.mode.is_link() || e.mode.is_commit())
 			.map(|e| TreeEntry {
 				path: bytes_to_path(e.filepath.as_bstr()),
 				mode: u32::from(e.mode.value()),
 			})
-			.filter(|e| paths.is_empty() || paths.iter().any(|wanted| path_matches(&e.path, wanted)))
+			.filter(|e| paths.is_empty() || paths.iter().any(|w| path_matches(&e.path, w)))
 			.collect();
 		out.sort_by(|a, b| a.path.cmp(&b.path));
 		Ok(out)
@@ -1011,48 +841,22 @@ impl GitRepo {
 	/// Read an object or `rev:path` blob, with an optional byte cap.
 	pub fn show_blob(&self, spec: &str, max_bytes: Option<usize>) -> Result<ShowResult> {
 		if self.is_reftable() {
-			let text = cli_text(self.root(), &["show", spec])?;
-			return Ok(cap_bytes(text.into_bytes(), max_bytes));
+			return Ok(cap_bytes(cli_text(self.root(), &["show", spec])?.into_bytes(), max_bytes));
 		}
 		let repo = self.gix()?;
-		let id = repo
+		let not_found = |_| Error::ObjectNotFound { spec: spec.to_owned() };
+		let mut blob = repo
 			.rev_parse_single(spec)
-			.map_err(|_| Error::ObjectNotFound { spec: spec.to_owned() })?;
-		let object = id
+			.map_err(not_found)?
 			.object()
-			.map_err(|_| Error::ObjectNotFound { spec: spec.to_owned() })?;
-		Ok(cap_bytes(
-			{
-				let mut blob = object
-					.try_into_blob()
-					.map_err(|_| Error::ObjectNotFound { spec: spec.to_owned() })?;
-				blob.take_data()
-			},
-			max_bytes,
-		))
+			.map_err(not_found)?
+			.try_into_blob()
+			.map_err(not_found)?;
+		Ok(cap_bytes(blob.take_data(), max_bytes))
 	}
 
-	/// Whether a change of repo-relative `path` (`/`-separated) from `before`
-	/// to `after` (`None`: no file) is exactly what HEAD's latest move did to
-	/// it, as `checkout`, `switch`, `reset`, `merge`, `pull`, `clone` and
-	/// `worktree add` record it in HEAD's reflog:
-	/// - `before` is the blob the previous HEAD recorded there, or no file where
-	///   it recorded none (a new HEAD has no previous one);
-	/// - `after` is the blob HEAD records, or, for a deletion, neither HEAD nor
-	///   the index has the path.
-	///
-	/// A latest entry made by a commit never matches, so content written and
-	/// committed in one run counts as a change. Restoring HEAD's content over
-	/// uncommitted work (`git checkout -- path`, `git reset --hard`, an edit)
-	/// replaces content no previous HEAD recorded, so it counts too. Content
-	/// is compared as `git add` would stage it (clean filters, line endings).
-	/// `false` without a HEAD reflog, for an unborn HEAD, and for reftable
-	/// repositories, which cannot be read in-process.
-	///
-	/// # Errors
-	///
-	/// Fails when the repository, the HEAD reflog, a commit or tree, the
-	/// index, or a clean filter cannot be read.
+	/// Whether changing `path` from `before` to `after` matches exactly what
+	/// HEAD's latest non-commit reflog move wrote there.
 	pub fn checked_out(
 		&self,
 		path: &str,
@@ -1064,42 +868,33 @@ impl GitRepo {
 			return Ok(false);
 		}
 		let repo = self.gix()?;
-		let mut head = repo.head().map_err(|e| Error::backend(OP, e))?;
+		let mut head = repo.head().map_err(be(OP))?;
 		if head.is_unborn() {
 			return Ok(false);
 		}
-		let latest = match head.log_iter().rev() {
-			Ok(Some(mut lines)) => lines
-				.next()
-				.transpose()
-				.map_err(|e| Error::backend(OP, e))?,
-			Ok(None) => None,
-			Err(e) => return Err(Error::backend(OP, e)),
+		let latest = match head.log_iter().rev().map_err(be(OP))? {
+			Some(mut lines) => lines.next().transpose().map_err(be(OP))?,
+			None => None,
 		};
-		let Some(latest) = latest else {
+		let Some(latest) = latest.filter(|entry| !entry.message.starts_with(b"commit")) else {
 			return Ok(false);
 		};
-		if latest.message.starts_with(b"commit") {
-			return Ok(false);
-		}
 		let blob_at = |tree: &gix::Tree<'_>| -> Result<Option<gix::ObjectId>> {
 			Ok(tree
 				.lookup_entry_by_path(path)
-				.map_err(|e| Error::backend(OP, e))?
-				.filter(|entry| entry.mode().is_blob())
-				.map(|entry| entry.object_id()))
-		};
-		let tree_of = |id: gix::ObjectId| {
-			repo
-				.find_commit(id)
-				.map_err(|e| Error::backend(OP, e))?
-				.tree()
-				.map_err(|e| Error::backend(OP, e))
+				.map_err(be(OP))?
+				.filter(|e| e.mode().is_blob())
+				.map(|e| e.object_id()))
 		};
 		let previous = if latest.previous_oid.is_null() {
 			None
 		} else {
-			blob_at(&tree_of(latest.previous_oid)?)?
+			let prev_tree = repo
+				.find_commit(latest.previous_oid)
+				.map_err(be(OP))?
+				.tree()
+				.map_err(be(OP))?;
+			blob_at(&prev_tree)?
 		};
 		let replaced = match (before, previous) {
 			(None, None) => true,
@@ -1112,9 +907,9 @@ impl GitRepo {
 		let current = blob_at(
 			&head
 				.peel_to_commit()
-				.map_err(|e| Error::backend(OP, e))?
+				.map_err(be(OP))?
 				.tree()
-				.map_err(|e| Error::backend(OP, e))?,
+				.map_err(be(OP))?,
 		)?;
 		match (after, current) {
 			(Some(data), Some(id)) => staged_blob_is(&repo, path, data, |staged| staged == id),
@@ -1160,34 +955,20 @@ impl GitRepo {
 			}
 			return cli_try(self.root(), &["rev-parse", "--verify", name]);
 		}
-		for dir in [&self.info().git_dir, &self.info().common_dir] {
+		let dirs = [&self.info().git_dir, &self.info().common_dir];
+		for dir in dirs {
 			if let Ok(value) = std::fs::read_to_string(dir.join(name))
 				&& let Some(value) = nonempty(value.trim())
 			{
 				return Ok(Some(value));
 			}
 		}
-		for dir in [&self.info().git_dir, &self.info().common_dir] {
-			let Ok(content) = std::fs::read_to_string(dir.join("packed-refs")) else {
-				continue;
-			};
-			for line in content
-				.lines()
-				.map(str::trim)
-				.filter(|line| !line.is_empty() && !line.starts_with(['#', '^']))
-			{
-				if let Some((sha, ref_name)) = line.split_once(' ')
-					&& ref_name == name
-				{
-					return Ok(Some(sha.to_owned()));
-				}
-			}
-		}
-		Ok(None)
+		Ok(dirs
+			.into_iter()
+			.find_map(|dir| lookup_packed_ref(dir, name)))
 	}
 
-	fn peel_symbolic(&self, value: Option<String>) -> Result<Option<String>> {
-		let mut value = value;
+	fn peel_symbolic(&self, mut value: Option<String>) -> Result<Option<String>> {
 		let mut seen = HashSet::new();
 		while let Some(current) = value {
 			let Some(target) = current.strip_prefix("ref:").map(str::trim) else {
@@ -1201,35 +982,30 @@ impl GitRepo {
 		Ok(None)
 	}
 
-	/// The first `limit` commits reachable from `rev`, newest first. Like
-	/// `git log -n<limit>`, the walk stops there, so older history is never
-	/// read.
+	/// First `limit` commits reachable from `rev`, newest first.
 	fn walk_commit_ids(&self, rev: &str, limit: usize) -> Result<Vec<gix::ObjectId>> {
 		let repo = self.gix()?;
-		let id = repo
-			.rev_parse_single(rev)
-			.map_err(|err| Error::backend("git rev-list", err))?
-			.detach();
+		let id = rev_id(&repo, rev, "git rev-list")?;
+		let sorting = gix::revision::walk::Sorting::ByCommitTime(
+			gix::traverse::commit::simple::CommitTimeOrder::NewestFirst,
+		);
 		repo
 			.rev_walk([id])
-			.sorting(gix::revision::walk::Sorting::ByCommitTime(
-				gix::traverse::commit::simple::CommitTimeOrder::NewestFirst,
-			))
+			.sorting(sorting)
 			.all()
-			.map_err(|err| Error::backend("git rev-list", err))?
+			.map_err(be("git rev-list"))?
 			.take(limit)
-			.map(|item| {
-				item
-					.map(|info| info.id)
-					.map_err(|err| Error::backend("git rev-list", err))
-			})
+			.map(|item| item.map(|info| info.id).map_err(be("git rev-list")))
 			.collect()
 	}
 }
 
-/// Whether `matches` accepts the blob id of worktree `data` at `path`. Content
-/// Git wrote without conversion matches byte for byte; only a miss pays for
-/// the clean pipeline.
+fn rev_id(repo: &gix::Repository, rev: &str, ctx: &'static str) -> Result<gix::ObjectId> {
+	Ok(repo.rev_parse_single(rev).map_err(be(ctx))?.detach())
+}
+
+/// Fast path avoids the clean pipeline when raw bytes already hash to
+/// `matches`.
 fn staged_blob_is(
 	repo: &gix::Repository,
 	path: &str,
@@ -1237,9 +1013,8 @@ fn staged_blob_is(
 	matches: impl Fn(gix::ObjectId) -> bool,
 ) -> Result<bool> {
 	const OP: &str = "git hash-object";
-	let blob_id = |data: &[u8]| {
-		gix::objs::compute_hash(repo.object_hash(), gix::objs::Kind::Blob, data)
-			.map_err(|e| Error::backend(OP, e))
+	let blob_id = |d: &[u8]| {
+		gix::objs::compute_hash(repo.object_hash(), gix::objs::Kind::Blob, d).map_err(be(OP))
 	};
 	if matches(blob_id(data)?) {
 		return Ok(true);
@@ -1251,98 +1026,79 @@ fn staged_blob_is(
 fn nonempty(value: &str) -> Option<String> {
 	(!value.is_empty()).then(|| value.to_owned())
 }
+
 fn valid_ref_path(name: &str) -> bool {
 	!name.is_empty()
 		&& !name.starts_with('/')
 		&& !name.contains('\\')
-		&& name
-			.split('/')
-			.all(|component| !matches!(component, "" | "." | ".."))
+		&& name.split('/').all(|c| !matches!(c, "" | "." | ".."))
 }
+
 fn bytes_to_path(value: &gix::bstr::BStr) -> String {
 	value.to_str_lossy().into_owned()
 }
 
-/// Whether any regular file (or symlink) exists beneath `dir`. git omits
-/// untracked directories that hold nothing but empty directories.
+fn parse_head_target(content: &str) -> std::result::Result<&str, Option<String>> {
+	let value = content.trim();
+	value
+		.strip_prefix("ref:")
+		.map(str::trim)
+		.ok_or_else(|| nonempty(value))
+}
+
+fn lookup_packed_ref(dir: &Path, name: &str) -> Option<String> {
+	std::fs::read_to_string(dir.join("packed-refs"))
+		.ok()?
+		.lines()
+		.map(str::trim)
+		.filter(|l| !l.is_empty() && !l.starts_with(['#', '^']))
+		.filter_map(|l| l.split_once(' '))
+		.find_map(|(sha, ref_name)| (ref_name == name).then(|| sha.to_owned()))
+}
+
 fn dir_contains_file(dir: &Path) -> bool {
 	let Ok(entries) = std::fs::read_dir(dir) else {
 		return false;
 	};
-	for entry in entries.flatten() {
-		match entry.file_type() {
-			Ok(kind) if kind.is_dir() => {
-				if dir_contains_file(&entry.path()) {
-					return true;
-				}
-			},
-			Ok(_) => return true,
-			Err(_) => {},
-		}
-	}
-	false
-}
-fn set_index(
-	states: &mut BTreeMap<String, (char, char, Option<String>)>,
-	path: &gix::bstr::BStr,
-	code: char,
-	old: Option<String>,
-) {
-	states
-		.entry(bytes_to_path(path))
-		.and_modify(|s| {
-			s.0 = code;
-			s.2.clone_from(&old);
-		})
-		.or_insert((code, ' ', old));
-}
-fn set_worktree(
-	states: &mut BTreeMap<String, (char, char, Option<String>)>,
-	path: &gix::bstr::BStr,
-	code: char,
-) {
-	states
-		.entry(bytes_to_path(path))
-		.and_modify(|s| s.1 = code)
-		.or_insert((' ', code, None));
+	entries.flatten().any(|entry| match entry.file_type() {
+		Ok(kind) if kind.is_dir() => dir_contains_file(&entry.path()),
+		Ok(_) => true,
+		Err(_) => false,
+	})
 }
 
 fn cli_try(cwd: &Path, args: &[&str]) -> Result<Option<String>> {
 	let owned: Vec<_> = args.iter().map(|v| (*v).to_owned()).collect();
-	let out = super::cli::run_sync(cwd, &owned, super::cli::SYNC_TIMEOUT)?;
-	if out.exit_code != 0 {
-		return Ok(None);
-	}
-	Ok(nonempty(out.stdout.trim()))
+	let out = cli::run_sync(cwd, &owned, cli::SYNC_TIMEOUT)?;
+	Ok(if out.exit_code == 0 {
+		nonempty(out.stdout.trim())
+	} else {
+		None
+	})
 }
+
 fn cli_text(cwd: &Path, args: &[&str]) -> Result<String> {
 	let owned: Vec<_> = args.iter().map(|v| (*v).to_owned()).collect();
-	cli_text_owned(cwd, &owned, super::cli::SYNC_TIMEOUT)
+	cli_text_owned(cwd, &owned, cli::SYNC_TIMEOUT)
 }
+
 fn cli_text_owned(cwd: &Path, args: &[String], timeout: std::time::Duration) -> Result<String> {
-	Ok(super::cli::run_sync(cwd, args, timeout)?
+	Ok(cli::run_sync(cwd, args, timeout)?
 		.into_checked(args)?
 		.stdout)
 }
 
-/// [`cli_text_owned`] with an explicit retention cap, for reads whose output is
-/// the return value rather than a diagnostic.
 fn cli_text_owned_capped(
 	cwd: &Path,
 	args: &[String],
 	timeout: std::time::Duration,
 	limit: usize,
 ) -> Result<String> {
-	Ok(super::cli::run_sync_capped(cwd, args, timeout, limit)?
+	Ok(cli::run_sync_capped(cwd, args, timeout, limit)?
 		.into_checked(args)?
 		.stdout)
 }
 
-/// Retention cap for path-list captures.
-///
-/// A thread-local in test builds: the walk runs on the calling thread, so a
-/// test lowers the cap for its own invocations without truncating captures in
-/// tests running concurrently.
 #[cfg(test)]
 fn path_list_capture_limit() -> usize {
 	tests::CAPTURE_LIMIT.get()
@@ -1350,8 +1106,9 @@ fn path_list_capture_limit() -> usize {
 
 #[cfg(not(test))]
 const fn path_list_capture_limit() -> usize {
-	super::cli::OUTPUT_LIMIT_BYTES
+	cli::OUTPUT_LIMIT_BYTES
 }
+
 fn cli_lines(cwd: &Path, args: &[&str]) -> Result<Vec<String>> {
 	Ok(cli_text(cwd, args)?
 		.lines()
@@ -1377,7 +1134,6 @@ fn quote_path(path: &str) -> String {
 			b'\t' => out.push_str("\\t"),
 			0x20..=0x7e => out.push(char::from(byte)),
 			_ => {
-				use std::fmt::Write as _;
 				let _ = write!(out, "\\{byte:03o}");
 			},
 		}
@@ -1385,22 +1141,18 @@ fn quote_path(path: &str) -> String {
 	out.push('"');
 	out
 }
-fn version_sort_desc(values: &mut [String]) {
-	values.sort_by(|a, b| version_key(b).cmp(&version_key(a)).then_with(|| b.cmp(a)));
-}
+
 fn version_key(value: &str) -> Vec<(bool, String)> {
 	value
 		.split_inclusive(|c: char| c.is_ascii_digit())
 		.map(|s| {
 			let digits = s.trim_matches(|c: char| !c.is_ascii_digit());
-			(
-				!digits.is_empty(),
-				if digits.is_empty() {
-					s.to_owned()
-				} else {
-					format!("{:020}", digits.parse::<u64>().unwrap_or(u64::MAX))
-				},
-			)
+			let key = if digits.is_empty() {
+				s.to_owned()
+			} else {
+				format!("{:020}", digits.parse::<u64>().unwrap_or(u64::MAX))
+			};
+			(!digits.is_empty(), key)
 		})
 		.collect()
 }
@@ -1416,53 +1168,45 @@ fn entry_from_head(path: PathBuf, head: &HeadState) -> WorktreeEntry {
 		detached: matches!(head, HeadState::Detached { .. }),
 	}
 }
+
 fn parse_head_with_refs(head_path: &Path, common_dir: &Path) -> Result<HeadState> {
 	let content = std::fs::read_to_string(head_path)?;
-	let value = content.trim();
-	if let Some(name) = value.strip_prefix("ref:").map(str::trim) {
-		let commit = std::fs::read_to_string(common_dir.join(name))
-			.ok()
-			.and_then(|value| nonempty(value.trim()))
-			.or_else(|| {
-				std::fs::read_to_string(common_dir.join("packed-refs"))
-					.ok()?
-					.lines()
-					.filter_map(|line| line.split_once(' '))
-					.find_map(|(sha, candidate)| (candidate == name).then(|| sha.to_owned()))
-			});
-		Ok(HeadState::Ref {
-			ref_name: name.to_owned(),
-			branch: name.strip_prefix("refs/heads/").map(str::to_owned),
-			commit,
-		})
-	} else {
-		Ok(HeadState::Detached { commit: nonempty(value) })
-	}
-}
-fn parse_worktree_cli(raw: &str) -> Vec<WorktreeEntry> {
-	let mut out = Vec::new();
-	for record in raw.split("\n\n") {
-		let mut path = None;
-		let mut head = None;
-		let mut branch = None;
-		let mut detached = false;
-		for line in record.lines() {
-			if let Some(v) = line.strip_prefix("worktree ") {
-				path = Some(PathBuf::from(v));
-			} else if let Some(v) = line.strip_prefix("HEAD ") {
-				head = nonempty(v);
-			} else if let Some(v) = line.strip_prefix("branch ") {
-				branch = nonempty(v);
-			} else if line == "detached" {
-				detached = true;
+	Ok(match parse_head_target(&content) {
+		Ok(name) => {
+			let commit = std::fs::read_to_string(common_dir.join(name))
+				.ok()
+				.and_then(|v| nonempty(v.trim()))
+				.or_else(|| lookup_packed_ref(common_dir, name));
+			HeadState::Ref {
+				ref_name: name.to_owned(),
+				branch: name.strip_prefix("refs/heads/").map(str::to_owned),
+				commit,
 			}
-		}
-		if let Some(path) = path {
-			out.push(WorktreeEntry { path, head, branch, detached });
-		}
-	}
-	out
+		},
+		Err(commit) => HeadState::Detached { commit },
+	})
 }
+
+fn parse_worktree_cli(raw: &str) -> Vec<WorktreeEntry> {
+	raw.split("\n\n")
+		.filter_map(|record| {
+			let (mut path, mut head, mut branch, mut detached) = (None, None, None, false);
+			for line in record.lines() {
+				if let Some(v) = line.strip_prefix("worktree ") {
+					path = Some(PathBuf::from(v));
+				} else if let Some(v) = line.strip_prefix("HEAD ") {
+					head = nonempty(v);
+				} else if let Some(v) = line.strip_prefix("branch ") {
+					branch = nonempty(v);
+				} else if line == "detached" {
+					detached = true;
+				}
+			}
+			path.map(|path| WorktreeEntry { path, head, branch, detached })
+		})
+		.collect()
+}
+
 fn commit_subject(commit: &gix::Commit<'_>) -> gix::Result<String> {
 	Ok(commit
 		.message()?
@@ -1471,45 +1215,40 @@ fn commit_subject(commit: &gix::Commit<'_>) -> gix::Result<String> {
 		.trim_end_matches('\n')
 		.to_owned())
 }
+
 fn tree_entry_id(tree: &gix::Tree<'_>, path: &str) -> Result<Option<String>> {
 	Ok(tree
 		.lookup_entry_by_path(path)
-		.map_err(|e| Error::backend("git rev-list", e))?
+		.map_err(be("git rev-list"))?
 		.map(|e| e.id().detach().to_string()))
 }
+
 fn parse_commit_details(raw: &str) -> CommitDetails {
-	let mut fields = raw.splitn(6, '\0');
-	let sha = fields.next().unwrap_or_default().to_owned();
-	let parents = fields
+	let mut f = raw.splitn(6, '\0');
+	let sha = f.next().unwrap_or_default().to_owned();
+	let parents = f
 		.next()
 		.unwrap_or_default()
 		.split_whitespace()
 		.map(str::to_owned)
 		.collect();
-	let name = fields.next().unwrap_or_default().to_owned();
-	let email = fields.next().unwrap_or_default().to_owned();
-	let date = fields.next().and_then(nonempty);
-	let raw_message = fields.next().unwrap_or_default();
-	let message = raw_message
-		.strip_suffix('\n')
-		.unwrap_or(raw_message)
-		.to_owned();
-	CommitDetails { sha, parents, author: CommitAuthor { name, email, date }, message }
+	let name = f.next().unwrap_or_default().to_owned();
+	let email = f.next().unwrap_or_default().to_owned();
+	let date = f.next().and_then(nonempty);
+	let msg = f.next().unwrap_or_default();
+	CommitDetails {
+		sha,
+		parents,
+		author: CommitAuthor { name, email, date },
+		message: msg.strip_suffix('\n').unwrap_or(msg).to_owned(),
+	}
 }
+
 pub(crate) fn literal_pathspec(path: &str) -> String {
 	format!(":(literal){path}")
 }
 
-fn path_matches(path: &str, wanted: &str) -> bool {
-	let wanted = wanted.trim_end_matches('/');
-	path == wanted
-		|| path
-			.strip_prefix(wanted)
-			.is_some_and(|rest| rest.starts_with('/'))
-}
-/// `path =` values from `.gitmodules`, keeping only plain relative paths:
-/// like Git, reject absolute, `.`, and `..` components, which could escape
-/// the checkout or make the recursive walk revisit a parent forever.
+/// Only plain relative `path =` entries are accepted from `.gitmodules`.
 fn parse_gitmodules(path: &Path) -> Vec<String> {
 	let Ok(content) = std::fs::read_to_string(path) else {
 		return Vec::new();
@@ -1517,18 +1256,17 @@ fn parse_gitmodules(path: &Path) -> Vec<String> {
 	content
 		.lines()
 		.filter_map(|line| {
-			let line = line.trim();
-			let (key, value) = line.split_once('=')?;
+			let (key, value) = line.trim().split_once('=')?;
 			let value = value.trim();
-			(key.trim().eq_ignore_ascii_case("path")
-				&& !value.is_empty()
-				&& Path::new(value)
-					.components()
-					.all(|component| matches!(component, std::path::Component::Normal(_))))
-			.then(|| value.to_owned())
+			let plain = Path::new(value)
+				.components()
+				.all(|c| matches!(c, std::path::Component::Normal(_)));
+			(key.trim().eq_ignore_ascii_case("path") && !value.is_empty() && plain)
+				.then(|| value.to_owned())
 		})
 		.collect()
 }
+
 fn cap_bytes(mut bytes: Vec<u8>, max: Option<usize>) -> ShowResult {
 	let truncated = max.is_some_and(|cap| bytes.len() > cap);
 	if let Some(cap) = max {
@@ -1537,32 +1275,22 @@ fn cap_bytes(mut bytes: Vec<u8>, max: Option<usize>) -> ShowResult {
 	ShowResult { bytes, truncated }
 }
 
-/// Load a repository-local git config file (`config` or `config.worktree`)
-/// and resolve its `[include]` / `[includeIf]` directives without loading
-/// global/system config or environment overrides.
-fn load_local_config(
-	path: std::path::PathBuf,
-	common_dir: &Path,
-) -> Result<Option<gix::config::File>> {
+/// Load a repo-local git config file resolving only its `[include]` /
+/// `[includeIf]`.
+fn load_local_config(path: PathBuf, common_dir: &Path) -> Result<Option<gix::config::File>> {
 	match std::fs::metadata(&path) {
 		Ok(_) => {},
 		Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
 		Err(err) => return Err(Error::backend("git config", err)),
 	}
 	let mut config = gix::config::File::from_path_no_includes(path, gix::config::Source::Local)
-		.map_err(|e| Error::backend("git config", e))?;
+		.map_err(be("git config"))?;
 	let home_dir = std::env::var_os("HOME")
 		.or_else(|| std::env::var_os("USERPROFILE"))
-		.map(std::path::PathBuf::from);
+		.map(PathBuf::from);
 	let head_ref = std::fs::read_to_string(common_dir.join("HEAD"))
 		.ok()
-		.and_then(|head| {
-			head
-				.trim()
-				.strip_prefix("ref:")
-				.map(str::trim)
-				.map(str::to_owned)
-		})
+		.and_then(|head| parse_head_target(&head).ok().map(str::to_owned))
 		.and_then(|target| gix::refs::FullName::try_from(target).ok());
 	let interpolate = gix::config::path::interpolate::Context {
 		git_install_dir: None,
@@ -1577,9 +1305,7 @@ fn load_local_config(
 		includes: gix::config::file::includes::Options::follow(interpolate, conditional).strict(),
 		..Default::default()
 	};
-	config
-		.resolve_includes(options)
-		.map_err(|e| Error::backend("git config", e))?;
+	config.resolve_includes(options).map_err(be("git config"))?;
 	Ok(Some(config))
 }
 

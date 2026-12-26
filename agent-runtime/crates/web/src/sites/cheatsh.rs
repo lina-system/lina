@@ -1,104 +1,60 @@
 //! cheat.sh / cht.sh (`cheat.sh/<topic>` and its `cht.sh` alias): the
 //! plain-text cheatsheet for a topic, wrapped in a fenced code block.
 
-use std::fmt::Write as _;
-
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, fetch, segment};
+use super::{
+	Action, Context, Fetch, Site, fetch,
+	helpers::{Md, decode_lossy, host_is},
+	segment,
+};
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "cheat.sh", open };
 
-const METHOD: &str = "cheat.sh";
-
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	if !matches!(url.host_str()?, "cheat.sh" | "cht.sh") {
+	if !host_is(url, &["cheat.sh", "cht.sh"]) {
 		return None;
 	}
-	// The topic is the raw (still percent-encoded) path; the API wants it
-	// percent-encoded once more, so a nested topic becomes `python%2Flist`.
-	let topic = url.path().strip_prefix('/')?;
-	if topic.is_empty() {
-		return None;
-	}
-	let display = percent_decode(topic);
-	let request =
+	let topic = url.path().strip_prefix('/').filter(|t| !t.is_empty())?;
+	let display = decode_lossy(topic);
+	let req =
 		Fetch::get(format!("https://cheat.sh/{}?T", segment(topic))).header("Accept", "text/plain");
-	fetch(request, move |reply, _| {
+	fetch(req, move |reply, _| {
 		let content = reply.body_text()?.trim().to_owned();
 		if content.is_empty() {
 			return None;
 		}
-		let mut md = format!("# cheat.sh/{display}\n\n");
-		// Code examples and nested topics fence with their language; plain
-		// command cheatsheets fence without one.
-		let language = if has_code_indicators(&content) || display.contains('/') {
+		let lang = if has_code(&content) || display.contains('/') {
 			display
 				.split('/')
 				.next()
-				.filter(|part| !part.is_empty())
+				.filter(|p| !p.is_empty())
 				.unwrap_or("bash")
 		} else {
 			""
 		};
-		let _ = write!(md, "```{language}\n{content}\n```\n");
-		Done::new(md, METHOD)
-			.title(format!("cheat.sh/{display}"))
-			.note("Fetched via cheat.sh")
-			.finish()
+		let title = format!("cheat.sh/{display}");
+		let mut md = Md::new(&title);
+		md.fmt(format_args!("```{lang}\n{content}\n```\n")).done(
+			"cheat.sh",
+			title,
+			"Fetched via cheat.sh",
+		)
 	})
 }
 
-/// Whether any line looks like code rather than prose.
-fn has_code_indicators(content: &str) -> bool {
-	content.lines().any(|line| {
-		line.starts_with('$')
-			|| line.starts_with('#')
-			|| line.contains("()")
-			|| line.contains("=>")
-			|| starts_with_keyword(line.trim_start())
+fn has_code(content: &str) -> bool {
+	const KW: [&str; 9] = ["if", "for", "while", "def", "func", "fn", "let", "const", "var"];
+	content.lines().any(|l| {
+		l.starts_with(['$', '#'])
+			|| l.contains("()")
+			|| l.contains("=>")
+			|| KW.iter().any(|k| {
+				l.trim_start()
+					.strip_prefix(k)
+					.is_some_and(|r| !r.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+			})
 	})
-}
-
-/// The `^\s*(if|for|while|def|func|fn|let|const|var)\b` test of the TS handler.
-fn starts_with_keyword(line: &str) -> bool {
-	const KEYWORDS: [&str; 9] = ["if", "for", "while", "def", "func", "fn", "let", "const", "var"];
-	KEYWORDS.iter().copied().any(|keyword| {
-		line
-			.strip_prefix(keyword)
-			.is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
-	})
-}
-
-/// `decodeURIComponent` of a percent-encoded path; invalid escapes pass
-/// through.
-fn percent_decode(text: &str) -> String {
-	let bytes = text.as_bytes();
-	let mut out = Vec::with_capacity(bytes.len());
-	let mut index = 0;
-	while index < bytes.len() {
-		if bytes[index] == b'%'
-			&& index + 2 < bytes.len()
-			&& let (Some(high), Some(low)) = (hex(bytes[index + 1]), hex(bytes[index + 2]))
-		{
-			out.push(high * 16 + low);
-			index += 3;
-			continue;
-		}
-		out.push(bytes[index]);
-		index += 1;
-	}
-	String::from_utf8_lossy(&out).into_owned()
-}
-
-const fn hex(byte: u8) -> Option<u8> {
-	match byte {
-		b'0'..=b'9' => Some(byte - b'0'),
-		b'a'..=b'f' => Some(byte - b'a' + 10),
-		b'A'..=b'F' => Some(byte - b'A' + 10),
-		_ => None,
-	}
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@
 use std::{
 	ffi::{c_char, c_int},
 	io,
+	mem::MaybeUninit,
 	os::{
 		fd::{AsRawFd, OwnedFd, RawFd},
 		unix::ffi::OsStrExt,
@@ -137,6 +138,35 @@ fn open_file_in(s: &mut Scratch, dir: RawFd, name: &[u8]) -> io::Result<(Handle,
 		return Err(not_regular());
 	}
 	Ok((fd, info))
+}
+
+/// `fstatat`, retrying `EINTR`.
+#[allow(dead_code, reason = "Linux prefers statx when available")]
+pub(super) fn fstatat_raw(dir: RawFd, path: *const c_char, flags: c_int) -> io::Result<libc::stat> {
+	let mut st = MaybeUninit::<libc::stat>::uninit();
+	loop {
+		// SAFETY: `path` is NUL-terminated and `st` is a valid out-pointer.
+		if unsafe { libc::fstatat(dir, path, st.as_mut_ptr(), flags) } == 0 {
+			// SAFETY: `fstatat` succeeded and filled `st`.
+			return Ok(unsafe { st.assume_init() });
+		}
+		let err = io::Error::last_os_error();
+		if err.kind() != io::ErrorKind::Interrupted {
+			return Err(err);
+		}
+	}
+}
+
+/// `fstat` on an open descriptor.
+#[allow(dead_code, reason = "Linux prefers statx when available")]
+pub(super) fn fstat_raw(fd: RawFd) -> io::Result<libc::stat> {
+	let mut st = MaybeUninit::<libc::stat>::uninit();
+	// SAFETY: `st` is a valid out-pointer.
+	if unsafe { libc::fstat(fd, st.as_mut_ptr()) } != 0 {
+		return Err(io::Error::last_os_error());
+	}
+	// SAFETY: `fstat` succeeded and filled `st`.
+	Ok(unsafe { st.assume_init() })
 }
 
 /// Appends the file's bytes at offset `buf.len()` into `buf`'s spare

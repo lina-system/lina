@@ -13,8 +13,8 @@ use super::markdown::{
 	pre_follows, script_text, word_boundary,
 };
 use crate::{
-	dom::{Element, Node},
-	select::Selection,
+	dom::{Doc, Element, Node},
+	select::{Mask, Selection},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -282,11 +282,11 @@ impl Layout {
 	}
 }
 
-fn attr<'a>(tag: &'a Element, key: &str) -> &'a str {
+fn attr<'a>(tag: Element<'a>, key: &str) -> &'a str {
 	tag.attr(key).unwrap_or_default()
 }
 
-fn flag(tag: &Element, key: &str) -> bool {
+fn flag(tag: Element<'_>, key: &str) -> bool {
 	tag.has_attr(key)
 }
 
@@ -302,36 +302,32 @@ const fn alignment(value: &str) -> Option<Align> {
 	}
 }
 
-fn align(tag: &Element, style: Style) -> Style {
+fn align(tag: Element<'_>, style: Style) -> Style {
 	Style { align: alignment(attr(tag, "align")).unwrap_or(style.align), ..style }
 }
 
 fn selected_nodes<'a>(
-	nodes: &'a [Node],
-	dropped: &'a [bool],
+	nodes: &'a Doc<'a>,
+	dropped: &'a Mask,
 	range: Range<usize>,
-) -> impl Iterator<Item = (usize, &'a Node)> {
+) -> impl Iterator<Item = (usize, Node<'a>)> {
 	let mut i = range.start;
 	std::iter::from_fn(move || {
 		while i < range.end {
 			let index = i;
-			let node = &nodes[index];
-			if !dropped.get(index).copied().unwrap_or(false) {
+			if !dropped.get(index) {
 				i += 1;
-				return Some((index, node));
+				return Some((index, nodes.node(index)));
 			}
-			i = match node {
-				Node::Text(_) => i + 1,
-				Node::Tag(tag) => tag.children.end,
-			};
+			i = nodes.end(index);
 		}
 		None
 	})
 }
 
 struct Reader<'a> {
-	dom:           &'a [Node],
-	dropped:       &'a [bool],
+	dom:           &'a Doc<'a>,
+	dropped:       &'a Mask,
 	/// End of the selection root; image lookahead never reads past it.
 	root_end:      usize,
 	/// Inside a `pre` that holds a `code` element, outside that element:
@@ -357,7 +353,7 @@ struct Reader<'a> {
 }
 
 /// Lay out the selected HTML nodes as plain text at the given column width.
-pub fn write(nodes: &[Node], selection: &Selection, width: usize) -> String {
+pub fn write(nodes: &Doc<'_>, selection: &Selection, width: usize) -> String {
 	let mut reader = Reader {
 		dom:           nodes,
 		dropped:       &selection.dropped,
@@ -396,7 +392,7 @@ fn dump(html: &str) -> Result<String, String> {
 	let nodes = crate::dom::parse_stdin(html)?;
 	let selection = Selection {
 		root:             0..nodes.len(),
-		dropped:          vec![false; nodes.len()],
+		dropped:          Mask::new(nodes.len()),
 		recoverable_only: false,
 	};
 	Ok(write(&nodes, &selection, 250))
@@ -449,7 +445,7 @@ fn renders_only_the_selected_range_and_skips_whole_dropped_subtrees() {
 	let nodes = crate::dom::parse("outside<main>keep<aside>hidden</aside> tail</main>").unwrap();
 	let selection = Selection {
 		root:             2..nodes.len(),
-		dropped:          vec![false, false, false, true, false, false],
+		dropped:          Mask::from_bools(&[false, false, false, true, false, false]),
 		recoverable_only: true,
 	};
 	assert_eq!(write(&nodes, &selection, 250), "   keep tail\n");
@@ -457,7 +453,7 @@ fn renders_only_the_selected_range_and_skips_whole_dropped_subtrees() {
 
 impl Reader<'_> {
 	fn is_skipped(&self, index: usize) -> bool {
-		self.dropped.get(index).copied().unwrap_or(false)
+		self.dropped.get(index)
 	}
 
 	/// Write a range of sibling nodes. The word-level rules shared with the
@@ -467,30 +463,27 @@ impl Reader<'_> {
 	fn nodes(&mut self, range: Range<usize>) {
 		let dom = self.dom;
 		let parent_tag = match range.start.checked_sub(1).and_then(|i| dom.get(i)) {
-			Some(Node::Tag(tag)) if tag.children == range => Some(tag),
+			Some(Node::Tag(tag)) if tag.children() == range => Some(tag),
 			_ => None,
 		};
 		let layout = parent_tag.is_some_and(is_layout);
 		let previous_parent =
 			std::mem::replace(&mut self.parent, parent_tag.map_or("", |tag| tag.name()));
-		let mut previous: Option<&Node> = None;
+		let mut previous: Option<Node<'_>> = None;
 		let mut i = range.start;
 		while i < range.end {
 			if self.is_skipped(i) {
-				i = match &dom[i] {
-					Node::Text(_) => i + 1,
-					Node::Tag(tag) => tag.children.end,
-				};
+				i = dom.end(i);
 				continue;
 			}
-			let node = &dom[i];
+			let node = dom.node(i);
 			if let Node::Tag(tag) = node
 				&& (is_gutter(tag)
 					|| self.skip == Some(i)
 					|| (self.pre && is_code_decoration(tag))
 					|| (self.pre_code && tag.name() != "code" && !contains_code(dom, self.dropped, tag)))
 			{
-				i = tag.children.end;
+				i = tag.end();
 				continue;
 			}
 			if !self.pre
@@ -528,7 +521,7 @@ impl Reader<'_> {
 					i += 1;
 				},
 				Node::Tag(tag) => {
-					i = tag.children.end;
+					i = tag.end();
 					if !self.pre
 						&& pre_follows(dom, self.dropped, i..range.end)
 						&& let Some(label) = chrome_label(dom, self.dropped, tag)
@@ -555,10 +548,10 @@ impl Reader<'_> {
 		self.parent = previous_parent;
 	}
 
-	fn element(&mut self, tag: &Element) {
+	fn element(&mut self, tag: Element<'_>) {
 		let tag_name = tag.name();
 		let adjacent_pre = std::mem::take(&mut self.last_pre);
-		let children = tag.children.clone();
+		let children = tag.children();
 		let old = self.layout.style;
 		let body = self.layout.body();
 		let address = self.layout.address();
@@ -856,22 +849,19 @@ impl Reader<'_> {
 		self.layout.style(old);
 	}
 
-	fn inner(&self, tag: &Element) -> String {
+	fn inner(&self, tag: Element<'_>) -> String {
 		let mut text = String::new();
-		let mut i = tag.children.start;
-		while i < tag.children.end {
+		let mut i = tag.children().start;
+		while i < tag.end() {
 			if self.is_skipped(i) {
-				i = match &self.dom[i] {
-					Node::Text(_) => i + 1,
-					Node::Tag(el) => el.children.end,
-				};
+				i = self.dom.end(i);
 				continue;
 			}
-			match &self.dom[i] {
+			match self.dom.node(i) {
 				Node::Text(raw) => text.push_str(raw),
 				Node::Tag(el) => match el.name() {
 					"script" | "style" | "head" | "option" | "td" | "th" | "tr" => {
-						i = el.children.end;
+						i = el.end();
 						continue;
 					},
 					"br" => text.push('\n'),

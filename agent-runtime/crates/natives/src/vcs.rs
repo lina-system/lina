@@ -103,6 +103,14 @@ pub struct VcsStatusSummary {
 	pub unstaged:  u32,
 	pub untracked: u32,
 }
+/// Fast-path vs fallback counters for `statusSummary` and `diffText`.
+#[napi(object)]
+pub struct VcsFastPathStats {
+	pub status_fast:     f64,
+	pub status_fallback: f64,
+	pub diff_fast:       f64,
+	pub diff_fallback:   f64,
+}
 /// Resolved HEAD state.
 #[napi(object)]
 pub struct VcsHeadState {
@@ -163,35 +171,11 @@ pub struct VcsNumstatEntry {
 	pub added:   Option<u32>,
 	pub removed: Option<u32>,
 }
-/// One blob or symlink of a tree listing.
-#[napi(object)]
-pub struct VcsTreeEntry {
-	pub path: String,
-	/// Octal git mode as `git ls-tree` prints it: `100644`, `100755`, or
-	/// `120000`.
-	pub mode: String,
-}
 /// Bounded object contents.
 #[napi(object)]
 pub struct VcsShowResult {
 	pub data:      Buffer,
 	pub truncated: bool,
-}
-/// One same-path change between blobs already stored in the object database.
-#[napi(object)]
-pub struct VcsBlobChange {
-	pub path:     String,
-	pub old_id:   Option<String>,
-	pub new_id:   Option<String>,
-	pub old_mode: Option<String>,
-	pub new_mode: Option<String>,
-}
-/// Worktree content of one repo-relative path, for
-/// [`VcsGitRepo::worktree_to_git`].
-#[napi(object)]
-pub struct VcsWorktreeContent {
-	pub path: String,
-	pub data: Uint8Array,
 }
 /// Diff generation options.
 #[napi(object)]
@@ -250,14 +234,6 @@ pub struct VcsCommitHookSession {
 	pub tool_call_id: String,
 }
 
-/// Published private-index commit and any shared-index entries left staged.
-#[napi(object)]
-pub struct VcsReconciledCommit {
-	/// Published commit's object ID.
-	pub sha:         String,
-	/// Staged changes left in the shared index or publication warnings.
-	pub index_notes: Vec<String>,
-}
 /// Patch application options.
 #[napi(object)]
 #[derive(Default)]
@@ -375,11 +351,6 @@ impl From<core::CommitDetails> for VcsCommitDetails {
 		Self { sha: v.sha, parents: v.parents, author: v.author.into(), message: v.message }
 	}
 }
-impl From<core::TreeEntry> for VcsTreeEntry {
-	fn from(v: core::TreeEntry) -> Self {
-		Self { path: v.path, mode: format!("{:06o}", v.mode) }
-	}
-}
 impl From<core::NumstatEntry> for VcsNumstatEntry {
 	fn from(v: core::NumstatEntry) -> Self {
 		Self { path: v.path, added: v.added, removed: v.removed }
@@ -388,17 +359,6 @@ impl From<core::NumstatEntry> for VcsNumstatEntry {
 impl From<core::ShowResult> for VcsShowResult {
 	fn from(v: core::ShowResult) -> Self {
 		Self { data: v.bytes.into(), truncated: v.truncated }
-	}
-}
-impl From<VcsBlobChange> for core::BlobChange {
-	fn from(v: VcsBlobChange) -> Self {
-		Self {
-			path:     v.path,
-			old_id:   v.old_id,
-			new_id:   v.new_id,
-			old_mode: v.old_mode,
-			new_mode: v.new_mode,
-		}
 	}
 }
 impl From<VcsDiffOptions> for core::DiffOptions {
@@ -629,12 +589,6 @@ impl VcsRepo {
 		self.inner.prefix_of(Path::new(&dir))
 	}
 
-	/// Filesystem target to watch for repository-head changes.
-	#[napi]
-	pub fn watch_target(&self) -> String {
-		path_string(self.inner.watch_target())
-	}
-
 	/// Whether this backend implements a portable feature.
 	#[napi]
 	pub fn supports(&self, env: Env, feature: String) -> Result<bool> {
@@ -672,12 +626,6 @@ impl VcsRepo {
 	#[napi]
 	pub fn label(&self, signal: Option<Unknown>) -> Promise<Option<String>> {
 		repo_blocking("vcs.label", self.inner.clone(), signal, |repo| repo.label())
-	}
-
-	/// Working-copy commit id.
-	#[napi]
-	pub fn head_id(&self, signal: Option<Unknown>) -> Promise<Option<String>> {
-		repo_blocking("vcs.headId", self.inner.clone(), signal, |repo| repo.head_id())
 	}
 
 	/// Status counts.
@@ -748,14 +696,6 @@ impl VcsRepo {
 	pub fn uncommitted_diff(&self, files: Vec<String>, signal: Option<Unknown>) -> Promise<String> {
 		repo_blocking("vcs.uncommittedDiff", self.inner.clone(), signal, move |repo| {
 			repo.uncommitted_diff(&files)
-		})
-	}
-
-	/// Recent subjects.
-	#[napi]
-	pub fn log_subjects(&self, count: u32, signal: Option<Unknown>) -> Promise<Vec<String>> {
-		repo_blocking("vcs.logSubjects", self.inner.clone(), signal, move |repo| {
-			repo.log_subjects(count as usize)
 		})
 	}
 
@@ -941,28 +881,10 @@ impl VcsGitRepo {
 		blocking("vcs.configGet", self.inner.clone(), signal, move |r| r.config_get(&key))
 	}
 
-	/// Set config.
-	#[napi]
-	pub fn config_set(&self, key: String, value: String, signal: Option<Unknown>) -> Promise<()> {
-		blocking("vcs.configSet", self.inner.clone(), signal, move |r| r.config_set(&key, &value))
-	}
-
-	/// List remotes.
-	#[napi]
-	pub fn remote_list(&self, signal: Option<Unknown>) -> Promise<Vec<String>> {
-		blocking("vcs.remoteList", self.inner.clone(), signal, |r| r.remote_list())
-	}
-
 	/// Remote URL.
 	#[napi]
 	pub fn remote_url(&self, name: String, signal: Option<Unknown>) -> Promise<Option<String>> {
 		blocking("vcs.remoteUrl", self.inner.clone(), signal, move |r| r.remote_url(&name))
-	}
-
-	/// Add remote.
-	#[napi]
-	pub fn remote_add(&self, name: String, url: String, signal: Option<Unknown>) -> Promise<()> {
-		blocking("vcs.remoteAdd", self.inner.clone(), signal, move |r| r.remote_add(&name, &url))
 	}
 
 	/// List worktrees.
@@ -1022,14 +944,6 @@ impl VcsGitRepo {
 		blocking("vcs.worktreePrune", self.inner.clone(), signal, |r| r.worktree_prune())
 	}
 
-	/// Recent subjects.
-	#[napi]
-	pub fn log_subjects(&self, count: u32, signal: Option<Unknown>) -> Promise<Vec<String>> {
-		blocking("vcs.logSubjects", self.inner.clone(), signal, move |r| {
-			r.log_subjects(count as usize)
-		})
-	}
-
 	/// Recent one-line commits.
 	#[napi]
 	pub fn log_onelines(&self, count: u32, signal: Option<Unknown>) -> Promise<Vec<String>> {
@@ -1062,20 +976,6 @@ impl VcsGitRepo {
 		blocking("vcs.mergeBase", self.inner.clone(), signal, move |r| r.merge_base(&a, &b))
 	}
 
-	/// Commits touching a file.
-	#[napi]
-	pub fn rev_list_touching(
-		&self,
-		rev: String,
-		file: String,
-		limit: u32,
-		signal: Option<Unknown>,
-	) -> Promise<Vec<String>> {
-		blocking("vcs.revListTouching", self.inner.clone(), signal, move |r| {
-			r.rev_list_touching(&rev, &file, limit as usize)
-		})
-	}
-
 	/// Commit details.
 	#[napi]
 	pub fn commit_details(&self, rev: String, signal: Option<Unknown>) -> Promise<VcsCommitDetails> {
@@ -1094,20 +994,6 @@ impl VcsGitRepo {
 	) -> Promise<Vec<String>> {
 		blocking("vcs.lsFiles", self.inner.clone(), signal, move |r| {
 			r.ls_files(others, exclude_standard)
-		})
-	}
-
-	/// List a tree's blobs and symlinks recursively with their modes.
-	#[napi]
-	pub fn ls_tree(
-		&self,
-		rev: String,
-		paths: Vec<String>,
-		signal: Option<Unknown>,
-	) -> Promise<Vec<VcsTreeEntry>> {
-		blocking("vcs.lsTree", self.inner.clone(), signal, move |r| {
-			r.ls_tree(&rev, &paths)
-				.map(|v| v.into_iter().map(Into::into).collect())
 		})
 	}
 
@@ -1131,33 +1017,6 @@ impl VcsGitRepo {
 		})
 	}
 
-	/// Write bytes as a blob and return its full object id.
-	#[napi]
-	pub fn write_blob(&self, data: Uint8Array, signal: Option<Unknown>) -> Promise<String> {
-		// Copied on this thread: the worker must not read the caller's buffer.
-		let data = data.to_vec();
-		blocking("vcs.writeBlob", self.inner.clone(), signal, move |r| r.write_blob(&data))
-	}
-
-	/// Convert worktree content to the blob `git add` would store per path
-	/// (EOL/`text` attributes, `core.autocrlf`, `ident`, clean filters such as
-	/// Git LFS), in input order.
-	#[napi]
-	pub fn worktree_to_git(
-		&self,
-		entries: Vec<VcsWorktreeContent>,
-		signal: Option<Unknown>,
-	) -> Promise<Vec<Buffer>> {
-		let entries: Vec<(String, Vec<u8>)> = entries
-			.into_iter()
-			.map(|entry| (entry.path, entry.data.to_vec()))
-			.collect();
-		blocking("vcs.worktreeToGit", self.inner.clone(), signal, move |r| {
-			r.worktree_to_git(entries)
-				.map(|blobs| blobs.into_iter().map(Buffer::from).collect())
-		})
-	}
-
 	/// Read commit and patch bytes.
 	#[napi]
 	pub fn show_commit(
@@ -1169,14 +1028,6 @@ impl VcsGitRepo {
 		blocking("vcs.showCommit", self.inner.clone(), signal, move |r| {
 			r.show_commit(&rev, max_bytes.map(|v| v as usize))
 				.map(Into::into)
-		})
-	}
-
-	/// Local LFS media directory.
-	#[napi]
-	pub fn lfs_media_dir(&self, signal: Option<Unknown>) -> Promise<Option<String>> {
-		blocking("vcs.lfsMediaDir", self.inner.clone(), signal, |r| {
-			r.lfs_media_dir().map(|v| v.map(path_string))
 		})
 	}
 
@@ -1198,21 +1049,6 @@ impl VcsGitRepo {
 	) -> Promise<String> {
 		blocking("vcs.diffNoIndex", self.inner.clone(), signal, move |repo| {
 			repo.diff_no_index(Path::new(&left), Path::new(&right), binary)
-		})
-	}
-
-	/// Render a same-path patch between blobs already stored in the object
-	/// database.
-	#[napi]
-	pub fn diff_blobs(
-		&self,
-		change: VcsBlobChange,
-		binary: bool,
-		signal: Option<Unknown>,
-	) -> Promise<String> {
-		let change = change.into();
-		blocking("vcs.diffBlobs", self.inner.clone(), signal, move |repo| {
-			repo.diff_blobs(&change, binary)
 		})
 	}
 
@@ -1305,22 +1141,6 @@ impl VcsGitRepo {
 		let options = options.into();
 		blocking("vcs.commitCreate", self.inner.clone(), signal, move |r| {
 			r.commit_create(&message, &options)
-		})
-	}
-
-	/// Publish a private-index commit after preparing the shared index.
-	#[napi]
-	pub fn commit_reconciled(
-		&self,
-		message: String,
-		options: VcsCommitOptions,
-		selection: String,
-		signal: Option<Unknown>,
-	) -> Promise<VcsReconciledCommit> {
-		let options = options.into();
-		blocking("vcs.commitReconciled", self.inner.clone(), signal, move |r| {
-			let (sha, index_notes) = r.commit_reconciled(&message, &options, &selection)?;
-			Ok(VcsReconciledCommit { sha, index_notes })
 		})
 	}
 
@@ -1434,20 +1254,6 @@ impl VcsGitRepo {
 		})
 	}
 
-	/// Read a tree into a private index while preserving sparse-checkout
-	/// exclusions.
-	#[napi]
-	pub fn read_tree_keeping_sparse(
-		&self,
-		treeish: String,
-		index_path: String,
-		signal: Option<Unknown>,
-	) -> Promise<()> {
-		blocking("vcs.readTreeKeepingSparse", self.inner.clone(), signal, move |r| {
-			r.read_tree_keeping_sparse(&treeish, Path::new(&index_path))
-		})
-	}
-
 	/// Write index tree.
 	#[napi]
 	pub fn write_tree(
@@ -1492,18 +1298,6 @@ impl VcsGitRepo {
 	#[napi]
 	pub fn cherry_pick(&self, rev: String, signal: Option<Unknown>) -> Promise<()> {
 		blocking("vcs.cherryPick", self.inner.clone(), signal, move |r| r.cherry_pick(&rev))
-	}
-
-	/// Abort cherry-pick.
-	#[napi]
-	pub fn cherry_pick_abort(&self, signal: Option<Unknown>) -> Promise<()> {
-		blocking("vcs.cherryPickAbort", self.inner.clone(), signal, |r| r.cherry_pick_abort())
-	}
-
-	/// Skip cherry-pick.
-	#[napi]
-	pub fn cherry_pick_skip(&self, signal: Option<Unknown>) -> Promise<()> {
-		blocking("vcs.cherryPickSkip", self.inner.clone(), signal, |r| r.cherry_pick_skip())
 	}
 
 	/// Push stash.
@@ -1624,6 +1418,17 @@ pub fn vcs_validate_hunk_selections(
 		.map(|v| VcsHunkSelectionError { path: v.path, message: v.message })
 		.collect()
 }
+/// Snapshot process-wide VCS fast-path vs fallback counters.
+#[napi]
+pub fn vcs_fast_path_stats() -> VcsFastPathStats {
+	let stats = lina_agent_runtime_vcs::git::fast_path_stats();
+	VcsFastPathStats {
+		status_fast:     stats.status_fast as f64,
+		status_fallback: stats.status_fallback as f64,
+		diff_fast:       stats.diff_fast as f64,
+		diff_fallback:   stats.diff_fallback as f64,
+	}
+}
 /// Test whether a directory is a pure jj workspace.
 #[napi]
 pub fn vcs_is_pure_jj(env: Env, dir: String) -> Result<bool> {
@@ -1664,12 +1469,6 @@ impl VcsJjWorkspace {
 	#[napi]
 	pub fn root(&self) -> String {
 		path_string(self.inner.root())
-	}
-
-	/// Shared store directory.
-	#[napi]
-	pub fn store_dir(&self) -> String {
-		path_string(self.inner.store_dir())
 	}
 
 	/// Working-copy label.

@@ -80,12 +80,12 @@ impl Clipboard {
 	}
 }
 
-/// Compute the four-hex uppercase hashline content tag.
+/// Compute the four uppercase ASCII hex bytes of the hashline content tag.
 ///
 /// Hashes the text with trailing spaces, tabs, and CRs stripped from every
-/// line. Unchanged runs between stripped spans are fed straight from `text`, so
-/// no normalized copy is built.
-pub fn file_hash(text: &str) -> String {
+/// line directly from `text`, without allocating a normalized copy.
+pub fn file_hash_bytes(text: &str) -> [u8; 4] {
+	const HEX: &[u8; 16] = b"0123456789ABCDEF";
 	let bytes = text.as_bytes();
 	let mut hasher = Xxh32::new(0);
 	let mut run_start = 0;
@@ -100,7 +100,20 @@ pub fn file_hash(text: &str) -> String {
 		line_start += segment.len();
 	}
 	hasher.update(&bytes[run_start..]);
-	format!("{:04X}", hasher.digest() & 0xffff)
+	let digest = hasher.digest() & 0xffff;
+	[
+		HEX[((digest >> 12) & 0xf) as usize],
+		HEX[((digest >> 8) & 0xf) as usize],
+		HEX[((digest >> 4) & 0xf) as usize],
+		HEX[(digest & 0xf) as usize],
+	]
+}
+
+/// Compute the four-hex uppercase hashline content tag.
+pub fn file_hash(text: &str) -> String {
+	let hex = file_hash_bytes(text);
+	// SAFETY: `file_hash_bytes` returns uppercase ASCII hex bytes.
+	unsafe { String::from_utf8_unchecked(hex.to_vec()) }
 }
 
 /// Compute a stable 64-bit key for raw patch input.
@@ -230,10 +243,65 @@ impl Default for StoreState {
 	}
 }
 
+/// Mutation recorded on an overlay and replayed onto the live store on commit
+/// so concurrent writes from other sessions are never clobbered.
+#[derive(Clone)]
+enum OverlayOp {
+	Record {
+		path:       Location,
+		text:       Arc<str>,
+		hash:       String,
+		seen_lines: Option<Vec<u32>>,
+		has_parent: bool,
+		carried:    Vec<u32>,
+	},
+	RecordSeenLines {
+		path:  Location,
+		hash:  String,
+		lines: Vec<u32>,
+	},
+	RecordNoop {
+		path:    Location,
+		payload: u64,
+	},
+	ResetNoop {
+		path: Location,
+	},
+}
+
+#[derive(Default)]
+struct OverlayState {
+	histories: HashMap<Location, PathHistory>,
+	noop:      HashMap<Location, Option<(u64, u32)>>,
+	ops:       Vec<OverlayOp>,
+}
+
+enum StoreBacking {
+	Live(Arc<Mutex<StoreState>>),
+	Overlay { base: Arc<Mutex<StoreState>>, overlay: Arc<Mutex<OverlayState>> },
+}
+
+impl Clone for StoreBacking {
+	fn clone(&self) -> Self {
+		match self {
+			Self::Live(inner) => Self::Live(Arc::clone(inner)),
+			Self::Overlay { base, overlay } => {
+				Self::Overlay { base: Arc::clone(base), overlay: Arc::clone(overlay) }
+			},
+		}
+	}
+}
+
+impl Default for StoreBacking {
+	fn default() -> Self {
+		Self::Live(Arc::new(Mutex::new(StoreState::default())))
+	}
+}
+
 /// Thread-safe state shared for the lifetime of an edit session.
 #[derive(Default, Clone)]
 pub struct EditStore {
-	inner: Arc<Mutex<StoreState>>,
+	inner: StoreBacking,
 }
 
 impl EditStore {
@@ -245,16 +313,52 @@ impl EditStore {
 	/// Construct a store with explicit limits.
 	pub fn with_limits(max_paths: usize, max_versions: usize, max_total_bytes: usize) -> Self {
 		let state = StoreState { max_paths, max_versions, max_total_bytes, ..StoreState::default() };
-		Self { inner: Arc::new(Mutex::new(state)) }
+		Self { inner: StoreBacking::Live(Arc::new(Mutex::new(state))) }
+	}
+
+	const fn live_arc(&self) -> &Arc<Mutex<StoreState>> {
+		match &self.inner {
+			StoreBacking::Live(inner) | StoreBacking::Overlay { base: inner, .. } => inner,
+		}
 	}
 
 	/// Independent copy of the current state (snapshot texts are shared, not
-	/// copied). A dry-run staging pass works against a fork: staging records
-	/// reveals, reply provenance, and clipboard registers, and none of that may
-	/// outlive a probe — a consumed unseen-lines reveal would let the real
-	/// apply through.
+	/// copied).
 	pub fn fork(&self) -> Self {
-		Self { inner: Arc::new(Mutex::new(self.inner.lock().clone())) }
+		let mut state = self.live_arc().lock().clone();
+		if let StoreBacking::Overlay { overlay, .. } = &self.inner {
+			apply_overlay(&mut state, &overlay.lock().ops);
+		}
+		Self { inner: StoreBacking::Live(Arc::new(Mutex::new(state))) }
+	}
+
+	/// Lightweight copy-on-write view over this store. Reads hit the live
+	/// store; writes clone only the touched path's history. Drop to discard a
+	/// probe, or call [`Self::commit_overlay`] to publish touched entries.
+	pub fn overlay(&self) -> Self {
+		Self {
+			inner: StoreBacking::Overlay {
+				base:    Arc::clone(self.live_arc()),
+				overlay: Arc::new(Mutex::new(OverlayState::default())),
+			},
+		}
+	}
+
+	/// Commit entries touched on an [`Self::overlay`] back to the base store.
+	/// No-op on a live store or an untouched overlay.
+	pub fn commit_overlay(&self) {
+		let StoreBacking::Overlay { base, overlay } = &self.inner else {
+			return;
+		};
+		let delta = std::mem::take(&mut *overlay.lock());
+		if delta.ops.is_empty() {
+			return;
+		}
+		let mut state = base.lock();
+		if state.closed {
+			return;
+		}
+		apply_overlay(&mut state, &delta.ops);
 	}
 
 	/// Record normalized text under a canonical path and return its tag. A
@@ -289,73 +393,93 @@ impl EditStore {
 	) -> String {
 		let hash = file_hash(text);
 		// Diffed outside the lock: the version change may span a large file.
-		let carried = self.carried_from_parent(path, text, parent);
-		let mut state = self.inner.lock();
-		if state.closed {
-			return hash;
+		let carried = self.carried_from_parent(path, text, seen_lines, parent);
+		match &self.inner {
+			StoreBacking::Live(inner) => {
+				let mut state = inner.lock();
+				if state.closed {
+					return hash;
+				}
+				apply_record(&mut state, path, text, &hash, seen_lines, parent.is_some(), carried);
+			},
+			StoreBacking::Overlay { base, overlay } => {
+				let (max_versions, restored, base_history) = {
+					let state = base.lock();
+					if state.closed {
+						return hash;
+					}
+					let restored = peek_retired(&state, path, text);
+					let history = state.histories.get(path).cloned();
+					(state.max_versions, restored, history)
+				};
+				let mut ov = overlay.lock();
+				let restored_seen = restored.map(|(_, lines)| lines);
+				let history = ov.histories.entry(path.to_owned()).or_insert_with(|| {
+					base_history.unwrap_or(PathHistory { versions: Vec::new(), touched: 0 })
+				});
+				let touched = history.touched.wrapping_add(1);
+				update_history(
+					history,
+					touched,
+					max_versions,
+					path,
+					text,
+					&hash,
+					restored_seen.as_deref(),
+					seen_lines,
+					parent.is_some(),
+					carried.clone(),
+				);
+				if max_versions > 0 {
+					let shared_text = history
+						.versions
+						.first()
+						.filter(|version| &*version.snapshot.text == text)
+						.map_or_else(|| Arc::from(text), |version| Arc::clone(&version.snapshot.text));
+					ov.ops.push(OverlayOp::Record {
+						path: path.to_owned(),
+						text: shared_text,
+						hash: hash.clone(),
+						seen_lines: seen_lines.map(<[u32]>::to_vec),
+						has_parent: parent.is_some(),
+						carried,
+					});
+				}
+			},
 		}
-		state.clock = state.clock.wrapping_add(1);
-		let touched = state.clock;
-		let max_versions = state.max_versions;
-		let restored = take_retired(&mut state, path, text);
-		let mut previous_bytes = 0;
-		let entry = state.histories.entry(path.to_owned());
-		let path_bytes = entry.key().capacity();
-		let history = entry
-			.and_modify(|history| previous_bytes = history.retained_bytes(path_bytes))
-			.or_insert_with(|| PathHistory { versions: Vec::new(), touched });
-		history.touched = touched;
-		let stored = if let Some(index) = history
-			.versions
-			.iter()
-			.position(|version| version.snapshot.hash == hash && &*version.snapshot.text == text)
-		{
-			let snapshot = history.versions.remove(index);
-			history.versions.insert(0, snapshot);
-			history.versions.first_mut()
-		} else if max_versions > 0 {
-			history.versions.insert(0, StoredSnapshot {
-				snapshot: Snapshot {
-					path:       path.to_owned(),
-					text:       Arc::from(text),
-					hash:       hash.clone(),
-					seen_lines: None,
-				},
-				carried:  Vec::new(),
-			});
-			history.versions.truncate(max_versions);
-			history.versions.first_mut()
-		} else {
-			None
-		};
-		if let Some(stored) = stored {
-			merge_seen(stored, restored.as_deref());
-			merge_seen(stored, seen_lines);
-			if parent.is_some() && !carried.is_empty() {
-				merge_seen(stored, Some(&carried));
-			} else {
-				carry_into(stored, carried);
-			}
-		}
-		let current_bytes = history.retained_bytes(path_bytes);
-		state.retained_bytes = state.retained_bytes - previous_bytes + current_bytes;
-		evict(&mut state);
 		hash
 	}
 
 	/// Lines of the parent version (`parent`, else the current version) that
 	/// `text` keeps at the same number with the same content, filtered by what
 	/// the parent displayed.
-	fn carried_from_parent(&self, path: &Location, text: &str, parent: Option<&str>) -> Vec<u32> {
+	fn carried_from_parent(
+		&self,
+		path: &Location,
+		text: &str,
+		seen_lines: Option<&[u32]>,
+		parent: Option<&str>,
+	) -> Vec<u32> {
+		if parent.is_none() && seen_lines == Some(&[]) {
+			return Vec::new();
+		}
 		let (head, parent_seen) = {
-			let state = self.inner.lock();
-			// A closed store keeps nothing: skip the diff.
-			if state.closed {
+			let overlay_versions = match &self.inner {
+				StoreBacking::Overlay { overlay, .. } => overlay.lock().histories.get(path).cloned(),
+				StoreBacking::Live(_) => None,
+			};
+			let state = self.live_arc().lock();
+			// A closed or zero-limit store keeps nothing: skip the diff.
+			if state.closed
+				|| state.max_versions == 0
+				|| state.max_paths == 0
+				|| state.max_total_bytes == 0
+			{
 				return Vec::new();
 			}
-			let versions = state
-				.histories
-				.get(path)
+			let versions = overlay_versions
+				.as_ref()
+				.or_else(|| state.histories.get(path))
 				.map_or(&[][..], |history| history.versions.as_slice());
 			match parent {
 				Some(before) => (
@@ -390,7 +514,7 @@ impl EditStore {
 	/// seen-line check beyond the display column cap. A closed store returns
 	/// `None` without reading the file.
 	pub fn record_file(&self, absolute: &Path, seen_lines: Option<&[u32]>) -> Option<String> {
-		if self.inner.lock().closed {
+		if self.live_arc().lock().closed {
 			return None;
 		}
 		let size = std::fs::metadata(absolute).ok()?.len();
@@ -409,114 +533,153 @@ impl EditStore {
 
 	/// Union displayed lines into the most recent version matching a tag.
 	pub fn record_seen_lines(&self, path: &Location, hash: &str, lines: &[u32]) {
-		let mut state = self.inner.lock();
-		if state.closed {
-			return;
+		match &self.inner {
+			StoreBacking::Live(inner) => {
+				let mut state = inner.lock();
+				if state.closed {
+					return;
+				}
+				apply_record_seen_lines(&mut state, path, hash, lines);
+			},
+			StoreBacking::Overlay { base, overlay } => {
+				let base_history = {
+					let state = base.lock();
+					if state.closed {
+						return;
+					}
+					state.histories.get(path).cloned()
+				};
+				let mut ov = overlay.lock();
+				let history = match ov.histories.get_mut(path) {
+					Some(h) => h,
+					None => match base_history {
+						Some(h) if h.versions.iter().any(|v| v.snapshot.hash == hash) => {
+							ov.histories.entry(path.to_owned()).or_insert(h)
+						},
+						_ => return,
+					},
+				};
+				if let Some(version) = history
+					.versions
+					.iter_mut()
+					.find(|v| v.snapshot.hash == hash)
+				{
+					merge_seen(version, Some(lines));
+					ov.ops.push(OverlayOp::RecordSeenLines {
+						path:  path.to_owned(),
+						hash:  hash.to_owned(),
+						lines: lines.to_vec(),
+					});
+				}
+			},
 		}
-		touch(&mut state, path);
-		if let Some(version) = state
-			.histories
-			.get_mut(path)
-			.and_then(|h| h.versions.iter_mut().find(|v| v.snapshot.hash == hash))
-		{
-			let previous_bytes = version.retained_bytes();
-			merge_seen(version, Some(lines));
-			let current_bytes = version.retained_bytes();
-			state.retained_bytes = state.retained_bytes - previous_bytes + current_bytes;
-			evict(&mut state);
+	}
+
+	/// Run a read query against `path`'s history, preferring an overlay entry
+	/// when present and refreshing LRU recency on live stores only.
+	fn read_history<R>(&self, path: &Location, f: impl FnOnce(&PathHistory) -> R) -> Option<R> {
+		match &self.inner {
+			StoreBacking::Live(inner) => {
+				let mut state = inner.lock();
+				touch(&mut state, path);
+				state.histories.get(path).map(f)
+			},
+			StoreBacking::Overlay { base, overlay } => {
+				if let Some(history) = overlay.lock().histories.get(path) {
+					return Some(f(history));
+				}
+				base.lock().histories.get(path).map(f)
+			},
 		}
 	}
 
 	/// Return the current version and refresh path recency.
 	pub fn head(&self, path: &Location) -> Option<Snapshot> {
-		let mut state = self.inner.lock();
-		touch(&mut state, path);
-		state
-			.histories
-			.get(path)?
-			.versions
-			.first()
-			.map(|v| v.snapshot.clone())
+		self.read_history(path, |h| h.versions.first().map(|v| v.snapshot.clone()))?
 	}
 
 	/// Return the current version's tag and refresh path recency.
 	pub fn head_hash(&self, path: &Location) -> Option<String> {
-		let mut state = self.inner.lock();
-		touch(&mut state, path);
-		state
-			.histories
-			.get(path)?
-			.versions
-			.first()
-			.map(|v| v.snapshot.hash.clone())
+		self.read_history(path, |h| h.versions.first().map(|v| v.snapshot.hash.clone()))?
 	}
 
 	/// Every retained snapshot for a path, newest first.
 	pub fn versions(&self, path: &Location) -> Vec<Snapshot> {
-		let mut state = self.inner.lock();
-		touch(&mut state, path);
-		state.histories.get(path).map_or_default(|history| {
-			history
-				.versions
-				.iter()
-				.map(|version| version.snapshot.clone())
-				.collect()
-		})
+		self
+			.read_history(path, |h| h.versions.iter().map(|v| v.snapshot.clone()).collect())
+			.unwrap_or_default()
 	}
 
 	/// Return the most recent version matching a tag and refresh path recency.
 	pub fn by_hash(&self, path: &Location, hash: &str) -> Option<Snapshot> {
-		let mut state = self.inner.lock();
-		touch(&mut state, path);
-		state
-			.histories
-			.get(path)?
-			.versions
-			.iter()
-			.find(|v| v.snapshot.hash == hash)
-			.map(|v| v.snapshot.clone())
+		self.read_history(path, |h| {
+			h.versions
+				.iter()
+				.find(|v| v.snapshot.hash == hash)
+				.map(|v| v.snapshot.clone())
+		})?
 	}
 
 	/// Whether a version matching a tag is retained; refreshes path recency
 	/// like [`Self::by_hash`].
 	pub fn has_hash(&self, path: &Location, hash: &str) -> bool {
-		let mut state = self.inner.lock();
-		touch(&mut state, path);
-		state
-			.histories
-			.get(path)
-			.is_some_and(|history| history.versions.iter().any(|v| v.snapshot.hash == hash))
+		self
+			.read_history(path, |h| h.versions.iter().any(|v| v.snapshot.hash == hash))
+			.unwrap_or(false)
 	}
 
 	/// Return the version with exactly equal text and refresh path recency.
 	pub fn by_content(&self, path: &Location, text: &str) -> Option<Snapshot> {
-		let mut state = self.inner.lock();
-		touch(&mut state, path);
-		state
-			.histories
-			.get(path)?
-			.versions
-			.iter()
-			.find(|v| &*v.snapshot.text == text)
-			.map(|v| v.snapshot.clone())
+		self.read_history(path, |h| {
+			h.versions
+				.iter()
+				.find(|v| &*v.snapshot.text == text)
+				.map(|v| v.snapshot.clone())
+		})?
 	}
 
 	/// Location of every retained version matching a tag (one entry per
 	/// version).
 	pub fn paths_with_hash(&self, hash: &str) -> Vec<Location> {
-		let state = self.inner.lock();
-		state
-			.histories
-			.values()
-			.flat_map(|h| h.versions.iter())
-			.filter(|v| v.snapshot.hash == hash)
-			.map(|v| v.snapshot.path.clone())
-			.collect()
+		match &self.inner {
+			StoreBacking::Live(inner) => inner
+				.lock()
+				.histories
+				.values()
+				.flat_map(|h| h.versions.iter())
+				.filter(|v| v.snapshot.hash == hash)
+				.map(|v| v.snapshot.path.clone())
+				.collect(),
+			StoreBacking::Overlay { base, overlay } => {
+				let ov = overlay.lock();
+				let state = base.lock();
+				let mut out: Vec<Location> = ov
+					.histories
+					.values()
+					.flat_map(|h| h.versions.iter())
+					.filter(|v| v.snapshot.hash == hash)
+					.map(|v| v.snapshot.path.clone())
+					.collect();
+				for (path, history) in &state.histories {
+					if ov.histories.contains_key(path) {
+						continue;
+					}
+					out.extend(
+						history
+							.versions
+							.iter()
+							.filter(|v| v.snapshot.hash == hash)
+							.map(|v| v.snapshot.path.clone()),
+					);
+				}
+				out
+			},
+		}
 	}
 
 	/// Remove one path's history.
 	pub fn invalidate(&self, path: &Location) {
-		let mut state = self.inner.lock();
+		let mut state = self.live_arc().lock();
 		if let Some((path, history)) = state.histories.remove_entry(path) {
 			state.retained_bytes -= history.retained_bytes(path.capacity());
 		}
@@ -533,7 +696,7 @@ impl EditStore {
 
 	/// Move source history and provenance to a destination path.
 	pub fn relocate(&self, from: &Location, to: &Location) {
-		let mut state = self.inner.lock();
+		let mut state = self.live_arc().lock();
 		state.clock = state.clock.wrapping_add(1);
 		let touched = state.clock;
 		let max_versions = state.max_versions;
@@ -565,7 +728,7 @@ impl EditStore {
 	/// Remove all snapshots, clipboard state, and no-op counters. A closed
 	/// store stays closed.
 	pub fn clear(&self) {
-		let mut state = self.inner.lock();
+		let mut state = self.live_arc().lock();
 		*state = StoreState { closed: state.closed, ..StoreState::default() };
 	}
 
@@ -573,19 +736,31 @@ impl EditStore {
 	/// the owner released the store, and a call still in flight that records
 	/// afterwards would otherwise keep its snapshot until the store is dropped.
 	pub fn close(&self) {
-		*self.inner.lock() = StoreState { closed: true, ..StoreState::default() };
+		*self.live_arc().lock() = StoreState { closed: true, ..StoreState::default() };
 	}
 
 	/// Start a clipboard batch with persisted named registers.
 	pub fn start_clipboard_batch(&self) -> Clipboard {
-		Clipboard::start_batch(&self.inner.lock().clipboard)
+		Clipboard::start_batch(&self.live_arc().lock().clipboard)
 	}
 
 	/// Publish named registers from a batch fork.
 	pub fn commit_clipboard(&self, fork: &Clipboard) {
-		let mut state = self.inner.lock();
+		let mut state = self.live_arc().lock();
 		if !state.closed {
 			state.clipboard.commit_from(fork);
+		}
+	}
+
+	fn current_noop(&self, path: &Location) -> Option<(u64, u32)> {
+		match &self.inner {
+			StoreBacking::Live(inner) => inner.lock().noop.get(path).copied(),
+			StoreBacking::Overlay { base, overlay } => {
+				if let Some(entry) = overlay.lock().noop.get(path) {
+					return *entry;
+				}
+				base.lock().noop.get(path).copied()
+			},
 		}
 	}
 
@@ -593,10 +768,7 @@ impl EditStore {
 	/// return, without recording anything.
 	pub fn peek_noop(&self, path: &Location, payload: u64) -> (u32, bool) {
 		let count = self
-			.inner
-			.lock()
-			.noop
-			.get(path)
+			.current_noop(path)
 			.filter(|(hash, _)| *hash == payload)
 			.map_or(1, |(_, count)| count + 1);
 		(count, count >= NOOP_HARD_LIMIT)
@@ -605,22 +777,210 @@ impl EditStore {
 	/// Record an identical no-op and return its consecutive count and escalation
 	/// state.
 	pub fn record_noop(&self, path: &Location, payload: u64) -> (u32, bool) {
-		let mut state = self.inner.lock();
-		let count = state
-			.noop
-			.get(path)
-			.filter(|(hash, _)| *hash == payload)
-			.map_or(1, |(_, count)| count + 1);
-		if !state.closed {
-			state.noop.insert(path.to_owned(), (payload, count));
+		match &self.inner {
+			StoreBacking::Live(inner) => {
+				let mut state = inner.lock();
+				apply_record_noop(&mut state, path, payload)
+			},
+			StoreBacking::Overlay { base, overlay } => {
+				let (count, closed) = {
+					let ov = overlay.lock();
+					let state = base.lock();
+					let prev = ov
+						.noop
+						.get(path)
+						.copied()
+						.unwrap_or_else(|| state.noop.get(path).copied());
+					let count = prev
+						.filter(|(hash, _)| *hash == payload)
+						.map_or(1, |(_, count)| count + 1);
+					(count, state.closed)
+				};
+				if !closed {
+					let mut ov = overlay.lock();
+					ov.noop.insert(path.to_owned(), Some((payload, count)));
+					ov.ops
+						.push(OverlayOp::RecordNoop { path: path.to_owned(), payload });
+				}
+				(count, count >= NOOP_HARD_LIMIT)
+			},
 		}
-		(count, count >= NOOP_HARD_LIMIT)
 	}
 
 	/// Clear one path's no-op counter.
 	pub fn reset_noop(&self, path: &Location) {
-		self.inner.lock().noop.remove(path);
+		match &self.inner {
+			StoreBacking::Live(inner) => {
+				inner.lock().noop.remove(path);
+			},
+			StoreBacking::Overlay { overlay, .. } => {
+				let mut ov = overlay.lock();
+				ov.noop.insert(path.to_owned(), None);
+				ov.ops.push(OverlayOp::ResetNoop { path: path.to_owned() });
+			},
+		}
 	}
+}
+
+#[allow(clippy::too_many_arguments, reason = "shared record update for live and overlay replay")]
+fn apply_record(
+	state: &mut StoreState,
+	path: &Location,
+	text: &str,
+	hash: &str,
+	seen_lines: Option<&[u32]>,
+	has_parent: bool,
+	carried: Vec<u32>,
+) {
+	state.clock = state.clock.wrapping_add(1);
+	let touched = state.clock;
+	let max_versions = state.max_versions;
+	let restored = take_retired(state, path, text);
+	let mut previous_bytes = 0;
+	let entry = state.histories.entry(path.to_owned());
+	let path_bytes = entry.key().capacity();
+	let history = entry
+		.and_modify(|history| previous_bytes = history.retained_bytes(path_bytes))
+		.or_insert_with(|| PathHistory { versions: Vec::new(), touched });
+	update_history(
+		history,
+		touched,
+		max_versions,
+		path,
+		text,
+		hash,
+		restored.as_deref(),
+		seen_lines,
+		has_parent,
+		carried,
+	);
+	let current_bytes = history.retained_bytes(path_bytes);
+	state.retained_bytes = state.retained_bytes - previous_bytes + current_bytes;
+	evict(state);
+}
+
+fn apply_record_seen_lines(state: &mut StoreState, path: &Location, hash: &str, lines: &[u32]) {
+	touch(state, path);
+	if let Some(version) = state
+		.histories
+		.get_mut(path)
+		.and_then(|h| h.versions.iter_mut().find(|v| v.snapshot.hash == hash))
+	{
+		let previous_bytes = version.retained_bytes();
+		merge_seen(version, Some(lines));
+		let current_bytes = version.retained_bytes();
+		state.retained_bytes = state.retained_bytes - previous_bytes + current_bytes;
+		evict(state);
+	}
+}
+
+fn apply_record_noop(state: &mut StoreState, path: &Location, payload: u64) -> (u32, bool) {
+	let count = state
+		.noop
+		.get(path)
+		.filter(|(hash, _)| *hash == payload)
+		.map_or(1, |(_, count)| count + 1);
+	if !state.closed {
+		state.noop.insert(path.to_owned(), (payload, count));
+	}
+	(count, count >= NOOP_HARD_LIMIT)
+}
+
+#[allow(clippy::too_many_arguments, reason = "shared history update for live and overlay")]
+fn update_history(
+	history: &mut PathHistory,
+	touched: u64,
+	max_versions: usize,
+	path: &Location,
+	text: &str,
+	hash: &str,
+	restored: Option<&[u32]>,
+	seen_lines: Option<&[u32]>,
+	has_parent: bool,
+	carried: Vec<u32>,
+) {
+	history.touched = touched;
+	let stored = if let Some(index) = history
+		.versions
+		.iter()
+		.position(|version| version.snapshot.hash == hash && &*version.snapshot.text == text)
+	{
+		let snapshot = history.versions.remove(index);
+		history.versions.insert(0, snapshot);
+		history.versions.first_mut()
+	} else if max_versions > 0 {
+		history.versions.insert(0, StoredSnapshot {
+			snapshot: Snapshot {
+				path:       path.to_owned(),
+				text:       Arc::from(text),
+				hash:       hash.to_owned(),
+				seen_lines: None,
+			},
+			carried:  Vec::new(),
+		});
+		history.versions.truncate(max_versions);
+		history.versions.first_mut()
+	} else {
+		None
+	};
+	if let Some(stored) = stored {
+		merge_seen(stored, restored);
+		merge_seen(stored, seen_lines);
+		if has_parent && !carried.is_empty() {
+			merge_seen(stored, Some(&carried));
+		} else {
+			carry_into(stored, carried);
+		}
+	}
+}
+
+fn apply_overlay(state: &mut StoreState, ops: &[OverlayOp]) {
+	if state.closed {
+		return;
+	}
+	for op in ops {
+		match op {
+			OverlayOp::Record { path, text, hash, seen_lines, has_parent, carried } => {
+				apply_record(
+					state,
+					path,
+					text,
+					hash,
+					seen_lines.as_deref(),
+					*has_parent,
+					carried.clone(),
+				);
+			},
+			OverlayOp::RecordSeenLines { path, hash, lines } => {
+				apply_record_seen_lines(state, path, hash, lines);
+			},
+			OverlayOp::RecordNoop { path, payload } => {
+				apply_record_noop(state, path, *payload);
+			},
+			OverlayOp::ResetNoop { path } => {
+				state.noop.remove(path);
+			},
+		}
+	}
+}
+
+fn peek_retired(state: &StoreState, path: &Location, text: &str) -> Option<(u64, Vec<u32>)> {
+	if !state.retired.iter().any(|retired| &retired.path == path) {
+		return None;
+	}
+	let text_hash = xxh64(text.as_bytes(), 0);
+	let retired = state
+		.retired
+		.iter()
+		.find(|retired| &retired.path == path && retired.text_hash == text_hash)?;
+	Some((
+		text_hash,
+		retired
+			.seen
+			.iter()
+			.flat_map(|&(start, end)| start..=end)
+			.collect(),
+	))
 }
 
 /// Union displayed lines into a version; held-back carried lines join once the
@@ -1248,5 +1608,51 @@ mod tests {
 		let file = std::fs::File::create(&path).unwrap();
 		file.set_len(MAX_TAGGED_FILE_BYTES + 1).unwrap();
 		assert!(EditStore::new().record_file(&path, None).is_none());
+	}
+
+	#[test]
+	fn overlay_commit_preserves_concurrent_live_snapshot_and_seen_lines() {
+		let live = EditStore::new();
+		let p = &disk("p.ts");
+		let q = &disk("q.ts");
+		let tag_v1 = live.record(p, "v1", Some(&[1]));
+		live.record(q, "q v1", Some(&[1]));
+		let payload = payload_hash("noop");
+
+		// Session A stages seen-lines, a new snapshot on q, and a no-op into an
+		// overlay.
+		let overlay_a = live.overlay();
+		overlay_a.record_seen_lines(p, &tag_v1, &[2]);
+		overlay_a.record(q, "q v2 from A", Some(&[2]));
+		assert_eq!(overlay_a.record_noop(p, payload), (1, false));
+
+		// Session B concurrently updates the live store before Session A commits.
+		let tag_v2 = live.record(p, "v2 from B", Some(&[1, 2]));
+		live.record_seen_lines(p, &tag_v2, &[3]);
+		live.record(q, "q vB", Some(&[9]));
+		assert_eq!(live.record_noop(p, payload), (1, false));
+
+		overlay_a.commit_overlay();
+
+		// Session B's snapshot and seen-lines on p stay intact as head.
+		let head_p = live.head(p).unwrap();
+		assert_eq!(&*head_p.text, "v2 from B");
+		assert_eq!(*head_p.seen_lines.unwrap(), BTreeSet::from([1, 2, 3]));
+		assert_eq!(*live.by_hash(p, &tag_v1).unwrap().seen_lines.unwrap(), BTreeSet::from([1, 2]));
+
+		// Both concurrent snapshots on q survive the replay.
+		assert_eq!(*live.by_content(q, "q vB").unwrap().seen_lines.unwrap(), BTreeSet::from([9]));
+		assert_eq!(
+			*live
+				.by_content(q, "q v2 from A")
+				.unwrap()
+				.seen_lines
+				.unwrap(),
+			BTreeSet::from([2])
+		);
+
+		// Both no-op increments apply (next identical no-op reaches 3 and
+		// escalates).
+		assert_eq!(live.peek_noop(p, payload), (3, true));
 	}
 }

@@ -26,11 +26,9 @@ impl LineEnding {
 
 /// Detect the first line ending style in `content`; LF when neither is present.
 pub fn detect_line_ending(content: &str) -> LineEnding {
-	let Some(lf) = content.find('\n') else {
-		return LineEnding::Lf;
-	};
-	match content.find("\r\n") {
-		Some(crlf) if crlf < lf => LineEnding::CrLf,
+	let bytes = content.as_bytes();
+	match bytes.iter().position(|&b| b == b'\n') {
+		Some(lf) if lf > 0 && bytes[lf - 1] == b'\r' => LineEnding::CrLf,
 		_ => LineEnding::Lf,
 	}
 }
@@ -39,18 +37,25 @@ pub fn detect_line_ending(content: &str) -> LineEnding {
 /// content, as grep, `wc -l` and editors count lines. Borrows when nothing
 /// changes.
 pub fn normalize_to_lf(text: &str) -> std::borrow::Cow<'_, str> {
-	if !text.contains("\r\n") {
+	let bytes = text.as_bytes();
+	// Fast scan for `\r` avoids running a two-byte search when the file is LF.
+	if !bytes.contains(&b'\r') || !text.contains("\r\n") {
 		return std::borrow::Cow::Borrowed(text);
 	}
 	std::borrow::Cow::Owned(text.replace("\r\n", "\n"))
 }
 
+/// Re-encode LF text with the requested line ending, borrowing when LF.
+pub fn restore_line_endings_cow(text: &str, ending: LineEnding) -> std::borrow::Cow<'_, str> {
+	match ending {
+		LineEnding::Lf => std::borrow::Cow::Borrowed(text),
+		LineEnding::CrLf => std::borrow::Cow::Owned(text.replace('\n', "\r\n")),
+	}
+}
+
 /// Re-encode LF text with the requested line ending.
 pub fn restore_line_endings(text: &str, ending: LineEnding) -> String {
-	match ending {
-		LineEnding::Lf => text.to_owned(),
-		LineEnding::CrLf => text.replace('\n', "\r\n"),
-	}
+	restore_line_endings_cow(text, ending).into_owned()
 }
 
 /// UTF-8 byte order mark as a string.
@@ -170,73 +175,37 @@ struct IndentProfile<'a> {
 }
 
 fn build_indent_profile(text: &str) -> IndentProfile<'_> {
-	let lines: Vec<&str> = if text.len() < 64 {
-		text.split('\n').collect()
-	} else {
-		let mut lines: Vec<&str> = xutf::lines_str(text, LineEnds::Lf)
-			.map(|line| {
-				let full = line.with_end();
-				full.strip_suffix('\n').unwrap_or(full)
-			})
-			.collect();
-		if text.ends_with('\n') {
-			lines.push("");
-		}
-		lines
-	};
-	let mut indent_counts = Vec::new();
-	let mut char: Option<char> = None;
-	let mut space_only = true;
-	let mut tab_only = true;
-	let mut mixed = false;
-	let mut non_empty_count = 0;
-	let mut unit = 0;
-
+	let lines: Vec<&str> = text.split('\n').collect();
+	let (mut char, mut space_only, mut tab_only, mut mixed) = (None, true, true, false);
+	let (mut non_empty_count, mut unit) = (0, 0);
 	for line in &lines {
 		if !is_non_empty_line(line) {
 			continue;
 		}
 		non_empty_count += 1;
 		let indent = get_leading_whitespace(line);
-		indent_counts.push(indent.len());
-		let has_space = indent.contains(' ');
-		let has_tab = indent.contains('\t');
-		if has_space {
-			tab_only = false;
-		}
-		if has_tab {
-			space_only = false;
-		}
-		if has_space && has_tab {
-			mixed = true;
-		}
-		if let Some(current) = indent.chars().next() {
+		let (has_space, has_tab) = (indent.contains(' '), indent.contains('\t'));
+		tab_only &= !has_space;
+		space_only &= !has_tab;
+		mixed |= has_space && has_tab;
+		if let Some(cur) = indent.chars().next() {
 			match char {
-				None => char = Some(current),
-				Some(existing) if existing != current => mixed = true,
+				None => char = Some(cur),
+				Some(existing) if existing != cur => mixed = true,
 				_ => {},
 			}
 		}
-	}
-
-	if space_only && non_empty_count > 0 {
-		let mut current = 0;
-		for count in indent_counts {
-			if count == 0 {
-				continue;
-			}
-			current = if current == 0 {
-				count
+		if space_only && !indent.is_empty() {
+			unit = if unit == 0 {
+				indent.len()
 			} else {
-				gcd(current, count)
+				gcd(unit, indent.len())
 			};
 		}
-		unit = current;
 	}
-	if tab_only && non_empty_count > 0 {
-		unit = 1;
+	if !space_only {
+		unit = usize::from(tab_only && non_empty_count > 0);
 	}
-
 	IndentProfile { lines, char, space_only, tab_only, mixed, unit, non_empty_count }
 }
 

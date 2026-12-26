@@ -1,21 +1,17 @@
 //! `JetBrains` Marketplace (`plugins.jetbrains.com/plugin/<id>`): plugin
 //! metadata plus the newest update from the marketplace API.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
 use super::{
-	Action, Context, Done, Fetch, Site, arr_of, f64_of, fetch, format_number, html_to_markdown,
-	str_of,
+	Action, Context, Fetch, Site, f64_of, fetch, format_number,
+	helpers::{Md, field_strs},
+	html_to_markdown, str_of,
 };
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "jetbrains-marketplace", open };
 
-const METHOD: &str = "jetbrains-marketplace";
-const NOTE: &str = "Fetched via JetBrains Marketplace API";
 const API: &str = "https://plugins.jetbrains.com/api/plugins";
 
 fn open(url: &Url, _: &Context) -> Option<Action> {
@@ -23,138 +19,93 @@ fn open(url: &Url, _: &Context) -> Option<Action> {
 		return None;
 	}
 	let rest = url.path().strip_prefix("/plugin/")?;
-	let id: String = rest.chars().take_while(char::is_ascii_digit).collect();
-	if id.is_empty() {
+	let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+	if digits == 0 {
 		return None;
 	}
-	// `/plugin/<id>`, `/plugin/<id>/...` and `/plugin/<id>-<slug>[/...]`.
-	let tail = rest.as_bytes().get(id.len()..).unwrap_or_default();
-	let slug_ok = match tail.first().copied() {
-		None | Some(b'/') => true,
-		Some(b'-') => tail.get(1).is_some_and(|byte| *byte != b'/'),
-		Some(_) => false,
-	};
-	if !slug_ok {
+	let tail = &rest.as_bytes()[digits..];
+	if !matches!(tail.first(), None | Some(b'/'))
+		&& (tail.first() != Some(&b'-') || tail.get(1).is_none_or(|b| *b == b'/'))
+	{
 		return None;
 	}
+	let id = rest[..digits].to_owned();
 	fetch(Fetch::get(format!("{API}/{id}")), move |reply, _| {
 		let plugin = reply.json_value()?;
 		fetch(Fetch::get(format!("{API}/{id}/updates?size=1")), move |reply, _| {
 			let updates = reply.json_value()?;
-			build(&plugin, updates.as_array().and_then(|list| list.first()), &id)
+			build(&plugin, updates.as_array().and_then(|a| a.first()), &id)
 		})
 	})
 }
 
 fn build(plugin: &Value, update: Option<&Value>, id: &str) -> Option<Action> {
 	let name = str_of(plugin, "name")?;
-	let mut md = format!("# {name}\n\n");
-
-	let description = plugin
-		.get("description")
-		.and_then(Value::as_str)
-		.or_else(|| plugin.get("preview").and_then(Value::as_str))
+	let mut md = Md::new(name);
+	let desc = plugin["description"]
+		.as_str()
+		.or_else(|| plugin["preview"].as_str())
 		.unwrap_or("");
-	if !description.is_empty() {
-		let _ = write!(md, "{}\n\n", html_to_markdown(description, None).trim());
+	if !desc.is_empty() {
+		md.desc(Some(html_to_markdown(desc, None).trim()));
 	}
-
-	let _ = writeln!(md, "**Plugin ID:** {id}");
-	if let Some(vendor) = plugin
+	let vendor = plugin
 		.get("vendor")
-		.and_then(|vendor| str_of(vendor, "name").or_else(|| str_of(vendor, "publicName")))
-	{
-		let _ = writeln!(md, "**Vendor:** {vendor}");
-	}
-	if let Some(downloads) = f64_of(plugin, "downloads") {
-		let _ = writeln!(md, "**Downloads:** {}", format_number(downloads));
-	}
-	let (rating, votes) = rating(plugin);
-	if let Some(rating) = rating {
-		let _ = write!(md, "**Rating:** {rating:.2}");
-		if let Some(votes) = votes {
-			let _ = write!(md, " ({} votes)", format_number(votes));
-		}
-		md.push('\n');
-	}
-	let tags: Vec<&str> = arr_of(plugin, "tags")
-		.iter()
-		.filter_map(|tag| str_of(tag, "name"))
-		.collect();
-	if !tags.is_empty() {
-		let _ = writeln!(md, "**Tags:** {}", tags.join(", "));
-	}
-
-	if let Some(update) = update {
-		md.push_str("\n## Latest Release\n\n");
-		if let Some(version) = str_of(update, "version") {
-			let _ = writeln!(md, "**Version:** {version}");
-		}
-		if let Some(channel) = str_of(update, "channel") {
-			let _ = writeln!(md, "**Channel:** {channel}");
-		}
-		if let Some(compatibility) = build_compatibility(update) {
-			let _ = writeln!(md, "**Build Compatibility:** {compatibility}");
-		}
-		if let Some(downloads) = f64_of(update, "downloads") {
-			let _ = writeln!(md, "**Release Downloads:** {}", format_number(downloads));
-		}
-	}
-
-	let mut compatibility: Vec<(String, String)> = update
-		.and_then(|update| update.get("compatibleVersions"))
-		.and_then(Value::as_object)
-		.map_or_default(|versions| {
-			versions
-				.iter()
-				.map(|(product, version)| (product.clone(), value_text(version)))
-				.collect()
-		});
-	compatibility.sort();
-	if !compatibility.is_empty() {
-		md.push_str("\n## IDE Compatibility\n\n");
-		for (product, version) in &compatibility {
-			let _ = writeln!(md, "- {product}: {version}");
-		}
-	}
-
-	Done::new(md, METHOD).title(name).note(NOTE).finish()
-}
-
-/// Rating value and vote count, whether the API nests the rating or not.
-fn rating(plugin: &Value) -> (Option<f64>, Option<f64>) {
+		.and_then(|v| str_of(v, "name").or_else(|| str_of(v, "publicName")));
+	md.kv_req("Plugin ID", id)
+		.kv("Vendor", vendor)
+		.kv("Downloads", f64_of(plugin, "downloads").map(format_number));
 	let count = f64_of(plugin, "ratingCount");
-	match plugin.get("rating") {
-		Some(Value::Number(number)) => (number.as_f64(), count),
-		Some(rating @ Value::Object(_)) => (
+	let (rating, votes) = match plugin.get("rating") {
+		Some(Value::Number(n)) => (n.as_f64(), count),
+		Some(r @ Value::Object(_)) => (
 			["rating", "value", "score"]
-				.iter()
-				.find_map(|key| f64_of(rating, key)),
+				.into_iter()
+				.find_map(|k| f64_of(r, k)),
 			["votes", "totalVotes", "count"]
-				.iter()
-				.find_map(|key| f64_of(rating, key))
+				.into_iter()
+				.find_map(|k| f64_of(r, k))
 				.or(count),
 		),
 		_ => (None, count),
+	};
+	if let Some(r) = rating {
+		md.fmt(format_args!("**Rating:** {r:.2}"));
+		if let Some(v) = votes {
+			md.fmt(format_args!(" ({} votes)", format_number(v)));
+		}
+		md.nl();
 	}
-}
-
-fn build_compatibility(update: &Value) -> Option<String> {
-	if let Some(since_until) = str_of(update, "sinceUntil") {
-		return Some(since_until.to_owned());
+	md.list_kv("Tags", &field_strs(plugin, "tags", "name"));
+	if let Some(u) = update {
+		let compat = str_of(u, "sinceUntil").map(str::to_owned).or_else(|| {
+			match (str_of(u, "since"), str_of(u, "until")) {
+				(Some(s), Some(t)) => Some(format!("{s} - {t}")),
+				(Some(s), None) => Some(format!("{s}+")),
+				_ => None,
+			}
+		});
+		md.h2("Latest Release")
+			.kv("Version", str_of(u, "version"))
+			.kv("Channel", str_of(u, "channel"))
+			.kv("Build Compatibility", compat)
+			.kv("Release Downloads", f64_of(u, "downloads").map(format_number));
+		if let Some(map) = u
+			.get("compatibleVersions")
+			.and_then(Value::as_object)
+			.filter(|m| !m.is_empty())
+		{
+			let mut entries: Vec<_> = map
+				.iter()
+				.map(|(p, v)| {
+					format!("{p}: {}", v.as_str().map_or_else(|| v.to_string(), str::to_owned))
+				})
+				.collect();
+			entries.sort();
+			md.bullets("IDE Compatibility", &entries);
+		}
 	}
-	match (str_of(update, "since"), str_of(update, "until")) {
-		(Some(since), Some(until)) => Some(format!("{since} - {until}")),
-		(Some(since), None) => Some(format!("{since}+")),
-		_ => None,
-	}
-}
-
-fn value_text(value: &Value) -> String {
-	match value {
-		Value::String(text) => text.clone(),
-		other => other.to_string(),
-	}
+	md.done("jetbrains-marketplace", name, "Fetched via JetBrains Marketplace API")
 }
 
 #[cfg(test)]

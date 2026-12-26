@@ -30,18 +30,21 @@
 //!
 //! [`Encoding::Qwen3`]: crate::utok::Encoding::Qwen3
 
-use std::{
-	ops::{ControlFlow, Range},
-	sync::LazyLock,
-};
+#[cfg(test)]
+use std::ops::{ControlFlow, Range};
+use std::sync::LazyLock;
 
-use xutf::{ToUnicodeNormalized, Unit};
+#[cfg(test)]
+use xutf::ToUnicodeNormalized;
+use xutf::Unit;
 
+#[cfg(test)]
+use crate::utok::decode;
+#[cfg(test)]
+use crate::utok::scan;
 use crate::utok::{
 	bpe::{self, PieceMemo, RankTable},
-	decode,
 	pretoken::Splitter,
-	scan,
 };
 
 /// Longest byte span one merge run covers: longer pieces are merged in
@@ -54,6 +57,7 @@ const WINDOW: usize = 512;
 /// length encodes to at most 384 UTF-8 bytes (< [`WINDOW`]), so it never
 /// spans multiple 512-byte merge windows and can be refined by an exact
 /// backward scan without monotonicity assumptions.
+#[cfg(test)]
 const SHORT_PIECE_UNITS: usize = 128;
 
 struct Jev {
@@ -89,6 +93,7 @@ pub fn content_token_count<U: Unit>(units: &[U]) -> u32 {
 /// through the [`WINDOW`]-byte chunk where it crosses. The NFC quick-check
 /// still reads the whole input, and input that needs normalization takes the
 /// slower exact path in `truncate_nfc`.
+#[cfg(test)]
 pub fn truncate_u16(units: &[u16], max_tokens: u32) -> usize {
 	if units.is_empty() || max_tokens == 0 {
 		return 0;
@@ -100,6 +105,7 @@ pub fn truncate_u16(units: &[u16], max_tokens: u32) -> usize {
 }
 
 /// The first piece whose tokens take the running count past the budget.
+#[cfg(test)]
 struct Crossing {
 	/// Last piece boundary at or before `start` that does not follow
 	/// non-newline whitespace: every prefix ending at or past it splits the
@@ -114,6 +120,7 @@ struct Crossing {
 	best:          usize,
 }
 
+#[cfg(test)]
 fn find_crossing(units: &[u16], max_tokens: u32) -> Option<Crossing> {
 	let jev = &*JEV;
 	PieceMemo::with(|memo| {
@@ -180,6 +187,7 @@ fn find_crossing(units: &[u16], max_tokens: u32) -> Option<Crossing> {
 /// last codepoint to the next piece (`ws_end`) keeps it in a prefix cut
 /// right after that codepoint. Cuts where that can happen are priced exactly
 /// from the anchor.
+#[cfg(test)]
 fn resolve_crossing(units: &[u16], c: &Crossing, max_tokens: u32) -> usize {
 	let fits = |k: usize| {
 		c.anchor_tokens
@@ -211,6 +219,7 @@ fn resolve_crossing(units: &[u16], c: &Crossing, max_tokens: u32) -> usize {
 /// priced as a piece of its own. One pass sums the piece's complete
 /// [`WINDOW`]s until they alone exceed `remaining`, which no later head
 /// fits; cuts below that are then tried from the longest down.
+#[cfg(test)]
 fn refine_newline_run(
 	jev: &Jev,
 	units: &[u16],
@@ -293,6 +302,7 @@ fn refine_newline_run(
 
 /// Longest cut in `start..=end` whose part of `units[start..end]`, priced
 /// as one piece, fits `remaining`.
+#[cfg(test)]
 fn fit_piece(
 	jev: &Jev,
 	units: &[u16],
@@ -317,6 +327,7 @@ fn fit_piece(
 /// normalizes differently from the normalized text, so cuts are taken on
 /// `units` and priced exactly, between an anchor and a bound found on the
 /// normalized text.
+#[cfg(test)]
 fn truncate_nfc(units: &[u16], max_tokens: u32) -> usize {
 	let mut norm = Vec::with_capacity(units.len());
 	for_each_nfc_segment(units, |_, nfc| {
@@ -363,6 +374,7 @@ fn truncate_nfc(units: &[u16], max_tokens: u32) -> usize {
 }
 
 /// One piece of a window's normalization, as [`nfc_window_cut`] prices it.
+#[cfg(test)]
 struct NormPiece {
 	start:   usize,
 	/// Start of the pieces a prefix through this one is priced from: this
@@ -391,6 +403,7 @@ struct NormPiece {
 /// bound a cut's count from below; only cuts within that bound are priced,
 /// so the scan stays near the budget instead of recounting the window for
 /// every cut.
+#[cfg(test)]
 fn nfc_window_cut(units: &[u16], from: usize, last: usize, budget: u32) -> usize {
 	let jev = &*JEV;
 	let window = &units[from..last];
@@ -543,8 +556,10 @@ fn nfc_window_cut(units: &[u16], from: usize, last: usize, budget: u32) -> usize
 /// Merge counts of complete [`WINDOW`]s by content: cuts inside one long
 /// piece share every window before the one they end in.
 #[derive(Default)]
+#[cfg(test)]
 struct WindowCache(std::collections::HashMap<Box<[u8]>, u32>);
 
+#[cfg(test)]
 impl WindowCache {
 	fn count(&mut self, jev: &Jev, window: &[u8], memo: &mut PieceMemo) -> u32 {
 		if window.len() < WINDOW {
@@ -564,6 +579,7 @@ impl WindowCache {
 /// never composes with what precedes it, so normalizing segments one by one
 /// normalizes the text, and a prefix normalizes to the segments before its
 /// cut plus its partial segment.
+#[cfg(test)]
 fn for_each_nfc_segment(units: &[u16], mut f: impl FnMut(Range<usize>, &[u16]) -> ControlFlow<()>) {
 	let starts_segment = |c: char| {
 		xutf::canonical_combining_class(c as u32) == 0 && xutf::is_nfc_codepoints([c as u32])
@@ -600,6 +616,7 @@ fn for_each_nfc_segment(units: &[u16], mut f: impl FnMut(Range<usize>, &[u16]) -
 
 /// Whether a newline in `piece` is followed by other whitespace, which a
 /// prefix ending there splits off from the newlines before it.
+#[cfg(test)]
 fn newline_then_space(piece: &[u16]) -> bool {
 	piece
 		.iter()
@@ -607,20 +624,24 @@ fn newline_then_space(piece: &[u16]) -> bool {
 		.any(|&u| is_open_ws(u))
 }
 
+#[cfg(test)]
 fn is_ws(u: u16) -> bool {
 	char::from_u32(u32::from(u)).is_some_and(char::is_whitespace)
 }
 
+#[cfg(test)]
 fn is_newline(u: u16) -> bool {
 	u == u16::from(b'\n') || u == u16::from(b'\r')
 }
 
 /// Whitespace other than a newline: a piece ending in it can grow when a
 /// prefix cuts the run that follows.
+#[cfg(test)]
 fn is_open_ws(u: u16) -> bool {
 	is_ws(u) && !is_newline(u)
 }
 
+#[cfg(test)]
 fn splits_pair(units: &[u16], k: usize) -> bool {
 	k > 0
 		&& k < units.len()
@@ -643,6 +664,7 @@ fn count_jev_piece(jev: &Jev, piece: &[u8], memo: &mut PieceMemo) -> u32 {
 /// Exact backward scan inside a single-window piece (`<= SHORT_PIECE_UNITS`),
 /// finding the longest UTF-16 prefix with `count_jev_piece <= remaining` even
 /// when `jev.whole` makes counts non-monotonic (e.g. `"SELE"`=2, `"SELECT"`=1).
+#[cfg(test)]
 fn refine_short_piece(
 	jev: &Jev,
 	units: &[u16],
@@ -669,6 +691,7 @@ fn refine_short_piece(
 /// in this chunk exceeds `WINDOW` bytes (> `jev.whole.max_token_len`) so only
 /// `count_merged` applies. Whole words and merges make counts non-monotonic
 /// in the cut, so every boundary is tried from the longest down.
+#[cfg(test)]
 fn refine_window_bounds(
 	jev: &Jev,
 	chunk_idx: usize,
@@ -695,6 +718,7 @@ fn refine_window_bounds(
 /// chunks, stopping immediately at the first overflowing chunk. Returns
 /// `Some(best_u16_end)` if the piece overflows `max_tokens`, or `None` if the
 /// entire piece fits (having added its exact token count to `*tokens`).
+#[cfg(test)]
 fn stream_long_piece(
 	jev: &Jev,
 	units: &[u16],

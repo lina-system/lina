@@ -105,28 +105,30 @@ pub fn snapshot_from_text(text: &str, raw_input: bool, finished: bool) -> ArgSna
 	};
 
 	let (lexical_has_edits, edits_start) = find_edits_array(text);
-	let closed = edits_start.map_or_default(|start| edit_object_closed_flags(text, start));
 	let has_edits = lexical_has_edits || object.contains_key("edits");
 	let edits = match object.remove("edits") {
-		Some(serde_json::Value::Array(entries)) => entries
-			.into_iter()
-			.filter_map(|entry| match entry {
-				serde_json::Value::Object(entry) => Some(entry),
-				_ => None,
-			})
-			.enumerate()
-			.map(|(index, mut entry)| EditEntry {
-				op:          take_string(&mut entry, "op"),
-				rename:      take_string(&mut entry, "rename"),
-				diff:        take_string(&mut entry, "diff"),
-				old_string:  take_string(&mut entry, "old_string"),
-				new_string:  take_string(&mut entry, "new_string"),
-				replace_all: entry
-					.get("replace_all")
-					.and_then(serde_json::Value::as_bool),
-				closed:      closed.get(index).copied().unwrap_or(false),
-			})
-			.collect(),
+		Some(serde_json::Value::Array(entries)) => {
+			let closed = edits_start.map_or_default(|start| edit_object_closed_flags(text, start));
+			entries
+				.into_iter()
+				.filter_map(|entry| match entry {
+					serde_json::Value::Object(entry) => Some(entry),
+					_ => None,
+				})
+				.enumerate()
+				.map(|(index, mut entry)| EditEntry {
+					op:          take_string(&mut entry, "op"),
+					rename:      take_string(&mut entry, "rename"),
+					diff:        take_string(&mut entry, "diff"),
+					old_string:  take_string(&mut entry, "old_string"),
+					new_string:  take_string(&mut entry, "new_string"),
+					replace_all: entry
+						.get("replace_all")
+						.and_then(serde_json::Value::as_bool),
+					closed:      closed.get(index).copied().unwrap_or(false),
+				})
+				.collect()
+		},
 		_ => Vec::new(),
 	};
 	// A present `input` wins even when it is not a string.
@@ -218,128 +220,69 @@ impl<'a> RepairParser<'a> {
 		}
 	}
 
-	fn object(&mut self) -> Option<String> {
+	fn container(&mut self, open: u8, close: u8, keyed: bool) -> Option<String> {
+		debug_assert_eq!(self.bytes.get(self.pos), Some(&open));
 		self.pos += 1;
-		let mut output = String::from("{");
+		let mut out = String::from(char::from(open));
 		let mut first = true;
-
 		loop {
 			self.whitespace();
 			match self.bytes.get(self.pos).copied() {
-				None => {
-					output.push('}');
-					return Some(output);
-				},
-				Some(b'}') => {
+				None => break,
+				Some(b) if b == close => {
 					self.pos += 1;
-					output.push('}');
-					return Some(output);
+					break;
 				},
 				Some(b',') => {
 					self.pos += 1;
 					continue;
 				},
-				Some(b'"') => {},
-				Some(_) => return None,
+				Some(b'"') if keyed => {},
+				Some(_) if keyed => return None,
+				Some(_) => {},
 			}
-
-			let key = self.string()?;
-			if !key.complete {
-				output.push('}');
-				return Some(output);
-			}
-			self.whitespace();
-			if self.bytes.get(self.pos) != Some(&b':') {
-				output.push('}');
-				return Some(output);
-			}
-			self.pos += 1;
-			self.whitespace();
-			let Some(value) = self.value() else {
-				output.push('}');
-				return Some(output);
+			let key = if keyed {
+				let key = self.string()?;
+				self.whitespace();
+				if !key.complete || self.bytes.get(self.pos) != Some(&b':') {
+					break;
+				}
+				self.pos += 1;
+				self.whitespace();
+				Some(key.json)
+			} else {
+				None
 			};
-
+			let Some(value) = self.value() else { break };
 			if !first {
-				output.push(',');
+				out.push(',');
 			}
 			first = false;
-			output.push_str(&key.json);
-			output.push(':');
-			output.push_str(&value);
-
+			if let Some(key) = key {
+				out.push_str(&key);
+				out.push(':');
+			}
+			out.push_str(&value);
 			self.whitespace();
 			match self.bytes.get(self.pos).copied() {
-				None => {
-					output.push('}');
-					return Some(output);
-				},
 				Some(b',') => self.pos += 1,
-				Some(b'}') => {
+				Some(b) if b == close => {
 					self.pos += 1;
-					output.push('}');
-					return Some(output);
+					break;
 				},
-				Some(_) => {
-					output.push('}');
-					return Some(output);
-				},
+				_ => break,
 			}
 		}
+		out.push(char::from(close));
+		Some(out)
+	}
+
+	fn object(&mut self) -> Option<String> {
+		self.container(b'{', b'}', true)
 	}
 
 	fn array(&mut self) -> Option<String> {
-		self.pos += 1;
-		let mut output = String::from("[");
-		let mut first = true;
-
-		loop {
-			self.whitespace();
-			match self.bytes.get(self.pos).copied() {
-				None => {
-					output.push(']');
-					return Some(output);
-				},
-				Some(b']') => {
-					self.pos += 1;
-					output.push(']');
-					return Some(output);
-				},
-				Some(b',') => {
-					self.pos += 1;
-					continue;
-				},
-				Some(_) => {},
-			}
-
-			let Some(value) = self.value() else {
-				output.push(']');
-				return Some(output);
-			};
-			if !first {
-				output.push(',');
-			}
-			first = false;
-			output.push_str(&value);
-
-			self.whitespace();
-			match self.bytes.get(self.pos).copied() {
-				None => {
-					output.push(']');
-					return Some(output);
-				},
-				Some(b',') => self.pos += 1,
-				Some(b']') => {
-					self.pos += 1;
-					output.push(']');
-					return Some(output);
-				},
-				Some(_) => {
-					output.push(']');
-					return Some(output);
-				},
-			}
-		}
+		self.container(b'[', b']', false)
 	}
 
 	fn atom(&mut self) -> Option<String> {
@@ -480,6 +423,13 @@ fn push_control_escape(output: &mut String, byte: u8) {
 
 fn find_edits_array(text: &str) -> (bool, Option<usize>) {
 	let bytes = text.as_bytes();
+	// Fast path: most edit payloads (single-file `replace`/`hashline`/
+	// `apply_patch`) never contain an `edits` key; skip scanning strings when
+	// the literal bytes aren't even present unless a backslash escape could
+	// hide `"edits"`.
+	if !bytes.contains(&b'\\') && !text.contains("\"edits\"") {
+		return (false, None);
+	}
 	let mut pos = 0;
 	let mut object_depth = 0_u32;
 	let mut array_depth = 0_u32;

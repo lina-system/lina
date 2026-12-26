@@ -16,6 +16,7 @@
 //! the answer: the engine itself never walks.
 
 use std::{
+	borrow::Cow,
 	collections::{HashMap, HashSet},
 	fs::FileType,
 	path::{Path, PathBuf},
@@ -28,7 +29,7 @@ use crate::{
 	error::{EditError, EditResult, Rejection},
 	notebook,
 	path_policy::{PathPolicy, RecoveryGlob, UrlAnswer, canonical_key},
-	text::{LineEnding, detect_line_ending, normalize_to_lf, restore_line_endings, strip_bom},
+	text::{LineEnding, detect_line_ending, normalize_to_lf, restore_line_endings_cow, strip_bom},
 };
 
 /// One target file as read from disk plus its normalized editable form.
@@ -48,20 +49,35 @@ pub struct FileRead {
 
 impl FileRead {
 	/// Encode LF-normalized post-edit text back to the bytes this file
-	/// persists with: BOM and line endings restored, notebooks re-serialized.
-	pub fn persist(&self, after_lf: &str) -> EditResult<String> {
+	/// persists with, borrowing `after_lf` when no BOM, CRLF, or notebook
+	/// re-serialization applies.
+	pub fn persist_cow<'a>(&self, after_lf: &'a str) -> EditResult<Cow<'a, str>> {
 		if self.is_notebook {
 			return notebook::serialize_edited_notebook_text(
 				Some(&self.raw),
 				after_lf,
 				&self.resolved.display,
 			)
+			.map(Cow::Owned)
 			.map_err(|err| EditError::apply(err.to_string()));
 		}
-		let mut out = String::with_capacity(self.bom.len() + after_lf.len());
+		if self.bom.is_empty() && self.ending == LineEnding::Lf {
+			return Ok(Cow::Borrowed(after_lf));
+		}
+		let body = restore_line_endings_cow(after_lf, self.ending);
+		if self.bom.is_empty() {
+			return Ok(body);
+		}
+		let mut out = String::with_capacity(self.bom.len() + body.len());
 		out.push_str(self.bom);
-		out.push_str(&restore_line_endings(after_lf, self.ending));
-		Ok(out)
+		out.push_str(&body);
+		Ok(Cow::Owned(out))
+	}
+
+	/// Encode LF-normalized post-edit text back to the bytes this file
+	/// persists with: BOM and line endings restored, notebooks re-serialized.
+	pub fn persist(&self, after_lf: &str) -> EditResult<String> {
+		Ok(self.persist_cow(after_lf)?.into_owned())
 	}
 }
 
@@ -159,6 +175,8 @@ pub struct FileCache {
 	/// Canonical paths of the files the host judged this call by; `None` when
 	/// no host judged it.
 	judged:          Option<HashSet<String>>,
+	/// Whether missing must-exist paths are recorded for suffix recovery.
+	recover_missing: bool,
 }
 
 impl FileCache {
@@ -173,7 +191,13 @@ impl FileCache {
 			recovered: HashMap::new(),
 			recovery_misses: Vec::new(),
 			judged: None,
+			recover_missing: true,
 		}
+	}
+
+	/// Toggle missing-path suffix recovery miss recording.
+	pub const fn set_recover_missing(&mut self, recover: bool) {
+		self.recover_missing = recover;
 	}
 
 	/// From here on read only files among `judged` and those the host itself
@@ -299,18 +323,18 @@ impl FileCache {
 			valid_up_to: err.utf8_error().valid_up_to(),
 		})?;
 		let is_notebook = notebook::is_notebook_path(path);
-		let (bom, text) = if is_notebook {
+		let (bom, ending, text) = if is_notebook {
 			let editable = notebook::notebook_to_editable_text(&raw, &resolved.display)
 				.map_err(|err| EditError::apply(err.to_string()))?;
-			("", normalize_to_lf(&editable).into_owned())
+			("", LineEnding::Lf, normalize_to_lf(&editable).into_owned())
 		} else {
 			let (bom, body) = strip_bom(&raw);
-			(bom, normalize_to_lf(body).into_owned())
-		};
-		let ending = if is_notebook {
-			LineEnding::Lf
-		} else {
-			detect_line_ending(strip_bom(&raw).1)
+			let ending = detect_line_ending(body);
+			let text = match ending {
+				LineEnding::Lf => normalize_to_lf(body).into_owned(),
+				LineEnding::CrLf => body.replace("\r\n", "\n"),
+			};
+			(bom, ending, text)
 		};
 		let read = Arc::new(FileRead {
 			canonical: resolved.location.canonical_key(),
@@ -346,6 +370,7 @@ impl FileSource for FileCache {
 		}
 		let mut resolved = resolved?;
 		if must_exist
+			&& self.recover_missing
 			&& !self.policy.is_internal_url(authored)
 			&& matches!(&resolved.location, Location::Disk(path) if stamp(path).is_none())
 		{

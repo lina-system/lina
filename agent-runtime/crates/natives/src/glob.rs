@@ -105,12 +105,126 @@ pub struct GlobOptions<'env> {
 }
 
 /// Result payload returned by a glob operation.
-#[napi(object)]
+#[napi(object, object_from_js = false, object_to_js = false)]
 pub struct GlobResult {
 	/// Matched filesystem entries.
 	pub matches:       Vec<GlobMatch>,
 	/// Number of returned matches (`matches.len()`), clamped to `u32::MAX`.
 	pub total_matches: u32,
+}
+
+pub(crate) unsafe fn js_str(env: sys::napi_env, s: &str) -> Result<sys::napi_value> {
+	let mut out = std::ptr::null_mut();
+	// SAFETY: caller guarantees `env` is a valid active Node-API env; `s` is
+	// valid UTF-8.
+	let status =
+		unsafe { sys::napi_create_string_utf8(env, s.as_ptr().cast(), s.len() as isize, &mut out) };
+	napi::check_status!(status, "Failed to create JS string")?;
+	Ok(out)
+}
+
+pub(crate) unsafe fn js_u32(env: sys::napi_env, v: u32) -> Result<sys::napi_value> {
+	let mut out = std::ptr::null_mut();
+	// SAFETY: caller guarantees `env` is a valid active Node-API env.
+	let status = unsafe { sys::napi_create_uint32(env, v, &mut out) };
+	napi::check_status!(status, "Failed to create JS uint32")?;
+	Ok(out)
+}
+
+pub(crate) unsafe fn js_f64(env: sys::napi_env, v: f64) -> Result<sys::napi_value> {
+	let mut out = std::ptr::null_mut();
+	// SAFETY: caller guarantees `env` is a valid active Node-API env.
+	let status = unsafe { sys::napi_create_double(env, v, &mut out) };
+	napi::check_status!(status, "Failed to create JS number")?;
+	Ok(out)
+}
+
+pub(crate) unsafe fn js_bool(env: sys::napi_env, v: bool) -> Result<sys::napi_value> {
+	let mut out = std::ptr::null_mut();
+	// SAFETY: caller guarantees `env` is a valid active Node-API env.
+	let status = unsafe { sys::napi_get_boolean(env, v, &mut out) };
+	napi::check_status!(status, "Failed to create JS boolean")?;
+	Ok(out)
+}
+
+pub(crate) unsafe fn set_prop(
+	env: sys::napi_env,
+	obj: sys::napi_value,
+	key: sys::napi_value,
+	val: sys::napi_value,
+) -> Result<()> {
+	// SAFETY: caller guarantees `env`, `obj`, `key`, and `val` are valid for the
+	// active scope.
+	let status = unsafe { sys::napi_set_property(env, obj, key, val) };
+	napi::check_status!(status, "Failed to set JS property")
+}
+
+/// Converts a slice of [`GlobMatch`] entries using pre-created property keys
+/// and omitting `None` optional metadata fields to match napi-rs defaults.
+pub(crate) unsafe fn write_glob_matches(
+	env: sys::napi_env,
+	matches: &[GlobMatch],
+) -> Result<sys::napi_value> {
+	// SAFETY: caller guarantees `env` is a valid active Node-API env; all
+	// handles created below belong to `env`'s current handle scope.
+	unsafe {
+		let k_path = js_str(env, "path")?;
+		let k_file_type = js_str(env, "fileType")?;
+		let k_mtime = js_str(env, "mtime")?;
+		let k_size = js_str(env, "size")?;
+		let ft_file = js_u32(env, FileType::File as u32)?;
+		let ft_dir = js_u32(env, FileType::Dir as u32)?;
+		let ft_sym = js_u32(env, FileType::Symlink as u32)?;
+
+		let mut arr = std::ptr::null_mut();
+		napi::check_status!(
+			sys::napi_create_array_with_length(env, matches.len(), &mut arr),
+			"Failed to create GlobMatch array"
+		)?;
+		for (i, m) in matches.iter().enumerate() {
+			let mut entry = std::ptr::null_mut();
+			napi::check_status!(
+				sys::napi_create_object(env, &mut entry),
+				"Failed to create GlobMatch"
+			)?;
+			set_prop(env, entry, k_path, js_str(env, &m.path)?)?;
+			let ft = match m.file_type {
+				FileType::File => ft_file,
+				FileType::Dir => ft_dir,
+				FileType::Symlink => ft_sym,
+			};
+			set_prop(env, entry, k_file_type, ft)?;
+			if let Some(mtime) = m.mtime {
+				set_prop(env, entry, k_mtime, js_f64(env, mtime)?)?;
+			}
+			if let Some(size) = m.size {
+				set_prop(env, entry, k_size, js_f64(env, size)?)?;
+			}
+			napi::check_status!(
+				sys::napi_set_element(env, arr, i as u32, entry),
+				"Failed to set GlobMatch element"
+			)?;
+		}
+		Ok(arr)
+	}
+}
+
+impl ToNapiValue for GlobResult {
+	unsafe fn to_napi_value(env: sys::napi_env, val: Self) -> Result<sys::napi_value> {
+		// SAFETY: `ToNapiValue::to_napi_value` is called with a valid active
+		// `env`.
+		unsafe {
+			let mut obj = std::ptr::null_mut();
+			napi::check_status!(
+				sys::napi_create_object(env, &mut obj),
+				"Failed to create GlobResult"
+			)?;
+			let arr = write_glob_matches(env, &val.matches)?;
+			set_prop(env, obj, js_str(env, "matches")?, arr)?;
+			set_prop(env, obj, js_str(env, "totalMatches")?, js_u32(env, val.total_matches)?)?;
+			Ok(obj)
+		}
+	}
 }
 
 impl From<lina_agent_runtime_xfs::glob::GlobMatch> for GlobMatch {

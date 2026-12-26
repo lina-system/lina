@@ -1,302 +1,200 @@
 //! `OpenCorporates` (`opencorporates.com/companies/<jurisdiction>/<number>`):
 //! the company record from the v0.4 API.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, arr_of, fetch, str_of};
+use super::{
+	Action, Context, Done, Site, arr_of,
+	helpers::{Md, decode_lossy, fetch_json, flag, strip_prefix_icase},
+	str_of,
+};
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "opencorporates", open };
 
-const METHOD: &str = "opencorporates";
-/// Former officers listed before eliding.
-const MAX_FORMER_OFFICERS: usize = 10;
+const MAX_FORMER: usize = 10;
 
 fn open(url: &Url, _: &Context) -> Option<Action> {
 	if !url.host_str()?.contains("opencorporates.com") {
 		return None;
 	}
-	let path = url.path();
-	if !path.get(..11)?.eq_ignore_ascii_case("/companies/") {
+	let mut segs = strip_prefix_icase(url.path(), "/companies/")?.split('/');
+	let (jur, num) = (decode_lossy(segs.next()?), decode_lossy(segs.next()?));
+	if jur.is_empty() || num.is_empty() {
 		return None;
 	}
-	let mut segments = path[11..].split('/');
-	let jurisdiction = percent_decode(segments.next()?);
-	let number = percent_decode(segments.next()?);
-	if jurisdiction.is_empty() || number.is_empty() {
-		return None;
-	}
-	let api = format!("https://api.opencorporates.com/v0.4/companies/{jurisdiction}/{number}");
-	fetch(Fetch::get(api).accept_json(), move |reply, _| {
-		let company = reply.json_value()?.get("results")?.get("company")?.clone();
-		let markdown = render(&company)?;
-		let mut done = Done::new(markdown, METHOD)
-			.title(str_of(&company, "name").unwrap_or_default())
-			.note("Fetched via OpenCorporates API");
-		done.url = str_of(&company, "opencorporates_url").map(str::to_owned);
-		done.finish()
-	})
+	fetch_json(
+		format!("https://api.opencorporates.com/v0.4/companies/{jur}/{num}"),
+		move |data, _| {
+			let co = data.pointer("/results/company")?;
+			let mut done = Done::new(render(co)?, "opencorporates")
+				.title(str_of(co, "name").unwrap_or_default())
+				.note("Fetched via OpenCorporates API");
+			done.url = str_of(co, "opencorporates_url").map(str::to_owned);
+			done.finish()
+		},
+	)
 }
 
-fn render(company: &Value) -> Option<String> {
-	let mut md = format!("# {}\n\n", str_of(company, "name").unwrap_or_default());
-	md.push_str("| Field | Value |\n|-------|-------|\n");
-	let _ = writeln!(
-		md,
-		"| **Company Number** | {} |",
-		str_of(company, "company_number").unwrap_or_default()
-	);
-	let _ = writeln!(
-		md,
-		"| **Jurisdiction** | {} |",
-		str_of(company, "jurisdiction_code")?.to_uppercase()
-	);
+fn render(co: &Value) -> Option<String> {
+	let mut md = Md::new(str_of(co, "name").unwrap_or_default());
+	md.raw("| Field | Value |\n|-------|-------|\n")
+		.fmt(format_args!(
+			"| **Company Number** | {} |\n| **Jurisdiction** | {} |\n",
+			str_of(co, "company_number").unwrap_or_default(),
+			str_of(co, "jurisdiction_code")?.to_uppercase()
+		));
 	for (label, key) in [
 		("Status", "current_status"),
 		("Company Type", "company_type"),
 		("Incorporated", "incorporation_date"),
 		("Dissolved", "dissolution_date"),
 	] {
-		if let Some(value) = str_of(company, key) {
-			let _ = writeln!(md, "| **{label}** | {value} |");
+		if let Some(v) = str_of(co, key) {
+			md.fmt(format_args!("| **{label}** | {v} |\n"));
 		}
 	}
-	if let Some(branch) = str_of(company, "branch") {
-		let status =
-			str_of(company, "branch_status").map_or_else(String::new, |status| format!(" ({status})"));
-		let _ = writeln!(md, "| **Branch** | {branch}{status} |");
+	if let Some(b) = str_of(co, "branch") {
+		let st = str_of(co, "branch_status").map_or_else(String::new, |s| format!(" ({s})"));
+		md.fmt(format_args!("| **Branch** | {b}{st} |\n"));
 	}
-	if let Some(native) = str_of(company, "native_company_number")
-		&& Some(native) != str_of(company, "company_number")
+	if let Some(n) =
+		str_of(co, "native_company_number").filter(|n| Some(*n) != str_of(co, "company_number"))
 	{
-		let _ = writeln!(md, "| **Native Number** | {native} |");
+		md.fmt(format_args!("| **Native Number** | {n} |\n"));
 	}
-	md.push('\n');
-
-	address(company, &mut md);
-	agent(company, &mut md);
-	officers(company, &mut md);
-	industry_codes(company, &mut md);
-	identifiers(company, &mut md);
-	previous_names(company, &mut md);
-	alternative_names(company, &mut md);
-
-	md.push_str("---\n\n");
-	if let Some(publisher) = company
-		.get("source")
-		.and_then(|source| str_of(source, "publisher"))
-	{
-		let _ = write!(md, "**Source:** {publisher}");
-		if let Some(url) = company
-			.get("source")
-			.and_then(|source| str_of(source, "url"))
-		{
-			let _ = write!(md, " ([registry]({url}))");
-		}
-		md.push('\n');
-	}
-	if let Some(registry) = str_of(company, "registry_url") {
-		let _ = writeln!(md, "**Official Registry:** {registry}");
-	}
-	if let Some(retrieved) = str_of(company, "retrieved_at") {
-		let _ = writeln!(md, "**Data Retrieved:** {retrieved}");
-	}
-	Some(md)
-}
-
-fn address(company: &Value, md: &mut String) {
-	if let Some(full) = str_of(company, "registered_address_in_full") {
-		let _ = write!(md, "## Registered Address\n\n{full}\n\n");
-	} else if let Some(address) = company.get("registered_address") {
-		let parts: Vec<&str> = ["street_address", "locality", "region", "postal_code", "country"]
-			.iter()
-			.filter_map(|key| str_of(address, key))
+	if let Some(full) = str_of(co, "registered_address_in_full") {
+		md.section("Registered Address", Some(full));
+	} else if let Some(addr) = co.get("registered_address") {
+		let parts: Vec<_> = ["street_address", "locality", "region", "postal_code", "country"]
+			.into_iter()
+			.filter_map(|k| str_of(addr, k))
 			.collect();
-		if !parts.is_empty() {
-			let _ = write!(md, "## Registered Address\n\n{}\n\n", parts.join(", "));
+		md.section("Registered Address", (!parts.is_empty()).then(|| parts.join(", ")));
+	}
+	if let Some(name) = str_of(co, "agent_name") {
+		let body = str_of(co, "agent_address")
+			.map_or_else(|| format!("**{name}**"), |a| format!("**{name}**\n{a}"));
+		md.section("Registered Agent", Some(body));
+	}
+	write_officers(co, &mut md);
+	let codes: Vec<_> = arr_of(co, "industry_codes")
+		.iter()
+		.map(|c| {
+			let mut s = format!("**{}**", str_of(c, "code").unwrap_or_default());
+			if let Some(d) = str_of(c, "description") {
+				s.push_str(": ");
+				s.push_str(d);
+			}
+			if let Some(sc) = str_of(c, "code_scheme_name") {
+				s.push_str(" (");
+				s.push_str(sc);
+				s.push(')');
+			}
+			s
+		})
+		.collect();
+	md.bullets("Industry Codes", &codes);
+	let ids: Vec<_> = arr_of(co, "identifiers")
+		.iter()
+		.map(|i| {
+			let name = str_of(i, "identifier_system_name")
+				.or_else(|| str_of(i, "identifier_system_code"))
+				.unwrap_or_default();
+			format!("**{name}**: {}", str_of(i, "identifier_uid").unwrap_or_default())
+		})
+		.collect();
+	md.bullets("Identifiers", &ids);
+	for (arr, heading, key, fmt_tail) in [
+		("previous_names", "Previous Names", "con_date", true),
+		("alternative_names", "Alternative Names", "type", false),
+	] {
+		let items: Vec<_> = arr_of(co, arr)
+			.iter()
+			.map(|n| {
+				let base = str_of(n, "company_name").unwrap_or_default();
+				match str_of(n, key) {
+					Some(t) if fmt_tail => format!("{base} (until {t})"),
+					Some(t) => format!("{base} ({t})"),
+					None => base.to_owned(),
+				}
+			})
+			.collect();
+		md.bullets(heading, &items);
+	}
+	md.raw("\n---\n\n");
+	if let Some(pub_) = co.get("source").and_then(|s| str_of(s, "publisher")) {
+		md.fmt(format_args!("**Source:** {pub_}"));
+		if let Some(u) = co.get("source").and_then(|s| str_of(s, "url")) {
+			md.fmt(format_args!(" ([registry]({u}))"));
 		}
+		md.nl();
 	}
+	md.kv("Official Registry", str_of(co, "registry_url"))
+		.kv("Data Retrieved", str_of(co, "retrieved_at"));
+	Some(md.finish())
 }
 
-fn agent(company: &Value, md: &mut String) {
-	let Some(name) = str_of(company, "agent_name") else {
-		return;
-	};
-	let _ = write!(md, "## Registered Agent\n\n**{name}**");
-	if let Some(address) = str_of(company, "agent_address") {
-		let _ = write!(md, "\n{address}");
-	}
-	md.push_str("\n\n");
-}
-
-fn officer_ended(officer: &Value) -> bool {
-	officer.get("inactive").and_then(Value::as_bool) == Some(true)
-		|| str_of(officer, "end_date").is_some()
-}
-
-fn officers(company: &Value, md: &mut String) {
-	let entries = arr_of(company, "officers");
-	if entries.is_empty() {
-		return;
-	}
-	let people: Vec<&Value> = entries
+fn write_officers(co: &Value, md: &mut Md) {
+	let (active, former): (Vec<_>, Vec<_>) = arr_of(co, "officers")
 		.iter()
-		.filter_map(|entry| entry.get("officer"))
-		.collect();
-	let active: Vec<&Value> = people
+		.filter_map(|e| e.get("officer"))
+		.partition(|o| !flag(o, "inactive") && str_of(o, "end_date").is_none());
+	let active_lines: Vec<_> = active
 		.iter()
-		.copied()
-		.filter(|officer| !officer_ended(officer))
+		.map(|o| {
+			let mut s = format!("**{}**", str_of(o, "name").unwrap_or_default());
+			for (k, p, suf) in [
+				("position", " - ", ""),
+				("start_date", " (since ", ")"),
+				("occupation", " [", "]"),
+				("nationality", " (", ")"),
+			] {
+				if let Some(v) = str_of(o, k) {
+					s.push_str(p);
+					s.push_str(v);
+					s.push_str(suf);
+				}
+			}
+			s
+		})
 		.collect();
-	let former: Vec<&Value> = people
-		.iter()
-		.copied()
-		.filter(|officer| officer_ended(officer))
-		.collect();
-
-	if !active.is_empty() {
-		let _ = write!(md, "## Current Officers ({})\n\n", active.len());
-		for officer in &active {
-			let _ = write!(md, "- **{}**", str_of(officer, "name").unwrap_or_default());
-			if let Some(position) = str_of(officer, "position") {
-				let _ = write!(md, " - {position}");
-			}
-			if let Some(start) = str_of(officer, "start_date") {
-				let _ = write!(md, " (since {start})");
-			}
-			if let Some(occupation) = str_of(officer, "occupation") {
-				let _ = write!(md, " [{occupation}]");
-			}
-			if let Some(nationality) = str_of(officer, "nationality") {
-				let _ = write!(md, " ({nationality})");
-			}
-			md.push('\n');
-		}
-		md.push('\n');
-	}
-
+	md.bullets_counted("Current Officers", &active_lines);
 	if !former.is_empty() {
-		let _ = write!(md, "## Former Officers ({})\n\n", former.len());
-		for officer in former.iter().take(MAX_FORMER_OFFICERS) {
-			let _ = write!(md, "- **{}**", str_of(officer, "name").unwrap_or_default());
-			if let Some(position) = str_of(officer, "position") {
-				let _ = write!(md, " - {position}");
-			}
-			match (str_of(officer, "start_date"), str_of(officer, "end_date")) {
-				(Some(start), Some(end)) => {
-					let _ = write!(md, " ({start} to {end})");
-				},
-				(None, Some(end)) => {
-					let _ = write!(md, " (until {end})");
-				},
-				_ => {},
-			}
-			md.push('\n');
+		let items: Vec<_> = former
+			.iter()
+			.take(MAX_FORMER)
+			.map(|o| {
+				let mut s = format!("**{}**", str_of(o, "name").unwrap_or_default());
+				if let Some(p) = str_of(o, "position") {
+					s.push_str(" - ");
+					s.push_str(p);
+				}
+				match (str_of(o, "start_date"), str_of(o, "end_date")) {
+					(Some(a), Some(b)) => {
+						s.push_str(" (");
+						s.push_str(a);
+						s.push_str(" to ");
+						s.push_str(b);
+						s.push(')');
+					},
+					(None, Some(b)) => {
+						s.push_str(" (until ");
+						s.push_str(b);
+						s.push(')');
+					},
+					_ => {},
+				}
+				s
+			})
+			.collect();
+		md.fmt(format_args!("\n## Former Officers ({})\n\n", former.len()));
+		for line in items {
+			md.fmt(format_args!("- {line}\n"));
 		}
-		if former.len() > MAX_FORMER_OFFICERS {
-			let _ =
-				write!(md, "\n[…{} former officers elided…]\n", former.len() - MAX_FORMER_OFFICERS);
+		if former.len() > MAX_FORMER {
+			md.fmt(format_args!("\n[…{} former officers elided…]\n", former.len() - MAX_FORMER));
 		}
-		md.push('\n');
-	}
-}
-
-fn industry_codes(company: &Value, md: &mut String) {
-	let codes = arr_of(company, "industry_codes");
-	if codes.is_empty() {
-		return;
-	}
-	md.push_str("## Industry Codes\n\n");
-	for code in codes {
-		let _ = write!(md, "- **{}**", str_of(code, "code").unwrap_or_default());
-		if let Some(description) = str_of(code, "description") {
-			let _ = write!(md, ": {description}");
-		}
-		if let Some(scheme) = str_of(code, "code_scheme_name") {
-			let _ = write!(md, " ({scheme})");
-		}
-		md.push('\n');
-	}
-	md.push('\n');
-}
-
-fn identifiers(company: &Value, md: &mut String) {
-	let identifiers = arr_of(company, "identifiers");
-	if identifiers.is_empty() {
-		return;
-	}
-	md.push_str("## Identifiers\n\n");
-	for identifier in identifiers {
-		let name = str_of(identifier, "identifier_system_name")
-			.or_else(|| str_of(identifier, "identifier_system_code"))
-			.unwrap_or_default();
-		let _ =
-			writeln!(md, "- **{name}**: {}", str_of(identifier, "identifier_uid").unwrap_or_default());
-	}
-	md.push('\n');
-}
-
-fn previous_names(company: &Value, md: &mut String) {
-	let names = arr_of(company, "previous_names");
-	if names.is_empty() {
-		return;
-	}
-	md.push_str("## Previous Names\n\n");
-	for name in names {
-		let _ = write!(md, "- {}", str_of(name, "company_name").unwrap_or_default());
-		if let Some(date) = str_of(name, "con_date") {
-			let _ = write!(md, " (until {date})");
-		}
-		md.push('\n');
-	}
-	md.push('\n');
-}
-
-fn alternative_names(company: &Value, md: &mut String) {
-	let names = arr_of(company, "alternative_names");
-	if names.is_empty() {
-		return;
-	}
-	md.push_str("## Alternative Names\n\n");
-	for name in names {
-		let _ = write!(md, "- {}", str_of(name, "company_name").unwrap_or_default());
-		if let Some(kind) = str_of(name, "type") {
-			let _ = write!(md, " ({kind})");
-		}
-		md.push('\n');
-	}
-	md.push('\n');
-}
-
-/// Decode `%XX` escapes; invalid escapes pass through.
-fn percent_decode(text: &str) -> String {
-	let bytes = text.as_bytes();
-	let mut out = Vec::with_capacity(bytes.len());
-	let mut index = 0;
-	while index < bytes.len() {
-		if bytes[index] == b'%'
-			&& index + 2 < bytes.len()
-			&& let (Some(high), Some(low)) = (hex(bytes[index + 1]), hex(bytes[index + 2]))
-		{
-			out.push(high << 4 | low);
-			index += 3;
-		} else {
-			out.push(bytes[index]);
-			index += 1;
-		}
-	}
-	String::from_utf8_lossy(&out).into_owned()
-}
-
-const fn hex(byte: u8) -> Option<u8> {
-	match byte {
-		b'0'..=b'9' => Some(byte - b'0'),
-		b'a'..=b'f' => Some(byte - b'a' + 10),
-		b'A'..=b'F' => Some(byte - b'A' + 10),
-		_ => None,
 	}
 }
 

@@ -13,8 +13,6 @@ mod bigint;
 mod boolean;
 mod buffer;
 mod class;
-#[cfg(all(feature = "chrono_date", feature = "napi5"))]
-mod date;
 mod either;
 mod external;
 mod function;
@@ -26,11 +24,7 @@ mod os_string;
 mod promise;
 mod promise_raw;
 mod scope;
-#[cfg(feature = "serde-json")]
-mod serde;
 mod set;
-#[cfg(feature = "web_stream")]
-mod stream;
 mod string;
 mod symbol;
 mod task;
@@ -53,8 +47,6 @@ pub use object::*;
 pub use promise::*;
 pub use promise_raw::*;
 pub use scope::*;
-#[cfg(feature = "web_stream")]
-pub use stream::*;
 pub use string::*;
 pub use symbol::*;
 pub use task::*;

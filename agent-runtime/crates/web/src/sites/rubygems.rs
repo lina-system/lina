@@ -1,95 +1,61 @@
 //! `RubyGems` (`rubygems.org/gems/<name>`): gem metadata, download counts and
 //! dependency lists from the `RubyGems` API.
 
-use std::fmt::Write as _;
-
-use serde_json::Value;
 use url::Url;
 
 use super::{
-	Action, Context, Done, Fetch, Site, arr_of, fetch, format_number, segment, str_of, strs_of,
-	u64_of,
+	Action, Context, Site, arr_of, format_number,
+	helpers::{Md, count_str, fetch_json, host_segs},
+	segment, str_of, strs_of, u64_of,
 };
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "rubygems", open };
 
-const METHOD: &str = "rubygems";
-
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	if !matches!(url.host_str()?, "rubygems.org" | "www.rubygems.org") {
+	let segs = host_segs(url, &["rubygems.org", "www.rubygems.org"])?;
+	let ["gems", name, ..] = segs.as_slice() else {
 		return None;
-	}
-	let mut segments = url.path_segments()?;
-	if segments.next()? != "gems" {
-		return None;
-	}
-	let name = segments.next().filter(|name| !name.is_empty())?.to_owned();
-	let request = format!("https://rubygems.org/api/v1/gems/{}.json", segment(&name));
-	fetch(Fetch::get(request).accept_json(), move |reply, _| {
-		let gem = reply.json_value()?;
+	};
+	let name = (*name).to_owned();
+	fetch_json(format!("https://rubygems.org/api/v1/gems/{}.json", segment(&name)), move |gem, _| {
 		gem.get("name")?;
-		summary(&name, &gem).finish()
+		let title = str_of(&gem, "name").unwrap_or(&name);
+		let lic = strs_of(&gem, "licenses").join(", ");
+		let mut md = Md::new(title);
+		md.desc(str_of(&gem, "info"))
+			.row(&[
+				("Version", Some(str_of(&gem, "version").unwrap_or("unknown"))),
+				("License", (!lic.is_empty()).then_some(lic.as_str())),
+			])
+			.fmt(format_args!("**Total Downloads:** {}", count_str(&gem, "downloads")));
+		if let Some(vd) = u64_of(&gem, "version_downloads").filter(|n| *n > 0) {
+			md.fmt(format_args!(" · **Version Downloads:** {}", format_number(vd as f64)));
+		}
+		md.raw("\n\n").kvs(&gem, &[
+			("Homepage", "homepage_uri"),
+			("Source Code", "source_code_uri"),
+			("Documentation", "documentation_uri"),
+			("Authors", "authors"),
+		]);
+		for (k, heading) in
+			[("runtime", "Runtime Dependencies"), ("development", "Development Dependencies")]
+		{
+			let items: Vec<_> = gem
+				.get("dependencies")
+				.map_or(&[][..], |d| arr_of(d, k))
+				.iter()
+				.map(|d| {
+					format!(
+						"{} {}",
+						str_of(d, "name").unwrap_or(""),
+						str_of(d, "requirements").unwrap_or("")
+					)
+				})
+				.collect();
+			md.bullets(heading, &items);
+		}
+		md.done("rubygems", title, "Fetched via RubyGems API")
 	})
-}
-
-fn summary(name: &str, gem: &Value) -> Done {
-	let mut md = format!("# {}\n\n", str_of(gem, "name").unwrap_or(name));
-	if let Some(info) = str_of(gem, "info") {
-		let _ = write!(md, "{info}\n\n");
-	}
-
-	let _ = write!(md, "**Version:** {}", str_of(gem, "version").unwrap_or("unknown"));
-	let licenses = strs_of(gem, "licenses");
-	if !licenses.is_empty() {
-		let _ = write!(md, " · **License:** {}", licenses.join(", "));
-	}
-	md.push('\n');
-
-	let _ = write!(
-		md,
-		"**Total Downloads:** {}",
-		format_number(u64_of(gem, "downloads").unwrap_or(0) as f64)
-	);
-	if let Some(version_downloads) = u64_of(gem, "version_downloads").filter(|count| *count > 0) {
-		let _ = write!(md, " · **Version Downloads:** {}", format_number(version_downloads as f64));
-	}
-	md.push_str("\n\n");
-
-	if let Some(homepage) = str_of(gem, "homepage_uri") {
-		let _ = writeln!(md, "**Homepage:** {homepage}");
-	}
-	if let Some(source) = str_of(gem, "source_code_uri") {
-		let _ = writeln!(md, "**Source Code:** {source}");
-	}
-	if let Some(documentation) = str_of(gem, "documentation_uri") {
-		let _ = writeln!(md, "**Documentation:** {documentation}");
-	}
-	if let Some(authors) = str_of(gem, "authors") {
-		let _ = writeln!(md, "**Authors:** {authors}");
-	}
-
-	for (key, heading) in [("runtime", "Runtime"), ("development", "Development")] {
-		let dependencies = gem
-			.get("dependencies")
-			.map_or(&[][..], |deps| arr_of(deps, key));
-		if dependencies.is_empty() {
-			continue;
-		}
-		let _ = write!(md, "\n## {heading} Dependencies\n\n");
-		for dependency in dependencies {
-			let _ = writeln!(
-				md,
-				"- {} {}",
-				str_of(dependency, "name").unwrap_or(""),
-				str_of(dependency, "requirements").unwrap_or("")
-			);
-		}
-	}
-
-	Done::new(md, METHOD)
-		.title(str_of(gem, "name").unwrap_or(name))
-		.note("Fetched via RubyGems API")
 }
 
 #[cfg(test)]

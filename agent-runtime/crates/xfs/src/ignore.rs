@@ -32,15 +32,19 @@
 
 use std::{
 	borrow::Cow,
-	ffi::OsStr,
+	ffi::{OsStr, OsString},
 	io,
 	path::{Path, PathBuf},
 	sync::Arc,
 };
 
+use hashbrown::HashMap;
+use parking_lot::Mutex;
+
 use crate::{
 	fs::{Dir, FileInfo, FileType, Fs, Session, Stamp},
-	pattern::{Dialect, Glob},
+	pattern::{Dialect, Glob, SimpleMatch},
+	walk::cache::{RACY_WINDOW_NS, now_nanos},
 };
 
 /// Outcome of matching a path against rules.
@@ -67,15 +71,78 @@ struct Rule {
 	whitelist: bool,
 }
 
+impl Rule {
+	fn matched_path_or_parents(&self, mut path: &[u8], mut is_dir: bool) -> Match {
+		loop {
+			if (!self.dir_only || is_dir) && self.glob.is_match(path) {
+				return if self.whitelist {
+					Match::Whitelist
+				} else {
+					Match::Ignore
+				};
+			}
+			if path.is_empty() {
+				return Match::None;
+			}
+			path = &path[..memchr::memrchr(b'/', path).unwrap_or(0)];
+			is_dir = true;
+		}
+	}
+}
+
+/// Packed last-match decision for one indexed literal/extension key.
+/// Each field stores `0` for none or `((rule_index + 1) << 1) | whitelist_bit`.
+#[derive(Clone, Copy, Debug, Default)]
+struct MatchEntry {
+	last_any: u32,
+	last_dir: u32,
+}
+
+impl MatchEntry {
+	fn record(&mut self, idx: u32, dir_only: bool, whitelist: bool) {
+		let packed = ((idx + 1) << 1) | u32::from(whitelist);
+		if dir_only {
+			self.last_dir = packed;
+		} else {
+			self.last_any = packed;
+		}
+	}
+
+	const fn best(self, is_dir: bool) -> u32 {
+		if is_dir && self.last_dir > self.last_any {
+			self.last_dir
+		} else {
+			self.last_any
+		}
+	}
+}
+
+const fn unpack_match(packed: u32) -> Match {
+	if packed == 0 {
+		Match::None
+	} else if packed & 1 != 0 {
+		Match::Whitelist
+	} else {
+		Match::Ignore
+	}
+}
+
 /// The compiled rules of one gitignore-format file.
 ///
-/// Like the `ignore` crate,
-/// parsing strips one leading BOM run, splits on `\n` or `\r\n`, skips
-/// comments and invalid rules, and stops at the first line that is not valid
-/// UTF-8.
+/// Like the `ignore` crate, parsing strips one leading BOM run, splits on
+/// `\n` or `\r\n`, skips comments and invalid rules, and ignores lines that
+/// are not valid UTF-8. Literal basenames, single-dot `*.ext` suffixes, and
+/// literal paths are indexed in hash maps with packed rule indices so
+/// last-match-wins negation and dir-only semantics stay exact in O(1).
 #[derive(Clone, Debug, Default)]
 pub struct Rules {
-	rules:    Vec<Rule>,
+	base_lit: HashMap<Box<[u8]>, MatchEntry>,
+	base_ext: HashMap<Box<[u8]>, MatchEntry>,
+	path_lit: HashMap<Box<[u8]>, MatchEntry>,
+	/// Remaining rules in reverse index order for early-exit matching.
+	fallback: Vec<(u32, Rule)>,
+	/// Total surviving rules.
+	count:    u32,
 	/// Some rule needs the full path, not just the basename.
 	anchored: bool,
 }
@@ -110,11 +177,45 @@ impl Rules {
 				continue;
 			}
 			if let Some(rule) = parse_rule(line) {
-				out.anchored |= !rule.glob.basename_only();
-				out.rules.push(rule);
+				out.push(rule);
 			}
 		}
+		out.fallback.reverse();
 		out
+	}
+
+	fn push(&mut self, rule: Rule) {
+		let Some(idx) = self.count.checked_add(1).map(|_| self.count) else {
+			return;
+		};
+		self.count += 1;
+		self.anchored |= !rule.glob.basename_only();
+		match rule.glob.simple_match() {
+			Some(SimpleMatch::BaseLit(lit)) => {
+				self
+					.base_lit
+					.entry(lit.into())
+					.or_default()
+					.record(idx, rule.dir_only, rule.whitelist);
+			},
+			Some(SimpleMatch::BaseSuffix(lit))
+				if lit.len() > 1 && lit[0] == b'.' && !lit[1..].contains(&b'.') =>
+			{
+				self
+					.base_ext
+					.entry(lit.into())
+					.or_default()
+					.record(idx, rule.dir_only, rule.whitelist);
+			},
+			Some(SimpleMatch::PathLit(lit)) => {
+				self
+					.path_lit
+					.entry(lit.into())
+					.or_default()
+					.record(idx, rule.dir_only, rule.whitelist);
+			},
+			_ => self.fallback.push((idx, rule)),
+		}
 	}
 
 	/// Reads (at most 16 MiB of) and compiles the file at `path` through `fs`.
@@ -137,26 +238,45 @@ impl Rules {
 
 	/// No rule survived parsing.
 	pub const fn is_empty(&self) -> bool {
-		self.rules.is_empty()
+		self.count == 0
 	}
 
 	/// Decision of the last rule matching `path`, which is relative to the
 	/// rule file's directory, `/`-separated.
 	pub fn matched(&self, path: &[u8], is_dir: bool) -> Match {
 		let base = memchr::memrchr(b'/', path).map_or(path, |i| &path[i + 1..]);
-		for rule in self.rules.iter().rev() {
+		let mut best = 0u32;
+		if !self.base_lit.is_empty()
+			&& let Some(entry) = self.base_lit.get(base)
+		{
+			best = best.max(entry.best(is_dir));
+		}
+		if !self.base_ext.is_empty()
+			&& let Some(dot) = memchr::memrchr(b'.', base)
+			&& let Some(entry) = self.base_ext.get(&base[dot..])
+		{
+			best = best.max(entry.best(is_dir));
+		}
+		if !self.path_lit.is_empty()
+			&& let Some(entry) = self.path_lit.get(path)
+		{
+			best = best.max(entry.best(is_dir));
+		}
+		let best_idx = best >> 1;
+		for &(idx, ref rule) in &self.fallback {
+			if idx < best_idx {
+				break;
+			}
 			if rule.dir_only && !is_dir {
 				continue;
 			}
 			if rule.glob.is_match_base(path, base) {
-				return if rule.whitelist {
-					Match::Whitelist
-				} else {
-					Match::Ignore
-				};
+				let packed = ((idx + 1) << 1) | u32::from(rule.whitelist);
+				best = packed;
+				break;
 			}
 		}
-		Match::None
+		unpack_match(best)
 	}
 
 	/// [`Self::matched`] for a filesystem `path` below `base`, the directory
@@ -575,7 +695,7 @@ impl Frame {
 #[derive(Debug)]
 pub(crate) struct Ignorer {
 	sources: Sources,
-	global:  Option<Rules>,
+	global:  Option<Arc<Rules>>,
 	/// Root of the global matcher (the process cwd), match spelling.
 	cwd:     Vec<u8>,
 	/// The walk root, match spelling.
@@ -673,23 +793,125 @@ impl Ignorer {
 	}
 }
 
+type GlobalEnvKey = (Option<OsString>, Option<OsString>, Option<OsString>, Option<OsString>);
+
+struct CachedGlobal {
+	env:      GlobalEnvKey,
+	/// Config files consulted (in precedence order, stopping at the first
+	/// readable file that specified `excludesFile`) and their stamps.
+	configs:  Vec<(PathBuf, Stamp)>,
+	/// Resolved excludes file path (from config or fallback) and its stamp.
+	excludes: Option<(PathBuf, Stamp)>,
+	rules:    Option<Arc<Rules>>,
+}
+
+static GLOBAL_EXCLUDES: Mutex<Option<CachedGlobal>> = Mutex::new(None);
+
+fn global_env_key() -> GlobalEnvKey {
+	(
+		std::env::var_os("GIT_CONFIG_GLOBAL"),
+		std::env::var_os("XDG_CONFIG_HOME"),
+		std::env::var_os("GIT_CONFIG_SYSTEM"),
+		std::env::var_os("HOME"),
+	)
+}
+
+async fn stat_or_default(session: &mut Session, path: &Path) -> Stamp {
+	session
+		.stat(path, true)
+		.await
+		.map_or_default(|info| info.stamp)
+}
+
 /// Git's global excludes file, compiled; `None` when there is none or it
-/// holds no rule.
-async fn global_excludes(session: &mut Session, buf: &mut Vec<u8>) -> Option<Rules> {
-	let GitConfigs { configs, home, fallback } = git_configs();
-	let mut excludes = None;
-	for config in configs.into_iter().flatten() {
-		let opened = session.open_file(&config).await;
-		if read_opened(opened, buf).await.is_ok()
-			&& let Some(path) = parse_excludes_file(buf, home.as_deref())
-		{
-			excludes = Some(path);
-			break;
+/// holds no rule. On native sessions, revalidates config and excludes stamps
+/// with the 50 ms racily-clean rule so edits are always seen.
+async fn global_excludes(session: &mut Session, buf: &mut Vec<u8>) -> Option<Arc<Rules>> {
+	let env = if session.is_native() {
+		global_env_key()
+	} else {
+		Default::default()
+	};
+	global_excludes_in(session, buf, &GLOBAL_EXCLUDES, env, git_configs).await
+}
+
+async fn global_excludes_in(
+	session: &mut Session,
+	buf: &mut Vec<u8>,
+	cache: &Mutex<Option<CachedGlobal>>,
+	env: GlobalEnvKey,
+	load_configs: impl FnOnce() -> GitConfigs,
+) -> Option<Arc<Rules>> {
+	let native = session.is_native();
+	let now = if native { now_nanos() } else { 0 };
+	let is_settled =
+		|stamp: &Stamp| *stamp == Stamp::default() || stamp.latest() < now - RACY_WINDOW_NS;
+	if native {
+		let cached = cache
+			.lock()
+			.as_ref()
+			.filter(|c| c.env == env)
+			.map(|c| (c.configs.clone(), c.excludes.clone(), c.rules.clone()));
+		if let Some((configs, excludes, rules)) = cached {
+			let mut valid = true;
+			for (path, stamp) in &configs {
+				let cur = stat_or_default(session, path).await;
+				if cur != *stamp || !is_settled(&cur) {
+					valid = false;
+					break;
+				}
+			}
+			if valid && let Some((path, stamp)) = &excludes {
+				let cur = stat_or_default(session, path).await;
+				if cur != *stamp || !is_settled(&cur) {
+					valid = false;
+				}
+			}
+			if valid {
+				return rules;
+			}
 		}
 	}
-	let opened = session.open_file(&excludes.or(fallback)?).await;
-	read_opened(opened, buf).await.ok()?;
-	Some(Rules::parse(buf)).filter(|rules| !rules.is_empty())
+
+	let GitConfigs { configs, home, fallback } = load_configs();
+	let mut seen_configs = Vec::with_capacity(4);
+	let mut excludes_path = None;
+	for config in configs.into_iter().flatten() {
+		let opened = session.open_file(&config).await;
+		match read_opened(opened, buf).await {
+			Ok(stamp) => {
+				seen_configs.push((config, stamp));
+				if let Some(path) = parse_excludes_file(buf, home.as_deref()) {
+					excludes_path = Some(path);
+					break;
+				}
+			},
+			Err(_) => seen_configs.push((config, Stamp::default())),
+		}
+	}
+	let (excludes, rules) = match excludes_path.or(fallback) {
+		Some(path) => {
+			let opened = session.open_file(&path).await;
+			match read_opened(opened, buf).await {
+				Ok(stamp) => (Some((path, stamp)), non_empty(Rules::parse(buf))),
+				Err(_) => (Some((path, Stamp::default())), None),
+			}
+		},
+		None => (None, None),
+	};
+	if native {
+		// Never store unsettled stamps: a same-tick in-place rewrite leaves
+		// the stamp unchanged and would stay stale after the racy window.
+		let all_settled = seen_configs.iter().all(|(_, stamp)| is_settled(stamp))
+			&& excludes.as_ref().is_none_or(|(_, stamp)| is_settled(stamp));
+		*cache.lock() = all_settled.then_some(CachedGlobal {
+			env,
+			configs: seen_configs,
+			excludes,
+			rules: rules.clone(),
+		});
+	}
+	rules
 }
 
 /// Spelling of an absolute path as gitignore matching sees it: URL segments
@@ -820,16 +1042,20 @@ async fn load_ancestor(
 }
 
 /// Compiles an ancestor's rule file, dropping rules that would ignore the
-/// walk root at `up` (relative to the ancestor).
+/// walk root at `up` (relative to the ancestor) or cannot match anything
+/// strictly below `up`.
 fn ancestor_rules(data: &[u8], up: &[u8]) -> Option<Arc<Rules>> {
 	let rules = Rules::parse(data);
-	if rules.matched_path_or_parents(up, true) != Match::Ignore {
+	let drop_ignored = rules.matched_path_or_parents(up, true) == Match::Ignore;
+	if !drop_ignored && !rules.anchored {
 		return non_empty(rules);
 	}
 	non_empty(Rules::parse_filtered(data, |line| {
 		parse_rule(line).is_none_or(|rule| {
-			let single = Rules { anchored: !rule.glob.basename_only(), rules: vec![rule] };
-			single.matched_path_or_parents(up, true) != Match::Ignore
+			if !rule.glob.may_match_under(up) {
+				return false;
+			}
+			!drop_ignored || rule.matched_path_or_parents(up, true) != Match::Ignore
 		})
 	}))
 }

@@ -1,25 +1,26 @@
 //! Hackage (`hackage.haskell.org/package/<name>`): the package's latest version
 //! from the JSON version map, then its metadata from the latest `.cabal` file.
 
-use std::{cmp::Ordering, fmt::Write as _};
+use std::cmp::Ordering;
 
 use url::Url;
 
-use super::{Action, Context, Done, Fetch, Site, fetch, segment};
+use super::{
+	Action, Context, Fetch, Site, decode_segment, fetch,
+	helpers::{Md, fetch_json, host_segs, is_digits},
+	segment,
+};
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "hackage", open };
 
-const METHOD: &str = "hackage";
-
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	if url.host_str()? != "hackage.haskell.org" {
+	let segs = host_segs(url, &["hackage.haskell.org"])?;
+	let ["package", raw, ..] = segs.as_slice() else {
 		return None;
-	}
-	let package_id = package_id(url.path())?;
-	let versions = format!("https://hackage.haskell.org/package/{}.json", segment(&package_id));
-	fetch(Fetch::get(versions).accept_json(), move |reply, _| {
-		let versions = reply.json_value()?;
+	};
+	let pkg = decode_segment(raw)?.into_owned();
+	let versions = format!("https://hackage.haskell.org/package/{}.json", segment(&pkg));
+	fetch_json(versions, move |versions, _| {
 		let latest = versions
 			.as_object()?
 			.keys()
@@ -27,207 +28,120 @@ fn open(url: &Url, _: &Context) -> Option<Action> {
 			.to_owned();
 		let cabal = format!(
 			"https://hackage.haskell.org/package/{}-{}/{}.cabal",
-			segment(&package_id),
+			segment(&pkg),
 			segment(&latest),
-			segment(&package_id)
+			segment(&pkg)
 		);
 		fetch(Fetch::get(cabal).header("Accept", "text/plain"), move |reply, _| {
-			let cabal = Cabal::parse(&reply.body_text()?);
-			let title =
-				non_empty(cabal.name.as_deref()).map_or_else(|| package_id.clone(), str::to_owned);
-			Done::new(cabal.markdown(&package_id, &latest), METHOD)
-				.title(title)
-				.note("Fetched via Hackage API")
-				.finish()
+			let body = reply.body_text()?;
+			let f = |k| field(&body, k);
+			let title = f("name").unwrap_or_else(|| pkg.clone());
+			let mut md = Md::new(&title);
+			md.desc(f("synopsis")).row_str(&[
+				("Version", Some(f("version").unwrap_or(latest))),
+				("License", f("license")),
+			]);
+			for (label, key) in [
+				("Author", "author"),
+				("Maintainer", "maintainer"),
+				("Category", "category"),
+				("Stability", "stability"),
+				("Homepage", "homepage"),
+				("Bug Reports", "bug-reports"),
+			] {
+				md.kv(label, f(key));
+			}
+			md.section("Description", description(&body)).done(
+				"hackage",
+				title,
+				"Fetched via Hackage API",
+			)
 		})
 	})
 }
 
-/// Package id of `/package/<name>`, percent-decoded.
-fn package_id(path: &str) -> Option<String> {
-	let rest = path.strip_prefix("/package/")?;
-	let id = rest.split('/').next()?;
-	if id.is_empty() {
-		return None;
-	}
-	decode_component(id)
-}
-
-/// Percent-decode a path segment, as `decodeURIComponent` does (`None` on a
-/// malformed escape, which the TS handler treated as an unusable URL).
-fn decode_component(text: &str) -> Option<String> {
-	let bytes = text.as_bytes();
-	let mut out = Vec::with_capacity(bytes.len());
-	let mut index = 0;
-	while index < bytes.len() {
-		if bytes[index] == b'%' {
-			let hex = std::str::from_utf8(bytes.get(index + 1..index + 3)?).ok()?;
-			out.push(u8::from_str_radix(hex, 16).ok()?);
-			index += 3;
-		} else {
-			out.push(bytes[index]);
-			index += 1;
-		}
-	}
-	String::from_utf8(out).ok()
-}
-
-/// Metadata read from a `.cabal` file.
-struct Cabal {
-	name:        Option<String>,
-	version:     Option<String>,
-	synopsis:    Option<String>,
-	description: Option<String>,
-	license:     Option<String>,
-	author:      Option<String>,
-	maintainer:  Option<String>,
-	homepage:    Option<String>,
-	bug_reports: Option<String>,
-	category:    Option<String>,
-	stability:   Option<String>,
-}
-
-impl Cabal {
-	fn parse(content: &str) -> Self {
-		Self {
-			name:        field(content, "name"),
-			version:     field(content, "version"),
-			synopsis:    field(content, "synopsis"),
-			description: description(content),
-			license:     field(content, "license"),
-			author:      field(content, "author"),
-			maintainer:  field(content, "maintainer"),
-			homepage:    field(content, "homepage"),
-			bug_reports: field(content, "bug-reports"),
-			category:    field(content, "category"),
-			stability:   field(content, "stability"),
-		}
-	}
-
-	/// Markdown of the record, `package_id`/`latest` standing in for absent
-	/// fields.
-	fn markdown(&self, package_id: &str, latest: &str) -> String {
-		let mut md = format!("# {}\n\n", non_empty(self.name.as_deref()).unwrap_or(package_id));
-		if let Some(synopsis) = non_empty(self.synopsis.as_deref()) {
-			let _ = write!(md, "{synopsis}\n\n");
-		}
-		let _ = write!(md, "**Version:** {}", non_empty(self.version.as_deref()).unwrap_or(latest));
-		if let Some(license) = non_empty(self.license.as_deref()) {
-			let _ = write!(md, " · **License:** {license}");
-		}
-		md.push('\n');
-
-		let lines = [
-			("Author", &self.author),
-			("Maintainer", &self.maintainer),
-			("Category", &self.category),
-			("Stability", &self.stability),
-			("Homepage", &self.homepage),
-			("Bug Reports", &self.bug_reports),
-		];
-		for (label, value) in lines {
-			if let Some(value) = non_empty(value.as_deref()) {
-				let _ = writeln!(md, "**{label}:** {value}");
-			}
-		}
-		if let Some(description) = non_empty(self.description.as_deref()) {
-			let _ = write!(md, "\n## Description\n\n{description}\n");
-		}
-		md
-	}
-}
-
-/// The value of `name:` at the start of a line, whitespace after the colon
-/// skipped (a bare `name:` takes the following line's content, as the TS
-/// regex's `\s*` did).
 fn field(content: &str, name: &str) -> Option<String> {
 	let lower = content.to_ascii_lowercase();
 	let mut offset = 0;
 	while let Some(found) = lower[offset..].find(name) {
 		let start = offset + found;
-		let at_line_start = start == 0 || content.as_bytes()[start - 1] == b'\n';
-		let after = content.get(start + name.len()..)?;
-		if at_line_start && let Some(rest) = after.strip_prefix(':') {
+		let at_bol = start == 0 || content.as_bytes()[start - 1] == b'\n';
+		if at_bol && let Some(rest) = content.get(start + name.len()..)?.strip_prefix(':') {
 			let line = rest
 				.trim_start()
 				.split(['\n', '\r'])
 				.next()
-				.unwrap_or_default();
-			return Some(line.trim().to_owned());
+				.unwrap_or_default()
+				.trim();
+			return (!line.is_empty()).then(|| line.to_owned());
 		}
 		offset = start + name.len();
 	}
 	None
 }
 
-/// The `description:` field with its two-space-indented continuation lines.
 fn description(content: &str) -> Option<String> {
-	let lines: Vec<&str> = content.split('\n').collect();
-	let start = lines
+	let lines: Vec<_> = content.split('\n').collect();
+	let i = lines
 		.iter()
-		.position(|line| line.to_ascii_lowercase().starts_with("description:"))?;
-	let mut chunks = vec![lines[start].get("description:".len()..)?.trim().to_owned()];
-	for line in &lines[start + 1..] {
+		.position(|l| l.to_ascii_lowercase().starts_with("description:"))?;
+	let mut chunks = vec![lines[i].get(12..)?.trim()];
+	for line in &lines[i + 1..] {
 		if !line.starts_with("  ") {
 			break;
 		}
-		chunks.push(line.trim().to_owned());
+		chunks.push(line.trim());
 	}
 	let text = chunks.join("\n");
 	let text = text.trim();
 	(!text.is_empty()).then(|| text.to_owned())
 }
 
-/// A non-empty trimmed string.
-fn non_empty(value: Option<&str>) -> Option<&str> {
-	value.map(str::trim).filter(|value| !value.is_empty())
-}
-
-/// SemVer-2.0-aware version order (the TS `compareVersions`).
 fn compare_versions(a: &str, b: &str) -> Ordering {
-	let (core_a, pre_a) = version_parts(a);
-	let (core_b, pre_b) = version_parts(b);
-	compare_core(&core_a, &core_b)
-		.then_with(|| compare_prerelease(pre_a.as_deref(), pre_b.as_deref()))
-}
-
-/// Dot-separated core segments and optional prerelease segments.
-fn version_parts(version: &str) -> (Vec<&str>, Option<Vec<&str>>) {
-	let trimmed = version.trim();
-	let stripped = trimmed.strip_prefix(['v', 'V']).unwrap_or(trimmed);
-	let build = stripped.split('+').next().unwrap_or(stripped);
-	match build.split_once('-') {
-		Some((core, prerelease)) => {
-			(core.split('.').collect(), Some(prerelease.split('.').collect()))
-		},
-		None => (build.split('.').collect(), None),
-	}
-}
-
-/// Compare dot-separated numeric segments; missing or malformed ones count as
-/// 0.
-fn compare_core(a: &[&str], b: &[&str]) -> Ordering {
-	for index in 0..a.len().max(b.len()) {
-		let order = compare_digits(digits(a.get(index).copied()), digits(b.get(index).copied()));
-		if order != Ordering::Equal {
-			return order;
+	fn parts(v: &str) -> (Vec<&str>, Option<Vec<&str>>) {
+		let s = v.trim();
+		let s = s
+			.strip_prefix(['v', 'V'])
+			.unwrap_or(s)
+			.split('+')
+			.next()
+			.unwrap_or(s);
+		match s.split_once('-') {
+			Some((c, p)) => (c.split('.').collect(), Some(p.split('.').collect())),
+			None => (s.split('.').collect(), None),
 		}
 	}
-	Ordering::Equal
-}
-
-/// SemVer-2.0 prerelease order; a plain release sorts after one.
-fn compare_prerelease(a: Option<&[&str]>, b: Option<&[&str]>) -> Ordering {
-	match (a, b) {
+	fn norm(d: &str) -> &str {
+		match d.trim_start_matches('0') {
+			"" => "0",
+			s => s,
+		}
+	}
+	fn at<'a>(v: &'a [&'a str], i: usize) -> &'a str {
+		v.get(i).copied().filter(|s| is_digits(s)).unwrap_or("0")
+	}
+	let cmp_digits = |x: &str, y: &str| {
+		let (x, y) = (norm(x), norm(y));
+		x.len().cmp(&y.len()).then_with(|| x.cmp(y))
+	};
+	let (ca, pa) = parts(a);
+	let (cb, pb) = parts(b);
+	for i in 0..ca.len().max(cb.len()) {
+		let o = cmp_digits(at(&ca, i), at(&cb, i));
+		if o != Ordering::Equal {
+			return o;
+		}
+	}
+	match (pa, pb) {
 		(None, None) => Ordering::Equal,
 		(None, Some(_)) => Ordering::Greater,
 		(Some(_), None) => Ordering::Less,
-		(Some(a), Some(b)) => {
-			for index in 0..a.len().max(b.len()) {
-				let order = match (a.get(index), b.get(index)) {
-					(Some(left), Some(right)) => match (is_digits(left), is_digits(right)) {
-						(true, true) => compare_digits(left, right),
-						(false, false) => left.cmp(right),
+		(Some(pa), Some(pb)) => {
+			for i in 0..pa.len().max(pb.len()) {
+				let o = match (pa.get(i), pb.get(i)) {
+					(Some(l), Some(r)) => match (is_digits(l), is_digits(r)) {
+						(true, true) => cmp_digits(l, r),
+						(false, false) => l.cmp(r),
 						(true, false) => Ordering::Less,
 						(false, true) => Ordering::Greater,
 					},
@@ -235,34 +149,13 @@ fn compare_prerelease(a: Option<&[&str]>, b: Option<&[&str]>) -> Ordering {
 					(Some(_), None) => return Ordering::Greater,
 					(None, None) => Ordering::Equal,
 				};
-				if order != Ordering::Equal {
-					return order;
+				if o != Ordering::Equal {
+					return o;
 				}
 			}
 			Ordering::Equal
 		},
 	}
-}
-
-/// A segment that is all digits, or `"0"`.
-fn digits(segment: Option<&str>) -> &str {
-	segment.filter(|segment| is_digits(segment)).unwrap_or("0")
-}
-
-fn is_digits(segment: &str) -> bool {
-	!segment.is_empty() && segment.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-/// Exact integer comparison of digit strings.
-fn compare_digits(a: &str, b: &str) -> Ordering {
-	let a = trimmed_zeros(a);
-	let b = trimmed_zeros(b);
-	a.len().cmp(&b.len()).then_with(|| a.cmp(b))
-}
-
-fn trimmed_zeros(digits: &str) -> &str {
-	let trimmed = digits.trim_start_matches('0');
-	if trimmed.is_empty() { "0" } else { trimmed }
 }
 
 #[cfg(test)]

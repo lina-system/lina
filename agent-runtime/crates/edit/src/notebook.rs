@@ -374,140 +374,123 @@ pub fn serialize_edited_notebook_text(
 }
 
 fn js_number_to_string(number: &serde_json::Number) -> String {
-	if let Some(value) = number.as_i64() {
-		return value.to_string();
+	if let Some(v) = number.as_i64() {
+		return v.to_string();
 	}
-	if let Some(value) = number.as_u64() {
-		return value.to_string();
+	if let Some(v) = number.as_u64() {
+		return v.to_string();
 	}
 	let value = number.as_f64().expect("JSON numbers are finite");
 	if value == 0.0 {
 		return "0".into();
 	}
 	let rendered = value.abs().to_string();
-	let (mantissa, explicit_exponent) = rendered
+	let (mantissa, exp) = rendered
 		.split_once(['e', 'E'])
-		.map_or((rendered.as_str(), 0), |(mantissa, exponent)| {
-			(mantissa, exponent.parse::<i32>().expect("valid float exponent"))
-		});
+		.map_or((rendered.as_str(), 0), |(m, e)| (m, e.parse::<i32>().expect("valid exponent")));
 	let decimal = mantissa.find('.').unwrap_or(mantissa.len());
-	let mut digits = mantissa
-		.chars()
-		.filter(|character| *character != '.')
-		.collect::<String>();
-	let leading_zeros = digits.len() - digits.trim_start_matches('0').len();
-	let mut decimal_position = i32::try_from(decimal).expect("short float mantissa")
-		- i32::try_from(leading_zeros).expect("short float mantissa")
-		+ explicit_exponent;
-	digits.drain(..leading_zeros);
+	let mut digits: String = mantissa.chars().filter(|&c| c != '.').collect();
+	let lead = digits.len() - digits.trim_start_matches('0').len();
+	let mut pos = decimal as i32 - lead as i32 + exp;
+	digits.drain(..lead);
 	while digits.len() > 1 && digits.ends_with('0') {
 		digits.pop();
 	}
 	if digits.is_empty() {
 		digits.push('0');
-		decimal_position = 1;
+		pos = 1;
 	}
-	let scientific_exponent = decimal_position - 1;
-	let mut output = String::new();
+	let mut out = String::new();
 	if value.is_sign_negative() {
-		output.push('-');
+		out.push('-');
 	}
-	if decimal_position > 0 && decimal_position <= 21 {
-		let position = usize::try_from(decimal_position).expect("positive decimal position");
-		if position >= digits.len() {
-			output.push_str(&digits);
-			output.extend(std::iter::repeat_n('0', position - digits.len()));
+	if (1..=21).contains(&pos) {
+		let p = pos as usize;
+		if p >= digits.len() {
+			out.push_str(&digits);
+			out.extend(std::iter::repeat_n('0', p - digits.len()));
 		} else {
-			output.push_str(&digits[..position]);
-			output.push('.');
-			output.push_str(&digits[position..]);
+			out.push_str(&digits[..p]);
+			out.push('.');
+			out.push_str(&digits[p..]);
 		}
-	} else if decimal_position <= 0 && decimal_position > -6 {
-		output.push_str("0.");
-		output.extend(std::iter::repeat_n(
-			'0',
-			usize::try_from(-decimal_position).expect("nonnegative zero count"),
-		));
-		output.push_str(&digits);
+	} else if (-5..=0).contains(&pos) {
+		out.push_str("0.");
+		out.extend(std::iter::repeat_n('0', (-pos) as usize));
+		out.push_str(&digits);
 	} else {
-		output.push(digits.as_bytes()[0] as char);
+		let sci = pos - 1;
+		out.push(digits.as_bytes()[0] as char);
 		if digits.len() > 1 {
-			output.push('.');
-			output.push_str(&digits[1..]);
+			out.push('.');
+			out.push_str(&digits[1..]);
 		}
-		output.push('e');
-		if scientific_exponent >= 0 {
-			output.push('+');
+		out.push('e');
+		if sci >= 0 {
+			out.push('+');
 		}
-		output.push_str(scientific_exponent.format_into(&mut NumBuffer::new()));
+		out.push_str(sci.format_into(&mut NumBuffer::new()));
 	}
-	output
+	out
 }
 
-fn write_json_string(output: &mut String, value: &str) {
-	output.push('"');
-	for character in value.chars() {
-		match character {
-			'"' => output.push_str("\\\""),
-			'\\' => output.push_str("\\\\"),
-			'\u{0008}' => output.push_str("\\b"),
-			'\u{000c}' => output.push_str("\\f"),
-			'\n' => output.push_str("\\n"),
-			'\r' => output.push_str("\\r"),
-			'\t' => output.push_str("\\t"),
-			'\u{0000}'..='\u{001f}' => write!(output, "\\u{:04x}", u32::from(character))
-				.expect("writing to String cannot fail"),
-			_ => output.push(character),
+fn write_json_string(out: &mut String, value: &str) {
+	out.push('"');
+	for ch in value.chars() {
+		match ch {
+			'"' => out.push_str("\\\""),
+			'\\' => out.push_str("\\\\"),
+			'\u{0008}' => out.push_str("\\b"),
+			'\u{000c}' => out.push_str("\\f"),
+			'\n' => out.push_str("\\n"),
+			'\r' => out.push_str("\\r"),
+			'\t' => out.push_str("\\t"),
+			'\u{0000}'..='\u{001f}' => {
+				let _ = write!(out, "\\u{:04x}", u32::from(ch));
+			},
+			_ => out.push(ch),
 		}
 	}
-	output.push('"');
+	out.push('"');
 }
 
-fn write_indent(output: &mut String, depth: usize) {
-	output.extend(std::iter::repeat_n(' ', depth));
-}
-
-fn write_json_value(output: &mut String, value: &Value, depth: usize) {
+fn write_json_value(out: &mut String, value: &Value, depth: usize) {
+	let nl_indent = |out: &mut String, d: usize| {
+		out.push('\n');
+		out.extend(std::iter::repeat_n(' ', d));
+	};
 	match value {
-		Value::Null => output.push_str("null"),
-		Value::Bool(value) => output.push_str(if *value { "true" } else { "false" }),
-		Value::Number(value) => output.push_str(&js_number_to_string(value)),
-		Value::String(value) => write_json_string(output, value),
-		Value::Array(values) => {
-			if values.is_empty() {
-				output.push_str("[]");
-				return;
-			}
-			output.push_str("[\n");
-			for (index, value) in values.iter().enumerate() {
-				write_indent(output, depth + 1);
-				write_json_value(output, value, depth + 1);
-				if index + 1 != values.len() {
-					output.push(',');
+		Value::Null => out.push_str("null"),
+		Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+		Value::Number(n) => out.push_str(&js_number_to_string(n)),
+		Value::String(s) => write_json_string(out, s),
+		Value::Array(items) if items.is_empty() => out.push_str("[]"),
+		Value::Array(items) => {
+			out.push('[');
+			for (i, v) in items.iter().enumerate() {
+				if i > 0 {
+					out.push(',');
 				}
-				output.push('\n');
+				nl_indent(out, depth + 1);
+				write_json_value(out, v, depth + 1);
 			}
-			write_indent(output, depth);
-			output.push(']');
+			nl_indent(out, depth);
+			out.push(']');
 		},
-		Value::Object(values) => {
-			if values.is_empty() {
-				output.push_str("{}");
-				return;
-			}
-			output.push_str("{\n");
-			for (index, (key, value)) in values.iter().enumerate() {
-				write_indent(output, depth + 1);
-				write_json_string(output, key);
-				output.push_str(": ");
-				write_json_value(output, value, depth + 1);
-				if index + 1 != values.len() {
-					output.push(',');
+		Value::Object(map) if map.is_empty() => out.push_str("{}"),
+		Value::Object(map) => {
+			out.push('{');
+			for (i, (k, v)) in map.iter().enumerate() {
+				if i > 0 {
+					out.push(',');
 				}
-				output.push('\n');
+				nl_indent(out, depth + 1);
+				write_json_string(out, k);
+				out.push_str(": ");
+				write_json_value(out, v, depth + 1);
 			}
-			write_indent(output, depth);
-			output.push('}');
+			nl_indent(out, depth);
+			out.push('}');
 		},
 	}
 }

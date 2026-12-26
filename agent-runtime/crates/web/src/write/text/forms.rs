@@ -7,6 +7,7 @@ use std::{
 };
 
 use super::{Element, Layout, Node, Reader, Selection, attr, flag, selected_nodes};
+use crate::dom::Doc;
 
 // Dump mode uses 24 display rows. HTML caps the requested textarea height at
 // three screens, but never discards extra lines already in the field value.
@@ -30,7 +31,7 @@ enum Kind {
 }
 
 impl Kind {
-	fn of(el: &Element) -> Self {
+	fn of(el: Element<'_>) -> Self {
 		let ty = attr(el, "type");
 		if ty.is_empty() && el.name() == "button" {
 			return Self::Submit;
@@ -65,7 +66,7 @@ fn decimal(s: &str) -> usize {
 		.fold(0usize, |n, c| n.saturating_mul(10).saturating_add(usize::from(c - b'0')))
 }
 
-fn dimension(el: &Element, name: &str, default: usize, max: usize) -> usize {
+fn dimension(el: Element<'_>, name: &str, default: usize, max: usize) -> usize {
 	let s = attr(el, name);
 	if s.as_bytes().first().is_some_and(u8::is_ascii_digit) {
 		decimal(s).min(max)
@@ -74,7 +75,7 @@ fn dimension(el: &Element, name: &str, default: usize, max: usize) -> usize {
 	}
 }
 
-fn input_size(el: &Element, max: usize) -> usize {
+fn input_size(el: Element<'_>, max: usize) -> usize {
 	let s = attr(el, "size").trim_start_matches(|c: char| c.is_ascii_whitespace());
 	let n = decimal(s.strip_prefix(['+', '-']).unwrap_or(s));
 	if n == 0 {
@@ -95,7 +96,7 @@ pub(super) struct Forms {
 }
 
 impl Forms {
-	pub(super) fn scan(nodes: &[Node], selection: &Selection) -> Self {
+	pub(super) fn scan(nodes: &Doc<'_>, selection: &Selection) -> Self {
 		let mut result = Self::default();
 		let mut radios = HashMap::new();
 		let mut form = 0;
@@ -114,7 +115,7 @@ impl Forms {
 			match el.name() {
 				"form" => {
 					form = i + 1;
-					end = el.children.end;
+					end = el.end();
 					fields = 0;
 					candidate = None;
 				},
@@ -136,12 +137,12 @@ impl Forms {
 						}
 					}
 				},
-				"select" => select_end = el.children.end,
+				"select" => select_end = el.end(),
 				"option" if i < end && i < select_end => fields += 1,
 				"textarea"
 					if i < end
 						&& (dimension(el, "rows", 4, MAX_ROWS) != 0
-							|| selected_nodes(nodes, &selection.dropped, el.children.clone()).any(
+							|| selected_nodes(nodes, &selection.dropped, el.children()).any(
 								|(_, n)| matches!(n, Node::Text(s) if !s.trim_matches('\n').is_empty()),
 							)) =>
 				{
@@ -178,7 +179,7 @@ fn reduce_blanks(s: &str) -> Cow<'_, str> {
 	Cow::Owned(result)
 }
 
-fn attr_value(tag: &Element) -> Cow<'_, str> {
+fn attr_value(tag: Element<'_>) -> Cow<'_, str> {
 	let value = attr(tag, "value");
 	if value.contains('\u{a0}') {
 		Cow::Owned(value.replace('\u{a0}', " "))
@@ -230,21 +231,21 @@ impl Reader<'_> {
 			.max(1)
 	}
 
-	fn checked(&self, tag: &Element, kind: Kind) -> &'static str {
+	fn checked(&self, tag: Element<'_>, kind: Kind) -> &'static str {
 		if kind == Kind::Checkbox {
 			if tag.name() == "input" && flag(tag, "checked") {
 				"[X]"
 			} else {
 				"[ ]"
 			}
-		} else if self.forms.checked.contains(&tag.children.start) {
+		} else if self.forms.checked.contains(&tag.children().start) {
 			"(*)"
 		} else {
 			"( )"
 		}
 	}
 
-	pub(super) fn input(&mut self, tag: &Element) {
+	pub(super) fn input(&mut self, tag: Element<'_>) {
 		self.before_control();
 		let kind = Kind::of(tag);
 		let raw = attr_value(tag);
@@ -311,7 +312,7 @@ impl Reader<'_> {
 		}
 	}
 
-	pub(super) fn button(&mut self, tag: &Element) {
+	pub(super) fn button(&mut self, tag: Element<'_>) {
 		self.before_control();
 		self.layout.text("(");
 		let kind = Kind::of(tag);
@@ -352,7 +353,7 @@ impl Reader<'_> {
 				if self
 					.forms
 					.submits
-					.binary_search(&tag.children.start)
+					.binary_search(&tag.children().start)
 					.is_err() =>
 			{
 				Some('_')
@@ -369,16 +370,16 @@ impl Reader<'_> {
 		}
 		self.layout.push(')');
 		self.layout.space = !self.pre;
-		self.nodes(tag.children.clone());
+		self.nodes(tag.children());
 	}
 
-	pub(super) fn select(&mut self, tag: &Element) {
+	pub(super) fn select(&mut self, tag: Element<'_>) {
 		let multiple = flag(tag, "multiple");
 		let mut chosen = String::new();
 		let mut widest = 0;
 		let mut first = true;
 		let mut title = String::new();
-		let mut nodes = selected_nodes(self.dom, self.dropped, tag.children.clone()).peekable();
+		let mut nodes = selected_nodes(self.dom, self.dropped, tag.children()).peekable();
 		while let Some((_, node)) = nodes.next() {
 			let Node::Tag(option) = node else { continue };
 			if option.name() != "option" {
@@ -461,7 +462,7 @@ impl Reader<'_> {
 		}
 	}
 
-	pub(super) fn textarea(&mut self, tag: &Element) {
+	pub(super) fn textarea(&mut self, tag: Element<'_>) {
 		if self.layout.line.is_empty() {
 			self.layout.gap += 1;
 		}

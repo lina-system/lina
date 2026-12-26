@@ -24,7 +24,6 @@ grep-matcher.workspace = true
 futures.workspace = true
 # Already in the graph via lina-agent-runtime-builtins; git-ignore rules for the shell's file change reports.
 ignore.workspace = true
-image = { workspace = true, features = ["bmp"] }
 # Already in the graph via lina-agent-runtime-shell; transcript timestamps and local days for archive scans.
 jiff.workspace = true
 resvg.workspace = true
@@ -33,12 +32,9 @@ zune-jpeg.workspace = true
 napi.workspace = true
 napi-derive.workspace = true
 log = "0.4"
-# Already in the graph via lina-agent-runtime-builtins; SIMD newline search for IPC line framing.
-memchr = "2.8.3"
 lina-agent-runtime-vcs.workspace = true
 parking_lot.workspace = true
 pdf-inspector.workspace = true
-phf.workspace = true
 flume.workspace = true
 lina-agent-runtime-ast = { workspace = true, features = ["wasm"] }
 lina-agent-runtime-builtins.workspace = true
@@ -54,12 +50,11 @@ prost.workspace = true
 rayon.workspace = true
 regex.workspace = true
 serde.workspace = true
-serde_json = { workspace = true, features = ["raw_value"] }
+serde_json.workspace = true
 smallvec.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 xutf.workspace = true
-tokenizers.workspace = true
 zstd.workspace = true
 xxhash-rust.workspace = true
 

@@ -3,9 +3,8 @@
 
 use std::{
 	collections::{BTreeMap, BTreeSet, BinaryHeap},
-	future::Future,
+	io::Write as _,
 	path::PathBuf,
-	pin::Pin,
 	sync::Arc,
 };
 
@@ -35,7 +34,8 @@ use jj_lib::{
 
 use super::JjWorkspace;
 use crate::{
-	error::{Error, Result},
+	error::{Error, Result, be},
+	git::path_matches,
 	types::{CommitAuthor, CommitDetails, NumstatEntry, StatusOptions, StatusSummary},
 };
 
@@ -50,321 +50,266 @@ struct TreeChange {
 	copy_operation: Option<&'static str>,
 }
 
+struct WcDiff {
+	repo:    Arc<ReadonlyRepo>,
+	before:  MergedTree,
+	after:   MergedTree,
+	changes: Vec<TreeChange>,
+	rt:      tokio::runtime::Runtime,
+}
+
 impl JjWorkspace {
-	/// Return the nearest local bookmark, or the shortest unique working-copy
-	/// change ID.
+	/// Return the nearest local bookmark, or the shortest unique `@` change ID.
 	pub fn working_copy_label(&self) -> Result<Option<String>> {
-		self.with_current_repo("jj log", |workspace, repo| {
-			Box::pin(async move {
-				let Some(wc_id) = repo
-					.view()
-					.get_wc_commit_id(workspace.workspace_name())
-					.cloned()
-				else {
-					return Ok(None);
-				};
-				let wc_commit = repo
-					.store()
-					.get_commit_async(&wc_id)
-					.await
-					.map_err(|err| Error::backend("jj log", err))?;
-
-				let wc_bookmarks = local_bookmarks_for_commit(repo.as_ref(), &wc_id);
-				if !wc_bookmarks.is_empty() {
-					return Ok(Some(wc_bookmarks.join(" ")));
-				}
-
-				let mut candidates = BTreeSet::new();
-				for (_, target) in repo.view().local_bookmarks() {
-					for id in target.adds().flatten() {
-						if repo
-							.index()
-							.is_ancestor(id, &wc_id)
-							.await
-							.map_err(|err| Error::backend("jj log", err))?
-						{
-							candidates.insert(id.clone());
-						}
+		let (ws, repo, rt) = self.open(false, "jj log")?;
+		rt.block_on(async {
+			let Some(wc_id) = repo.view().get_wc_commit_id(ws.workspace_name()).cloned() else {
+				return Ok(None);
+			};
+			let wc_commit = repo
+				.store()
+				.get_commit_async(&wc_id)
+				.await
+				.map_err(be("jj log"))?;
+			let wc_bookmarks = local_bookmarks_for_commit(repo.as_ref(), &wc_id);
+			if !wc_bookmarks.is_empty() {
+				return Ok(Some(wc_bookmarks.join(" ")));
+			}
+			let mut candidates = BTreeSet::new();
+			for (_, target) in repo.view().local_bookmarks() {
+				for id in target.adds().flatten() {
+					if repo
+						.index()
+						.is_ancestor(id, &wc_id)
+						.await
+						.map_err(be("jj log"))?
+					{
+						candidates.insert(id.clone());
 					}
 				}
-				let mut candidate_iter = candidates.iter();
-				let heads = repo
-					.index()
-					.heads(&mut candidate_iter)
-					.await
-					.map_err(|err| Error::backend("jj log", err))?;
-				let bookmark_group = heads
-					.iter()
-					.map(|id| local_bookmarks_for_commit(repo.as_ref(), id).join(" "))
-					.find(|names| !names.is_empty());
-				if let Some(names) = bookmark_group {
-					return Ok(Some(names));
-				}
-
-				let prefix_len = repo
-					.shortest_unique_change_id_prefix_len(wc_commit.change_id())
-					.await
-					.map_err(|err| Error::backend("jj log", err))?
-					.max(8);
-				let change_id = wc_commit.change_id().reverse_hex();
-				Ok(Some(change_id[..prefix_len.min(change_id.len())].to_owned()))
-			})
+			}
+			let heads = repo
+				.index()
+				.heads(&mut candidates.iter())
+				.await
+				.map_err(be("jj log"))?;
+			if let Some(names) = heads
+				.iter()
+				.map(|id| local_bookmarks_for_commit(repo.as_ref(), id).join(" "))
+				.find(|s| !s.is_empty())
+			{
+				return Ok(Some(names));
+			}
+			Ok(Some(short_change_id(repo.as_ref(), &wc_commit).await?))
 		})
 	}
 
-	/// Return the working-copy commit id, or `None` when the workspace has no
-	/// working-copy commit.
+	/// Return the working-copy commit id, or `None` when none exists.
 	pub fn head_id(&self) -> Result<Option<String>> {
-		self.with_current_repo("jj log", |workspace, repo| {
-			Box::pin(async move {
-				Ok(repo
-					.view()
-					.get_wc_commit_id(workspace.workspace_name())
-					.map(|id| id.hex()))
-			})
-		})
+		let (ws, repo, _rt) = self.open(false, "jj log")?;
+		Ok(repo
+			.view()
+			.get_wc_commit_id(ws.workspace_name())
+			.map(CommitId::hex))
 	}
 
 	/// Count the recorded changes in `@` relative to its merged parent tree.
 	pub fn status_summary(&self) -> Result<StatusSummary> {
-		self.with_current_repo("jj status", |workspace, repo| {
-			Box::pin(async move {
-				let Some((before, after, copies)) =
-					working_copy_trees(workspace, repo.as_ref(), "jj status").await?
-				else {
-					return Ok(StatusSummary::default());
-				};
-				let changes = collect_changes(&before, &after, &copies, &[], "jj status").await?;
-				let mut summary = StatusSummary::default();
-				for change in changes {
-					if change.before.is_absent() {
-						summary.untracked = summary.untracked.saturating_add(1);
-					} else {
-						summary.unstaged = summary.unstaged.saturating_add(1);
-					}
+		let Some(wc) = self.open_wc_diff(false, "jj status", &[])? else {
+			return Ok(StatusSummary::default());
+		};
+		Ok(wc
+			.changes
+			.into_iter()
+			.fold(StatusSummary::default(), |mut s, c| {
+				if c.before.is_absent() {
+					s.untracked = s.untracked.saturating_add(1);
+				} else {
+					s.unstaged = s.unstaged.saturating_add(1);
 				}
-				Ok(summary)
-			})
-		})
+				s
+			}))
 	}
 
 	/// Render `@` versus its merged parents in git porcelain-v1 form.
 	pub fn status_porcelain(&self, options: &StatusOptions) -> Result<String> {
-		let pathspecs = options.pathspecs.clone();
-		let nul_terminated = options.nul_terminated;
-		self.with_current_repo("jj status", move |workspace, repo| {
-			Box::pin(async move {
-				let Some((before, after, copies)) =
-					working_copy_trees(workspace, repo.as_ref(), "jj status").await?
-				else {
-					return Ok(String::new());
-				};
-				let changes =
-					collect_changes(&before, &after, &copies, &pathspecs, "jj status").await?;
-				Ok(render_status_porcelain(&changes, nul_terminated))
-			})
-		})
+		let Some(wc) = self.open_wc_diff(false, "jj status", &options.pathspecs)? else {
+			return Ok(String::new());
+		};
+		Ok(render_status_porcelain(&wc.changes, options.nul_terminated))
 	}
 
 	/// Render `@` versus its merged parents as a git-format patch.
 	pub fn diff_text(&self, files: &[String], snapshot: bool) -> Result<String> {
-		let files = files.to_vec();
-		self.with_repo(snapshot, "jj diff", move |workspace, repo| {
-			Box::pin(async move {
-				let Some((before, after, copies)) =
-					working_copy_trees(workspace, repo.as_ref(), "jj diff").await?
-				else {
-					return Ok(String::new());
-				};
-				let changes = collect_changes(&before, &after, &copies, &files, "jj diff").await?;
-				render_git_diff(repo.as_ref(), &before, &after, changes).await
-			})
-		})
+		let Some(wc) = self.open_wc_diff(snapshot, "jj diff", files)? else {
+			return Ok(String::new());
+		};
+		wc.rt
+			.block_on(render_git_diff(wc.repo.as_ref(), &wc.before, &wc.after, wc.changes))
 	}
 
 	/// List target paths changed in `@` relative to its merged parents.
 	pub fn changed_files(&self, files: &[String], snapshot: bool) -> Result<Vec<String>> {
-		let files = files.to_vec();
-		self.with_repo(snapshot, "jj diff", move |workspace, repo| {
-			Box::pin(async move {
-				let Some((before, after, copies)) =
-					working_copy_trees(workspace, repo.as_ref(), "jj diff").await?
-				else {
-					return Ok(Vec::new());
-				};
-				Ok(collect_changes(&before, &after, &copies, &files, "jj diff")
-					.await?
-					.into_iter()
-					.map(|change| change.after_path.as_internal_file_string().to_owned())
-					.collect())
-			})
-		})
+		let Some(wc) = self.open_wc_diff(snapshot, "jj diff", files)? else {
+			return Ok(Vec::new());
+		};
+		Ok(wc
+			.changes
+			.into_iter()
+			.map(|c| c.after_path.as_internal_file_string().to_owned())
+			.collect())
 	}
 
 	/// Return per-file line counts for `@` relative to its merged parents.
 	pub fn numstat(&self, files: &[String]) -> Result<Vec<NumstatEntry>> {
-		let files = files.to_vec();
-		self.with_repo(true, "jj diff", move |workspace, repo| {
-			Box::pin(async move {
-				let Some((before, after, copies)) =
-					working_copy_trees(workspace, repo.as_ref(), "jj diff").await?
-				else {
-					return Ok(Vec::new());
-				};
-				let changes = collect_changes(&before, &after, &copies, &files, "jj diff").await?;
-				render_numstat(repo.as_ref(), &before, &after, changes).await
-			})
-		})
+		let Some(wc) = self.open_wc_diff(true, "jj diff", files)? else {
+			return Ok(Vec::new());
+		};
+		wc.rt
+			.block_on(render_numstat(wc.repo.as_ref(), &wc.before, &wc.after, wc.changes))
 	}
 
 	/// Return recent commit subjects, newest first.
 	pub fn log_subjects(&self, count: usize) -> Result<Vec<String>> {
-		self.with_current_repo("jj log", |workspace, repo| {
-			Box::pin(async move {
-				Ok(walk_commits(workspace, repo.as_ref(), count, "jj log")
-					.await?
-					.into_iter()
-					.map(|commit| commit_subject(&commit))
-					.collect())
-			})
-		})
+		let (ws, repo, rt) = self.open(false, "jj log")?;
+		let commits = rt.block_on(walk_commits(&ws, repo.as_ref(), count, "jj log"))?;
+		Ok(commits.into_iter().map(|c| commit_subject(&c)).collect())
 	}
 
 	/// Return recent commits as `<change-id> <subject>` lines.
 	pub fn log_onelines(&self, count: usize) -> Result<Vec<String>> {
-		self.with_current_repo("jj log", |workspace, repo| {
-			Box::pin(async move {
-				let commits = walk_commits(workspace, repo.as_ref(), count, "jj log").await?;
-				let mut lines = Vec::with_capacity(commits.len());
-				for commit in commits {
-					let prefix_len = repo
-						.shortest_unique_change_id_prefix_len(commit.change_id())
-						.await
-						.map_err(|err| Error::backend("jj log", err))?
-						.max(8);
-					let change_id = commit.change_id().reverse_hex();
-					let prefix = &change_id[..prefix_len.min(change_id.len())];
-					lines.push(format!("{prefix} {}", commit_subject(&commit)));
-				}
-				Ok(lines)
-			})
+		let (ws, repo, rt) = self.open(false, "jj log")?;
+		rt.block_on(async {
+			let commits = walk_commits(&ws, repo.as_ref(), count, "jj log").await?;
+			let mut lines = Vec::with_capacity(commits.len());
+			for commit in commits {
+				let id = short_change_id(repo.as_ref(), &commit).await?;
+				lines.push(format!("{id} {}", commit_subject(&commit)));
+			}
+			Ok(lines)
 		})
 	}
 
 	/// Read commit identity, parents, author, date, and full message.
 	pub fn commit_details(&self, rev: &str) -> Result<CommitDetails> {
-		let rev = rev.to_owned();
-		self.with_current_repo("jj show", move |workspace, repo| {
-			Box::pin(async move {
-				let commit_id = resolve_commit_id(workspace, repo.as_ref(), &rev)
-					.await?
-					.ok_or_else(|| Error::ObjectNotFound { spec: rev.clone() })?;
-				let commit = repo
-					.store()
-					.get_commit_async(&commit_id)
-					.await
-					.map_err(|err| Error::backend("jj show", err))?;
-				let root_id = repo.store().root_commit_id();
-				let author = commit.author();
-				let date = rfc3339(author.timestamp).map_err(|err| Error::backend("jj show", err))?;
-				let raw_message = commit.description();
-				let message = raw_message
-					.strip_suffix('\n')
-					.unwrap_or(raw_message)
-					.to_owned();
-				Ok(CommitDetails {
-					sha: commit.id().hex(),
-					parents: commit
-						.parent_ids()
-						.iter()
-						.filter(|id| *id != root_id)
-						.map(|id| id.hex())
-						.collect(),
-					author: CommitAuthor {
-						name:  author.name.clone(),
-						email: author.email.clone(),
-						date:  Some(date),
-					},
-					message,
-				})
+		let (ws, repo, rt) = self.open(false, "jj show")?;
+		rt.block_on(async {
+			let id = resolve_commit_id(&ws, repo.as_ref(), rev)
+				.await?
+				.ok_or_else(|| Error::ObjectNotFound { spec: rev.to_owned() })?;
+			let commit = repo
+				.store()
+				.get_commit_async(&id)
+				.await
+				.map_err(be("jj show"))?;
+			let root_id = repo.store().root_commit_id();
+			let author = commit.author();
+			let ts = author.timestamp;
+			let fmt = if ts.timestamp.0.rem_euclid(1000) == 0 {
+				"%Y-%m-%dT%H:%M:%S%:z"
+			} else {
+				"%Y-%m-%dT%H:%M:%S%.3f%:z"
+			};
+			let date = ts
+				.to_zoned()
+				.map_err(be("jj show"))?
+				.strftime(fmt)
+				.to_string();
+			let msg = commit.description();
+			Ok(CommitDetails {
+				sha:     commit.id().hex(),
+				parents: commit
+					.parent_ids()
+					.iter()
+					.filter(|p| *p != root_id)
+					.map(CommitId::hex)
+					.collect(),
+				author:  CommitAuthor {
+					name:  author.name.clone(),
+					email: author.email.clone(),
+					date:  Some(date),
+				},
+				message: msg.strip_suffix('\n').unwrap_or(msg).to_owned(),
 			})
 		})
 	}
 
-	/// List paths tracked in `@`.
-	///
-	/// When `others` is true, the result is empty because jj snapshots every
-	/// non-ignored path into `@`, so it has no distinct untracked set.
+	/// List paths tracked in `@`; empty for `others` (jj snapshots non-ignored
+	/// paths).
 	pub fn ls_files(&self, others: bool) -> Result<Vec<String>> {
 		if others {
 			return Ok(Vec::new());
 		}
-		self.with_current_repo("jj files", |workspace, repo| {
-			Box::pin(async move {
-				let Some(wc_id) = repo.view().get_wc_commit_id(workspace.workspace_name()) else {
-					return Ok(Vec::new());
-				};
-				let commit = repo
-					.store()
-					.get_commit_async(wc_id)
-					.await
-					.map_err(|err| Error::backend("jj files", err))?;
-				Ok(tree_entries(&commit.tree(), "jj files")
-					.await?
-					.into_keys()
-					.map(|path| path.as_internal_file_string().to_owned())
-					.collect())
-			})
+		let (ws, repo, rt) = self.open(false, "jj files")?;
+		let Some(wc_id) = repo.view().get_wc_commit_id(ws.workspace_name()) else {
+			return Ok(Vec::new());
+		};
+		rt.block_on(async {
+			let commit = repo
+				.store()
+				.get_commit_async(wc_id)
+				.await
+				.map_err(be("jj files"))?;
+			let entries = tree_entries(&commit.tree(), "jj files").await?;
+			Ok(entries
+				.into_keys()
+				.map(|p| p.as_internal_file_string().to_owned())
+				.collect())
 		})
 	}
 
-	fn with_current_repo<T, F>(&self, context: &'static str, operation: F) -> Result<T>
-	where
-		F: for<'a> FnOnce(
-			&'a Workspace,
-			Arc<ReadonlyRepo>,
-		) -> Pin<Box<dyn Future<Output = Result<T>> + 'a>>,
-	{
-		self.with_repo(false, context, operation)
-	}
-
-	fn with_repo<T, F>(&self, snapshot: bool, context: &'static str, operation: F) -> Result<T>
-	where
-		F: for<'a> FnOnce(
-			&'a Workspace,
-			Arc<ReadonlyRepo>,
-		) -> Pin<Box<dyn Future<Output = Result<T>> + 'a>>,
-	{
-		let settings = user_settings().map_err(|err| Error::backend(context, err))?;
-		let store_factories = default_backend_factories();
-		let working_copy_factories = default_working_copy_factories();
-		let mut workspace = DefaultWorkspaceLoaderFactory
+	fn open(
+		&self,
+		snapshot: bool,
+		context: &'static str,
+	) -> Result<(Workspace, Arc<ReadonlyRepo>, tokio::runtime::Runtime)> {
+		let settings = user_settings().map_err(be(context))?;
+		let backends = default_backend_factories();
+		let wc_factories = default_working_copy_factories();
+		let mut ws = DefaultWorkspaceLoaderFactory
 			.create(&self.root)
-			.and_then(|loader| loader.load(&settings, &store_factories, &working_copy_factories))
-			.map_err(|err| Error::backend(context, err))?;
-		let runtime = tokio::runtime::Builder::new_current_thread()
+			.and_then(|loader| loader.load(&settings, &backends, &wc_factories))
+			.map_err(be(context))?;
+		let rt = tokio::runtime::Builder::new_current_thread()
 			.enable_all()
 			.build()
-			.map_err(|err| Error::backend(context, err))?;
-		runtime.block_on(async move {
-			let mut repo = workspace
-				.repo_loader()
-				.load_at_head(None)
-				.await
-				.map_err(|err| Error::backend(context, err))?;
-			if snapshot {
-				repo = snapshot_working_copy(&mut workspace, repo).await?;
-			}
-			operation(&workspace, repo).await
-		})
+			.map_err(be(context))?;
+		let mut repo = rt
+			.block_on(ws.repo_loader().load_at_head(None))
+			.map_err(be(context))?;
+		if snapshot {
+			repo = rt.block_on(snapshot_working_copy(&mut ws, repo))?;
+		}
+		Ok((ws, repo, rt))
+	}
+
+	fn open_wc_diff(
+		&self,
+		snapshot: bool,
+		context: &'static str,
+		files: &[String],
+	) -> Result<Option<WcDiff>> {
+		let (ws, repo, rt) = self.open(snapshot, context)?;
+		let loaded = rt.block_on(wc_changes(&ws, repo.as_ref(), files, context))?;
+		Ok(loaded.map(|(before, after, changes)| WcDiff { repo, before, after, changes, rt }))
 	}
 }
-#[allow(
-	clippy::future_not_send,
-	reason = "driven on a per-call current-thread runtime; `&dyn Repo` is !Send"
-)]
+
+#[allow(clippy::future_not_send, reason = "current-thread runtime; &dyn Repo is !Send")]
+async fn short_change_id(repo: &dyn Repo, commit: &Commit) -> Result<String> {
+	let cid = commit.change_id();
+	let prefix = repo
+		.shortest_unique_change_id_prefix_len(cid)
+		.await
+		.map_err(be("jj log"))?
+		.max(8);
+	let hex = cid.reverse_hex();
+	Ok(hex[..prefix.min(hex.len())].to_owned())
+}
+
+#[allow(clippy::future_not_send, reason = "current-thread runtime; &dyn Repo is !Send")]
 async fn walk_commits(
-	workspace: &Workspace,
+	ws: &Workspace,
 	repo: &dyn Repo,
 	count: usize,
 	context: &'static str,
@@ -372,31 +317,23 @@ async fn walk_commits(
 	if count == 0 {
 		return Ok(Vec::new());
 	}
-	let Some(wc_id) = repo
-		.view()
-		.get_wc_commit_id(workspace.workspace_name())
-		.cloned()
-	else {
+	let Some(wc_id) = repo.view().get_wc_commit_id(ws.workspace_name()).cloned() else {
 		return Ok(Vec::new());
 	};
 	let root_id = repo.store().root_commit_id();
 	if &wc_id == root_id {
 		return Ok(Vec::new());
 	}
-	let wc_commit = repo
+	let wc = repo
 		.store()
 		.get_commit_async(&wc_id)
 		.await
-		.map_err(|err| Error::backend(context, err))?;
+		.map_err(be(context))?;
 	let mut queued = BTreeSet::from([wc_id]);
-	let mut heap = BinaryHeap::from([(wc_commit.committer().timestamp, wc_commit)]);
+	let mut heap = BinaryHeap::from([(wc.committer().timestamp, wc)]);
 	let mut commits = Vec::with_capacity(count);
 	while let Some((_, commit)) = heap.pop() {
-		for parent in commit
-			.parents()
-			.await
-			.map_err(|err| Error::backend(context, err))?
-		{
+		for parent in commit.parents().await.map_err(be(context))? {
 			if parent.id() != root_id && queued.insert(parent.id().clone()) {
 				heap.push((parent.committer().timestamp, parent));
 			}
@@ -418,43 +355,31 @@ fn commit_subject(commit: &Commit) -> String {
 		.to_owned()
 }
 
-#[allow(
-	clippy::future_not_send,
-	reason = "driven on a per-call current-thread runtime; `&dyn Repo` is !Send"
-)]
-async fn resolve_commit_id(
-	workspace: &Workspace,
-	repo: &dyn Repo,
-	rev: &str,
-) -> Result<Option<CommitId>> {
+#[allow(clippy::future_not_send, reason = "current-thread runtime; &dyn Repo is !Send")]
+async fn resolve_commit_id(ws: &Workspace, repo: &dyn Repo, rev: &str) -> Result<Option<CommitId>> {
 	if rev == "@" {
-		return Ok(repo
-			.view()
-			.get_wc_commit_id(workspace.workspace_name())
-			.cloned());
+		return Ok(repo.view().get_wc_commit_id(ws.workspace_name()).cloned());
 	}
-	if let Some(prefix) = HexPrefix::try_from_reverse_hex(rev) {
-		let resolution = repo
+	if let Some(prefix) = HexPrefix::try_from_reverse_hex(rev)
+		&& let PrefixResolution::SingleMatch(targets) = repo
 			.resolve_change_id_prefix(&prefix)
 			.await
-			.map_err(|err| Error::backend("jj show", err))?;
-		if let PrefixResolution::SingleMatch(targets) = resolution {
-			let mut visible = targets.visible_with_offsets().map(|(_, id)| id.clone());
-			let first = visible.next();
-			if first.is_some() && visible.next().is_none() {
-				return Ok(first);
-			}
+			.map_err(be("jj show"))?
+	{
+		let mut visible = targets.visible_with_offsets().map(|(_, id)| id.clone());
+		let first = visible.next();
+		if first.is_some() && visible.next().is_none() {
+			return Ok(first);
 		}
 	}
-	if let Some(prefix) = HexPrefix::try_from_hex(rev) {
-		let resolution = repo
+	if let Some(prefix) = HexPrefix::try_from_hex(rev)
+		&& let PrefixResolution::SingleMatch(id) = repo
 			.index()
 			.resolve_commit_id_prefix(&prefix)
 			.await
-			.map_err(|err| Error::backend("jj show", err))?;
-		if let PrefixResolution::SingleMatch(id) = resolution {
-			return Ok(Some(id));
-		}
+			.map_err(be("jj show"))?
+	{
+		return Ok(Some(id));
 	}
 	Ok(None)
 }
@@ -476,64 +401,57 @@ fn user_config_paths() -> Vec<PathBuf> {
 		return vec![PathBuf::from(path)];
 	}
 	let mut paths = Vec::new();
-	if let Some(config_home) = std::env::var_os("XDG_CONFIG_HOME")
+	let home = std::env::var_os("HOME").map(PathBuf::from);
+	if let Some(cfg) = std::env::var_os("XDG_CONFIG_HOME")
 		.map(PathBuf::from)
-		.or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+		.or_else(|| home.as_ref().map(|h| h.join(".config")))
 	{
-		paths.push(config_home.join("jj").join("config.toml"));
-		paths.push(config_home.join("jj").join("conf.d"));
+		paths.extend([cfg.join("jj/config.toml"), cfg.join("jj/conf.d")]);
 	}
-	if let Some(home) = std::env::var_os("HOME") {
-		paths.push(PathBuf::from(home).join(".jjconfig.toml"));
+	if let Some(home) = home {
+		paths.push(home.join(".jjconfig.toml"));
 	}
 	paths
 }
 
-#[allow(
-	clippy::future_not_send,
-	reason = "driven on a per-call current-thread runtime; jj-lib's LockedWorkingCopy is !Sync"
-)]
+#[allow(clippy::future_not_send, reason = "current-thread runtime; LockedWorkingCopy is !Sync")]
 async fn snapshot_working_copy(
-	workspace: &mut Workspace,
+	ws: &mut Workspace,
 	repo: Arc<ReadonlyRepo>,
 ) -> Result<Arc<ReadonlyRepo>> {
-	let workspace_name = workspace.workspace_name().to_owned();
-	let Some(initial_wc_id) = repo.view().get_wc_commit_id(&workspace_name).cloned() else {
+	let ws_name = ws.workspace_name().to_owned();
+	let Some(initial_id) = repo.view().get_wc_commit_id(&ws_name).cloned() else {
 		return Ok(repo);
 	};
-	let initial_wc_commit = repo
+	let initial = repo
 		.store()
-		.get_commit_async(&initial_wc_id)
+		.get_commit_async(&initial_id)
 		.await
-		.map_err(|err| Error::backend("jj snapshot", err))?;
-	let mut locked_workspace = workspace
+		.map_err(be("jj snapshot"))?;
+	let mut locked = ws
 		.start_working_copy_mutation()
 		.await
-		.map_err(|err| Error::backend("jj snapshot", err))?;
-	let (repo, wc_commit) = match WorkingCopyFreshness::check_stale(
-		locked_workspace.locked_wc(),
-		&initial_wc_commit,
-		&repo,
-	)
-	.await
-	.map_err(|err| Error::backend("jj snapshot", err))?
-	{
-		WorkingCopyFreshness::Fresh => (repo, initial_wc_commit),
-		WorkingCopyFreshness::Updated(operation) => {
+		.map_err(be("jj snapshot"))?;
+	let freshness = WorkingCopyFreshness::check_stale(locked.locked_wc(), &initial, &repo)
+		.await
+		.map_err(be("jj snapshot"))?;
+	let (repo, wc_commit) = match freshness {
+		WorkingCopyFreshness::Fresh => (repo, initial),
+		WorkingCopyFreshness::Updated(op) => {
 			let repo = repo
 				.loader()
-				.load_at(&operation)
+				.load_at(&op)
 				.await
-				.map_err(|err| Error::backend("jj snapshot", err))?;
-			let Some(wc_id) = repo.view().get_wc_commit_id(&workspace_name) else {
+				.map_err(be("jj snapshot"))?;
+			let Some(id) = repo.view().get_wc_commit_id(&ws_name) else {
 				return Ok(repo);
 			};
-			let wc_commit = repo
+			let commit = repo
 				.store()
-				.get_commit_async(wc_id)
+				.get_commit_async(id)
 				.await
-				.map_err(|err| Error::backend("jj snapshot", err))?;
-			(repo, wc_commit)
+				.map_err(be("jj snapshot"))?;
+			(repo, commit)
 		},
 		WorkingCopyFreshness::WorkingCopyStale => {
 			return Err(Error::backend(
@@ -548,250 +466,227 @@ async fn snapshot_working_copy(
 			));
 		},
 	};
-	let everything = EverythingMatcher;
-	let nothing = NothingMatcher;
 	let options = SnapshotOptions {
 		base_ignores:           GitIgnoreFile::empty(),
 		progress:               None,
-		start_tracking_matcher: &everything,
-		force_tracking_matcher: &nothing,
+		start_tracking_matcher: &EverythingMatcher,
+		force_tracking_matcher: &NothingMatcher,
 		max_new_file_size:      1024 * 1024,
 	};
-	let (new_tree, _) = locked_workspace
+	let (new_tree, _) = locked
 		.locked_wc()
 		.snapshot(&options)
 		.await
-		.map_err(|err| Error::backend("jj snapshot", err))?;
+		.map_err(be("jj snapshot"))?;
 	let repo = if new_tree.tree_ids_and_labels() == wc_commit.tree().tree_ids_and_labels() {
 		repo
 	} else {
-		let mut transaction = repo.start_transaction();
-		transaction.set_workspace_name(&workspace_name);
-		transaction.set_is_snapshot(true);
-		let new_commit = transaction
+		let mut tx = repo.start_transaction();
+		tx.set_workspace_name(&ws_name);
+		tx.set_is_snapshot(true);
+		let new_commit = tx
 			.repo_mut()
 			.rewrite_commit(&wc_commit)
 			.set_tree(new_tree)
 			.write()
 			.await
-			.map_err(|err| Error::backend("jj snapshot", err))?;
-		transaction
-			.repo_mut()
-			.set_wc_commit(workspace_name, new_commit.id().clone())
-			.map_err(|err| Error::backend("jj snapshot", err))?;
-		transaction
-			.repo_mut()
+			.map_err(be("jj snapshot"))?;
+		tx.repo_mut()
+			.set_wc_commit(ws_name, new_commit.id().clone())
+			.map_err(be("jj snapshot"))?;
+		tx.repo_mut()
 			.rebase_descendants()
 			.await
-			.map_err(|err| Error::backend("jj snapshot", err))?;
-		transaction
-			.commit("snapshot working copy")
+			.map_err(be("jj snapshot"))?;
+		tx.commit("snapshot working copy")
 			.await
-			.map_err(|err| Error::backend("jj snapshot", err))?
+			.map_err(be("jj snapshot"))?
 	};
-	locked_workspace
+	locked
 		.finish(repo.op_id().clone())
 		.await
-		.map_err(|err| Error::backend("jj snapshot", err))?;
+		.map_err(be("jj snapshot"))?;
 	Ok(repo)
 }
 
-#[allow(
-	clippy::future_not_send,
-	reason = "driven on a per-call current-thread runtime; `&dyn Repo` is !Send"
-)]
-async fn working_copy_trees(
-	workspace: &Workspace,
+#[allow(clippy::future_not_send, reason = "current-thread runtime; &dyn Repo is !Send")]
+async fn wc_changes(
+	ws: &Workspace,
 	repo: &dyn Repo,
-	context: &'static str,
-) -> Result<Option<(MergedTree, MergedTree, CopyRecords)>> {
-	let Some(wc_id) = repo.view().get_wc_commit_id(workspace.workspace_name()) else {
+	files: &[String],
+	ctx: &'static str,
+) -> Result<Option<(MergedTree, MergedTree, Vec<TreeChange>)>> {
+	let Some(wc_id) = repo.view().get_wc_commit_id(ws.workspace_name()) else {
 		return Ok(None);
 	};
 	let commit = repo
 		.store()
 		.get_commit_async(wc_id)
 		.await
-		.map_err(|err| Error::backend(context, err))?;
-	let parent_tree = commit
-		.parent_tree(repo.index())
-		.await
-		.map_err(|err| Error::backend(context, err))?;
-	// Renames and copies come from the backend (the git backend runs gix
-	// rewrite tracking between the two trees, as `jj status` does); tree
-	// entries alone carry no copy information because snapshots never assign
-	// copy ids.
+		.map_err(be(ctx))?;
+	let before_tree = commit.parent_tree(repo.index()).await.map_err(be(ctx))?;
+	// Copy/rename records come from the backend; snapshots never assign copy
+	// ids.
 	let mut copies = CopyRecords::default();
 	for parent_id in commit.parent_ids() {
-		let records = repo
+		let stream = repo
 			.store()
 			.get_copy_records(None, parent_id, commit.id())
-			.map_err(|err| Error::backend(context, err))?
-			.try_collect::<Vec<_>>()
-			.await
-			.map_err(|err| Error::backend(context, err))?;
-		copies.add_records(records);
+			.map_err(be(ctx))?;
+		copies.add_records(stream.try_collect::<Vec<_>>().await.map_err(be(ctx))?);
 	}
-	Ok(Some((parent_tree, commit.tree(), copies)))
+	let after_tree = commit.tree();
+	let before = tree_entries(&before_tree, ctx).await?;
+	let after = tree_entries(&after_tree, ctx).await?;
+	let mut changes = Vec::new();
+	let mut push_change =
+		|bp: &RepoPathBuf, ap: &RepoPathBuf, b: MergedTreeValue, a: MergedTreeValue, op| {
+			if path_selected(bp, ap, files) {
+				changes.push(TreeChange {
+					before_path:    bp.clone(),
+					after_path:     ap.clone(),
+					before:         b,
+					after:          a,
+					copy_operation: op,
+				});
+			}
+		};
+	let mut removed: BTreeSet<RepoPathBuf> = before
+		.keys()
+		.filter(|p| !after.contains_key(*p))
+		.cloned()
+		.collect();
+	for (path, after_val) in &after {
+		if let Some(before_val) = before.get(path) {
+			if before_val != after_val {
+				push_change(path, path, before_val.clone(), after_val.clone(), None);
+			}
+			continue;
+		}
+		match copies
+			.for_target(path)
+			.map(|r| &r.source)
+			.filter(|s| before.contains_key(*s))
+		{
+			Some(src) => {
+				let op = if removed.remove(src) {
+					"rename"
+				} else {
+					"copy"
+				};
+				push_change(src, path, before[src].clone(), after_val.clone(), Some(op));
+			},
+			None => push_change(path, path, MergedTreeValue::absent(), after_val.clone(), None),
+		}
+	}
+	for path in removed {
+		push_change(&path, &path, before[&path].clone(), MergedTreeValue::absent(), None);
+	}
+	changes.sort_by(|l, r| l.after_path.cmp(&r.after_path));
+	Ok(Some((before_tree, after_tree, changes)))
 }
 
 async fn tree_entries(
 	tree: &MergedTree,
-	context: &'static str,
+	ctx: &'static str,
 ) -> Result<BTreeMap<RepoPathBuf, MergedTreeValue>> {
 	tree
 		.entries()
-		.map(|(path, value)| value.map(|value| (path, value)))
+		.map(|(p, v)| v.map(|v| (p, v)))
 		.try_collect()
 		.await
-		.map_err(|err| Error::backend(context, err))
+		.map_err(be(ctx))
 }
 
-/// RFC 3339 with whole seconds, or milliseconds when non-zero.
-fn rfc3339(
-	timestamp: jj_lib::backend::Timestamp,
-) -> std::result::Result<String, jj_lib::backend::TimestampOutOfRange> {
-	let format = if timestamp.timestamp.0.rem_euclid(1000) == 0 {
-		"%Y-%m-%dT%H:%M:%S%:z"
-	} else {
-		"%Y-%m-%dT%H:%M:%S%.3f%:z"
-	};
-	Ok(timestamp.to_zoned()?.strftime(format).to_string())
-}
-
-async fn collect_changes(
-	before_tree: &MergedTree,
-	after_tree: &MergedTree,
-	copies: &CopyRecords,
-	files: &[String],
-	context: &'static str,
-) -> Result<Vec<TreeChange>> {
-	let before = tree_entries(before_tree, context).await?;
-	let after = tree_entries(after_tree, context).await?;
-	let mut changes = Vec::new();
-	let mut removed: BTreeSet<RepoPathBuf> = before
-		.keys()
-		.filter(|path| !after.contains_key(*path))
-		.cloned()
-		.collect();
-
-	for (path, after_value) in &after {
-		if let Some(before_value) = before.get(path) {
-			if before_value != after_value && path_selected(path, path, files) {
-				changes.push(TreeChange {
-					before_path:    path.clone(),
-					after_path:     path.clone(),
-					before:         before_value.clone(),
-					after:          after_value.clone(),
-					copy_operation: None,
-				});
-			}
-			continue;
-		}
-
-		let source = copies
-			.for_target(path)
-			.map(|record| &record.source)
-			.filter(|source_path| before.contains_key(*source_path));
-		if let Some(source_path) = source {
-			let operation = if removed.remove(source_path) {
-				"rename"
-			} else {
-				"copy"
-			};
-			if path_selected(source_path, path, files) {
-				changes.push(TreeChange {
-					before_path:    source_path.clone(),
-					after_path:     path.clone(),
-					before:         before[source_path].clone(),
-					after:          after_value.clone(),
-					copy_operation: Some(operation),
-				});
-			}
-		} else if path_selected(path, path, files) {
-			changes.push(TreeChange {
-				before_path:    path.clone(),
-				after_path:     path.clone(),
-				before:         MergedTreeValue::absent(),
-				after:          after_value.clone(),
-				copy_operation: None,
-			});
-		}
-	}
-
-	for path in removed {
-		if path_selected(&path, &path, files) {
-			changes.push(TreeChange {
-				before_path:    path.clone(),
-				after_path:     path.clone(),
-				before:         before[&path].clone(),
-				after:          MergedTreeValue::absent(),
-				copy_operation: None,
-			});
-		}
-	}
-	changes.sort_by(|left, right| left.after_path.cmp(&right.after_path));
-	Ok(changes)
-}
 fn render_status_porcelain(changes: &[TreeChange], nul_terminated: bool) -> String {
-	let mut output = String::new();
-	for change in changes {
-		output.push_str(status_code(change));
-		output.push(' ');
-		let before_path = change.before_path.as_internal_file_string();
-		let after_path = change.after_path.as_internal_file_string();
+	let mut out = String::new();
+	for c in changes {
+		let code = if c.after.as_resolved().is_none() {
+			"UU"
+		} else {
+			match c.copy_operation {
+				Some("rename") => "R ",
+				Some("copy") => "C ",
+				_ if c.before.is_absent() => "A ",
+				_ if c.after.is_absent() => "D ",
+				_ => "M ",
+			}
+		};
+		let (bp, ap) =
+			(c.before_path.as_internal_file_string(), c.after_path.as_internal_file_string());
+		out.push_str(code);
+		out.push(' ');
 		if nul_terminated {
-			output.push_str(after_path);
-			output.push('\0');
-			if change.copy_operation.is_some() {
-				output.push_str(before_path);
-				output.push('\0');
+			out.push_str(ap);
+			out.push('\0');
+			if c.copy_operation.is_some() {
+				out.push_str(bp);
+				out.push('\0');
 			}
 		} else {
-			if change.copy_operation.is_some() {
-				output.push_str(before_path);
-				output.push_str(" -> ");
+			if c.copy_operation.is_some() {
+				out.push_str(bp);
+				out.push_str(" -> ");
 			}
-			output.push_str(after_path);
-			output.push('\n');
+			out.push_str(ap);
+			out.push('\n');
 		}
 	}
-	output
-}
-
-fn status_code(change: &TreeChange) -> &'static str {
-	if change.after.as_resolved().is_none() {
-		return "UU";
-	}
-	match change.copy_operation {
-		Some("rename") => "R ",
-		Some("copy") => "C ",
-		_ if change.before.is_absent() => "A ",
-		_ if change.after.is_absent() => "D ",
-		_ => "M ",
-	}
+	out
 }
 
 fn path_selected(before: &RepoPath, after: &RepoPath, files: &[String]) -> bool {
 	files.is_empty()
 		|| files.iter().any(|file| {
-			let file = file.trim_matches('/');
-			matches_path(before.as_internal_file_string(), file)
-				|| matches_path(after.as_internal_file_string(), file)
+			let file = file.trim_start_matches('/');
+			file.trim_end_matches('/').is_empty()
+				|| path_matches(before.as_internal_file_string(), file)
+				|| path_matches(after.as_internal_file_string(), file)
 		})
 }
 
-fn matches_path(path: &str, prefix: &str) -> bool {
-	prefix.is_empty()
-		|| path == prefix
-		|| path
-			.strip_prefix(prefix)
-			.is_some_and(|tail| tail.starts_with('/'))
+fn conflict_materialize_options(repo: &dyn Repo) -> ConflictMaterializeOptions {
+	ConflictMaterializeOptions {
+		marker_style: ConflictMarkerStyle::Diff,
+		marker_len:   None,
+		merge:        repo.store().merge_options().clone(),
+	}
 }
-#[allow(
-	clippy::future_not_send,
-	reason = "driven on a per-call current-thread runtime; `&dyn Repo` is !Send"
-)]
+
+#[allow(clippy::future_not_send, reason = "current-thread runtime; &dyn Repo is !Send")]
+async fn materialize_diff_parts(
+	repo: &dyn Repo,
+	before_tree: &MergedTree,
+	after_tree: &MergedTree,
+	change: &TreeChange,
+	options: &ConflictMaterializeOptions,
+) -> Result<(GitDiffPart, GitDiffPart)> {
+	let before_val = materialize_tree_value(
+		repo.store(),
+		&change.before_path,
+		change.before.clone(),
+		before_tree.labels(),
+	)
+	.await
+	.map_err(be("jj diff"))?;
+	let after_val = materialize_tree_value(
+		repo.store(),
+		&change.after_path,
+		change.after.clone(),
+		after_tree.labels(),
+	)
+	.await
+	.map_err(be("jj diff"))?;
+	let before_part = git_diff_part(&change.before_path, before_val, options)
+		.await
+		.map_err(be("jj diff"))?;
+	let after_part = git_diff_part(&change.after_path, after_val, options)
+		.await
+		.map_err(be("jj diff"))?;
+	Ok((before_part, after_part))
+}
+
+#[allow(clippy::future_not_send, reason = "current-thread runtime; &dyn Repo is !Send")]
 async fn render_numstat(
 	repo: &dyn Repo,
 	before_tree: &MergedTree,
@@ -801,20 +696,20 @@ async fn render_numstat(
 	let options = conflict_materialize_options(repo);
 	let mut entries = Vec::with_capacity(changes.len());
 	for change in changes {
-		let (before_part, after_part) =
+		let (before, after) =
 			materialize_diff_parts(repo, before_tree, after_tree, &change, &options).await?;
-		let (added, removed) = if before_part.content.is_binary || after_part.content.is_binary {
+		let (added, removed) = if before.content.is_binary || after.content.is_binary {
 			(None, None)
 		} else {
-			let mut added = 0u32;
-			let mut removed = 0u32;
-			for hunk in unified_diff_hunks(
-				Diff::new(before_part.content.contents.as_ref(), after_part.content.contents.as_ref()),
+			let (mut added, mut removed) = (0_u32, 0_u32);
+			let hunks = unified_diff_hunks(
+				Diff::new(before.content.contents.as_ref(), after.content.contents.as_ref()),
 				0,
 				LineCompareMode::Exact,
-			) {
-				for (line_type, _) in hunk.lines {
-					match line_type {
+			);
+			for hunk in hunks {
+				for (kind, _) in hunk.lines {
+					match kind {
 						DiffLineType::Context => {},
 						DiffLineType::Removed => removed = removed.saturating_add(1),
 						DiffLineType::Added => added = added.saturating_add(1),
@@ -832,175 +727,94 @@ async fn render_numstat(
 	Ok(entries)
 }
 
-fn conflict_materialize_options(repo: &dyn Repo) -> ConflictMaterializeOptions {
-	ConflictMaterializeOptions {
-		marker_style: ConflictMarkerStyle::Diff,
-		marker_len:   None,
-		merge:        repo.store().merge_options().clone(),
-	}
-}
-
-#[allow(
-	clippy::future_not_send,
-	reason = "driven on a per-call current-thread runtime; `&dyn Repo` is !Send"
-)]
-async fn materialize_diff_parts(
-	repo: &dyn Repo,
-	before_tree: &MergedTree,
-	after_tree: &MergedTree,
-	change: &TreeChange,
-	options: &ConflictMaterializeOptions,
-) -> Result<(GitDiffPart, GitDiffPart)> {
-	let before_value = materialize_tree_value(
-		repo.store(),
-		&change.before_path,
-		change.before.clone(),
-		before_tree.labels(),
-	)
-	.await
-	.map_err(|err| Error::backend("jj diff", err))?;
-	let after_value = materialize_tree_value(
-		repo.store(),
-		&change.after_path,
-		change.after.clone(),
-		after_tree.labels(),
-	)
-	.await
-	.map_err(|err| Error::backend("jj diff", err))?;
-	let before_part = git_diff_part(&change.before_path, before_value, options)
-		.await
-		.map_err(|err| Error::backend("jj diff", err))?;
-	let after_part = git_diff_part(&change.after_path, after_value, options)
-		.await
-		.map_err(|err| Error::backend("jj diff", err))?;
-	Ok((before_part, after_part))
-}
-
-#[allow(
-	clippy::future_not_send,
-	reason = "driven on a per-call current-thread runtime; `&dyn Repo` is !Send"
-)]
+#[allow(clippy::future_not_send, reason = "current-thread runtime; &dyn Repo is !Send")]
 async fn render_git_diff(
 	repo: &dyn Repo,
 	before_tree: &MergedTree,
 	after_tree: &MergedTree,
 	changes: Vec<TreeChange>,
 ) -> Result<String> {
-	let materialize_options = conflict_materialize_options(repo);
-	let mut output = Vec::new();
+	let options = conflict_materialize_options(repo);
+	let mut out = Vec::new();
 	for change in changes {
-		let (before_part, after_part) =
-			materialize_diff_parts(repo, before_tree, after_tree, &change, &materialize_options)
-				.await?;
-		let before_path = change.before_path.as_internal_file_string();
-		let after_path = change.after_path.as_internal_file_string();
-		output.extend_from_slice(format!("diff --git a/{before_path} b/{after_path}\n").as_bytes());
-		match (before_part.mode, after_part.mode) {
-			(None, Some(after_mode)) => {
-				output.extend_from_slice(format!("new file mode {after_mode}\n").as_bytes());
-				output.extend_from_slice(
-					format!("index {}..{}\n", before_part.hash, after_part.hash).as_bytes(),
-				);
+		let (before, after) =
+			materialize_diff_parts(repo, before_tree, after_tree, &change, &options).await?;
+		let bp = change.before_path.as_internal_file_string();
+		let ap = change.after_path.as_internal_file_string();
+		let _ = writeln!(out, "diff --git a/{bp} b/{ap}");
+		match (before.mode, after.mode) {
+			(None, Some(am)) => {
+				let _ = writeln!(out, "new file mode {am}\nindex {}..{}", before.hash, after.hash);
 			},
-			(Some(before_mode), None) => {
-				output.extend_from_slice(format!("deleted file mode {before_mode}\n").as_bytes());
-				output.extend_from_slice(
-					format!("index {}..{}\n", before_part.hash, after_part.hash).as_bytes(),
-				);
+			(Some(bm), None) => {
+				let _ = writeln!(out, "deleted file mode {bm}\nindex {}..{}", before.hash, after.hash);
 			},
-			(Some(before_mode), Some(after_mode)) => {
-				if let Some(operation) = change.copy_operation {
-					output.extend_from_slice(format!("{operation} from {before_path}\n").as_bytes());
-					output.extend_from_slice(format!("{operation} to {after_path}\n").as_bytes());
+			(Some(bm), Some(am)) => {
+				if let Some(op) = change.copy_operation {
+					let _ = writeln!(out, "{op} from {bp}\n{op} to {ap}");
 				}
-				if before_mode != after_mode {
-					output.extend_from_slice(format!("old mode {before_mode}\n").as_bytes());
-					output.extend_from_slice(format!("new mode {after_mode}\n").as_bytes());
-					if before_part.hash != after_part.hash {
-						output.extend_from_slice(
-							format!("index {}..{}\n", before_part.hash, after_part.hash).as_bytes(),
-						);
+				if bm != am {
+					let _ = writeln!(out, "old mode {bm}\nnew mode {am}");
+					if before.hash != after.hash {
+						let _ = writeln!(out, "index {}..{}", before.hash, after.hash);
 					}
-				} else if before_part.hash != after_part.hash {
-					output.extend_from_slice(
-						format!("index {}..{} {before_mode}\n", before_part.hash, after_part.hash)
-							.as_bytes(),
-					);
+				} else if before.hash != after.hash {
+					let _ = writeln!(out, "index {}..{} {bm}", before.hash, after.hash);
 				}
 			},
 			(None, None) => continue,
 		}
-		if before_part.content.contents == after_part.content.contents {
+		if before.content.contents == after.content.contents {
 			continue;
 		}
-		let before_header = if before_part.mode.is_some() {
-			format!("a/{before_path}")
-		} else {
-			"/dev/null".to_owned()
-		};
-		let after_header = if after_part.mode.is_some() {
-			format!("b/{after_path}")
-		} else {
-			"/dev/null".to_owned()
-		};
-		if before_part.content.is_binary || after_part.content.is_binary {
-			output.extend_from_slice(
-				format!("Binary files {before_header} and {after_header} differ\n").as_bytes(),
-			);
+		let bh = before
+			.mode
+			.map_or_else(|| "/dev/null".to_owned(), |_| format!("a/{bp}"));
+		let ah = after
+			.mode
+			.map_or_else(|| "/dev/null".to_owned(), |_| format!("b/{ap}"));
+		if before.content.is_binary || after.content.is_binary {
+			let _ = writeln!(out, "Binary files {bh} and {ah} differ");
 			continue;
 		}
-		output.extend_from_slice(format!("--- {before_header}\n+++ {after_header}\n").as_bytes());
-		for hunk in unified_diff_hunks(
-			Diff::new(before_part.content.contents.as_ref(), after_part.content.contents.as_ref()),
+		let _ = writeln!(out, "--- {bh}\n+++ {ah}");
+		let hunks = unified_diff_hunks(
+			Diff::new(before.content.contents.as_ref(), after.content.contents.as_ref()),
 			DIFF_CONTEXT,
 			LineCompareMode::Exact,
-		) {
-			let before_start = line_number(&hunk.left_line_range);
-			let after_start = line_number(&hunk.right_line_range);
-			output.extend_from_slice(
-				format!(
-					"@@ -{},{} +{},{} @@\n",
-					before_start,
-					hunk.left_line_range.len(),
-					after_start,
-					hunk.right_line_range.len()
-				)
-				.as_bytes(),
+		);
+		for hunk in hunks {
+			let bs = hunk.left_line_range.start + usize::from(!hunk.left_line_range.is_empty());
+			let a_s = hunk.right_line_range.start + usize::from(!hunk.right_line_range.is_empty());
+			let _ = writeln!(
+				out,
+				"@@ -{bs},{} +{a_s},{} @@",
+				hunk.left_line_range.len(),
+				hunk.right_line_range.len()
 			);
-			for (line_type, tokens) in hunk.lines {
-				output.push(match line_type {
+			for (kind, tokens) in hunk.lines {
+				out.push(match kind {
 					DiffLineType::Context => b' ',
 					DiffLineType::Removed => b'-',
 					DiffLineType::Added => b'+',
 				});
 				for (_, content) in &tokens {
-					output.extend_from_slice(content);
+					out.extend_from_slice(content);
 				}
-				if tokens
-					.last()
-					.is_some_and(|(_, content)| !content.ends_with(b"\n"))
-				{
-					output.extend_from_slice(b"\n\\ No newline at end of file\n");
+				if tokens.last().is_some_and(|(_, c)| !c.ends_with(b"\n")) {
+					out.extend_from_slice(b"\n\\ No newline at end of file\n");
 				}
 			}
 		}
 	}
-	Ok(String::from_utf8_lossy_owned(output))
-}
-
-fn line_number(range: &std::ops::Range<usize>) -> usize {
-	if range.is_empty() {
-		range.start
-	} else {
-		range.start + 1
-	}
+	Ok(String::from_utf8_lossy_owned(out))
 }
 
 fn local_bookmarks_for_commit(repo: &dyn Repo, commit_id: &CommitId) -> Vec<String> {
 	repo
 		.view()
 		.local_bookmarks_for_commit(commit_id)
-		.map(|(name, _)| name.as_str().to_owned())
+		.map(|(n, _)| n.as_str().to_owned())
 		.collect()
 }
 
@@ -1130,7 +944,8 @@ mod tests {
 		let repo = crate::detect(temp.path()).unwrap().unwrap();
 		assert_eq!(repo.kind(), crate::VcsKind::Jj);
 		assert_eq!(repo.primary_root(), temp.path());
-		assert_eq!(repo.watch_target(), temp.path().join(".jj/repo/op_heads/heads"));
+		let jj = repo.as_jj().unwrap();
+		assert_eq!(jj.watch_target(), temp.path().join(".jj/repo/op_heads/heads"));
 
 		let patch = repo.diff_text(&crate::DiffOptions::default()).unwrap();
 		assert!(patch.contains("diff --git a/alpha.txt b/alpha.txt"));
@@ -1148,12 +963,12 @@ mod tests {
 		assert_eq!(repo.ls_files(false, false).unwrap(), vec!["alpha.txt"]);
 		assert_eq!(repo.ls_files(true, true).unwrap(), Vec::<String>::new());
 
-		let head = repo.head_id().unwrap().unwrap();
+		let head = jj.head_id().unwrap().unwrap();
 		let details = repo.commit_details("@").unwrap();
 		assert_eq!(details.sha, head);
 		assert_eq!(details.parents, Vec::<String>::new());
 		assert_eq!(details.message, "");
-		assert_eq!(repo.log_subjects(1).unwrap(), vec![""]);
+		assert_eq!(jj.log_subjects(1).unwrap(), vec![""]);
 		let lines = repo.log_onelines(1).unwrap();
 		assert_eq!(lines.len(), 1);
 		let (change_id, subject) = lines[0].split_once(' ').unwrap();

@@ -5,13 +5,39 @@ use std::{
 	collections::{BTreeMap, BTreeSet, HashSet},
 	ffi::{OsStr, OsString},
 	fs,
-	io::{self, Read, Write},
+	io::{self, ErrorKind, Read, Write},
 	path::{Path, PathBuf},
 	process::{Command, Stdio},
-	sync::OnceLock,
+	sync::{
+		OnceLock,
+		atomic::{AtomicBool, AtomicU64, Ordering},
+	},
+	time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use gix::bstr::{BString, ByteSlice};
+use gix::{
+	bstr::{BStr, BString, ByteSlice},
+	dir::{
+		entry::{Kind as DirKind, Status as DirStatus},
+		walk::{EmissionMode, ForDeletionMode},
+	},
+	hash::ObjectId,
+	index::{
+		File as IndexFile, State as IndexState,
+		entry::{Flags, Mode, Stage, Stat},
+		fs::Metadata as IndexMeta,
+		write::{Extensions, Options as WriteOpts},
+	},
+	objs::tree::{Entry as TreeEntry, EntryKind, EntryMode},
+	refs::{
+		Target,
+		transaction::{Change, LogChange, PreviousValue, RefEdit, RefLog},
+	},
+	status::{
+		UntrackedFiles,
+		index_worktree::{Item as IwItem, RewriteSource},
+	},
+};
 
 use super::{
 	GitRepo,
@@ -21,89 +47,116 @@ use super::{
 		load_index_at, load_index_or_empty, load_index_or_head, status_with_fresh_index,
 		status_with_index,
 	},
+	path_matches,
 	read::literal_pathspec,
 };
 use crate::{
-	error::{Error, Result},
+	error::{Error, Result, be},
 	types::{
 		CleanOptions, CommitAuthor, CommitOptions, DetachGitDirResult, ResetMode, RestoreOptions,
 		WorktreeAddOptions, WorktreeAddResult, WorktreeClone,
 	},
 };
 
-const INDEX_WRITE: gix::index::write::Options = gix::index::write::Options {
-	extensions: gix::index::write::Extensions::None,
-	skip_hash:  false,
-};
-/// Apply a ref update, synthesizing a committer for the reflog entry when no
-/// identity is configured. Reflog lines require a signature, but git never
-/// fails branch/reset/stash ref updates over missing identity — only
-/// `git commit` demands one — so parity requires a fallback here.
+const INDEX_WRITE: WriteOpts = WriteOpts { extensions: Extensions::None, skip_hash: false };
+/// Hook env overlay for session commits (`OMPCODE`/`CLAUDECODE` match
+/// `buildSpawnEnv` in `procmgr.ts`).
+const SESSION_HOOK_ENV: [(&str, &str); 3] =
+	[("GIT_EDITOR", ":"), ("OMPCODE", "1"), ("CLAUDECODE", "1")];
+
+pub(super) struct InvalidateOnDrop<'a>(pub(super) &'a GitRepo);
+impl Drop for InvalidateOnDrop<'_> {
+	fn drop(&mut self) {
+		self.0.invalidate_cache();
+	}
+}
+
+fn now_unix() -> Duration {
+	SystemTime::now()
+		.duration_since(UNIX_EPOCH)
+		.unwrap_or_default()
+}
+fn commit_head_label(head: Option<ObjectId>) -> String {
+	head.map_or_else(|| "(unborn)".into(), |id| id.to_hex().to_string())
+}
+fn is_not_found<T>(r: &io::Result<T>) -> bool {
+	matches!(r, Err(e) if e.kind() == ErrorKind::NotFound)
+}
+fn canonical_or_norm(p: &Path) -> PathBuf {
+	fs::canonicalize(p).unwrap_or_else(|_| normalize_path(p))
+}
+fn ensure_parent(p: &Path) -> Result<()> {
+	if let Some(d) = p.parent() {
+		fs::create_dir_all(d)?;
+	}
+	Ok(())
+}
+fn git_metadata_path(p: &Path) -> Cow<'_, str> {
+	let s = p.to_string_lossy();
+	if cfg!(windows) {
+		Cow::Owned(s.replace('\\', "/"))
+	} else {
+		s
+	}
+}
+
+fn ref_update_edit(
+	name: &str,
+	id: ObjectId,
+	expected: PreviousValue,
+	message: &str,
+	force_create_reflog: bool,
+	deref: bool,
+	op: &'static str,
+) -> Result<RefEdit> {
+	let log = LogChange { mode: RefLog::AndReference, force_create_reflog, message: message.into() };
+	Ok(RefEdit {
+		change: Change::Update { log, expected, new: Target::Object(id) },
+		name: name.try_into().map_err(be(op))?,
+		deref,
+	})
+}
+
+/// Apply a ref update, synthesizing a committer when none is configured (only
+/// `git commit` requires one).
 pub(crate) fn update_reference(
 	repo: &gix::Repository,
 	op: &'static str,
 	name: &str,
-	id: gix::hash::ObjectId,
-	expected: gix::refs::transaction::PreviousValue,
+	id: ObjectId,
+	expected: PreviousValue,
 	message: &str,
 	force_create_reflog: bool,
 ) -> Result<()> {
-	let name: gix::refs::FullName = name.try_into().map_err(|err| Error::backend(op, err))?;
-	let edit = gix::refs::transaction::RefEdit {
-		change: gix::refs::transaction::Change::Update {
-			log: gix::refs::transaction::LogChange {
-				mode: gix::refs::transaction::RefLog::AndReference,
-				force_create_reflog,
-				message: message.into(),
-			},
-			expected,
-			new: gix::refs::Target::Object(id),
-		},
-		name,
-		deref: false,
-	};
+	let edit = ref_update_edit(name, id, expected, message, force_create_reflog, false, op)?;
 	let now;
-	let committer = if let Some(signature) = repo
-		.committer()
-		.transpose()
-		.map_err(|err| Error::backend(op, err))?
-	{
-		signature
+	let committer = if let Some(sig) = repo.committer().transpose().map_err(be(op))? {
+		sig
 	} else {
-		now = format!(
-			"{} +0000",
-			std::time::SystemTime::now()
-				.duration_since(std::time::UNIX_EPOCH)
-				.map_or(0, |elapsed| elapsed.as_secs())
-		);
+		now = format!("{} +0000", now_unix().as_secs());
 		gix::actor::SignatureRef { name: "omp".into(), email: "omp@localhost".into(), time: &now }
 	};
 	repo
 		.edit_references_as(Some(edit), Some(committer))
-		.map_err(|err| Error::backend(op, err))?;
+		.map_err(be(op))?;
 	Ok(())
 }
 
-/// Translate a lost compare-and-swap on HEAD into [`Error::HeadMoved`], the
-/// failure [`CommitOptions::expected_head`] documents. Returns `None` for
-/// reference errors that are not precondition failures (locks, IO, name
-/// validation), which stay backend errors.
-///
-/// `expected` is the commit the update started from. `actual` is the value that
-/// broke the swap; a reference that disappeared leaves it `None`, the same way
-/// an unborn HEAD is reported.
-fn head_moved_at_commit(expected: Option<gix::hash::ObjectId>, err: &gix::Error) -> Option<Error> {
+/// Translate a lost HEAD CAS into [`Error::HeadMoved`]; leave locks/IO/name
+/// errors as backend errors.
+fn head_moved_at_commit(expected: Option<ObjectId>, err: &gix::Error) -> Option<Error> {
 	use gix::refs::file::transaction::prepare::{MustNotExist, ReferenceOutOfDate};
 	let actual = if let Some(ReferenceOutOfDate { actual, .. }) = err.downcast_any_ref() {
 		match actual {
-			gix::refs::Target::Object(id) => Some(id.to_hex().to_string()),
-			gix::refs::Target::Symbolic(_) => None,
+			Target::Object(id) => Some(id.to_hex().to_string()),
+			Target::Symbolic(_) => None,
 		}
-	} else if let Some(MustNotExist { actual: gix::refs::Target::Object(id), .. }) =
-		err.downcast_any_ref()
-	{
+	} else if let Some(MustNotExist { actual: Target::Object(id), .. }) = err.downcast_any_ref() {
 		Some(id.to_hex().to_string())
-	} else if is_missing_reference(err) {
+	} else if err
+		.classify()
+		.any(|c| c.class() == gix::error::Class::NotFound && c.io_kind().is_none())
+	{
 		None
 	} else {
 		return None;
@@ -111,144 +164,103 @@ fn head_moved_at_commit(expected: Option<gix::hash::ObjectId>, err: &gix::Error)
 	Some(Error::HeadMoved { expected: commit_head_label(expected), actual })
 }
 
-/// A must-exist precondition failed: gix reports it as a not-found message,
-/// unlike filesystem not-found errors, which carry an I/O error.
-fn is_missing_reference(err: &gix::Error) -> bool {
-	err.classify().any(|classification| {
-		classification.class() == gix::error::Class::NotFound && classification.io_kind().is_none()
-	})
-}
-
-fn commit_head_label(head: Option<gix::ObjectId>) -> String {
-	head.map_or_else(|| "(unborn)".into(), |id| id.to_hex().to_string())
-}
-
 impl GitRepo {
-	/// Stage worktree files, or every change when `files` is empty.
-	///
-	/// Empty `files` matches `git add -A`: refresh tracked paths and add
-	/// untracked files that survive the standard ignore stack (nested
-	/// `.gitignore`, exclude files). Content goes through the worktree-to-git
-	/// filter pipeline (`.gitattributes` `text`/`eol`, `core.autocrlf`, clean
-	/// drivers) so the index blob matches what `git add` would store — a
-	/// `*.cmd text eol=crlf` file stages as LF even though the checkout is
-	/// CRLF. When `core.precomposeUnicode` is set,
-	/// a worktree path that is a unicode-composition equivalent of an
-	/// existing index path (macOS NFD dirent vs NFC index name) is stored
-	/// under the index name. Unrelated names that share an inode (hardlinks)
-	/// and distinct NFC/NFD files when precompose is off stay separate.
+	/// Stage worktree files, or every change when `files` is empty (`git add
+	/// -A`), with filters and precompose aliasing.
 	pub fn stage_files(&self, files: &[String]) -> Result<()> {
+		let _inv = InvalidateOnDrop(self);
 		let repo = self.gix()?;
 		let mut index = load_index_or_head(&repo, "git add")?;
-		// Whole seconds since the epoch before any file is stat'ed (see
-		// `stage_one`).
-		let staging_started = std::time::SystemTime::now()
-			.duration_since(std::time::UNIX_EPOCH)
-			.map_or(0, |elapsed| elapsed.as_secs());
+		// Whole seconds before stat'ing so same-second files drop their stat
+		// cache.
+		let staging_started = now_unix().as_secs();
 		let all = files.is_empty();
-		let mut requested: BTreeSet<String> = files
-			.iter()
-			.map(|path| normalize_stage_path(path))
-			.collect();
-		if precompose_unicode_enabled(&repo) {
+		let mut requested: BTreeSet<String> = files.iter().map(|p| normalize_stage_path(p)).collect();
+		if repo
+			.config_snapshot()
+			.boolean("core.precomposeUnicode")
+			.unwrap_or(false)
+		{
 			requested = remap_composed_index_paths(self.root(), &index, requested);
 		}
-		let mut selected = collect_stage_paths(self, &requested, all)?;
+		let untracked = if all || requested.contains("") {
+			self.ls_files(true, true)?
+		} else {
+			self.ls_files_at_paths(true, true, &requested)?
+		};
+		let mut selected: BTreeSet<String> = untracked.into_iter().collect();
+		let matches = |p: &str| all || requested.iter().any(|w| w.is_empty() || path_matches(p, w));
 		for entry in index.entries() {
-			let path = entry.path(&index).to_str_lossy().into_owned();
-			if (all
-				|| requested
-					.iter()
-					.any(|wanted| stage_path_matches(&path, wanted)))
-				&& fs::symlink_metadata(self.root().join(&path)).is_ok()
-			{
-				selected.insert(path);
+			let p = entry.path(&index).to_str_lossy().into_owned();
+			if matches(&p) && fs::symlink_metadata(self.root().join(&p)).is_ok() {
+				selected.insert(p);
 			}
 		}
-		index.remove_entries(|_, path, _| {
-			let path = path.to_str_lossy();
-			(all
-				|| requested
-					.iter()
-					.any(|wanted| stage_path_matches(&path, wanted)))
-				&& !selected.contains(path.as_ref())
+		index.remove_entries(|_, p, _| {
+			let p = p.to_str_lossy();
+			matches(&p) && !selected.contains(p.as_ref())
 		});
-		let (mut filter, filter_index) = repo
-			.filter_pipeline(None)
-			.map_err(|err| Error::backend("git add", err))?;
-		// Hash every selected path first, then rewrite the index in one pass:
-		// removing entries path by path rescans the whole index each time.
-		let mut replaced = std::collections::HashSet::<BString>::new();
-		let mut staged = Vec::new();
-		for path in selected {
-			match stage_one(self.root(), &mut filter, &filter_index, &path, staging_started)? {
-				Staged::Entry(entry) => {
-					replaced.insert(path.into());
-					staged.push(entry);
+		let (mut filter, filter_index) = repo.filter_pipeline(None).map_err(be("git add"))?;
+		// Hash first, then rewrite once (per-path removal rescans the whole
+		// index).
+		let (mut replaced, mut staged) = (HashSet::<BString>::new(), Vec::new());
+		for p in selected {
+			match stage_one(self.root(), &mut filter, &filter_index, &p, staging_started)? {
+				Staged::Entry(stat, id, mode) => {
+					let b = BString::from(p);
+					replaced.insert(b.clone());
+					staged.push((b, stat, id, mode));
 				},
 				Staged::Removed => {
-					replaced.insert(path.into());
+					replaced.insert(p.into());
 				},
 				Staged::Kept => {},
 			}
 		}
-		index.remove_entries(|_, path, _| replaced.contains(path));
-		// A kept entry's stat as new as the old index is racy: only that
-		// index's timestamp makes git re-check the file's content, and the
-		// index written here is newer, so the stat is dropped to keep the
-		// check (git smudges such entries when it writes an index).
+		index.remove_entries(|_, p, _| replaced.contains(p));
+		// Drop stats as new as the old index timestamp (git smudges racy entries
+		// on write).
 		let racy_from = index.timestamp();
 		for entry in index.entries_mut() {
 			if entry.stat.is_racy(racy_from, Default::default()) {
-				entry.stat = gix::index::entry::Stat::default();
+				entry.stat = Stat::default();
 			}
 		}
-		for entry in staged {
-			index.dangerously_push_entry(
-				entry.stat,
-				entry.id,
-				gix::index::entry::Flags::empty(),
-				entry.mode,
-				entry.path.as_bstr(),
-			);
+		for (p, stat, id, mode) in staged {
+			index.dangerously_push_entry(stat, id, Flags::empty(), mode, p.as_bstr());
 		}
 		index.sort_entries();
-		index
-			.write(INDEX_WRITE)
-			.map_err(|err| Error::backend("git add", err))
+		index.write(INDEX_WRITE).map_err(be("git add"))
 	}
 
 	/// Reset selected index entries to HEAD while preserving the worktree.
 	pub fn unstage(&self, files: &[String]) -> Result<()> {
+		let _inv = InvalidateOnDrop(self);
 		let repo = self.gix()?;
-		let head = head_tree(&repo)?;
-		let head_index = index_for_tree(&repo, head.as_ref())?;
+		let head_index = index_for_tree(&repo, head_tree(&repo)?.as_ref())?;
 		let mut current = load_index_or_head(&repo, "git reset")?;
 		copy_index_paths(&mut current, &head_index, files);
-		current
-			.write(INDEX_WRITE)
-			.map_err(|err| Error::backend("git reset", err))
+		current.write(INDEX_WRITE).map_err(be("git reset"))
 	}
 
-	/// Create a commit and return its object id. With `commit.gpgSign` enabled
-	/// the object is written by `git commit-tree -S` so Git runs the
-	/// configured signer; a signer failure leaves HEAD unchanged.
+	/// Create a commit and return its id (signing via `git commit-tree -S` when
+	/// `commit.gpgSign` is set).
 	pub fn commit_create(&self, message: &str, options: &CommitOptions) -> Result<String> {
+		let _inv = InvalidateOnDrop(self);
 		self
 			.commit_with_index(message, options, None)
 			.map(|(id, _)| id)
 	}
 
-	/// Publish a private-index commit and its shared-index reconciliation.
-	/// `selection` is the patch applied to the private index; overlapping
-	/// staged edits are preserved and reported. A missing expected HEAD means
-	/// the branch must be unborn.
+	/// Publish a private-index commit and reconcile the shared index with
+	/// `selection`.
 	pub fn commit_reconciled(
 		&self,
 		message: &str,
 		options: &CommitOptions,
 		selection: &str,
 	) -> Result<(String, Vec<String>)> {
+		let _inv = InvalidateOnDrop(self);
 		if options.index_path.is_none() || !options.files.is_empty() {
 			return Err(Error::backend(
 				"git commit",
@@ -264,29 +276,26 @@ impl GitRepo {
 		options: &CommitOptions,
 		reconcile: Option<&str>,
 	) -> Result<(String, Vec<String>)> {
+		let _inv = InvalidateOnDrop(self);
 		let repo = self.gix_commit()?;
-		// Git rejects a malformed value before doing any work; reading it as
-		// `false` would silently write unsigned commits.
+		// Reject malformed `commit.gpgSign` instead of silently writing unsigned
+		// commits.
 		let sign = repo
 			.config_snapshot()
 			.try_boolean("commit.gpgSign")
-			.map_err(|err| Error::backend("git commit read commit.gpgSign", err))?
+			.map_err(be("git commit read commit.gpgSign"))?
 			.unwrap_or(false);
 		let index_path = options.index_path.as_deref();
-		// An alternate index that does not exist is a caller error, never a
-		// silent fallback to the repository's index.
+		// Missing alternate index is a caller error, never a fallback to the
+		// default index.
 		let load_index = || match index_path {
-			Some(path) => load_index_at(&repo, Some(path))?.ok_or_else(|| {
-				Error::backend("git commit", format!("index file not found: {}", path.display()))
+			Some(p) => load_index_at(&repo, Some(p))?.ok_or_else(|| {
+				Error::backend("git commit", format!("index file not found: {}", p.display()))
 			}),
 			None => load_index_or_head(&repo, "git commit"),
 		};
-		// Refuse unresolved stages before hooks or HEAD updates. Omitting
-		// stages 1-3 while writing the tree deletes those paths from the
-		// commit; `git commit` rejects them in prepare_index and does not
-		// run hooks. A pathspec commit copies only the selected paths, so
-		// conflicts elsewhere in the index must be caught here, not by
-		// `write_index_tree`.
+		// Refuse unresolved stages before hooks and before pathspec slicing can
+		// drop them.
 		let mut index = load_index()?;
 		reject_unmerged_index(&index, "git commit")?;
 		let selected_tree = (reconcile.is_some() && !options.no_verify)
@@ -294,100 +303,86 @@ impl GitRepo {
 			.transpose()?;
 		if !options.no_verify {
 			run_commit_hook(self, &repo, "pre-commit", &[], options)?;
-			// The hook may have edited the index.
 			index = load_index()?;
 			reject_unmerged_index(&index, "git commit")?;
 		}
-		let mut head = repo
-			.head()
-			.map_err(|err| Error::backend("git commit", err))?;
+		let mut head = repo.head().map_err(be("git commit"))?;
 		let old_commit = head
 			.try_peel_to_id()
-			.map_err(|err| Error::backend("git commit", err))?
+			.map_err(be("git commit"))?
 			.map(|id| id.detach());
-		if let Some(expected) = options.expected_head.as_deref() {
-			let expected = repo
-				.rev_parse_single(expected)
-				.map_err(|err| Error::backend("git commit resolve expected HEAD", err))?
-				.detach();
-			if old_commit != Some(expected) {
-				return Err(Error::HeadMoved {
-					expected: commit_head_label(Some(expected)),
-					actual:   old_commit.map(|id| id.to_hex().to_string()),
-				});
-			}
-		} else if reconcile.is_some() && old_commit.is_some() {
+		let expected_head = options
+			.expected_head
+			.as_deref()
+			.map(|s| {
+				repo
+					.rev_parse_single(s)
+					.map_err(be("git commit resolve expected HEAD"))
+					.map(|id| id.detach())
+			})
+			.transpose()?;
+		if (expected_head.is_some() && old_commit != expected_head)
+			|| (expected_head.is_none() && reconcile.is_some() && old_commit.is_some())
+		{
 			return Err(Error::HeadMoved {
-				expected: commit_head_label(None),
+				expected: commit_head_label(expected_head),
 				actual:   old_commit.map(|id| id.to_hex().to_string()),
 			});
 		}
 		let tree = if options.files.is_empty() {
 			write_index_tree(&repo, &index)?
 		} else {
-			let base = index_for_tree(
-				&repo,
-				old_commit
-					.as_ref()
-					.map(|id| commit_tree(&repo, id))
-					.transpose()?
-					.as_ref(),
-			)?;
-			let mut partial = base;
+			let base = old_commit
+				.as_ref()
+				.map(|id| commit_tree(&repo, id))
+				.transpose()?;
+			let mut partial = index_for_tree(&repo, base.as_ref())?;
 			copy_index_paths(&mut partial, &index, &options.files);
 			write_index_tree(&repo, &partial)?
 		};
 		let (parents, inherited_author) = if options.amend {
 			let id = old_commit
 				.ok_or_else(|| Error::backend("git commit", "cannot amend an unborn HEAD"))?;
-			let commit = repo
-				.find_commit(id)
-				.map_err(|err| Error::backend("git commit", err))?;
-			let parents: Vec<gix::hash::ObjectId> =
-				commit.parent_ids().map(|id| id.detach()).collect();
-			let author = commit
-				.author()
-				.map_err(|err| Error::backend("git commit", err))?
-				.to_owned()
-				.map_err(|err| Error::backend("git commit", err))?;
-			(parents, Some(author))
+			let commit = repo.find_commit(id).map_err(be("git commit"))?;
+			(
+				commit
+					.parent_ids()
+					.map(|id| id.detach())
+					.collect::<Vec<_>>(),
+				Some(
+					commit
+						.author()
+						.map_err(be("git commit"))?
+						.to_owned()
+						.map_err(be("git commit"))?,
+				),
+			)
 		} else {
 			(old_commit.into_iter().collect(), None)
 		};
 		if !options.allow_empty {
-			if let Some(parent) = parents.first() {
-				if commit_tree(&repo, parent)? == tree {
-					return Err(Error::backend("git commit", "nothing to commit, working tree clean"));
-				}
-			} else if tree == repo.empty_tree().id {
+			let unchanged = match parents.first() {
+				Some(p) => commit_tree(&repo, p)? == tree,
+				None => tree == repo.empty_tree().id,
+			};
+			if unchanged {
 				return Err(Error::backend("git commit", "nothing to commit, working tree clean"));
 			}
 		}
-		let committer = repo
-			.committer()
-			.ok_or_else(|| Error::backend("git commit", "committer identity is not configured"))?
-			.map_err(|err| Error::backend("git commit", err))?;
+		let committer = resolve_committer(&repo, "git commit")?;
 		let override_author = options.author.as_ref().map(signature_for).transpose()?;
 		let mut author_time = gix::date::parse::TimeBuf::default();
-		let author = if let Some(author) = override_author.as_ref() {
-			author.to_ref(&mut author_time)
-		} else if let Some(author) = inherited_author.as_ref() {
-			author.to_ref(&mut author_time)
-		} else {
-			repo
-				.author()
-				.ok_or_else(|| Error::backend("git commit", "author identity is not configured"))?
-				.map_err(|err| Error::backend("git commit", err))?
-		};
-		// A commit with a hook session runs its hooks as `git commit -m` does
-		// (`prepare-commit-msg`, `GIT_EDITOR=:`). Without a session the hooks
-		// and message are as callers always saw them.
+		let author = resolve_author(
+			&repo,
+			"git commit",
+			override_author.as_ref().or(inherited_author.as_ref()),
+			&mut author_time,
+		)?;
 		let git_like = options.hook_session.is_some();
-		// Not `.git/COMMIT_EDITMSG`: overlapping calls reread whichever message
-		// landed last, so the hooks edit a private file and only it is read back.
+		// Private per-call file so overlapping commits cannot overwrite each
+		// other's message.
 		let message_file = CommitMessageFile::create(&self.info().git_dir, message)?;
-		// Hooks that read `.git/COMMIT_EDITMSG` instead of `$1` still see this
-		// message, as under `git commit`.
+		let msg_arg = message_file.path.as_os_str();
 		let commit_editmsg = self.info().git_dir.join("COMMIT_EDITMSG");
 		let _ = fs::write(&commit_editmsg, message);
 		if git_like {
@@ -396,21 +391,19 @@ impl GitRepo {
 				self,
 				&repo,
 				"prepare-commit-msg",
-				&[message_file.path.as_os_str(), OsStr::new("message")],
+				&[msg_arg, OsStr::new("message")],
 				options,
 			)?;
-			// Under git `$1` is `COMMIT_EDITMSG`, so a later hook reading that
-			// file sees this hook's edit.
 			let _ = fs::copy(&message_file.path, &commit_editmsg);
 		}
 		if !options.no_verify {
-			run_commit_hook(self, &repo, "commit-msg", &[message_file.path.as_os_str()], options)?;
+			run_commit_hook(self, &repo, "commit-msg", &[msg_arg], options)?;
 		}
 		let mut message = fs::read_to_string(&message_file.path)
-			.map_err(|err| Error::backend("git commit read hook-edited message", err))?;
+			.map_err(be("git commit read hook-edited message"))?;
 		if git_like {
-			// Differs from git: it also treats a sign-off-only message as empty
-			// and honours `commit.cleanup`; this checks for blanks only.
+			// Differs from git: checks blanks only (ignores sign-off-only and
+			// `commit.cleanup`).
 			if message
 				.bytes()
 				.all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
@@ -420,8 +413,6 @@ impl GitRepo {
 					"Aborting commit due to empty commit message.",
 				));
 			}
-			// Git always ends the stored message with a newline, whatever a hook
-			// did.
 			if !message.ends_with('\n') {
 				message.push('\n');
 			}
@@ -432,13 +423,13 @@ impl GitRepo {
 		} else {
 			repo
 				.new_commit_as(committer, author, message, tree, parents)
-				.map_err(|err| Error::backend("git commit", err))?
+				.map_err(be("git commit"))?
 				.id
 		};
 		let prepared_index = if let Some(selection) = reconcile {
 			let hook_patch = match selected_tree {
-				Some(selected) if selected != tree => {
-					self.diff_tree(&selected.to_hex().to_string(), &tree.to_hex().to_string(), true)?
+				Some(sel) if sel != tree => {
+					self.diff_tree(&sel.to_hex().to_string(), &tree.to_hex().to_string(), true)?
 				},
 				_ => String::new(),
 			};
@@ -447,41 +438,29 @@ impl GitRepo {
 			None
 		};
 		let expected = old_commit
-			.map_or(gix::refs::transaction::PreviousValue::MustNotExist, |old| {
-				gix::refs::transaction::PreviousValue::MustExistAndMatch(old.into())
-			});
-		let edit = repo.edit_reference(gix::refs::transaction::RefEdit {
-			change: gix::refs::transaction::Change::Update {
-				log: gix::refs::transaction::LogChange {
-					mode:                gix::refs::transaction::RefLog::AndReference,
-					force_create_reflog: false,
-					message:             if options.amend {
-						"commit (amend)"
-					} else {
-						"commit"
-					}
-					.into(),
-				},
-				expected,
-				new: gix::refs::Target::Object(id),
+			.map_or(PreviousValue::MustNotExist, |old| PreviousValue::MustExistAndMatch(old.into()));
+		let edit = ref_update_edit(
+			"HEAD",
+			id,
+			expected,
+			if options.amend {
+				"commit (amend)"
+			} else {
+				"commit"
 			},
-			name:   "HEAD"
-				.try_into()
-				.map_err(|err| Error::backend("git commit", err))?,
-			deref:  true,
-		});
-		if let Err(err) = edit {
-			// HEAD moved after the check above, inside the hook/signing window:
-			// the swap lost, which is the `HeadMoved` this option documents, not
-			// a backend failure. Everything else keeps its backend error.
-			if let Some(moved) = head_moved_at_commit(old_commit, &err) {
-				return Err(moved);
-			}
-			return Err(Error::backend("git commit", err));
+			false,
+			true,
+			"git commit",
+		)?;
+		if let Err(err) = repo.edit_reference(edit) {
+			return Err(
+				head_moved_at_commit(old_commit, &err)
+					.unwrap_or_else(|| Error::backend("git commit", err)),
+			);
 		}
-		let notes = if let Some((lock, mut notes)) = prepared_index {
-			// As in Git, publish the written index after the ref swap succeeds.
-			// A failed swap drops the lock and leaves the original index in place.
+		let mut notes = Vec::new();
+		if let Some((lock, mut n)) = prepared_index {
+			notes.append(&mut n);
 			if let Err(err) = lock.commit() {
 				notes.push(format!(
 					"Commit {id} was published, but the prepared shared index could not be installed \
@@ -489,17 +468,13 @@ impl GitRepo {
 					err.error
 				));
 			}
-			notes
-		} else {
-			Vec::new()
-		};
+		}
 		let _ = run_commit_hook(self, &repo, "post-commit", &[], options);
 		Ok((id.to_hex().to_string(), notes))
 	}
 
 	/// Write a commit object for `tree` on top of `parents` without touching
-	/// HEAD, the index, any ref, or the worktree (`git commit-tree`). No hooks
-	/// run. Returns the new commit id.
+	/// HEAD, index, or worktree.
 	pub fn commit_tree(
 		&self,
 		tree: &str,
@@ -507,43 +482,39 @@ impl GitRepo {
 		message: &str,
 		author: Option<&CommitAuthor>,
 	) -> Result<String> {
+		let _inv = InvalidateOnDrop(self);
 		let repo = self.gix()?;
 		let tree = resolve_tree(&repo, tree)?;
 		let parents = parents
 			.iter()
-			.map(|parent| resolve_commit(&repo, parent))
+			.map(|p| resolve_commit(&repo, p))
 			.collect::<Result<Vec<_>>>()?;
-		let committer = repo
-			.committer()
-			.ok_or_else(|| Error::backend("git commit-tree", "committer identity is not configured"))?
-			.map_err(|err| Error::backend("git commit-tree", err))?;
+		let committer = resolve_committer(&repo, "git commit-tree")?;
 		let override_author = author.map(signature_for).transpose()?;
 		let mut author_time = gix::date::parse::TimeBuf::default();
-		let author = if let Some(author) = override_author.as_ref() {
-			author.to_ref(&mut author_time)
-		} else {
-			repo
-				.author()
-				.ok_or_else(|| Error::backend("git commit-tree", "author identity is not configured"))?
-				.map_err(|err| Error::backend("git commit-tree", err))?
-		};
-		let commit = repo
+		let author =
+			resolve_author(&repo, "git commit-tree", override_author.as_ref(), &mut author_time)?;
+		Ok(repo
 			.new_commit_as(committer, author, message, tree, parents)
-			.map_err(|err| Error::backend("git commit-tree", err))?;
-		Ok(commit.id.to_hex().to_string())
+			.map_err(be("git commit-tree"))?
+			.id
+			.to_hex()
+			.to_string())
 	}
 
 	/// Checkout a branch or detached revision without overwriting local changes.
 	pub fn checkout(&self, rev: &str) -> Result<()> {
+		let _inv = InvalidateOnDrop(self);
 		let repo = self.gix()?;
 		let (target, symbolic) = resolve_checkout_target(&repo, rev)?;
 		checkout_tree(self, &repo, target, false)?;
-		write_head(self.info().head_path.as_path(), symbolic.as_deref(), target)?;
+		write_head(&self.info().head_path, symbolic.as_deref(), target)?;
 		Ok(())
 	}
 
 	/// Create or force-move a local branch.
 	pub fn create_branch(&self, name: &str, start: &str, force: bool) -> Result<()> {
+		let _inv = InvalidateOnDrop(self);
 		let repo = self.gix()?;
 		let id = resolve_commit(&repo, start)?;
 		let full = format!("refs/heads/{name}");
@@ -557,27 +528,27 @@ impl GitRepo {
 			));
 		}
 		let constraint = if force {
-			gix::refs::transaction::PreviousValue::Any
+			PreviousValue::Any
 		} else {
-			gix::refs::transaction::PreviousValue::MustNotExist
+			PreviousValue::MustNotExist
 		};
-		// git's reflog tells a `-f` move apart from a creation.
 		let exists = force
 			&& repo
 				.try_find_reference(&full)
-				.map_err(|e| Error::backend("git branch", e))?
+				.map_err(be("git branch"))?
 				.is_some();
-		let message = if exists {
+		let msg = if exists {
 			format!("branch: Reset to {start}")
 		} else {
 			format!("branch: Created from {start}")
 		};
-		update_reference(&repo, "git branch", &full, id, constraint, &message, false)?;
+		update_reference(&repo, "git branch", &full, id, constraint, &msg, false)?;
 		Ok(())
 	}
 
 	/// Delete a local branch, returning false for missing or unsafe deletion.
 	pub fn delete_branch(&self, name: &str, force: bool) -> Result<bool> {
+		let _inv = InvalidateOnDrop(self);
 		let repo = self.gix()?;
 		let full = format!("refs/heads/{name}");
 		if branch_is_checked_out(&self.info().common_dir, &full) {
@@ -586,38 +557,33 @@ impl GitRepo {
 		let Ok(mut reference) = repo.find_reference(&full) else {
 			return Ok(false);
 		};
-		let id = match reference.peel_to_id() {
-			Ok(id) => id.detach(),
-			Err(_) => return Ok(false),
+		let Ok(id) = reference.peel_to_id().map(|id| id.detach()) else {
+			return Ok(false);
 		};
 		if !force {
 			let Ok(head) = repo.head_commit() else {
 				return Ok(false);
 			};
-			let mut walk = head
+			if !head
 				.ancestors()
 				.all()
-				.map_err(|err| Error::backend("git branch", err))?;
-			let merged = walk.any(|item| item.is_ok_and(|info| info.id == id));
-			if !merged {
+				.map_err(be("git branch"))?
+				.any(|item| item.is_ok_and(|info| info.id == id))
+			{
 				return Ok(false);
 			}
 		}
-		let edit = gix::refs::transaction::RefEdit {
-			change: gix::refs::transaction::Change::Delete {
-				expected: gix::refs::transaction::PreviousValue::MustExistAndMatch(id.into()),
-				log:      gix::refs::transaction::RefLog::AndReference,
-			},
-			name:   full
-				.try_into()
-				.map_err(|err| Error::backend("git branch", err))?,
-			deref:  false,
+		let change = Change::Delete {
+			expected: PreviousValue::MustExistAndMatch(id.into()),
+			log:      RefLog::AndReference,
 		};
+		let edit = RefEdit { change, name: full.try_into().map_err(be("git branch"))?, deref: false };
 		Ok(repo.edit_reference(edit).is_ok())
 	}
 
 	/// Create a branch at HEAD and switch to it without touching files.
 	pub fn checkout_new_branch(&self, name: &str) -> Result<()> {
+		let _inv = InvalidateOnDrop(self);
 		self.create_branch(name, "HEAD", false)?;
 		fs::write(&self.info().head_path, format!("ref: refs/heads/{name}\n"))?;
 		Ok(())
@@ -625,51 +591,47 @@ impl GitRepo {
 
 	/// Restore index and/or worktree paths from a selected source.
 	pub fn restore(&self, options: &RestoreOptions) -> Result<()> {
+		let _inv = InvalidateOnDrop(self);
 		let repo = self.gix()?;
 		let restore_worktree = options.worktree || !options.staged;
 		let mut index = load_index_or_head(&repo, "git restore")?;
 		if options.staged {
 			let source = resolve_tree(&repo, options.source.as_deref().unwrap_or("HEAD"))?;
-			let source_index = index_for_tree(&repo, Some(&source))?;
-			copy_index_paths(&mut index, &source_index, &options.files);
-			index
-				.write(INDEX_WRITE)
-				.map_err(|e| Error::backend("git restore", e))?;
+			copy_index_paths(&mut index, &index_for_tree(&repo, Some(&source))?, &options.files);
+			index.write(INDEX_WRITE).map_err(be("git restore"))?;
 		}
 		if restore_worktree {
-			let source_index = if let Some(source) = options.source.as_deref() {
-				index_for_tree(&repo, Some(&resolve_tree(&repo, source)?))?
-			} else {
-				index
+			let src = match options.source.as_deref() {
+				Some(s) => index_for_tree(&repo, Some(&resolve_tree(&repo, s)?))?,
+				None => index,
 			};
-			restore_index_paths(self.root(), &repo, &source_index, &options.files)?;
+			restore_index_paths(self.root(), &repo, &src, &options.files)?;
 		}
 		Ok(())
 	}
 
-	/// Write the checkout's uncommitted changes to tracked files as a stash
-	/// commit, leaving the working tree, the index, and the stash list as they
-	/// are. `None` when nothing is uncommitted. Git cannot record unmerged
-	/// entries, so this fails mid-conflict.
+	/// Record uncommitted changes to tracked files as a stash commit without
+	/// mutating state.
 	pub fn stash_create(&self) -> Result<Option<String>> {
-		let create = ["stash", "create"].map(str::to_owned);
-		let created = super::cli::run_sync(self.root(), &create, super::cli::COMMAND_TIMEOUT)?
-			.into_checked(&create)?;
-		let id = created.stdout.trim();
+		let _inv = InvalidateOnDrop(self);
+		let args = ["stash", "create"].map(str::to_owned);
+		let out = super::cli::run_sync(self.root(), &args, super::cli::COMMAND_TIMEOUT)?
+			.into_checked(&args)?;
+		let id = out.stdout.trim();
 		Ok((!id.is_empty()).then(|| id.to_owned()))
 	}
 
 	/// Point `reference` at `id`, recording `message` on its reflog.
 	pub fn record_ref(&self, reference: &str, id: &str, message: &str) -> Result<()> {
-		let update =
-			["update-ref", "--create-reflog", "-m", message, reference, id].map(str::to_owned);
-		super::cli::run_sync(self.root(), &update, super::cli::COMMAND_TIMEOUT)?
-			.into_checked(&update)?;
+		let _inv = InvalidateOnDrop(self);
+		let args = ["update-ref", "--create-reflog", "-m", message, reference, id].map(str::to_owned);
+		super::cli::run_sync(self.root(), &args, super::cli::COMMAND_TIMEOUT)?.into_checked(&args)?;
 		Ok(())
 	}
 
 	/// Reset HEAD, index, and optionally the worktree to a target commit.
 	pub fn reset(&self, mode: ResetMode, target: Option<&str>) -> Result<()> {
+		let _inv = InvalidateOnDrop(self);
 		let repo = self.gix()?;
 		let id = resolve_commit(&repo, target.unwrap_or("HEAD"))?;
 		if mode == ResetMode::Hard {
@@ -683,76 +645,65 @@ impl GitRepo {
 
 	/// Remove untracked files and directories according to ignore mode.
 	pub fn clean(&self, options: &CleanOptions) -> Result<()> {
+		let _inv = InvalidateOnDrop(self);
 		self.clean_with(options, remove_existing)
 	}
 
-	/// [`Self::clean`], removing each entry with `remove`.
 	fn clean_with(
 		&self,
 		options: &CleanOptions,
 		remove: impl Fn(&Path) -> Result<()>,
 	) -> Result<()> {
-		// `.` (and `./`) normalize to "" and mean "everything", so they drop out
-		// of the restriction set. A literally empty string is rejected the way
-		// git rejects it instead of silently widening to the whole worktree.
+		let _inv = InvalidateOnDrop(self);
+		// `.`/`./` normalize to "" ("everything"); a literally empty pathspec is
+		// rejected like git.
 		let mut paths = BTreeSet::new();
 		for raw in &options.paths {
 			if raw.is_empty() {
 				return Err(Error::backend("git clean", "empty string is not a valid pathspec"));
 			}
-			let normalized = normalize_stage_path(raw);
-			if !normalized.is_empty() {
-				paths.insert(normalized);
+			let norm = normalize_stage_path(raw);
+			if !norm.is_empty() {
+				paths.insert(norm);
 			}
 		}
-
-		// Fresh open: the cached handle snapshots config, so a
-		// `core.excludesFile` configured after first use would be missed and
-		// its excluded files deleted.
+		// Fresh handle so a `core.excludesFile` set after open is observed.
 		let repo = self.gix_fresh()?;
-		let mut platform =
-			status_with_index(&repo, "git clean", load_index_or_head(&repo, "git clean")?)?
-				.untracked_files(gix::status::UntrackedFiles::Files);
 		let emit_ignored = options.include_ignored || options.ignored_only;
-		let for_deletion = if emit_ignored {
-			gix::dir::walk::ForDeletionMode::FindNonBareRepositoriesInIgnoredDirectories
+		let mode = if emit_ignored {
+			ForDeletionMode::FindNonBareRepositoriesInIgnoredDirectories
 		} else {
-			gix::dir::walk::ForDeletionMode::IgnoredDirectoriesCanHideNestedRepositories
+			ForDeletionMode::IgnoredDirectoriesCanHideNestedRepositories
 		};
-		platform = platform.dirwalk_options(|opts| {
-			let opts = opts
-				.emit_empty_directories(true)
-				.for_deletion(Some(for_deletion));
-			if emit_ignored {
-				opts.emit_ignored(Some(gix::dir::walk::EmissionMode::Matching))
-			} else {
-				opts
-			}
-		});
-
+		let platform =
+			status_with_index(&repo, "git clean", load_index_or_head(&repo, "git clean")?)?
+				.untracked_files(UntrackedFiles::Files)
+				.dirwalk_options(|o| {
+					let o = o.emit_empty_directories(true).for_deletion(Some(mode));
+					if emit_ignored {
+						o.emit_ignored(Some(EmissionMode::Matching))
+					} else {
+						o
+					}
+				});
 		let iter = platform
 			.into_index_worktree_iter(
 				paths
 					.iter()
-					.map(|path| literal_pathspec(path).into_bytes().into()),
+					.map(|p| literal_pathspec(p).into_bytes().into()),
 			)
-			.map_err(|e| Error::backend("git clean", e))?;
-
+			.map_err(be("git clean"))?;
 		for item in iter {
-			let item = item.map_err(|e| Error::backend("git clean", e))?;
-			let gix::status::index_worktree::Item::DirectoryContents { entry, .. } = item else {
+			let IwItem::DirectoryContents { entry, .. } = item.map_err(be("git clean"))? else {
 				continue;
 			};
-			if entry.disk_kind == Some(gix::dir::entry::Kind::Repository) {
+			if entry.disk_kind == Some(DirKind::Repository) {
 				continue;
 			}
-			let wanted = if options.ignored_only {
-				matches!(entry.status, gix::dir::entry::Status::Ignored(_))
-			} else if options.include_ignored {
-				entry.status == gix::dir::entry::Status::Untracked
-					|| matches!(entry.status, gix::dir::entry::Status::Ignored(_))
-			} else {
-				entry.status == gix::dir::entry::Status::Untracked
+			let wanted = match entry.status {
+				DirStatus::Ignored(_) => options.ignored_only || options.include_ignored,
+				DirStatus::Untracked => !options.ignored_only,
+				_ => false,
 			};
 			if !wanted {
 				continue;
@@ -766,80 +717,47 @@ impl GitRepo {
 
 	/// Replace an index file with the entries from `treeish`.
 	pub fn read_tree(&self, treeish: &str, index_path: Option<&Path>) -> Result<()> {
-		let repo = self.gix()?;
-		let tree = resolve_tree(&repo, treeish)?;
-		let mut index = repo
-			.index_from_tree(&tree)
-			.map_err(|e| Error::backend("git read-tree", e))?;
-		if let Some(path) = index_path {
-			index.set_path(path);
-		}
-		index
-			.write(INDEX_WRITE)
-			.map_err(|e| Error::backend("git read-tree", e))
+		let _inv = InvalidateOnDrop(self);
+		self.write_tree_index(treeish, index_path, false)
 	}
 
-	/// Write bytes as a blob and return its full object id.
-	pub fn write_blob(&self, bytes: &[u8]) -> Result<String> {
-		self
-			.gix()?
-			.write_blob(bytes)
-			.map(|id| id.detach().to_hex().to_string())
-			.map_err(|err| Error::backend("git write blob", err))
-	}
-
-	/// Seed a private index from `treeish`, retaining the shared index's
-	/// sparse-checkout exclusions.
-	///
-	/// Hooks run against the private index; without skip-worktree bits they see
-	/// excluded paths as deletions.
+	/// Seed a private index from `treeish`, keeping the shared index's sparse
+	/// exclusions.
 	pub fn read_tree_keeping_sparse(&self, treeish: &str, index_path: &Path) -> Result<()> {
+		let _inv = InvalidateOnDrop(self);
+		self.write_tree_index(treeish, Some(index_path), true)
+	}
+
+	fn write_tree_index(
+		&self,
+		treeish: &str,
+		index_path: Option<&Path>,
+		keep_sparse: bool,
+	) -> Result<()> {
+		let _inv = InvalidateOnDrop(self);
 		let repo = self.gix()?;
-		let tree = resolve_tree(&repo, treeish)?;
 		let mut index = repo
-			.index_from_tree(&tree)
-			.map_err(|e| Error::backend("git read-tree", e))?;
-		let shared = load_index_or_head(&repo, "git read-tree")?;
-		mark_skipped_like(&mut index, &shared);
-		index.set_path(index_path);
-		index
-			.write(INDEX_WRITE)
-			.map_err(|e| Error::backend("git read-tree", e))
+			.index_from_tree(&resolve_tree(&repo, treeish)?)
+			.map_err(be("git read-tree"))?;
+		if keep_sparse {
+			mark_skipped_like(&mut index, &*load_index_or_head(&repo, "git read-tree")?);
+		}
+		if let Some(p) = index_path {
+			index.set_path(p);
+		}
+		index.write(INDEX_WRITE).map_err(be("git read-tree"))
 	}
 
 	/// Write an index as a tree object and return its object id.
 	pub fn write_tree(&self, index_path: Option<&Path>) -> Result<String> {
+		let _inv = InvalidateOnDrop(self);
 		let repo = self.gix()?;
 		let index = match index_path {
-			Some(path) => gix::index::File::at(path, repo.object_hash(), false, Default::default())
-				.map_err(|e| Error::backend("git write-tree", e))?,
-			None => repo
-				.open_index()
-				.map_err(|e| Error::backend("git write-tree", e))?,
+			Some(p) => IndexFile::at(p, repo.object_hash(), false, Default::default())
+				.map_err(be("git write-tree"))?,
+			None => repo.open_index().map_err(be("git write-tree"))?,
 		};
 		Ok(write_index_tree(&repo, &index)?.to_hex().to_string())
-	}
-
-	/// Set one repository-local configuration value while preserving formatting.
-	pub fn config_set(&self, key: &str, value: &str) -> Result<()> {
-		set_config_file(&self.info().common_dir.join("config"), key, value)
-	}
-
-	/// Add a remote idempotently when its URL already matches.
-	pub fn remote_add(&self, name: &str, url: &str) -> Result<()> {
-		let key = format!("remote.{name}.url");
-		let repo = self.gix()?;
-		if let Some(existing) = repo.config_snapshot().string(&key) {
-			let existing = existing.to_str_lossy();
-			if existing == url {
-				return Ok(());
-			}
-			return Err(Error::backend(
-				"git remote add",
-				format!("remote {name} already exists with URL {existing}, expected {url}"),
-			));
-		}
-		self.config_set(&key, url)
 	}
 
 	/// Create a linked worktree and materialize its checkout.
@@ -849,6 +767,7 @@ impl GitRepo {
 		ref_name: &str,
 		options: WorktreeAddOptions,
 	) -> Result<WorktreeAddResult> {
+		let _inv = InvalidateOnDrop(self);
 		let repo = self.gix()?;
 		let id = resolve_commit(&repo, ref_name)?;
 		if path.exists() && fs::read_dir(path)?.next().is_some() {
@@ -857,17 +776,11 @@ impl GitRepo {
 				"destination already exists and is not empty",
 			));
 		}
-		if options.keep_changes {
-			let source_head = repo
-				.head_id()
-				.map_err(|e| Error::backend("git worktree add", e))?
-				.detach();
-			if source_head != id {
-				return Err(Error::backend(
-					"git worktree add",
-					"keeping uncommitted changes requires the target to be the source HEAD",
-				));
-			}
+		if options.keep_changes && repo.head_id().map_err(be("git worktree add"))?.detach() != id {
+			return Err(Error::backend(
+				"git worktree add",
+				"keeping uncommitted changes requires the target to be the source HEAD",
+			));
 		}
 		let head = if options.detach {
 			id.to_hex().to_string()
@@ -885,22 +798,21 @@ impl GitRepo {
 			}
 			if repo
 				.try_find_reference(&full)
-				.map_err(|e| Error::backend("git worktree add", e))?
+				.map_err(be("git worktree add"))?
 				.is_none()
 			{
 				update_reference(
 					&repo,
 					"git worktree add",
-					full.as_str(),
+					&full,
 					id,
-					gix::refs::transaction::PreviousValue::MustNotExist,
+					PreviousValue::MustNotExist,
 					"branch: Created from worktree add",
 					false,
 				)?;
 			}
 			format!("ref: {full}")
 		};
-
 		let preferred = match options.clone {
 			WorktreeClone::Off => None,
 			WorktreeClone::Auto => Some(None),
@@ -910,9 +822,7 @@ impl GitRepo {
 		if let Some(preferred) = preferred {
 			for kind in lina_agent_runtime_iso::clone_candidates(preferred) {
 				match self.worktree_add_cloned(path, id, &head, kind, options.keep_changes) {
-					Ok(()) => {
-						return Ok(WorktreeAddResult { cloned_with: Some(kind), clone_error });
-					},
+					Ok(()) => return Ok(WorktreeAddResult { cloned_with: Some(kind), clone_error }),
 					Err(err) => {
 						clone_error = Some(err.to_string());
 						cleanup_worktree_add(path, &self.info().common_dir);
@@ -920,102 +830,65 @@ impl GitRepo {
 				}
 			}
 		}
-
 		fs::create_dir_all(path)?;
 		let admin = register_worktree(path, &self.info().common_dir, &head)?;
 		let linked = Self::require(path)?;
-		let linked_repo = linked.gix()?;
-		checkout_tree(&linked, &linked_repo, id, true)?;
+		checkout_tree(&linked, &linked.gix()?, id, true)?;
 		if options.keep_changes {
 			self.seed_worktree_changes(path, &admin, id)?;
 		}
 		Ok(WorktreeAddResult { cloned_with: None, clone_error })
 	}
 
-	/// Paths under the source root, relative to it, that a clone into `path`
-	/// must leave out: `path` itself and every other worktree of the repository.
-	fn clone_holes(&self, path: &Path) -> Result<Vec<PathBuf>> {
-		let root = fs::canonicalize(self.root())?;
-		let mut holes = Vec::new();
-		let mut add = |candidate: PathBuf| {
-			if let Ok(relative) = candidate.strip_prefix(&root)
-				&& !relative.as_os_str().is_empty()
-			{
-				holes.push(relative.to_path_buf());
-			}
-		};
-		add(canonical_target(path)?);
-		for worktree in self.worktrees()? {
-			if let Ok(canonical) = fs::canonicalize(&worktree.path) {
-				add(canonical);
-			}
-		}
-		Ok(holes)
-	}
-
-	/// Replicate the source checkout's uncommitted state onto a worktree at
-	/// `path` freshly checked out at the source `HEAD` (`head_commit`): copy
-	/// every staged, dirty tracked, and untracked file (deleting what the
-	/// source deleted), then install the source index so staged hunks stay
-	/// staged, with its stat cache rebased onto the files now on disk.
-	fn seed_worktree_changes(
-		&self,
-		path: &Path,
-		admin: &Path,
-		head_commit: gix::hash::ObjectId,
-	) -> Result<()> {
+	/// Copy uncommitted state onto a fresh checkout at source HEAD and install
+	/// the source index.
+	fn seed_worktree_changes(&self, path: &Path, admin: &Path, head_commit: ObjectId) -> Result<()> {
 		let repo = self.gix()?;
 		let (dirty_tracked, untracked) = collect_clone_reconciliation_paths(&repo)?;
-		// One snapshot of the source index decides which paths to copy and is
-		// what gets installed, so a concurrent `git add` in the source cannot
-		// split the two.
-		let source_index = if self.info().git_dir.join("index").is_file() {
-			Some(load_index_or_empty(&repo, "git worktree add")?)
-		} else {
-			None
-		};
-		// The checkout wrote `HEAD` content, so paths whose index entry differs
-		// from `HEAD` (staged edits, additions, and deletions) need the source
-		// bytes too, even when the source worktree matches its index.
+		let source_index = self
+			.info()
+			.git_dir
+			.join("index")
+			.is_file()
+			.then(|| load_index_or_empty(&repo, "git worktree add"))
+			.transpose()?;
 		let staged = match &source_index {
-			Some(source_index) => {
-				let head_index = repo
+			Some(idx) => index_diff_paths(
+				idx,
+				&repo
 					.index_from_tree(&commit_tree(&repo, &head_commit)?)
-					.map_err(|err| Error::backend("git worktree add", err))?;
-				index_diff_paths(source_index, &head_index)
-			},
+					.map_err(be("git worktree add"))?,
+			),
 			None => BTreeSet::new(),
 		};
-
-		for relative in dirty_tracked.iter().chain(&untracked).chain(&staged) {
-			copy_worktree_path(self.root(), path, relative.as_bstr())?;
+		for rel in dirty_tracked.iter().chain(&untracked).chain(&staged) {
+			copy_worktree_path(self.root(), path, rel.as_bstr())?;
 		}
 		let Some(mut index) = source_index else {
 			return Ok(());
 		};
-		// The source stat cache describes the source files. Checkout filters
-		// (e.g. `core.autocrlf`) can write clean files at a different size, and
-		// git reports a size mismatch as modified without hashing the content.
+		// Rebase clean stats (filters such as `core.autocrlf` can alter file
+		// sizes).
 		refresh_clean_index_stats(&mut index, path, &dirty_tracked)?;
 		index.set_path(admin.join("index"));
-		index
-			.write(INDEX_WRITE)
-			.map_err(|err| Error::backend("git worktree add", err))
+		index.write(INDEX_WRITE).map_err(be("git worktree add"))
 	}
 
 	fn worktree_add_cloned(
 		&self,
 		path: &Path,
-		id: gix::hash::ObjectId,
+		id: ObjectId,
 		head: &str,
 		kind: lina_agent_runtime_iso::BackendKind,
 		keep_changes: bool,
 	) -> Result<()> {
 		let repo = self.gix()?;
 		for key in ["core.sparseCheckout", "core.splitIndex"] {
-			if repo.config_snapshot().string(key).is_some_and(|value| {
-				!matches!(value.to_str_lossy().as_ref(), "false" | "no" | "off" | "0")
-			}) {
+			if repo
+				.config_snapshot()
+				.string(key)
+				.is_some_and(|v| !matches!(v.to_str_lossy().as_ref(), "false" | "no" | "off" | "0"))
+			{
 				return Err(Error::backend("git worktree add", format!("{key} is enabled")));
 			}
 		}
@@ -1023,141 +896,101 @@ impl GitRepo {
 		if !source_index.is_file() {
 			return Err(Error::backend("git worktree add", "source index is missing"));
 		}
-
-		// The destination and the other worktrees may sit inside the source
-		// (`.worktrees/x`): cloning them would copy the clone into itself and
-		// drag other checkouts along.
-		let holes = self.clone_holes(path)?;
+		// Skip the destination and sibling worktrees when nested inside the
+		// source root.
+		let root = fs::canonicalize(self.root())?;
+		let holes: Vec<_> = std::iter::once(canonical_target(path)?)
+			.chain(
+				self
+					.worktrees()?
+					.into_iter()
+					.filter_map(|wt| fs::canonicalize(&wt.path).ok()),
+			)
+			.filter_map(|c| {
+				c.strip_prefix(&root)
+					.ok()
+					.filter(|r| !r.as_os_str().is_empty())
+					.map(Path::to_path_buf)
+			})
+			.collect();
 		clone_tree_with_holes(lina_agent_runtime_iso::backend(kind), self.root(), path, &holes, true)
-			.map_err(|err| Error::backend("git worktree add", err))?;
+			.map_err(be("git worktree add"))?;
 		let admin = register_worktree(path, &self.info().common_dir, head)?;
 		fs::copy(&source_index, admin.join("index"))?;
-
 		let (dirty_tracked, _) = collect_clone_reconciliation_paths(&repo)?;
 		let linked = Self::require(path)?;
 		let linked_repo = linked.gix()?;
 		let mut current = load_index_or_empty(&linked_repo, "git worktree add")?;
-		// Backends may clone entire subtrees atomically. Apply the same
-		// nonrelocatable-directory policy to every backend's disposable copy,
-		// independently of Git's ignore rules.
 		let excluded = prune_nonrelocatable_clone_dirs(path, &current)?;
-		if keep_changes {
-			// Environment artifacts are never portable, but tracked edits
-			// beneath an excluded directory still belong to the user.
-			if !excluded.is_empty() {
-				for entry in current.entries() {
-					let relative = entry.path(&current);
-					if relative
-						.to_path_lossy()
-						.ancestors()
-						.any(|parent| excluded.contains(parent))
-					{
-						copy_worktree_path(self.root(), path, relative)?;
-					}
-				}
-			}
-			// The clone already mirrors the source's live tree and the copied
-			// index carries its staged state. Only the stat cache is stale
-			// (new inodes); refresh it for entries the source reports clean so
-			// dirty files still hash on the next status.
-			refresh_clean_index_stats(&mut current, path, &dirty_tracked)?;
-			return current
-				.write(INDEX_WRITE)
-				.map_err(|err| Error::backend("git worktree add", err));
-		}
-		let tree = commit_tree(&linked_repo, &id)?;
-		let mut target = linked_repo
-			.index_from_tree(&tree)
-			.map_err(|err| Error::backend("git worktree add", err))?;
-
-		let differing = index_diff_paths(&current, &target);
-		let (write_paths, removed): (BTreeSet<BString>, BTreeSet<BString>) = differing
-			.into_iter()
-			.partition(|entry_path| target.entry_by_path(entry_path.as_bstr()).is_some());
-		let mut delete = removed;
-		delete.extend(
-			dirty_tracked
-				.iter()
-				.filter(|entry_path| target.entry_by_path(entry_path.as_bstr()).is_none())
-				.cloned(),
-		);
-
-		let mut write = write_paths;
-		if !excluded.is_empty() {
-			write.extend(target.entries().iter().filter_map(|entry| {
-				let relative = entry.path(&target);
-				relative
+		let under_excluded = |rel: &BStr| {
+			!excluded.is_empty()
+				&& rel
 					.to_path_lossy()
 					.ancestors()
-					.any(|parent| excluded.contains(parent))
-					.then(|| relative.to_owned())
+					.any(|p| excluded.contains(p))
+		};
+		if keep_changes {
+			for entry in current.entries() {
+				let rel = entry.path(&current);
+				if under_excluded(rel) {
+					copy_worktree_path(self.root(), path, rel)?;
+				}
+			}
+			refresh_clean_index_stats(&mut current, path, &dirty_tracked)?;
+			return current.write(INDEX_WRITE).map_err(be("git worktree add"));
+		}
+		let mut target = linked_repo
+			.index_from_tree(&commit_tree(&linked_repo, &id)?)
+			.map_err(be("git worktree add"))?;
+		let (mut write, mut delete): (BTreeSet<_>, BTreeSet<_>) = index_diff_paths(&current, &target)
+			.into_iter()
+			.partition(|p| target.entry_by_path(p.as_bstr()).is_some());
+		for p in &dirty_tracked {
+			if target.entry_by_path(p.as_bstr()).is_some() {
+				write.insert(p.clone());
+			} else {
+				delete.insert(p.clone());
+			}
+		}
+		if !excluded.is_empty() {
+			write.extend(target.entries().iter().filter_map(|e| {
+				let r = e.path(&target);
+				under_excluded(r).then(|| r.to_owned())
 			}));
 		}
-		write.extend(
-			dirty_tracked
-				.iter()
-				.filter(|entry_path| target.entry_by_path(entry_path.as_bstr()).is_some())
-				.cloned(),
-		);
-
-		// The clone carries the source's permission bits, so open each real
-		// directory leading to an entry about to be removed or written. Behind
-		// a symlinked ancestor the entry may lie outside the clone: leave it,
-		// and gix replaces that ancestor with a directory on write.
+		// Unlock real ancestor dirs only; leave entries behind symlinks
+		// untouched.
 		let mut open = HashSet::new();
-		for relative in &delete {
-			let full = path.join(relative.to_path_lossy());
+		for rel in &delete {
+			let full = path.join(rel.to_path_lossy());
 			if !unlock_parents(path, &full, &mut open)? {
 				continue;
 			}
 			match fs::remove_file(&full) {
 				Ok(()) => prune_empty_parents(path, full.parent(), &BTreeSet::new())?,
-				Err(err) if err.kind() == std::io::ErrorKind::NotFound => {},
-				Err(err) => return Err(err.into()),
+				Err(e) if e.kind() == ErrorKind::NotFound => {},
+				Err(e) => return Err(e.into()),
 			}
 		}
-		// gix overwrites an existing file in place, which a read-only copy
-		// refuses, and clears a colliding directory with a plain
-		// `remove_dir_all`, which a read-only subtree refuses. Clear each target
-		// first so gix creates it fresh, as git's checkout does; submodule
-		// checkouts stay.
-		for relative in &write {
+		// Pre-clear non-gitlink targets so read-only files/dirs cannot block gix
+		// checkout.
+		for rel in &write {
 			let gitlink = target
-				.entry_by_path(relative.as_bstr())
-				.is_some_and(|entry| entry.mode == gix::index::entry::Mode::COMMIT);
-			let full = path.join(relative.to_path_lossy());
+				.entry_by_path(rel.as_bstr())
+				.is_some_and(|e| e.mode == Mode::COMMIT);
+			let full = path.join(rel.to_path_lossy());
 			if !gitlink && unlock_parents(path, &full, &mut open)? {
 				force_remove(path, &full)?;
 			}
 		}
-
-		// `remove_entries` keeps the path backing even when it drops every
-		// entry, and gix's checkout asserts the two are empty together; a
-		// clone that already matches the target tree must not enter it.
+		// Skip checkout when `write` is empty (gix asserts empty entries match
+		// empty path buffer).
 		let changed = if write.is_empty() {
 			None
 		} else {
 			let mut changed = target.clone();
-			changed.remove_entries(|_, entry_path, _| !write.contains(entry_path));
-			let mut checkout_options = linked_repo
-				.checkout_options(gix::worktree::stack::state::attributes::Source::IdMapping)
-				.map_err(|err| Error::backend("git worktree add", err))?;
-			checkout_options.overwrite_existing = true;
-			let progress = gix::progress::Discard;
-			let interrupt = std::sync::atomic::AtomicBool::new(false);
-			let outcome = gix::worktree::state::checkout(
-				&mut changed,
-				path,
-				linked_repo
-					.objects
-					.into_arc()
-					.map_err(|err| Error::backend("git worktree add", err))?,
-				&progress,
-				&progress,
-				&interrupt,
-				checkout_options,
-			)
-			.map_err(|err| Error::backend("git worktree add", with_causes(&err)))?;
+			changed.remove_entries(|_, p, _| !write.contains(p));
+			let outcome = run_gix_checkout(&linked_repo, &mut changed, path, "git worktree add")?;
 			if !outcome.collisions.is_empty() || !outcome.errors.is_empty() {
 				return Err(Error::backend(
 					"git worktree add",
@@ -1170,45 +1003,27 @@ impl GitRepo {
 			}
 			Some(changed)
 		};
-
 		for (entry, entry_path) in target.entries_mut_with_paths() {
-			if let Some(written) = changed
-				.as_ref()
-				.and_then(|changed| changed.entry_by_path(entry_path))
-			{
-				entry.stat = written.stat;
+			entry.stat = if let Some(w) = changed.as_ref().and_then(|c| c.entry_by_path(entry_path)) {
+				w.stat
 			} else {
-				let metadata = gix::index::fs::Metadata::from_path_no_follow(
-					&path.join(entry_path.to_path_lossy()),
-				)?;
-				entry.stat = gix::index::entry::Stat::from_fs(&metadata)
-					.map_err(|err| Error::backend("git worktree add", err))?;
-			}
+				Stat::from_fs(&IndexMeta::from_path_no_follow(&path.join(entry_path.to_path_lossy()))?)
+					.map_err(be("git worktree add"))?
+			};
 		}
-		target
-			.write(INDEX_WRITE)
-			.map_err(|err| Error::backend("git worktree add", err))?;
-		// The source can ignore paths that the target does not, and vice
-		// versa. Only now are the target's ignore files and index in place.
-		// Clean this fresh clone through the existing repository-safe walk;
-		// keep target-ignored caches and never enter nested repositories.
+		target.write(INDEX_WRITE).map_err(be("git worktree add"))?;
 		linked.clean_with(&CleanOptions::default(), |full| force_remove(path, full))
 	}
 
-	/// Resolve the executable hook `name` as git's `find_hook` does: under
-	/// `core.hooksPath` (a relative value resolves against the checkout root)
-	/// or else the shared `hooks` directory, which linked worktrees read from
-	/// the common dir. `None` when the hook is missing or not executable.
+	/// Resolve executable hook `name` under `core.hooksPath` or shared `hooks/`.
 	pub fn hook_path(&self, name: &str) -> Result<Option<PathBuf>> {
 		Ok(self.hook_path_in(&self.gix()?, name))
 	}
 
-	/// [`Self::hook_path`] read through `repo`'s config; the commit path passes
-	/// its handle so a `core.hooksPath` from `GIT_CONFIG_GLOBAL` applies.
 	fn hook_path_in(&self, repo: &gix::Repository, name: &str) -> Option<PathBuf> {
 		let dir = repo.config_snapshot().string("core.hooksPath").map_or_else(
 			|| self.info().common_dir.join("hooks"),
-			|value| self.root().join(value.to_str_lossy().as_ref()),
+			|v| self.root().join(v.to_str_lossy().as_ref()),
 		);
 		let hook = dir.join(name);
 		hook_is_executable(&hook).then_some(hook)
@@ -1216,6 +1031,7 @@ impl GitRepo {
 
 	/// Remove a linked worktree, returning false when dirty and not forced.
 	pub fn worktree_remove(&self, path: &Path, force: bool) -> Result<bool> {
+		let _inv = InvalidateOnDrop(self);
 		let Some(linked) = Self::discover(path)? else {
 			return Ok(false);
 		};
@@ -1230,64 +1046,36 @@ impl GitRepo {
 		Ok(true)
 	}
 
-	/// Prune linked-worktree administration entries whose back-reference
-	/// vanished. As `git worktree prune`, a locked entry is kept and a
-	/// relative `gitdir` is read from the entry's own directory. Stricter
-	/// than git, a final symlink is never followed (git follows one in a
-	/// relative `gitdir`), and an entry it cannot judge (an unreadable
-	/// `gitdir`, a target whose lookup fails other than with "not found")
-	/// and a file in place of an entry's directory are kept.
+	/// Prune dead `worktrees/<id>` entries, keeping locked, unreadable,
+	/// non-directory, and symlinked targets.
 	pub fn worktree_prune(&self) -> Result<()> {
-		let root = self.info().common_dir.join("worktrees");
-		let Ok(entries) = fs::read_dir(&root) else {
+		let _inv = InvalidateOnDrop(self);
+		let Ok(entries) = fs::read_dir(self.info().common_dir.join("worktrees")) else {
 			return Ok(());
 		};
 		for entry in entries {
-			let entry = entry?;
-			if worktree_entry_is_dead(&entry.path()) {
-				fs::remove_dir_all(entry.path())?;
+			let p = entry?.path();
+			if worktree_entry_is_dead(&p) {
+				fs::remove_dir_all(p)?;
 			}
 		}
 		Ok(())
 	}
 }
 
-/// Whether a `worktrees/<id>` administration entry may be pruned.
-///
-/// `locked` and the `gitdir` target are tested without following a final
-/// symlink: a dangling link is something there, not something gone. Git does
-/// the same for `locked` and an absolute target, but resolves a relative
-/// target through its last symlink first. A relative `gitdir` (git writes one
-/// with `worktree.useRelativePaths`) is joined to the entry's directory, as
-/// git joins it. Anything under `worktrees/` that is not a directory is kept.
 fn worktree_entry_is_dead(entry: &Path) -> bool {
-	if !entry.is_dir() || !is_not_found(fs::symlink_metadata(entry.join("locked"))) {
+	if !entry.is_dir() || !is_not_found(&fs::symlink_metadata(entry.join("locked"))) {
 		return false;
 	}
 	let back = match fs::read_to_string(entry.join("gitdir")) {
-		Ok(back) => back,
-		Err(err) => return err.kind() == io::ErrorKind::NotFound,
+		Ok(s) => s,
+		Err(e) => return e.kind() == ErrorKind::NotFound,
 	};
 	let back = Path::new(back.trim());
-	if back.as_os_str().is_empty() {
-		return true;
-	}
-	is_not_found(fs::symlink_metadata(entry.join(back)))
+	back.as_os_str().is_empty() || is_not_found(&fs::symlink_metadata(entry.join(back)))
 }
 
-/// Whether a metadata lookup found nothing at its path (any other error means
-/// it cannot tell).
-fn is_not_found(metadata: io::Result<fs::Metadata>) -> bool {
-	matches!(metadata, Err(err) if err.kind() == io::ErrorKind::NotFound)
-}
-
-/// One call's commit message. Dropped on every exit, including hook, signer,
-/// and ref-update failures.
-///
-/// The message hooks edit the path they are given. Sharing
-/// `.git/COMMIT_EDITMSG` lets an overlapping `commit_create` replace that file
-/// between the write and the reread, so both commits record the other call's
-/// subject and body.
+/// Per-call isolated commit message file, unlinked on every exit.
 #[must_use = "dropping the guard deletes the commit message file"]
 struct CommitMessageFile {
 	path: PathBuf,
@@ -1295,24 +1083,24 @@ struct CommitMessageFile {
 
 impl CommitMessageFile {
 	fn create(git_dir: &Path, message: &str) -> Result<Self> {
-		use std::sync::atomic::{AtomicU64, Ordering};
 		static NEXT: AtomicU64 = AtomicU64::new(0);
-		let n = NEXT.fetch_add(1, Ordering::Relaxed);
-		let tick = std::time::SystemTime::now()
-			.duration_since(std::time::UNIX_EPOCH)
-			.map_or(0, |elapsed| elapsed.as_nanos());
-		let path = git_dir.join(format!(".omp-commit-msg-{}-{tick}-{n}", std::process::id()));
-		// Close before the guard exists so a failed write can unlink the
-		// partial file on Windows, where an open handle blocks removal.
+		let path = git_dir.join(format!(
+			".omp-commit-msg-{}-{}-{}",
+			std::process::id(),
+			now_unix().as_nanos(),
+			NEXT.fetch_add(1, Ordering::Relaxed)
+		));
+		// Close before returning the guard so Windows can unlink on write
+		// failure.
 		let mut file = fs::OpenOptions::new()
 			.write(true)
 			.create_new(true)
 			.open(&path)?;
 		let written = file.write_all(message.as_bytes());
 		drop(file);
-		let message_file = Self { path };
+		let guard = Self { path };
 		written?;
-		Ok(message_file)
+		Ok(guard)
 	}
 }
 
@@ -1322,21 +1110,7 @@ impl Drop for CommitMessageFile {
 	}
 }
 
-/// Environment every hook gets when the commit has a hook session: what
-/// `git commit -m` exports (`GIT_EDITOR=:`, since no editor runs; hooks such as
-/// trailer stampers test it) plus the `OMPCODE`/`CLAUDECODE` markers the shell
-/// tool sets in `buildSpawnEnv` (`packages/utils/src/procmgr.ts`). Those two
-/// keys must stay in sync with it; its other keys are not mirrored.
-const SESSION_HOOK_ENV: [(&str, &str); 3] =
-	[("GIT_EDITOR", ":"), ("OMPCODE", "1"), ("CLAUDECODE", "1")];
-
-/// Run a commit hook; `index_path` is exported as `GIT_INDEX_FILE` when the
-/// commit is built from an alternate index, as `git commit --only` does.
-///
-/// Like `git commit`, the hook's stdout goes to its stderr: a rejection
-/// carries both streams, interleaved, in the `stderr` of [`Error::Cli`], so
-/// hooks that report on stdout (the `pre-commit` framework) still explain the
-/// failure.
+/// Run a commit hook, merging stdout into stderr like `git commit`.
 fn run_commit_hook(
 	repository: &GitRepo,
 	repo: &gix::Repository,
@@ -1344,27 +1118,29 @@ fn run_commit_hook(
 	args: &[&OsStr],
 	options: &CommitOptions,
 ) -> Result<()> {
-	let configured = hook_configured(repo, name);
+	let configured = repo
+		.config_snapshot()
+		.sections_by_name("hook")
+		.into_iter()
+		.flatten()
+		.any(|s| s.values("event").iter().any(|e| e == name));
 	let mut command = match repository.hook_path_in(repo, name) {
-		// Windows CreateProcess cannot execute a shebang script directly.
+		// Windows CreateProcess cannot execute shebang scripts directly.
 		Some(hook) if !configured && !cfg!(windows) => {
-			let mut command = Command::new(hook);
-			export_git_exec_path(&mut command, repository.root());
-			command
+			let mut cmd = Command::new(hook);
+			export_git_exec_path(&mut cmd, repository.root());
+			cmd
 		},
 		None if !configured => return Ok(()),
-		// Only git runs config-defined hooks, together with the hooks-directory
-		// file in its own order, and through its own shell on Windows, exactly
-		// as `git commit` does.
 		_ => {
-			let mut command = Command::new("git");
-			command.args(["hook", "run", "--ignore-missing", name, "--"]);
-			command
+			let mut cmd = Command::new("git");
+			cmd.args(["hook", "run", "--ignore-missing", name, "--"]);
+			cmd
 		},
 	};
-	let command_name = || format!("git commit ({name} hook)");
+	let cmd_name = || format!("git commit ({name} hook)");
 	let io_failed = |err: io::Error| Error::Cli {
-		command:   command_name(),
+		command:   cmd_name(),
 		exit_code: 1,
 		stdout:    String::new(),
 		stderr:    err.to_string(),
@@ -1373,11 +1149,11 @@ fn run_commit_hook(
 	if let Some(index_path) = &options.index_path {
 		command.env("GIT_INDEX_FILE", index_path);
 	}
-	if let Some(session) = &options.hook_session {
+	if let Some(s) = &options.hook_session {
 		command
-			.env("PI_SESSION_ID", &session.session_id)
-			.env("PI_SESSION_FILE", &session.session_file)
-			.env("PI_TOOL_CALL_ID", &session.tool_call_id)
+			.env("PI_SESSION_ID", &s.session_id)
+			.env("PI_SESSION_FILE", &s.session_file)
+			.env("PI_TOOL_CALL_ID", &s.tool_call_id)
 			.envs(SESSION_HOOK_ENV);
 	}
 	let (mut reader, writer) = io::pipe().map_err(io_failed)?;
@@ -1393,8 +1169,7 @@ fn run_commit_hook(
 		.stderr(stderr)
 		.spawn()
 		.map_err(io_failed)?;
-	// `command` holds the parent's write ends; the read below sees EOF only
-	// once they are closed.
+	// Drop parent write ends so read_to_end sees EOF when the child exits.
 	drop(command);
 	let mut output = Vec::new();
 	let read = reader.read_to_end(&mut output);
@@ -1404,24 +1179,32 @@ fn run_commit_hook(
 		return Ok(());
 	}
 	Err(Error::Cli {
-		command:   command_name(),
+		command:   cmd_name(),
 		exit_code: status.code().unwrap_or(1),
 		stdout:    String::new(),
 		stderr:    String::from_utf8_lossy_owned(output),
 	})
 }
 
-/// Give a hook the helper executes itself what git's `setup_path()` exports to
-/// every hook `git commit` runs: `GIT_EXEC_PATH`, and that directory first on
-/// `PATH`. Formatters test the variable to detect hook mode and otherwise stage
-/// the whole worktree diff. Both stay inherited when [`git_exec_path`] has no
-/// answer.
 fn export_git_exec_path(command: &mut Command, cwd: &Path) {
-	let Some(exec_path) = git_exec_path(cwd) else {
-		return;
-	};
-	// Git keeps the exported value verbatim, but anchors the PATH entry
-	// before starting the hook so it survives a change of directory.
+	let exec_path = std::env::var_os("GIT_EXEC_PATH")
+		.filter(|p| !p.is_empty())
+		.or_else(|| {
+			static BUILT_IN: OnceLock<Option<String>> = OnceLock::new();
+			BUILT_IN
+				.get_or_init(|| {
+					let out =
+						super::cli::run_sync(cwd, &["--exec-path".to_owned()], super::cli::SYNC_TIMEOUT)
+							.ok()?;
+					let p = out.stdout.trim_end_matches(['\r', '\n']);
+					(out.exit_code == 0 && !p.is_empty() && !p.contains(char::REPLACEMENT_CHARACTER))
+						.then(|| p.to_owned())
+				})
+				.as_ref()
+				.map(OsString::from)
+		});
+	let Some(exec_path) = exec_path else { return };
+	// Anchor PATH entry before starting the hook so chdir cannot break it.
 	let mut path = cwd.join(&exec_path).into_os_string();
 	if let Some(inherited) = std::env::var_os("PATH") {
 		path.push(if cfg!(windows) { ";" } else { ":" });
@@ -1430,114 +1213,62 @@ fn export_git_exec_path(command: &mut Command, cwd: &Path) {
 	command.env("GIT_EXEC_PATH", exec_path).env("PATH", path);
 }
 
-/// Git's exec directory as `git --exec-path` resolves it: a non-empty
-/// `GIT_EXEC_PATH` verbatim, bytes intact, else the installation's built-in
-/// directory. `None` when git cannot report the built-in directory or reports
-/// one that is not UTF-8, which the captured output can only hold lossily.
-fn git_exec_path(cwd: &Path) -> Option<OsString> {
-	if let Some(path) = std::env::var_os("GIT_EXEC_PATH").filter(|path| !path.is_empty()) {
-		return Some(path);
-	}
-	static BUILT_IN: OnceLock<Option<String>> = OnceLock::new();
-	BUILT_IN
-		.get_or_init(|| {
-			let args = ["--exec-path".to_owned()];
-			let out = super::cli::run_sync(cwd, &args, super::cli::SYNC_TIMEOUT).ok()?;
-			let path = out.stdout.trim_end_matches(['\r', '\n']);
-			(out.exit_code == 0 && !path.is_empty() && !path.contains(char::REPLACEMENT_CHARACTER))
-				.then(|| path.to_owned())
-		})
-		.as_ref()
-		.map(OsString::from)
-}
-
-/// Whether any `hook.<id>.event` names the hook `name`. Git (2.54+) runs such
-/// config-defined hooks in addition to the hooks-directory file; whether one is
-/// disabled or lacks a command is left to `git hook run`.
-fn hook_configured(repo: &gix::Repository, name: &str) -> bool {
-	repo
-		.config_snapshot()
-		.sections_by_name("hook")
-		.into_iter()
-		.flatten()
-		.any(|section| section.values("event").iter().any(|event| event == name))
-}
-
-/// Write a signed commit object through `git commit-tree -S`, which runs the
-/// signer configured by `gpg.format`/`gpg.program`/`user.signingKey`.
-/// gitoxide cannot sign, so this is the one commit path that leaves the
-/// process; HEAD is still updated in-process by the caller.
+/// Write a signed commit via `git commit-tree -S` (gix cannot sign).
 fn sign_commit(
 	repository: &GitRepo,
 	message: &str,
-	tree: gix::hash::ObjectId,
-	parents: &[gix::hash::ObjectId],
+	tree: ObjectId,
+	parents: &[ObjectId],
 	author: gix::actor::SignatureRef<'_>,
 	committer: gix::actor::SignatureRef<'_>,
-) -> Result<gix::hash::ObjectId> {
-	let mut args = vec![
-		// The repository was opened with `Trust::Full`; without this override
-		// git's ownership check rejects checkouts owned by another user
-		// (host-mounted repositories in containers) that commit fine unsigned.
-		"-c".to_owned(),
-		"safe.directory=*".to_owned(),
-		"commit-tree".to_owned(),
-		"-S".to_owned(),
-		tree.to_hex().to_string(),
-	];
-	for parent in parents {
+) -> Result<ObjectId> {
+	// `safe.directory=*` matches Trust::Full for host-mounted container
+	// checkouts.
+	let mut args = ["-c", "safe.directory=*", "commit-tree", "-S"]
+		.map(str::to_owned)
+		.to_vec();
+	args.push(tree.to_hex().to_string());
+	for p in parents {
 		args.push("-p".to_owned());
-		args.push(parent.to_hex().to_string());
+		args.push(p.to_hex().to_string());
 	}
-	// Raw `<seconds> <offset>` dates need the `@` marker: without it git falls
-	// back to its approximate-date parser, which rejects timestamps under
-	// nine digits.
-	let author_date = format!("@{}", author.time);
-	let committer_date = format!("@{}", committer.time);
+	// `@` prefix avoids git's approximate parser rejecting pre-1973 timestamps.
+	let (ad, cd) = (format!("@{}", author.time), format!("@{}", committer.time));
 	let env: [(&str, &OsStr); 6] = [
 		("GIT_AUTHOR_NAME", &author.name.to_os_str_lossy()),
 		("GIT_AUTHOR_EMAIL", &author.email.to_os_str_lossy()),
-		("GIT_AUTHOR_DATE", author_date.as_ref()),
+		("GIT_AUTHOR_DATE", ad.as_ref()),
 		("GIT_COMMITTER_NAME", &committer.name.to_os_str_lossy()),
 		("GIT_COMMITTER_EMAIL", &committer.email.to_os_str_lossy()),
-		("GIT_COMMITTER_DATE", committer_date.as_ref()),
+		("GIT_COMMITTER_DATE", cd.as_ref()),
 	];
-	// The message travels over stdin so it reaches git byte-for-byte, with no
-	// file path to re-encode.
-	let output = super::cli::run_sync_write(
-		repository.root(),
-		&args,
-		super::cli::COMMAND_TIMEOUT,
-		&super::cli::SyncWrite { stdin: message.as_bytes(), env: &env },
-	)?
-	.into_checked(&args)?;
-	gix::hash::ObjectId::from_hex(output.stdout.trim().as_bytes())
-		.map_err(|err| Error::backend("git commit-tree", err))
+	let write = super::cli::SyncWrite { stdin: message.as_bytes(), env: &env };
+	let out =
+		super::cli::run_sync_write(repository.root(), &args, super::cli::COMMAND_TIMEOUT, &write)?
+			.into_checked(&args)?;
+	ObjectId::from_hex(out.stdout.trim().as_bytes()).map_err(be("git commit-tree"))
 }
 
-/// Mirrors git's `find_hook`: any failure to stat the hook (missing, or
-/// `core.hooksPath` pointing at a non-directory such as `/dev/null`) means
-/// "no hook", never a commit failure.
 fn hook_is_executable(path: &Path) -> bool {
-	let Ok(metadata) = fs::metadata(path) else {
+	let Ok(meta) = fs::metadata(path) else {
 		return false;
 	};
 	#[cfg(unix)]
 	{
 		use std::os::unix::fs::PermissionsExt;
-		metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+		meta.is_file() && meta.permissions().mode() & 0o111 != 0
 	}
 	#[cfg(not(unix))]
 	{
-		metadata.is_file()
+		meta.is_file()
 	}
 }
 
 fn read_optional_file(path: &Path) -> Result<Option<Vec<u8>>> {
 	match fs::read(path) {
-		Ok(bytes) => Ok(Some(bytes)),
-		Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-		Err(err) => Err(err.into()),
+		Ok(b) => Ok(Some(b)),
+		Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+		Err(e) => Err(e.into()),
 	}
 }
 
@@ -1549,23 +1280,36 @@ pub fn detach_git_dir(
 ) -> Result<DetachGitDirResult> {
 	let git_entry = worktree_root.join(".git");
 	let meta = match fs::symlink_metadata(&git_entry) {
-		Ok(meta) => meta,
-		Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(DetachGitDirResult::NoGit),
+		Ok(m) => m,
+		Err(e) if e.kind() == ErrorKind::NotFound => return Ok(DetachGitDirResult::NoGit),
 		Err(e) => return Err(e.into()),
 	};
-	let source_common =
-		fs::canonicalize(source_common_dir).unwrap_or_else(|_| normalize_path(source_common_dir));
+	let source_common = canonical_or_norm(source_common_dir);
 	let original = GitRepo::require(worktree_root)?;
-	let iso_common = fs::canonicalize(&original.info().common_dir)
-		.unwrap_or_else(|_| normalize_path(&original.info().common_dir));
-	if iso_common != source_common {
+	if canonical_or_norm(&original.info().common_dir) != source_common {
 		return Ok(DetachGitDirResult::Independent);
 	}
+	// Snapshot everything before mutating `.git` or its admin entry.
 	let repo = original.gix()?;
-	let head = read_optional_file(&original.info().head_path)?;
-	let index = read_optional_file(&original.info().git_dir.join("index"))?;
-	let refs = snapshot_refs(&repo)?;
-	let config_values = [
+	let git_dir = &original.info().git_dir;
+	let (head, index) = (
+		read_optional_file(&original.info().head_path)?,
+		read_optional_file(&git_dir.join("index"))?,
+	);
+	let mut refs = Vec::new();
+	for r in repo
+		.references()
+		.map_err(be("git detach"))?
+		.all()
+		.map_err(be("git detach"))?
+	{
+		let mut r = r.map_err(be("git detach"))?;
+		let name = r.name().as_bstr().to_str_lossy().into_owned();
+		if let Ok(id) = r.peel_to_id() {
+			refs.push((name, id.detach()));
+		}
+	}
+	let config_values: Vec<_> = [
 		"user.name",
 		"user.email",
 		"core.fileMode",
@@ -1574,15 +1318,24 @@ pub fn detach_git_dir(
 		"core.sparseCheckoutCone",
 	]
 	.into_iter()
-	.filter_map(|key| {
+	.filter_map(|k| {
 		repo
 			.config_snapshot()
-			.string(key)
-			.map(|v| (key, v.to_str_lossy().into_owned()))
+			.string(k)
+			.map(|v| (k, v.to_str_lossy().into_owned()))
 	})
-	.collect::<Vec<_>>();
-	let shared = copy_named_files(&original.info().git_dir, "sharedindex.")?;
-	let sparse = read_optional_file(&original.info().git_dir.join("info/sparse-checkout"))?;
+	.collect();
+	let mut shared = Vec::new();
+	if let Ok(entries) = fs::read_dir(git_dir) {
+		for entry in entries {
+			let entry = entry?;
+			let name = entry.file_name().to_string_lossy().into_owned();
+			if name.starts_with("sharedindex.") {
+				shared.push((name, fs::read(entry.path())?));
+			}
+		}
+	}
+	let sparse = read_optional_file(&git_dir.join("info/sparse-checkout"))?;
 	let shallow = read_optional_file(&source_common.join("shallow"))?;
 	let own_admin = if meta.is_file() {
 		registered_admin(&git_entry)?
@@ -1597,42 +1350,47 @@ pub fn detach_git_dir(
 	if let Some(admin) = own_admin {
 		fs::remove_dir_all(admin)?;
 	}
-	gix::init(worktree_root).map_err(|e| Error::backend("git init", e))?;
+	gix::init(worktree_root).map_err(be("git init"))?;
 	let objects_info = git_entry.join("objects/info");
 	fs::create_dir_all(&objects_info)?;
 	let mut alternates = vec![source_common.join("objects")];
 	if let Ok(chained) = fs::read_to_string(source_common.join("objects/info/alternates")) {
-		for line in chained
-			.lines()
-			.map(str::trim)
-			.filter(|line| !line.is_empty())
-		{
-			let path = Path::new(line);
-			alternates.push(if path.is_absolute() {
-				path.to_owned()
-			} else {
-				source_common.join("objects").join(path)
-			});
+		alternates.extend(
+			chained
+				.lines()
+				.map(str::trim)
+				.filter(|l| !l.is_empty())
+				.map(|l| {
+					let p = Path::new(l);
+					if p.is_absolute() {
+						p.to_owned()
+					} else {
+						source_common.join("objects").join(p)
+					}
+				}),
+		);
+	}
+	fs::write(
+		objects_info.join("alternates"),
+		alternates
+			.iter()
+			.map(|p| p.to_string_lossy())
+			.collect::<Vec<_>>()
+			.join("\n")
+			+ "\n",
+	)?;
+	for (name, id) in refs {
+		let p = git_entry.join(name);
+		ensure_parent(&p)?;
+		fs::write(p, format!("{}\n", id.to_hex()))?;
+	}
+	for (name, bytes) in [("HEAD", head), ("shallow", shallow)] {
+		if let Some(b) = bytes {
+			fs::write(git_entry.join(name), b)?;
 		}
 	}
-	let alternate_text = alternates
-		.iter()
-		.map(|p| p.to_string_lossy())
-		.collect::<Vec<_>>()
-		.join("\n")
-		+ "\n";
-	fs::write(objects_info.join("alternates"), alternate_text)?;
-	for (name, id) in refs {
-		write_loose_ref(&git_entry, &name, id)?;
-	}
-	if let Some(head) = head {
-		fs::write(git_entry.join("HEAD"), head)?;
-	}
-	for (key, value) in config_values {
-		set_config_file(&git_entry.join("config"), key, &value)?;
-	}
-	if let Some(bytes) = shallow {
-		fs::write(git_entry.join("shallow"), bytes)?;
+	for (k, v) in config_values {
+		set_config_file(&git_entry.join("config"), k, &v)?;
 	}
 	if let Some(bytes) = sparse {
 		fs::create_dir_all(git_entry.join("info"))?;
@@ -1651,12 +1409,9 @@ pub fn detach_git_dir(
 	Ok(DetachGitDirResult::Detached)
 }
 
-/// Author signature for an explicit [`CommitAuthor`]; a missing date means now.
 fn signature_for(author: &CommitAuthor) -> Result<gix::actor::Signature> {
 	let time = match &author.date {
-		Some(date) => {
-			gix::date::parse(date, None).map_err(|err| Error::backend("git commit", err))?
-		},
+		Some(d) => gix::date::parse(d, None).map_err(be("git commit"))?,
 		None => gix::date::Time::now_local_or_utc(),
 	};
 	Ok(gix::actor::Signature {
@@ -1666,170 +1421,158 @@ fn signature_for(author: &CommitAuthor) -> Result<gix::actor::Signature> {
 	})
 }
 
-fn resolve_commit(repo: &gix::Repository, spec: &str) -> Result<gix::hash::ObjectId> {
-	let id = repo
+fn resolve_committer<'a>(
+	repo: &'a gix::Repository,
+	op: &'static str,
+) -> Result<gix::actor::SignatureRef<'a>> {
+	repo
+		.committer()
+		.ok_or_else(|| Error::backend(op, "committer identity is not configured"))?
+		.map_err(be(op))
+}
+
+fn resolve_author<'a>(
+	repo: &'a gix::Repository,
+	op: &'static str,
+	explicit: Option<&'a gix::actor::Signature>,
+	buf: &'a mut gix::date::parse::TimeBuf,
+) -> Result<gix::actor::SignatureRef<'a>> {
+	if let Some(author) = explicit {
+		return Ok(author.to_ref(buf));
+	}
+	repo
+		.author()
+		.ok_or_else(|| Error::backend(op, "author identity is not configured"))?
+		.map_err(be(op))
+}
+
+fn resolve_object<'a>(repo: &'a gix::Repository, spec: &str) -> Result<gix::Object<'a>> {
+	let nf = |_| Error::ObjectNotFound { spec: spec.to_owned() };
+	repo
 		.rev_parse_single(spec)
-		.map_err(|_| Error::ObjectNotFound { spec: spec.to_owned() })?;
-	let object = id
+		.map_err(nf)?
 		.object()
-		.map_err(|_| Error::ObjectNotFound { spec: spec.to_owned() })?;
-	object
+		.map_err(nf)
+}
+
+fn resolve_commit(repo: &gix::Repository, spec: &str) -> Result<ObjectId> {
+	resolve_object(repo, spec)?
 		.peel_to_commit()
-		.map(|commit| commit.id)
+		.map(|c| c.id)
 		.map_err(|_| Error::ObjectNotFound { spec: spec.to_owned() })
 }
 
-fn resolve_tree(repo: &gix::Repository, spec: &str) -> Result<gix::hash::ObjectId> {
-	let id = repo
-		.rev_parse_single(spec)
-		.map_err(|_| Error::ObjectNotFound { spec: spec.to_owned() })?;
-	let object = id
-		.object()
-		.map_err(|_| Error::ObjectNotFound { spec: spec.to_owned() })?;
-	object
+fn resolve_tree(repo: &gix::Repository, spec: &str) -> Result<ObjectId> {
+	resolve_object(repo, spec)?
 		.peel_to_tree()
-		.map(|tree| tree.id)
+		.map(|t| t.id)
 		.map_err(|_| Error::ObjectNotFound { spec: spec.to_owned() })
 }
 
-/// Match skipped files and sparse-directory prefixes from the shared index
-/// against the tree index.
-fn mark_skipped_like(index: &mut gix::index::State, shared: &gix::index::State) {
-	use gix::index::entry::{Flags, Mode};
-
-	let mut files = HashSet::new();
-	let mut dirs = Vec::new();
+/// Mirror `SKIP_WORKTREE` files and sparse-directory prefixes from `shared`
+/// onto `index`.
+fn mark_skipped_like(index: &mut IndexState, shared: &IndexState) {
+	let (mut files, mut dirs) = (HashSet::new(), Vec::new());
 	for entry in shared
 		.entries()
 		.iter()
-		.filter(|entry| entry.flags.contains(Flags::SKIP_WORKTREE))
+		.filter(|e| e.flags.contains(Flags::SKIP_WORKTREE))
 	{
-		let path = entry.path(shared);
+		let p = entry.path(shared);
 		if entry.mode == Mode::DIR {
-			// Sparse-directory paths end in `/`, keeping prefix matching on
-			// component boundaries.
-			debug_assert!(path.ends_with(b"/"));
-			dirs.push(path);
+			debug_assert!(p.ends_with(b"/"));
+			dirs.push(p);
 		} else {
-			files.insert(path);
+			files.insert(p);
 		}
 	}
 	if files.is_empty() && dirs.is_empty() {
 		return;
 	}
-	// Sparse directories are maximal excluded subtrees, so they are sorted and
-	// never nested: only the last dir <= path can contain `path`.
-	for (entry, path) in index.entries_mut_with_paths() {
+	for (entry, p) in index.entries_mut_with_paths() {
 		let enclosing = dirs
-			.partition_point(|dir| *dir <= path)
+			.partition_point(|d| *d <= p)
 			.checked_sub(1)
 			.map(|i| dirs[i]);
-		if files.contains(path) || enclosing.is_some_and(|dir| path.starts_with(dir)) {
+		if files.contains(p) || enclosing.is_some_and(|d| p.starts_with(d)) {
 			entry.flags.insert(Flags::EXTENDED | Flags::SKIP_WORKTREE);
 		}
 	}
 }
 
-pub(super) fn commit_tree(
-	repo: &gix::Repository,
-	id: &gix::hash::ObjectId,
-) -> Result<gix::hash::ObjectId> {
-	let commit = repo
+pub(super) fn commit_tree(repo: &gix::Repository, id: &ObjectId) -> Result<ObjectId> {
+	repo
 		.find_commit(*id)
-		.map_err(|e| Error::backend("git commit", e))?;
-	commit
+		.map_err(be("git commit"))?
 		.tree_id()
 		.map(|id| id.detach())
-		.map_err(|e| Error::backend("git commit", e))
+		.map_err(be("git commit"))
 }
 
-fn head_tree(repo: &gix::Repository) -> Result<Option<gix::hash::ObjectId>> {
-	match repo
+fn head_tree(repo: &gix::Repository) -> Result<Option<ObjectId>> {
+	let Some(id) = repo
 		.head()
-		.map_err(|e| Error::backend("git reset", e))?
+		.map_err(be("git reset"))?
 		.try_peel_to_id()
-		.map_err(|e| Error::backend("git reset", e))?
-	{
-		Some(id) => Ok(Some(
-			id.object()
-				.map_err(|e| Error::backend("git reset", e))?
-				.peel_to_commit()
-				.map_err(|e| Error::backend("git reset", e))?
-				.tree_id()
-				.map_err(|e| Error::backend("git reset", e))?
-				.detach(),
-		)),
-		None => Ok(None),
-	}
-}
-
-fn index_for_tree(
-	repo: &gix::Repository,
-	tree: Option<&gix::hash::ObjectId>,
-) -> Result<gix::index::File> {
-	match tree {
-		Some(tree) => repo
-			.index_from_tree(tree)
-			.map_err(|e| Error::backend("git index", e)),
-		None => Ok(gix::index::File::from_state(
-			gix::index::State::new(repo.object_hash()),
-			repo.index_path(),
-		)),
-	}
-}
-
-fn collect_stage_paths(
-	repo: &GitRepo,
-	requested: &BTreeSet<String>,
-	all: bool,
-) -> Result<BTreeSet<String>> {
-	let untracked = if all || requested.contains("") {
-		repo.ls_files(true, true)?
-	} else {
-		repo.ls_files_at_paths(true, true, requested)?
+		.map_err(be("git reset"))?
+	else {
+		return Ok(None);
 	};
-	Ok(untracked.into_iter().collect())
+	Ok(Some(
+		id.object()
+			.map_err(be("git reset"))?
+			.peel_to_commit()
+			.map_err(be("git reset"))?
+			.tree_id()
+			.map_err(be("git reset"))?
+			.detach(),
+	))
+}
+
+fn index_for_tree(repo: &gix::Repository, tree: Option<&ObjectId>) -> Result<IndexFile> {
+	match tree {
+		Some(t) => repo.index_from_tree(t).map_err(be("git index")),
+		None => Ok(IndexFile::from_state(IndexState::new(repo.object_hash()), repo.index_path())),
+	}
 }
 
 fn normalize_stage_path(path: &str) -> String {
 	let normalized = path.replace('\\', "/");
-	let mut relative = normalized.as_str();
-	while let Some(stripped) = relative.strip_prefix("./") {
-		relative = stripped;
+	let mut rel = normalized.as_str();
+	while let Some(stripped) = rel.strip_prefix("./") {
+		rel = stripped;
 	}
-	if relative == "." {
+	if rel == "." {
 		String::new()
 	} else {
-		relative.trim_end_matches('/').to_owned()
+		rel.trim_end_matches('/').to_owned()
 	}
-}
-
-fn stage_path_matches(path: &str, wanted: &str) -> bool {
-	wanted.is_empty() || path_matches(path, wanted)
 }
 
 fn remap_composed_index_paths(
 	root: &Path,
-	index: &gix::index::File,
+	index: &IndexFile,
 	selected: BTreeSet<String>,
 ) -> BTreeSet<String> {
-	let mut exact = BTreeSet::new();
-	let mut by_composed = BTreeMap::new();
-	let mut dir_by_composed: BTreeMap<String, String> = BTreeMap::new();
+	let (mut exact, mut by_composed, mut dir_by_composed) =
+		(BTreeSet::new(), BTreeMap::new(), BTreeMap::new());
+	fn precompose(s: &str) -> Cow<'_, str> {
+		gix_utils::str::precompose(Cow::Borrowed(s))
+	}
 	for entry in index.entries() {
 		let Ok(name) = entry.path(index).to_str() else {
 			continue;
 		};
 		exact.insert(name.to_owned());
 		by_composed
-			.entry(precomposed(name).into_owned())
+			.entry(precompose(name).into_owned())
 			.or_insert_with(|| name.to_owned());
 		let mut start = 0;
 		while let Some(slash) = name[start..].find('/') {
 			let dir = &name[..start + slash];
 			if !dir.is_empty() {
 				dir_by_composed
-					.entry(precomposed(dir).into_owned())
+					.entry(precompose(dir).into_owned())
 					.or_insert_with(|| dir.to_owned());
 			}
 			start += slash + 1;
@@ -1841,31 +1584,17 @@ fn remap_composed_index_paths(
 			if exact.contains(&path) {
 				return path;
 			}
-			if let Some(alias) = by_composed.get(precomposed(&path).as_ref())
-				&& alias != &path
-			{
-				let Ok(meta) = fs::symlink_metadata(root.join(&path)) else {
-					return path;
-				};
-				let Ok(imeta) = fs::symlink_metadata(root.join(alias)) else {
-					return path;
-				};
-				if same_worktree_file(&meta, &imeta) {
-					return alias.clone();
-				}
-			}
-			let composed = precomposed(&path);
-			if let Some(alias_dir) = dir_by_composed.get(composed.as_ref())
-				&& alias_dir != &path
-			{
-				let Ok(meta) = fs::symlink_metadata(root.join(&path)) else {
-					return path;
-				};
-				let Ok(imeta) = fs::symlink_metadata(root.join(alias_dir)) else {
-					return path;
-				};
-				if same_worktree_file(&meta, &imeta) {
-					return alias_dir.clone();
+			let composed = precompose(&path);
+			for map in [&by_composed, &dir_by_composed] {
+				if let Some(alias) = map.get(composed.as_ref()).filter(|a| a.as_str() != path) {
+					let (Ok(meta), Ok(imeta)) =
+						(fs::symlink_metadata(root.join(&path)), fs::symlink_metadata(root.join(alias)))
+					else {
+						return path;
+					};
+					if same_worktree_file(&meta, &imeta) {
+						return alias.clone();
+					}
 				}
 			}
 			path
@@ -1873,99 +1602,61 @@ fn remap_composed_index_paths(
 		.collect()
 }
 
-fn precompose_unicode_enabled(repo: &gix::Repository) -> bool {
-	repo
-		.config_snapshot()
-		.boolean("core.precomposeUnicode")
-		.unwrap_or(false)
-}
-
-fn precomposed(path: &str) -> std::borrow::Cow<'_, str> {
-	gix_utils::str::precompose(std::borrow::Cow::Borrowed(path))
-}
-
 #[cfg(unix)]
 fn same_worktree_file(left: &fs::Metadata, right: &fs::Metadata) -> bool {
 	use std::os::unix::fs::MetadataExt;
 	left.dev() == right.dev() && left.ino() == right.ino()
 }
-
 #[cfg(not(unix))]
 #[allow(clippy::missing_const_for_fn, reason = "matches non-const unix signature")]
 fn same_worktree_file(_: &fs::Metadata, _: &fs::Metadata) -> bool {
 	false
 }
 
-/// The new index entry for a staged path.
-struct StagedEntry {
-	path: BString,
-	stat: gix::index::entry::Stat,
-	id:   gix::ObjectId,
-	mode: gix::index::entry::Mode,
-}
-
-/// What staging a path does to its index entries.
 enum Staged {
-	/// Replace them with this entry.
-	Entry(StagedEntry),
-	/// Drop them: the path vanished or is untrackable (socket), as `git add`
-	/// would.
+	Entry(Stat, ObjectId, Mode),
 	Removed,
-	/// Leave them: a plain directory.
 	Kept,
 }
 
-/// Write the filtered worktree content at `path` into the object database.
 fn stage_one(
 	root: &Path,
 	filter: &mut gix::filter::Pipeline<'_>,
-	filter_index: &gix::index::State,
+	filter_index: &IndexState,
 	path: &str,
 	staging_started: u64,
 ) -> Result<Staged> {
-	use gix::objs::tree::EntryKind;
-	let rela_path = path.as_bytes().as_bstr();
-	// Stat before reading, as `git add` does, so the entry keeps a valid stat
-	// cache: a write landing after the stat changes the file's stat and later
-	// status calls re-hash it. A file last changed in the second staging
-	// began could change again within that second and keep its stat, so its
-	// stat is not recorded and the next status compares contents instead.
-	let stat = gix::index::fs::Metadata::from_path_no_follow(&root.join(path))
+	// Stat before reading; drop mtimes from the second staging started so later
+	// edits re-hash.
+	let stat = IndexMeta::from_path_no_follow(&root.join(path))
 		.ok()
-		.and_then(|metadata| gix::index::entry::Stat::from_fs(&metadata).ok())
-		.filter(|stat| u64::from(stat.mtime.secs) < staging_started)
+		.and_then(|m| Stat::from_fs(&m).ok())
+		.filter(|s| u64::from(s.mtime.secs) < staging_started)
 		.unwrap_or_default();
 	let Some((id, kind, _)) = filter
-		.worktree_file_to_object(rela_path, filter_index)
-		.map_err(|err| Error::backend("git add", err))?
+		.worktree_file_to_object(path.as_bytes().as_bstr(), filter_index)
+		.map_err(be("git add"))?
 	else {
 		return Ok(Staged::Removed);
 	};
 	let mode = match kind {
-		EntryKind::Blob => gix::index::entry::Mode::FILE,
-		EntryKind::BlobExecutable => gix::index::entry::Mode::FILE_EXECUTABLE,
-		EntryKind::Link => gix::index::entry::Mode::SYMLINK,
-		EntryKind::Commit => gix::index::entry::Mode::COMMIT,
+		EntryKind::Blob => Mode::FILE,
+		EntryKind::BlobExecutable => Mode::FILE_EXECUTABLE,
+		EntryKind::Link => Mode::SYMLINK,
+		EntryKind::Commit => Mode::COMMIT,
 		EntryKind::Tree => return Ok(Staged::Kept),
 	};
-	Ok(Staged::Entry(StagedEntry { path: rela_path.to_owned(), stat, id, mode }))
+	Ok(Staged::Entry(stat, id, mode))
 }
 
-fn copy_index_paths(dest: &mut gix::index::File, source: &gix::index::File, files: &[String]) {
-	let all = files.is_empty();
-	dest.remove_entries(|_, path, _| {
-		all || files
-			.iter()
-			.any(|wanted| path_matches(&path.to_str_lossy(), wanted))
-	});
-	for entry in source.entries() {
-		let path = entry.path(source);
-		if all
-			|| files
-				.iter()
-				.any(|wanted| path_matches(&path.to_str_lossy(), wanted))
-		{
-			dest.dangerously_push_entry(entry.stat, entry.id, entry.flags, entry.mode, path);
+fn copy_index_paths(dest: &mut IndexFile, source: &IndexFile, files: &[String]) {
+	let matches =
+		|p: &BStr| files.is_empty() || files.iter().any(|w| path_matches(&p.to_str_lossy(), w));
+	dest.remove_entries(|_, p, _| matches(p));
+	for e in source.entries() {
+		let p = e.path(source);
+		if matches(p) {
+			dest.dangerously_push_entry(e.stat, e.id, e.flags, e.mode, p);
 		}
 	}
 	dest.sort_entries();
@@ -1973,19 +1664,18 @@ fn copy_index_paths(dest: &mut gix::index::File, source: &gix::index::File, file
 
 #[derive(Default)]
 struct TreeNode {
-	files: Vec<(BString, gix::index::entry::Mode, gix::hash::ObjectId)>,
+	files: Vec<(BString, Mode, ObjectId)>,
 	dirs:  BTreeMap<BString, Self>,
 }
 
-/// Refuse to serialize `index` while any entry is still at a conflict stage.
-/// A tree can store only stage 0; dropping stages 1-3 deletes that path.
-pub(super) fn reject_unmerged_index(index: &gix::index::File, context: &'static str) -> Result<()> {
-	let mut paths = BTreeSet::new();
-	for entry in index.entries() {
-		if entry.stage() != gix::index::entry::Stage::Unconflicted {
-			paths.insert(entry.path(index).to_str_lossy().into_owned());
-		}
-	}
+/// Refuse to serialize `index` while any entry is at a conflict stage (1-3).
+pub(super) fn reject_unmerged_index(index: &IndexFile, context: &'static str) -> Result<()> {
+	let paths: BTreeSet<_> = index
+		.entries()
+		.iter()
+		.filter(|e| e.stage() != Stage::Unconflicted)
+		.map(|e| e.path(index).to_str_lossy().into_owned())
+		.collect();
 	if paths.is_empty() {
 		return Ok(());
 	}
@@ -1998,170 +1688,149 @@ pub(super) fn reject_unmerged_index(index: &gix::index::File, context: &'static 
 	))
 }
 
-fn write_index_tree(
-	repo: &gix::Repository,
-	index: &gix::index::File,
-) -> Result<gix::hash::ObjectId> {
-	// Filtering to stage 0 would omit a path that exists only as conflict
-	// stages and delete it from the tree. `git write-tree` refuses instead.
+fn write_index_tree(repo: &gix::Repository, index: &IndexFile) -> Result<ObjectId> {
 	reject_unmerged_index(index, "git write-tree")?;
 	let mut root = TreeNode::default();
 	for entry in index
 		.entries()
 		.iter()
-		.filter(|e| e.stage() == gix::index::entry::Stage::Unconflicted)
+		.filter(|e| e.stage() == Stage::Unconflicted)
 	{
-		let path = entry.path(index).as_bytes();
-		if entry.mode == gix::index::entry::Mode::DIR {
-			// A sparse-directory entry already carries the collapsed subtree
-			// object for its path (which ends in `/`). Insert that tree id as a
-			// single directory entry instead of expanding every out-of-cone
-			// leaf: expanding re-serializes the whole excluded tree on every
-			// commit and splits the path into an empty trailing filename.
-			let collapsed = path.strip_suffix(b"/").unwrap_or(path);
-			insert_tree_entry(&mut root, collapsed, entry.mode, entry.id);
+		let raw = entry.path(index).as_bytes();
+		// Keep sparse-directory entries collapsed (strip trailing `/`).
+		let mut rest = if entry.mode == Mode::DIR {
+			raw.strip_suffix(b"/").unwrap_or(raw)
 		} else {
-			insert_tree_entry(&mut root, path, entry.mode, entry.id);
+			raw
+		};
+		let mut node = &mut root;
+		while let Some(slash) = rest.iter().position(|&b| b == b'/') {
+			node = node.dirs.entry(BString::from(&rest[..slash])).or_default();
+			rest = &rest[slash + 1..];
 		}
+		node.files.push((BString::from(rest), entry.mode, entry.id));
 	}
 	write_tree_node(repo, root)
 }
 
-fn insert_tree_entry(
-	root: &mut TreeNode,
-	path: &[u8],
-	mode: gix::index::entry::Mode,
-	id: gix::hash::ObjectId,
-) {
-	let parts: Vec<&[u8]> = path.split(|b| *b == b'/').collect();
-	let mut node = root;
-	for part in &parts[..parts.len().saturating_sub(1)] {
-		node = node.dirs.entry(BString::from(*part)).or_default();
-	}
-	if let Some(name) = parts.last() {
-		node.files.push((BString::from(*name), mode, id));
-	}
-}
-
-fn write_tree_node(repo: &gix::Repository, node: TreeNode) -> Result<gix::hash::ObjectId> {
+fn write_tree_node(repo: &gix::Repository, node: TreeNode) -> Result<ObjectId> {
 	let mut entries = Vec::with_capacity(node.files.len() + node.dirs.len());
-	for (name, mode, oid) in node.files {
-		let mode = gix::objs::tree::EntryMode::try_from(mode.bits())
+	for (filename, mode, oid) in node.files {
+		let mode = EntryMode::try_from(mode.bits())
 			.map_err(|m| Error::backend("git write-tree", format!("invalid mode {m:o}")))?;
-		entries.push(gix::objs::tree::Entry { mode, filename: name, oid });
+		entries.push(TreeEntry { mode, filename, oid });
 	}
-	for (name, child) in node.dirs {
-		entries.push(gix::objs::tree::Entry {
-			mode:     gix::objs::tree::EntryKind::Tree.into(),
-			filename: name,
-			oid:      write_tree_node(repo, child)?,
+	for (filename, child) in node.dirs {
+		entries.push(TreeEntry {
+			mode: EntryKind::Tree.into(),
+			filename,
+			oid: write_tree_node(repo, child)?,
 		});
 	}
 	entries.sort();
 	repo
 		.write_object(&gix::objs::Tree { entries })
 		.map(|id| id.detach())
-		.map_err(|e| Error::backend("git write-tree", e))
+		.map_err(be("git write-tree"))
 }
 
 fn resolve_checkout_target(
 	repo: &gix::Repository,
 	rev: &str,
-) -> Result<(gix::hash::ObjectId, Option<String>)> {
+) -> Result<(ObjectId, Option<String>)> {
 	let branch = if rev.starts_with("refs/heads/") {
 		Some(rev.to_owned())
 	} else {
 		let full = format!("refs/heads/{rev}");
 		repo
 			.try_find_reference(&full)
-			.map_err(|e| Error::backend("git checkout", e))?
+			.map_err(be("git checkout"))?
 			.map(|_| full)
 	};
 	Ok((resolve_commit(repo, branch.as_deref().unwrap_or(rev))?, branch))
 }
 
-fn checkout_tree(
-	owner: &GitRepo,
+fn run_gix_checkout(
 	repo: &gix::Repository,
-	commit: gix::hash::ObjectId,
-	overwrite: bool,
-) -> Result<()> {
-	let tree = commit_tree(repo, &commit)?;
-	let mut target = repo
-		.index_from_tree(&tree)
-		.map_err(|e| Error::backend("git checkout", e))?;
-	let current = load_index_or_head(repo, "git checkout")?;
-	let conflicts = checkout_conflicts(owner.root(), repo, &current, &target)?;
-	if !overwrite && !conflicts.is_empty() {
-		return Err(Error::Conflict { paths: conflicts });
-	}
-	let mut collisions = Vec::new();
-	for entry in target.entries() {
-		let path = entry.path(&target).to_str_lossy().into_owned();
-		if current.entry_by_path(path.as_bytes().as_bstr()).is_none()
-			&& fs::symlink_metadata(owner.root().join(&path)).is_ok()
-		{
-			collisions.push(path);
-		}
-	}
-	if !collisions.is_empty() {
-		return Err(Error::Conflict { paths: collisions });
-	}
-	let target_paths: BTreeSet<String> = target
-		.entries()
-		.iter()
-		.map(|e| e.path(&target).to_str_lossy().into_owned())
-		.collect();
-	for entry in current.entries() {
-		let path = entry.path(&current).to_str_lossy();
-		if !target_paths.contains(path.as_ref()) {
-			let full = owner.root().join(path.as_ref());
-			if full.is_file() || fs::symlink_metadata(&full).is_ok() {
-				fs::remove_file(full)?;
-			}
-		}
-	}
+	index: &mut IndexFile,
+	root: &Path,
+	op: &'static str,
+) -> Result<gix::worktree::state::checkout::Outcome> {
 	let mut opts = repo
 		.checkout_options(gix::worktree::stack::state::attributes::Source::IdMapping)
-		.map_err(|e| Error::backend("git checkout", e))?;
+		.map_err(be(op))?;
 	opts.overwrite_existing = true;
 	let progress = gix::progress::Discard;
-	let interrupt = std::sync::atomic::AtomicBool::new(false);
+	let interrupt = AtomicBool::new(false);
 	gix::worktree::state::checkout(
-		&mut target,
-		owner.root(),
-		repo
-			.objects
-			.clone()
-			.into_arc()
-			.map_err(|e| Error::backend("git checkout", e))?,
+		index,
+		root,
+		repo.objects.clone().into_arc().map_err(be(op))?,
 		&progress,
 		&progress,
 		&interrupt,
 		opts,
 	)
-	.map_err(|e| Error::backend("git checkout", with_causes(&e)))?;
-	target
-		.write(INDEX_WRITE)
-		.map_err(|e| Error::backend("git checkout", e))
+	.map_err(|err| Error::backend(op, with_causes(&err)))
+}
+
+fn checkout_tree(
+	owner: &GitRepo,
+	repo: &gix::Repository,
+	commit: ObjectId,
+	overwrite: bool,
+) -> Result<()> {
+	let mut target = repo
+		.index_from_tree(&commit_tree(repo, &commit)?)
+		.map_err(be("git checkout"))?;
+	let current = load_index_or_head(repo, "git checkout")?;
+	let conflicts = checkout_conflicts(owner.root(), repo, &current, &target)?;
+	if !overwrite && !conflicts.is_empty() {
+		return Err(Error::Conflict { paths: conflicts });
+	}
+	let collisions: Vec<_> = target
+		.entries()
+		.iter()
+		.filter_map(|e| {
+			let p = e.path(&target);
+			(current.entry_by_path(p).is_none()
+				&& fs::symlink_metadata(owner.root().join(p.to_path_lossy())).is_ok())
+			.then(|| p.to_str_lossy().into_owned())
+		})
+		.collect();
+	if !collisions.is_empty() {
+		return Err(Error::Conflict { paths: collisions });
+	}
+	for entry in current.entries() {
+		let p = entry.path(&current);
+		if target.entry_by_path(p).is_none() {
+			let full = owner.root().join(p.to_path_lossy());
+			if full.is_file() || fs::symlink_metadata(&full).is_ok() {
+				fs::remove_file(full)?;
+			}
+		}
+	}
+	run_gix_checkout(repo, &mut target, owner.root(), "git checkout")?;
+	target.write(INDEX_WRITE).map_err(be("git checkout"))
 }
 
 fn checkout_conflicts(
 	root: &Path,
 	repo: &gix::Repository,
-	current: &gix::index::File,
-	target: &gix::index::File,
+	current: &IndexFile,
+	target: &IndexFile,
 ) -> Result<Vec<String>> {
-	let mut conflicts = Vec::new();
-	let mut filter = WorktreeFilter::staging(repo, "git checkout")?;
+	let (mut conflicts, mut filter) = (Vec::new(), WorktreeFilter::staging(repo, "git checkout")?);
 	for entry in current.entries() {
-		let path = entry.path(current).to_str_lossy().into_owned();
-		let target_entry = target.entry_by_path(path.as_bytes().as_bstr());
-		if target_entry.is_some_and(|e| e.id == entry.id && e.mode == entry.mode) {
+		let p = entry.path(current).to_str_lossy().into_owned();
+		if target
+			.entry_by_path(p.as_bytes().as_bstr())
+			.is_some_and(|e| e.id == entry.id && e.mode == entry.mode)
+		{
 			continue;
 		}
-		if worktree_id(repo, &mut filter, root, &path, entry.mode)? != Some(entry.id) {
-			conflicts.push(path);
+		if worktree_id(repo, &mut filter, root, &p, entry.mode)? != Some(entry.id) {
+			conflicts.push(p);
 		}
 	}
 	conflicts.sort();
@@ -2169,43 +1838,40 @@ fn checkout_conflicts(
 	Ok(conflicts)
 }
 
-/// Blob id the worktree entry at repo-relative `path` would be staged as —
-/// regular files pass through the clean filters, so a CRLF checkout under
-/// `core.autocrlf` matches its LF blob — or `None` when it is missing.
+/// Clean-filtered blob id for repo-relative `path`, or `None` if absent.
 fn worktree_id(
 	repo: &gix::Repository,
 	filter: &mut WorktreeFilter<'_>,
 	root: &Path,
 	path: &str,
-	mode: gix::index::entry::Mode,
-) -> Result<Option<gix::hash::ObjectId>> {
-	let absolute = root.join(path);
-	if !absolute.exists() && fs::symlink_metadata(&absolute).is_err() {
+	mode: Mode,
+) -> Result<Option<ObjectId>> {
+	let abs = root.join(path);
+	if !abs.exists() && fs::symlink_metadata(&abs).is_err() {
 		return Ok(None);
 	}
-	let data = if mode == gix::index::entry::Mode::SYMLINK {
-		fs::read_link(&absolute)?
+	let data = if mode == Mode::SYMLINK {
+		fs::read_link(&abs)?
 			.to_string_lossy()
 			.into_owned()
 			.into_bytes()
 	} else {
-		filter.worktree_to_git(path, fs::read(&absolute)?)?
+		filter.worktree_to_git(path, fs::read(&abs)?)?
 	};
 	Ok(Some(
 		gix::objs::compute_hash(repo.object_hash(), gix::objs::Kind::Blob, &data)
-			.map_err(|e| Error::backend("git checkout", e))?,
+			.map_err(be("git checkout"))?,
 	))
 }
 
-fn write_head(path: &Path, symbolic: Option<&str>, id: gix::hash::ObjectId) -> Result<()> {
-	fs::write(path, match symbolic {
-		Some(name) => format!("ref: {name}\n"),
-		None => format!("{}\n", id.to_hex()),
-	})?;
-	Ok(())
+fn write_head(path: &Path, symbolic: Option<&str>, id: ObjectId) -> Result<()> {
+	Ok(fs::write(
+		path,
+		symbolic.map_or_else(|| format!("{}\n", id.to_hex()), |n| format!("ref: {n}\n")),
+	)?)
 }
 
-fn update_current_head(repo: &gix::Repository, path: &Path, id: gix::hash::ObjectId) -> Result<()> {
+fn update_current_head(repo: &gix::Repository, path: &Path, id: ObjectId) -> Result<()> {
 	let content = fs::read_to_string(path).unwrap_or_default();
 	if let Some(name) = content.trim().strip_prefix("ref: ") {
 		update_reference(
@@ -2213,106 +1879,83 @@ fn update_current_head(repo: &gix::Repository, path: &Path, id: gix::hash::Objec
 			"git reset",
 			name,
 			id,
-			gix::refs::transaction::PreviousValue::Any,
+			PreviousValue::Any,
 			"reset: moving to target",
 			false,
-		)?;
+		)
 	} else {
-		fs::write(path, format!("{}\n", id.to_hex()))?;
+		Ok(fs::write(path, format!("{}\n", id.to_hex()))?)
 	}
-	Ok(())
 }
 
 fn restore_index_paths(
 	root: &Path,
 	repo: &gix::Repository,
-	index: &gix::index::File,
+	index: &IndexFile,
 	files: &[String],
 ) -> Result<()> {
 	let mut filter = WorktreeFilter::staging(repo, "git restore")?;
 	for entry in index.entries() {
-		let path = entry.path(index).to_str_lossy();
-		if files.is_empty() || files.iter().any(|wanted| path_matches(&path, wanted)) {
-			let object = repo
+		let p = entry.path(index).to_str_lossy();
+		if files.is_empty() || files.iter().any(|w| path_matches(&p, w)) {
+			let mut blob = repo
 				.find_object(entry.id)
-				.map_err(|e| Error::backend("git restore", e))?;
-			let mut blob = object
+				.map_err(be("git restore"))?
 				.try_into_blob()
-				.map_err(|e| Error::backend("git restore", e))?;
-			let full = root.join(path.as_ref());
-			if let Some(parent) = full.parent() {
-				fs::create_dir_all(parent)?;
-			}
-			fs::write(full, filter.git_to_worktree(&path, blob.take_data())?)?;
+				.map_err(be("git restore"))?;
+			let full = root.join(p.as_ref());
+			ensure_parent(&full)?;
+			fs::write(full, filter.git_to_worktree(&p, blob.take_data())?)?;
 		}
 	}
 	Ok(())
-}
-
-fn path_matches(path: &str, wanted: &str) -> bool {
-	let wanted = wanted.trim_end_matches('/');
-	path == wanted
-		|| path
-			.strip_prefix(wanted)
-			.is_some_and(|r| r.starts_with('/'))
 }
 
 fn set_config_file(path: &Path, key: &str, value: &str) -> Result<()> {
 	let mut config = if path.exists() {
 		gix::config::File::from_path_no_includes(path.to_owned(), gix::config::Source::Local)
-			.map_err(|e| Error::backend("git config", e))?
+			.map_err(be("git config"))?
 	} else {
 		gix::config::File::default()
 	};
-	config
-		.set_raw_value(key, value)
-		.map_err(|e| Error::backend("git config", e))?;
+	config.set_raw_value(key, value).map_err(be("git config"))?;
 	let mut bytes = Vec::new();
 	config.write_to(&mut bytes)?;
-	fs::write(path, bytes)?;
-	Ok(())
+	Ok(fs::write(path, bytes)?)
 }
 
-/// Paths whose entry differs between `left` and `right` (blob id or mode), or
-/// that exist on only one side.
-fn index_diff_paths(left: &gix::index::File, right: &gix::index::File) -> BTreeSet<BString> {
+fn index_diff_paths(left: &IndexFile, right: &IndexFile) -> BTreeSet<BString> {
 	let mut paths = BTreeSet::new();
-	for entry in left.entries() {
-		let entry_path = entry.path(left);
+	for e in left.entries() {
+		let p = e.path(left);
 		if right
-			.entry_by_path(entry_path)
-			.is_none_or(|other| other.id != entry.id || other.mode != entry.mode)
+			.entry_by_path(p)
+			.is_none_or(|o| o.id != e.id || o.mode != e.mode)
 		{
-			paths.insert(entry_path.to_owned());
+			paths.insert(p.to_owned());
 		}
 	}
-	for entry in right.entries() {
-		let entry_path = entry.path(right);
-		if left.entry_by_path(entry_path).is_none() {
-			paths.insert(entry_path.to_owned());
+	for e in right.entries() {
+		let p = e.path(right);
+		if left.entry_by_path(p).is_none() {
+			paths.insert(p.to_owned());
 		}
 	}
 	paths
 }
 
-/// Point the stat cache of every index entry outside `dirty` at the file now
-/// under `root`, so entries whose content matches the index read as clean.
 fn refresh_clean_index_stats(
-	index: &mut gix::index::File,
+	index: &mut IndexFile,
 	root: &Path,
 	dirty: &BTreeSet<BString>,
 ) -> Result<()> {
-	for (entry, entry_path) in index.entries_mut_with_paths() {
-		if dirty.contains(entry_path) {
+	for (entry, p) in index.entries_mut_with_paths() {
+		if dirty.contains(p) {
 			continue;
 		}
-		let Ok(metadata) =
-			gix::index::fs::Metadata::from_path_no_follow(&root.join(entry_path.to_path_lossy()))
-		else {
-			continue;
-		};
-		entry.stat = gix::index::entry::Stat::from_fs(&metadata)
-			.map_err(|err| Error::backend("git worktree add", err))?;
+		if let Ok(meta) = IndexMeta::from_path_no_follow(&root.join(p.to_path_lossy())) {
+			entry.stat = Stat::from_fs(&meta).map_err(be("git worktree add"))?;
+		}
 	}
 	Ok(())
 }
@@ -2320,43 +1963,34 @@ fn refresh_clean_index_stats(
 fn collect_clone_reconciliation_paths(
 	repo: &gix::Repository,
 ) -> Result<(BTreeSet<BString>, BTreeSet<BString>)> {
-	let platform = status_with_fresh_index(repo, "git worktree add")?
-		.untracked_files(gix::status::UntrackedFiles::Files);
-	let iter = platform
-		.into_iter(std::iter::empty::<gix::bstr::BString>())
-		.map_err(|err| Error::backend("git worktree add", err))?;
-	let mut dirty_tracked = BTreeSet::new();
-	let mut untracked = BTreeSet::new();
+	let iter = status_with_fresh_index(repo, "git worktree add")?
+		.untracked_files(UntrackedFiles::Files)
+		.into_iter(std::iter::empty::<BString>())
+		.map_err(be("git worktree add"))?;
+	let (mut dirty, mut untracked) = (BTreeSet::new(), BTreeSet::new());
 	for item in iter {
-		let item = item.map_err(|err| Error::backend("git worktree add", err))?;
-		let gix::status::Item::IndexWorktree(change) = item else {
+		let gix::status::Item::IndexWorktree(change) = item.map_err(be("git worktree add"))? else {
 			continue;
 		};
-		use gix::status::index_worktree;
 		match change {
-			index_worktree::Item::Modification { rela_path, status, .. }
+			IwItem::Modification { rela_path, status, .. }
 				if !matches!(
 					status,
 					gix::status::plumbing::index_as_worktree::EntryStatus::NeedsUpdate(_)
 				) =>
 			{
-				dirty_tracked.insert(rela_path);
+				dirty.insert(rela_path);
 			},
-			index_worktree::Item::DirectoryContents { entry, .. }
-				if entry.status == gix::dir::entry::Status::Untracked =>
-			{
+			IwItem::DirectoryContents { entry, .. } if entry.status == DirStatus::Untracked => {
 				untracked.insert(entry.rela_path);
 			},
-			index_worktree::Item::Rewrite { source, dirwalk_entry, .. } => {
-				dirty_tracked.insert(dirwalk_entry.rela_path);
+			IwItem::Rewrite { source, dirwalk_entry, .. } => {
+				dirty.insert(dirwalk_entry.rela_path);
 				match source {
-					index_worktree::RewriteSource::RewriteFromIndex { source_rela_path, .. } => {
-						dirty_tracked.insert(source_rela_path);
+					RewriteSource::RewriteFromIndex { source_rela_path, .. } => {
+						dirty.insert(source_rela_path);
 					},
-					index_worktree::RewriteSource::CopyFromDirectoryEntry {
-						source_dirwalk_entry,
-						..
-					} => {
+					RewriteSource::CopyFromDirectoryEntry { source_dirwalk_entry, .. } => {
 						untracked.insert(source_dirwalk_entry.rela_path);
 					},
 				}
@@ -2364,38 +1998,30 @@ fn collect_clone_reconciliation_paths(
 			_ => {},
 		}
 	}
-	Ok((dirty_tracked, untracked))
+	Ok((dirty, untracked))
 }
 
-/// `path` with symlinks resolved, for a path that may not exist yet: the
-/// nearest existing ancestor is canonicalized and the rest appended.
+/// Resolve symlinks via the nearest existing ancestor for paths that may not
+/// exist yet.
 fn canonical_target(path: &Path) -> Result<PathBuf> {
 	let absolute = std::path::absolute(path)?;
-	let mut existing = absolute.as_path();
-	let mut rest = Vec::new();
+	let (mut existing, mut rest) = (absolute.as_path(), Vec::new());
 	loop {
 		match fs::canonicalize(existing) {
-			Ok(canonical) => {
-				return Ok(rest
-					.iter()
-					.rev()
-					.fold(canonical, |acc, part| acc.join(part)));
-			},
-			Err(err) if err.kind() == io::ErrorKind::NotFound => {
+			Ok(canon) => return Ok(rest.iter().rev().fold(canon, |acc, part| acc.join(part))),
+			Err(e) if e.kind() == ErrorKind::NotFound => {
 				let (Some(parent), Some(name)) = (existing.parent(), existing.file_name()) else {
-					return Err(err.into());
+					return Err(e.into());
 				};
 				rest.push(name.to_os_string());
 				existing = parent;
 			},
-			Err(err) => return Err(err.into()),
+			Err(e) => return Err(e.into()),
 		}
 	}
 }
 
-/// Clone `source` into `target`, leaving out each path in `holes` (relative
-/// to `source`) and, at the top level, `.git`. A hole's ancestors are cloned
-/// level by level so their other entries still come along.
+/// Clone `source` into `target`, omitting `holes` (and top-level `.git`).
 fn clone_tree_with_holes(
 	backend: &dyn lina_agent_runtime_iso::IsolationBackend,
 	source: &Path,
@@ -2403,21 +2029,22 @@ fn clone_tree_with_holes(
 	holes: &[PathBuf],
 	top: bool,
 ) -> lina_agent_runtime_iso::IsoResult<()> {
-	let mut skip: Vec<&OsStr> = Vec::new();
-	if top {
-		skip.push(OsStr::new(".git"));
-	}
-	let mut nested: BTreeMap<&OsStr, Vec<PathBuf>> = BTreeMap::new();
-	let mut whole: HashSet<&OsStr> = HashSet::new();
+	let mut skip: Vec<&OsStr> = if top {
+		vec![OsStr::new(".git")]
+	} else {
+		Vec::new()
+	};
+	let (mut nested, mut whole): (BTreeMap<&OsStr, Vec<PathBuf>>, HashSet<&OsStr>) =
+		(BTreeMap::new(), HashSet::new());
 	for hole in holes {
-		let mut components = hole.components();
-		let Some(std::path::Component::Normal(first)) = components.next() else {
+		let mut comps = hole.components();
+		let Some(std::path::Component::Normal(first)) = comps.next() else {
 			continue;
 		};
 		if !skip.contains(&first) {
 			skip.push(first);
 		}
-		let rest = components.as_path();
+		let rest = comps.as_path();
 		if rest.as_os_str().is_empty() {
 			whole.insert(first);
 		} else {
@@ -2427,32 +2054,17 @@ fn clone_tree_with_holes(
 	backend.clone_tree(source, target, &skip)?;
 	for (name, rest) in nested {
 		let src = source.join(name);
-		if whole.contains(name) || !fs::symlink_metadata(&src).is_ok_and(|meta| meta.is_dir()) {
-			continue;
+		if !whole.contains(name) && fs::symlink_metadata(&src).is_ok_and(|m| m.is_dir()) {
+			clone_tree_with_holes(backend, &src, &target.join(name), &rest, false)?;
 		}
-		clone_tree_with_holes(backend, &src, &target.join(name), &rest, false)?;
 	}
 	Ok(())
 }
 
-/// Whether `name` is a dotenv file (`.env`, `.env.local`, …).
-fn is_dotenv(name: &OsStr) -> bool {
-	name
-		.to_str()
-		.is_some_and(|name| name == ".env" || name.starts_with(".env."))
-}
-
-/// Drop source-bound environments and untracked dotenv secrets from a fresh
-/// clone, never following symlinks or walking Git metadata. `index` is the
-/// source index the clone carries; a dotenv file it tracks stays. Return the
-/// removed directory paths so target-tracked entries can be checked out even
-/// when both indexes agree.
-fn prune_nonrelocatable_clone_dirs(
-	root: &Path,
-	index: &gix::index::File,
-) -> Result<BTreeSet<PathBuf>> {
-	let mut excluded = BTreeSet::new();
-	let mut pending = vec![root.to_path_buf()];
+/// Drop `pyvenv.cfg`/`CMakeCache.txt` environments and untracked `.env*` files
+/// from a fresh clone.
+fn prune_nonrelocatable_clone_dirs(root: &Path, index: &IndexFile) -> Result<BTreeSet<PathBuf>> {
+	let (mut excluded, mut pending) = (BTreeSet::new(), vec![root.to_path_buf()]);
 	while let Some(dir) = pending.pop() {
 		let marked = dir.join("pyvenv.cfg").is_file() || dir.join("CMakeCache.txt").is_file();
 		if marked && dir != root {
@@ -2466,24 +2078,26 @@ fn prune_nonrelocatable_clone_dirs(
 		}
 		for entry in fs::read_dir(&dir)? {
 			let entry = entry?;
-			if entry.file_name() == ".git" {
+			let name = entry.file_name();
+			if name == ".git" {
 				continue;
 			}
-			let file_type = entry.file_type()?;
+			let p = entry.path();
 			if marked {
-				force_remove(root, &entry.path())?;
-			} else if file_type.is_dir() {
-				pending.push(entry.path());
-			} else if is_dotenv(&entry.file_name()) {
-				let path = entry.path();
-				let relative = path.strip_prefix(root).expect("cloned entry is under root");
-				let tracked = gix::path::into_bstr(relative).is_ok_and(|key| {
+				force_remove(root, &p)?;
+			} else if entry.file_type()?.is_dir() {
+				pending.push(p);
+			} else if name
+				.to_str()
+				.is_some_and(|s| s == ".env" || s.starts_with(".env."))
+			{
+				let rel = p.strip_prefix(root).expect("cloned entry is under root");
+				if !gix::path::into_bstr(rel).is_ok_and(|k| {
 					index
-						.entry_by_path(&gix::path::to_unix_separators_on_windows(key))
+						.entry_by_path(&gix::path::to_unix_separators_on_windows(k))
 						.is_some()
-				});
-				if !tracked {
-					force_remove(root, &path)?;
+				}) {
+					force_remove(root, &p)?;
 				}
 			}
 		}
@@ -2494,63 +2108,57 @@ fn prune_nonrelocatable_clone_dirs(
 	Ok(excluded)
 }
 
-/// Carry one live source path without following symlinks, including a
-/// deletion. Used both by ordinary-checkout seeding and by tracked files
-/// restored after clone exclusions.
-fn copy_worktree_path(source: &Path, target: &Path, relative: &gix::bstr::BStr) -> Result<()> {
-	let relative = relative.to_path_lossy();
-	let src = source.join(&relative);
-	let dst = target.join(&relative);
+/// Mirror one source file/symlink or deletion onto `target` without following
+/// symlinks.
+fn copy_worktree_path(source: &Path, target: &Path, relative: &BStr) -> Result<()> {
+	let rel = relative.to_path_lossy();
+	let (src, dst) = (source.join(&rel), target.join(&rel));
 	match fs::symlink_metadata(&src) {
-		Ok(meta) if meta.file_type().is_symlink() => {
+		Ok(meta) if meta.file_type().is_symlink() || meta.is_file() => {
 			remove_existing(&dst)?;
-			if let Some(parent) = dst.parent() {
-				fs::create_dir_all(parent)?;
+			ensure_parent(&dst)?;
+			if meta.file_type().is_symlink() {
+				let link = fs::read_link(&src)?;
+				#[cfg(unix)]
+				std::os::unix::fs::symlink(&link, &dst)?;
+				#[cfg(not(unix))]
+				fs::write(&dst, link.to_string_lossy().as_bytes())?;
+			} else {
+				fs::copy(&src, &dst)?;
 			}
-			copy_symlink(&src, &dst)?;
-		},
-		Ok(meta) if meta.is_file() => {
-			remove_existing(&dst)?;
-			if let Some(parent) = dst.parent() {
-				fs::create_dir_all(parent)?;
-			}
-			fs::copy(&src, &dst)?;
 		},
 		Ok(_) => {},
-		Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+		Err(e) if e.kind() == ErrorKind::NotFound => {
 			remove_existing(&dst)?;
 			prune_empty_parents(target, dst.parent(), &BTreeSet::new())?;
 		},
-		Err(err) => return Err(err.into()),
+		Err(e) => return Err(e.into()),
 	}
 	Ok(())
 }
 
-fn git_metadata_path(path: &Path) -> Cow<'_, str> {
-	let display = path.to_string_lossy();
-	if cfg!(windows) {
-		Cow::Owned(display.replace('\\', "/"))
-	} else {
-		display
-	}
-}
-
-/// `err` followed by its causes: gix's checkout errors name the operation but
-/// keep the OS error in their source.
 fn with_causes(err: &dyn std::error::Error) -> String {
-	let mut message = err.to_string();
-	let mut cause = err.source();
+	let (mut msg, mut cause) = (err.to_string(), err.source());
 	while let Some(err) = cause {
-		message.push_str(": ");
-		message.push_str(&err.to_string());
+		msg.push_str(": ");
+		msg.push_str(&err.to_string());
 		cause = err.source();
 	}
-	message
+	msg
 }
 
 fn register_worktree(path: &Path, common: &Path, head: &str) -> Result<PathBuf> {
 	fs::create_dir_all(path)?;
-	let name = worktree_admin_name(common, path);
+	let base = path
+		.file_name()
+		.and_then(OsStr::to_str)
+		.filter(|s| !s.is_empty())
+		.unwrap_or("worktree");
+	let (mut name, mut n) = (base.to_owned(), 1);
+	while common.join("worktrees").join(&name).exists() {
+		name = format!("{base}{n}");
+		n += 1;
+	}
 	let admin = common.join("worktrees").join(name);
 	fs::create_dir_all(&admin)?;
 	fs::write(path.join(".git"), format!("gitdir: {}\n", git_metadata_path(&admin)))?;
@@ -2560,15 +2168,13 @@ fn register_worktree(path: &Path, common: &Path, head: &str) -> Result<PathBuf> 
 	Ok(admin)
 }
 
-/// Give the owner access to each directory from `root` down to the parent
-/// of `path`, without following symlinks; `open` caches directories already
-/// handled. Returns false, without touching anything further, at the first
-/// ancestor that is missing or not a real directory.
+/// Add owner rwx to real ancestor dirs under `root`; false at the first
+/// missing/non-dir.
 fn unlock_parents(root: &Path, path: &Path, open: &mut HashSet<PathBuf>) -> Result<bool> {
 	let pending: Vec<_> = path
 		.ancestors()
 		.skip(1)
-		.take_while(|dir| dir.starts_with(root) && !open.contains(*dir))
+		.take_while(|d| d.starts_with(root) && !open.contains(*d))
 		.collect();
 	for dir in pending.into_iter().rev() {
 		if !unlock_dir(dir)? {
@@ -2579,13 +2185,10 @@ fn unlock_parents(root: &Path, path: &Path, open: &mut HashSet<PathBuf>) -> Resu
 	Ok(true)
 }
 
-/// [`remove_existing`] inside the disposable clone at `root`. The clone
-/// copies the source's permission bits, so a refused removal is retried once
-/// after giving the owner access to the directories leading to and inside
-/// `path`.
+/// Remove inside a clone, unlocking owner bits once on `PermissionDenied`.
 fn force_remove(root: &Path, path: &Path) -> Result<()> {
 	let err = match remove_existing(path) {
-		Err(Error::Io(err)) if err.kind() == std::io::ErrorKind::PermissionDenied => err,
+		Err(Error::Io(e)) if e.kind() == ErrorKind::PermissionDenied => e,
 		result => return result,
 	};
 	if !unlock_parents(root, path, &mut HashSet::new())? {
@@ -2595,7 +2198,6 @@ fn force_remove(root: &Path, path: &Path) -> Result<()> {
 	remove_existing(path)
 }
 
-/// [`unlock_dir`] `dir` and every directory below it, never entering symlinks.
 fn unlock_tree(dir: &Path) -> Result<()> {
 	if unlock_dir(dir)? {
 		for entry in fs::read_dir(dir)? {
@@ -2608,9 +2210,6 @@ fn unlock_tree(dir: &Path) -> Result<()> {
 	Ok(())
 }
 
-/// Add owner read, write and search permission to the directory at `path`,
-/// without following symlinks; off Unix, directory permission bits do not
-/// restrict removal. Returns whether `path` is a directory.
 fn unlock_dir(path: &Path) -> Result<bool> {
 	match fs::symlink_metadata(path) {
 		Ok(meta) if meta.is_dir() => {
@@ -2625,45 +2224,31 @@ fn unlock_dir(path: &Path) -> Result<bool> {
 			Ok(true)
 		},
 		Ok(_) => Ok(false),
-		Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
-		Err(err) => Err(err.into()),
+		Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+		Err(e) => Err(e.into()),
 	}
 }
 
 fn cleanup_worktree_add(path: &Path, common: &Path) {
 	let admin = registered_admin(&path.join(".git")).ok().flatten();
-	// Rooted at `path` itself, so only the failed worktree is unlocked.
 	let _ = force_remove(path, path);
-	if let Some(admin) = admin.filter(|admin| admin.starts_with(common.join("worktrees"))) {
-		let _ = fs::remove_dir_all(admin);
+	if let Some(a) = admin.filter(|a| a.starts_with(common.join("worktrees"))) {
+		let _ = fs::remove_dir_all(a);
 	}
 }
 
-/// Remove a file, symlink, or directory tree at `path`; missing is fine.
 fn remove_existing(path: &Path) -> Result<()> {
 	match fs::symlink_metadata(path) {
 		Ok(meta) if meta.is_dir() => fs::remove_dir_all(path)?,
 		Ok(_) => fs::remove_file(path)?,
-		Err(err) if err.kind() == std::io::ErrorKind::NotFound => {},
-		Err(err) => return Err(err.into()),
+		Err(e) if e.kind() == ErrorKind::NotFound => {},
+		Err(e) => return Err(e.into()),
 	}
 	Ok(())
 }
 
-/// Recreate the symlink at `src` as `dst` (a plain file holding the link
-/// target on platforms without symlinks, matching git's `core.symlinks=false`).
-fn copy_symlink(src: &Path, dst: &Path) -> Result<()> {
-	let target = fs::read_link(src)?;
-	#[cfg(unix)]
-	std::os::unix::fs::symlink(&target, dst)?;
-	#[cfg(not(unix))]
-	fs::write(dst, target.to_string_lossy().as_bytes())?;
-	Ok(())
-}
-
-/// Remove now-empty ancestors of a deleted entry, walking up from `parent`
-/// and stopping at `root`, the first non-empty directory, or — when `scope`
-/// is non-empty — the first directory outside every scoped pathspec.
+/// Remove empty ancestor dirs from `parent` up to `root` (staying inside
+/// `scope` when non-empty).
 fn prune_empty_parents(
 	root: &Path,
 	mut parent: Option<&Path>,
@@ -2678,58 +2263,31 @@ fn prune_empty_parents(
 				break;
 			};
 			let rel = rel.to_string_lossy().replace('\\', "/");
-			let in_scope = scope.iter().any(|p| {
+			if !scope.iter().any(|p| {
 				*p == rel
 					|| rel
 						.strip_prefix(p.as_str())
 						.is_some_and(|r| r.starts_with('/'))
-			});
-			if !in_scope {
+			}) {
 				break;
 			}
 		}
 		match fs::remove_dir(dir) {
 			Ok(()) => parent = dir.parent(),
-			Err(err)
-				if matches!(
-					err.kind(),
-					std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty
-				) =>
-			{
-				break;
-			},
-			Err(err) => return Err(err.into()),
+			Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::DirectoryNotEmpty) => break,
+			Err(e) => return Err(e.into()),
 		}
 	}
 	Ok(())
 }
 
-fn worktree_admin_name(common: &Path, path: &Path) -> String {
-	let base = path
-		.file_name()
-		.and_then(|s| s.to_str())
-		.filter(|s| !s.is_empty())
-		.unwrap_or("worktree");
-	let mut name = base.to_owned();
-	let mut n = 1;
-	while common.join("worktrees").join(&name).exists() {
-		name = format!("{base}{n}");
-		n += 1;
-	}
-	name
-}
-
 fn branch_is_checked_out(common: &Path, full_ref: &str) -> bool {
 	let expected = format!("ref: {full_ref}");
-	if fs::read_to_string(common.join("HEAD")).is_ok_and(|head| head.trim() == expected) {
-		return true;
-	}
-	let Ok(entries) = fs::read_dir(common.join("worktrees")) else {
-		return false;
-	};
-	entries.filter_map(std::result::Result::ok).any(|entry| {
-		fs::read_to_string(entry.path().join("HEAD")).is_ok_and(|head| head.trim() == expected)
-	})
+	fs::read_to_string(common.join("HEAD")).is_ok_and(|h| h.trim() == expected)
+		|| fs::read_dir(common.join("worktrees")).is_ok_and(|es| {
+			es.filter_map(std::result::Result::ok)
+				.any(|e| fs::read_to_string(e.path().join("HEAD")).is_ok_and(|h| h.trim() == expected))
+		})
 }
 
 fn tracked_worktree_dirty(repo: &GitRepo) -> Result<bool> {
@@ -2737,45 +2295,12 @@ fn tracked_worktree_dirty(repo: &GitRepo) -> Result<bool> {
 	let index = load_index_or_head(&gix, "git worktree remove")?;
 	let mut filter = WorktreeFilter::staging(&gix, "git worktree remove")?;
 	for entry in index.entries() {
-		let path = entry.path(&index).to_str_lossy();
-		if worktree_id(&gix, &mut filter, repo.root(), &path, entry.mode)? != Some(entry.id) {
+		let p = entry.path(&index).to_str_lossy();
+		if worktree_id(&gix, &mut filter, repo.root(), &p, entry.mode)? != Some(entry.id) {
 			return Ok(true);
 		}
 	}
 	Ok(false)
-}
-
-fn snapshot_refs(repo: &gix::Repository) -> Result<Vec<(String, gix::hash::ObjectId)>> {
-	let platform = repo
-		.references()
-		.map_err(|e| Error::backend("git detach", e))?;
-	let iter = platform
-		.all()
-		.map_err(|e| Error::backend("git detach", e))?;
-	let mut out = Vec::new();
-	for reference in iter {
-		let mut reference = reference.map_err(|e| Error::backend("git detach", e))?;
-		let name = reference.name().as_bstr().to_str_lossy().into_owned();
-		if let Ok(id) = reference.peel_to_id() {
-			out.push((name, id.detach()));
-		}
-	}
-	Ok(out)
-}
-
-fn copy_named_files(dir: &Path, prefix: &str) -> Result<Vec<(String, Vec<u8>)>> {
-	let mut out = Vec::new();
-	let Ok(entries) = fs::read_dir(dir) else {
-		return Ok(out);
-	};
-	for entry in entries {
-		let entry = entry?;
-		let name = entry.file_name().to_string_lossy().into_owned();
-		if name.starts_with(prefix) {
-			out.push((name, fs::read(entry.path())?));
-		}
-	}
-	Ok(out)
 }
 
 fn registered_admin(git_entry: &Path) -> Result<Option<PathBuf>> {
@@ -2790,20 +2315,9 @@ fn registered_admin(git_entry: &Path) -> Result<Option<PathBuf>> {
 			.join(raw.trim()),
 	);
 	let back = fs::read_to_string(admin.join("gitdir")).unwrap_or_default();
-	let real_back =
-		fs::canonicalize(back.trim()).unwrap_or_else(|_| normalize_path(Path::new(back.trim())));
-	let real_entry = fs::canonicalize(git_entry).unwrap_or_else(|_| normalize_path(git_entry));
-	Ok((real_back == real_entry).then_some(admin))
+	Ok((canonical_or_norm(Path::new(back.trim())) == canonical_or_norm(git_entry)).then_some(admin))
 }
 
-fn write_loose_ref(git_dir: &Path, name: &str, id: gix::hash::ObjectId) -> Result<()> {
-	let path = git_dir.join(name);
-	if let Some(parent) = path.parent() {
-		fs::create_dir_all(parent)?;
-	}
-	fs::write(path, format!("{}\n", id.to_hex()))?;
-	Ok(())
-}
 #[cfg(test)]
 mod tests {
 	use std::process::Command;
@@ -4711,5 +4225,104 @@ mod tests {
 				 prefix neighbors"
 			);
 		}
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn halfway_mutation_error_invalidates_repo_cache() {
+		use std::os::unix::fs::PermissionsExt;
+
+		use crate::types::DiffOptions;
+
+		// Root bypasses DAC mode checks, so skip permission-denied setup if euid
+		// == 0.
+		// SAFETY: `libc::geteuid` has no preconditions and cannot fail.
+		if unsafe { libc::geteuid() } == 0 {
+			return;
+		}
+
+		struct RestoreMode(Vec<(PathBuf, u32)>);
+		impl Drop for RestoreMode {
+			fn drop(&mut self) {
+				for (path, mode) in self.0.iter().rev() {
+					let _ = fs::set_permissions(path, fs::Permissions::from_mode(*mode));
+				}
+			}
+		}
+
+		let (temp, repo) = fixture();
+		git(temp.path(), &["config", "core.ignoreCase", "false"]);
+		git(temp.path(), &["config", "core.precomposeUnicode", "false"]);
+		git(temp.path(), &["config", "core.symlinks", "true"]);
+		let open_dir = temp.path().join("a_open");
+		let locked_dir = temp.path().join("z_locked");
+		let locked_file = locked_dir.join("z");
+		fs::create_dir_all(&open_dir).unwrap();
+		fs::create_dir_all(&locked_dir).unwrap();
+		fs::write(&locked_file, "base z\n").unwrap();
+		git(temp.path(), &["add", "z_locked/z"]);
+		git(temp.path(), &["commit", "-qm", "add z_locked/z"]);
+
+		// Modify both `a` (earlier in index order) and `z_locked/z`, plus two
+		// untracked files (`a_open/u1` earlier in sorted dirwalk order than
+		// `z_locked/u2`).
+		fs::write(temp.path().join("a"), "dirty a\n").unwrap();
+		fs::write(&locked_file, "dirty z\n").unwrap();
+		let u_open = open_dir.join("u1");
+		let u_locked = locked_dir.join("u2");
+		fs::write(&u_open, "u1\n").unwrap();
+		fs::write(&u_locked, "u2\n").unwrap();
+
+		// Warm `RepoCache` on `repo` before the partial failure.
+		let before = repo.status_summary().unwrap();
+		assert_eq!(before.unstaged, 2);
+		assert_eq!(before.untracked, 2);
+		let diff_before = repo.diff_text(&DiffOptions::default()).unwrap();
+		assert!(diff_before.contains("dirty a"));
+		assert!(diff_before.contains("dirty z"));
+
+		// Make `z_locked/z` read-only and `z_locked/` unwritable so `restore`
+		// fixes `a` on disk first and then fails with EACCES on `z_locked/z`,
+		// and `clean` removes `a_open/u1` first and then fails with EACCES on
+		// `z_locked/u2`.
+		let _guard = RestoreMode(vec![
+			(locked_dir.clone(), 0o755),
+			(locked_file.clone(), 0o644),
+			(u_locked.clone(), 0o644),
+		]);
+		fs::set_permissions(&locked_file, fs::Permissions::from_mode(0o444)).unwrap();
+		fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o555)).unwrap();
+
+		let restore_err = repo.restore(&RestoreOptions {
+			staged:   false,
+			worktree: true,
+			source:   None,
+			files:    vec!["a".into(), "z_locked/z".into()],
+		});
+		assert!(restore_err.is_err(), "restore should fail halfway on z_locked/z");
+		assert_eq!(
+			fs::read_to_string(temp.path().join("a")).unwrap(),
+			"one\n",
+			"a should have been restored before z_locked/z failed"
+		);
+
+		// Query the SAME `GitRepo` handle immediately: cache must not be stale.
+		let after_restore = repo.status_summary().unwrap();
+		assert_eq!(after_restore.unstaged, 1);
+		assert_eq!(after_restore.untracked, 2);
+		let diff_after_restore = repo.diff_text(&DiffOptions::default()).unwrap();
+		assert!(!diff_after_restore.contains("dirty a"));
+		assert!(diff_after_restore.contains("dirty z"));
+
+		let clean_err = repo.clean(&CleanOptions::default());
+		assert!(clean_err.is_err(), "clean should fail halfway on z_locked/u2");
+		assert!(!u_open.exists(), "a_open/u1 should have been removed before z_locked/ failed");
+		assert!(u_locked.exists(), "z_locked/u2 should remain after EACCES");
+
+		// Query the SAME `GitRepo` handle immediately again: untracked count must
+		// reflect the partial deletion without stale cache entries.
+		let after_clean = repo.status_summary().unwrap();
+		assert_eq!(after_clean.unstaged, 1);
+		assert_eq!(after_clean.untracked, 1);
 	}
 }

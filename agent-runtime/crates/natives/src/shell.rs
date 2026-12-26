@@ -147,17 +147,6 @@ impl ShellVisualization {
 			.presentation_json(&options.try_into()?)
 			.map_err(|error| Error::from_reason(error.to_string()))
 	}
-
-	/// Reduce and render the stored trace off the UI thread.
-	#[napi(ts_return_type = "Promise<string>")]
-	pub fn present_async(&self, options: ShellVizOptions) -> task::Promise<String> {
-		let inner = Arc::clone(&self.inner);
-		task::blocking("shell.viz.present_stored", (), move |_| {
-			inner
-				.presentation_json(&options.try_into()?)
-				.map_err(|error| Error::from_reason(error.to_string()))
-		})
-	}
 }
 
 /// Expand Windows 8.3 components without resolving symlinks or junctions.
@@ -523,18 +512,6 @@ impl RunTrace {
 			.presentation_json(&options.try_into()?)
 			.map_err(|error| Error::from_reason(error.to_string()))
 	}
-
-	/// Render a finished run off the UI thread. Callers polling snapshots of a
-	/// running command use `present` so a poll never waits behind this work.
-	#[napi(ts_return_type = "Promise<string>")]
-	pub fn present_async(&self, options: ShellVizOptions) -> task::Promise<String> {
-		let inner = Arc::clone(&self.inner);
-		task::blocking("shell.viz.present_run", (), move |_| {
-			inner
-				.presentation_json(&options.try_into()?)
-				.map_err(|error| Error::from_reason(error.to_string()))
-		})
-	}
 }
 
 /// The output of one shell run that never reaches its own stdout, during and
@@ -893,30 +870,6 @@ pub struct HeldProcess {
 	/// It runs in a detached tree: started under the shell's `nohup`, which
 	/// does not mask `SIGHUP`, so this is how such a process is told apart.
 	pub detached: bool,
-}
-
-/// Run the shell engine as a process shell in this process (`omp zsh`,
-/// `omp bash`, `omp sh`).
-///
-/// `argv` is the shell's whole command line,
-/// `argv[0]` naming it (`zsh`, `bash` or `sh` pick the dialect), as a real
-/// shell gets it. Synchronous: blocks the calling thread until the shell
-/// exits and returns the status the process should exit with (0–255; 101
-/// after a panic). The shell uses the process's own stdin, stdout, stderr,
-/// terminal and inherited descriptors (duplicated, never taken over); the
-/// job-control and termination signals the runtime handles are reset to
-/// their defaults for the run and restored after it.
-#[napi]
-pub fn run_shell_main(argv: Vec<String>) -> i32 {
-	// On Windows pi's utilities stand in for the Unix tools `PATH` lacks.
-	let opts = lina_agent_runtime_shell::process::ProcessOptions {
-		embedded: true,
-		extras:   cfg!(windows).then_some(lina_agent_runtime_shell::process::ExtrasOrder::AfterPath),
-	};
-	std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-		lina_agent_runtime_shell::process::main(argv, opts)
-	}))
-	.unwrap_or(101)
 }
 
 /// Execute a command in the embedded bash engine.

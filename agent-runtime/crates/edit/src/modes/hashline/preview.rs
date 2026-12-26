@@ -1,5 +1,4 @@
-//! Streaming section previews
-//! (`packages/coding-agent/src/edit/hashline/diff.ts`).
+//! Streaming section previews.
 
 use std::borrow::Cow;
 
@@ -14,6 +13,7 @@ use super::{
 use crate::{
 	diff_string::{BlockContextSource, generate_diff_string},
 	engine::{FileOp as EngineFileOp, PreviewFile},
+	error::EditError,
 	files::FileSource,
 	store::{Clipboard, EditStore},
 };
@@ -24,22 +24,25 @@ fn cursor_line(cursor: Cursor, file_line_count: usize) -> u32 {
 		Cursor::Eof => u32::try_from(file_line_count)
 			.unwrap_or(u32::MAX)
 			.saturating_add(1),
-		Cursor::BeforeAnchor(anchor) => anchor.line,
-		Cursor::AfterAnchor(anchor) => anchor.line.saturating_add(1),
+		Cursor::BeforeAnchor(a) => a.line,
+		Cursor::AfterAnchor(a) => a.line.saturating_add(1),
 	}
 }
 
-/// The streaming diff rows, first changed line, and parsed whole-file op.
-type StreamingDiff = (String, Option<u32>, Option<FileOp>);
+const fn engine_op(op: Option<&FileOp>) -> EngineFileOp {
+	if matches!(op, Some(FileOp::Rem)) {
+		EngineFileOp::Delete
+	} else {
+		EngineFileOp::Update
+	}
+}
 
 fn streaming_diff(
 	section: &PatchSection,
 	normalized: &str,
 	clipboard: &mut Clipboard,
-) -> Result<StreamingDiff, String> {
-	let parsed = section
-		.parse_body(true)
-		.map_err(|error| error.to_string())?;
+) -> Result<(String, Option<u32>, Option<FileOp>), String> {
+	let parsed = section.parse_body(true).map_err(|e| e.to_string())?;
 	let block_resolved = resolve_block_edits(
 		&parsed.edits,
 		normalized,
@@ -48,8 +51,8 @@ fn streaming_diff(
 		&mut |_| {},
 		&mut |_| {},
 	)
-	.map_err(|error| error.to_string())?;
-	let file_lines = normalized.split('\n').collect::<Vec<_>>();
+	.map_err(|e| e.to_string())?;
+	let file_lines: Vec<&str> = normalized.split('\n').collect();
 	let mut scratch = clipboard.fork();
 	let resolved = match resolve_clipboard_edits(
 		&block_resolved,
@@ -65,23 +68,21 @@ fn streaming_diff(
 		Err(_) => Cow::Owned(
 			block_resolved
 				.iter()
-				.filter(|edit| !matches!(edit, Edit::Cut { .. } | Edit::Paste { .. }))
+				.filter(|e| !matches!(e, Edit::Cut { .. } | Edit::Paste { .. }))
 				.cloned()
 				.collect(),
 		),
 	};
 	if resolved.is_empty() {
-		if parsed.file_op.is_some() {
-			return Ok((String::new(), None, parsed.file_op));
-		}
-		return Err(format!("No changes would be made to {}.", section.path));
+		return if parsed.file_op.is_some() {
+			Ok((String::new(), None, parsed.file_op))
+		} else {
+			Err(format!("No changes would be made to {}.", section.path))
+		};
 	}
-	let mut rows = Vec::new();
-	let mut first = None;
+	let (mut rows, mut first) = (Vec::new(), None);
 	for group in resolved.chunk_by(|a, b| a.line_num() == b.line_num()) {
-		let mut deletes = Vec::new();
-		let mut inserts = Vec::new();
-		let mut insert_base = None;
+		let (mut deletes, mut inserts, mut insert_base) = (Vec::new(), Vec::new(), None);
 		for edit in group {
 			match edit {
 				Edit::Delete { anchor, .. } => deletes.push(anchor.line),
@@ -89,19 +90,21 @@ fn streaming_diff(
 					insert_base.get_or_insert_with(|| cursor_line(*cursor, file_lines.len()));
 					inserts.push(text.as_str());
 				},
-				Edit::Cut { .. } | Edit::Paste { .. } | Edit::Block { .. } => {},
+				_ => {},
 			}
 		}
 		deletes.sort_unstable();
 		for line in &deletes {
 			first.get_or_insert(*line);
-			let content = usize::try_from(*line)
-				.ok()
-				.and_then(|value| value.checked_sub(1))
-				.and_then(|value| file_lines.get(value))
-				.copied()
-				.unwrap_or("");
-			rows.push(format!("-{line}|{content}"));
+			rows.push(format!(
+				"-{line}|{}",
+				usize::try_from(*line)
+					.ok()
+					.and_then(|v| v.checked_sub(1))
+					.and_then(|v| file_lines.get(v))
+					.copied()
+					.unwrap_or("")
+			));
 		}
 		let mut line = insert_base
 			.or_else(|| deletes.first().copied())
@@ -127,32 +130,25 @@ fn preview_section(
 	clipboard: &mut Clipboard,
 ) -> PreviewFile {
 	let mut result = PreviewFile { display: section.path.clone(), ..PreviewFile::default() };
-	let outcome = (|| {
+	let outcome = (|| -> Result<(), EditError> {
 		let initial = files.resolve(&section.path, false)?;
 		let recovered = recover_target(section, &initial, files, store)?;
 		let (target, resolved) = recovered
 			.as_ref()
-			.map_or((section, &initial), |(target, resolved)| (target, resolved));
+			.map_or((section, &initial), |(t, r)| (t, r));
 		result.display.clone_from(&target.path);
 		let read = match files.try_read(resolved) {
 			Ok(Some(read)) => read,
-			Ok(None) => {
-				return Err(crate::error::EditError::apply(format!("File not found: {}", target.path)));
-			},
-			// Whole-file delete preview needs existence, not text. Streaming
-			// sections parse partially, so a trailing-incomplete section must
-			// not claim the delete preview; the drop at preview_patch already
-			// hides the last section while more payload may arrive.
+			Ok(None) => return Err(EditError::apply(format!("File not found: {}", target.path))),
 			Err(err) if err.is_invalid_utf8() => {
-				let is_delete = !streaming
+				let ready = !streaming
 					|| target
 						.parse_body(true)
-						.is_ok_and(|parsed| !parsed.edits.is_empty() || parsed.file_op.is_some());
-				let is_delete = is_delete
-					&& target.parse().is_ok_and(|parsed| {
-						target.file_hash.is_some() && matches!(parsed.file_op, Some(FileOp::Rem))
-					});
-				if !is_delete {
+						.is_ok_and(|p| !p.edits.is_empty() || p.file_op.is_some());
+				if !(ready
+					&& target.parse().is_ok_and(|p| {
+						target.file_hash.is_some() && matches!(p.file_op, Some(FileOp::Rem))
+					})) {
 					return Err(err);
 				}
 				result.op = Some(EngineFileOp::Delete);
@@ -162,22 +158,17 @@ fn preview_section(
 			Err(err) => return Err(err),
 		};
 		if streaming {
-			let (diff, first, file_op) = streaming_diff(target, &read.text, clipboard)
-				.map_err(crate::error::EditError::apply)?;
+			let (diff, first, file_op) =
+				streaming_diff(target, &read.text, clipboard).map_err(EditError::apply)?;
 			result.diff = Some(diff);
 			result.first_changed_line = first;
-			result.op = Some(if matches!(file_op, Some(FileOp::Rem)) {
-				EngineFileOp::Delete
-			} else {
-				EngineFileOp::Update
-			});
+			result.op = Some(engine_op(file_op.as_ref()));
 			return Ok(());
 		}
 		let parsed = target.parse()?;
 		if target.file_hash.is_none() {
 			return Err(mismatch(target, &read.canonical, &read.text, "", store));
 		}
-		// A `REM` section holds only bodyless `CUT`s, which still fill registers.
 		let applied = apply_with_recovery(
 			target,
 			&read.canonical,
@@ -187,24 +178,18 @@ fn preview_section(
 			store,
 			None,
 		)?;
-		result.op = Some(if matches!(parsed.file_op, Some(FileOp::Rem)) {
-			EngineFileOp::Delete
-		} else {
-			EngineFileOp::Update
-		});
+		result.op = Some(engine_op(parsed.file_op.as_ref()));
 		result.rename = match &parsed.file_op {
 			Some(FileOp::Move { dest }) => Some(dest.clone()),
 			_ => None,
 		};
 		if applied.text == read.text || matches!(parsed.file_op, Some(FileOp::Rem)) {
-			if parsed.file_op.is_some() {
+			return if parsed.file_op.is_some() {
 				result.diff = Some(String::new());
-				return Ok(());
-			}
-			return Err(crate::error::EditError::apply(format!(
-				"No changes would be made to {}.",
-				target.path
-			)));
+				Ok(())
+			} else {
+				Err(EditError::apply(format!("No changes would be made to {}.", target.path)))
+			};
 		}
 		let diff = generate_diff_string(&read.text, &applied.text, None, &BlockContextSource {
 			path:      Some(&target.path),
@@ -215,33 +200,30 @@ fn preview_section(
 		result.first_changed_line = applied.first_changed_line.or(diff.first_changed_line);
 		Ok(())
 	})();
-	if let Err(error) = outcome {
+	if let Err(err) = outcome {
 		result.diff = None;
-		result.error = Some(error.to_string());
+		result.error = Some(err.to_string());
 	}
 	result
 }
 
-/// Compute per-section previews, threading a transactional clipboard in patch
-/// order.
 pub fn preview_patch(
 	patch: &Patch,
 	streaming: bool,
 	files: &mut dyn FileSource,
 	store: &EditStore,
 ) -> Vec<PreviewFile> {
-	let trailing_incomplete = streaming
+	let trailing = streaming
 		&& patch.sections.len() > 1
 		&& patch
 			.sections
 			.last()
-			.is_some_and(|section| !contains_recognizable_hashline_operations(&section.diff));
-	let count = patch.sections.len() - usize::from(trailing_incomplete);
-	let mut clipboard = store.start_clipboard_batch();
-	let mut previews = Vec::new();
-	for (index, section) in patch.sections.iter().take(count).enumerate() {
+			.is_some_and(|s| !contains_recognizable_hashline_operations(&s.diff));
+	let count = patch.sections.len() - usize::from(trailing);
+	let (mut clipboard, mut previews) = (store.start_clipboard_batch(), Vec::new());
+	for (idx, section) in patch.sections.iter().take(count).enumerate() {
 		let preview = preview_section(section, streaming, files, store, &mut clipboard);
-		if preview.error.is_some() && (streaming || count > 1) && index + 1 == count {
+		if preview.error.is_some() && (streaming || count > 1) && idx + 1 == count {
 			continue;
 		}
 		previews.push(preview);

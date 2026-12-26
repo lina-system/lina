@@ -20,10 +20,13 @@
 
 use xutf::Unit;
 
-use super::{cls, contraction_end, decode_at, digits_end, punct_end, ws_end};
+use super::{
+	cls, contraction_end, decode_at, digits_end, punct_end, take_while, word_prefix_end, ws_end,
+};
 
 /// End of the piece starting at `pos` (`pos < units.len()`), with digit
 /// runs of at most `DIGITS` codepoints.
+#[inline]
 pub fn next_piece<const DIGITS: usize, U: Unit>(units: &[U], pos: usize) -> usize {
 	let e = contraction_end(units, pos);
 	if e > pos {
@@ -49,19 +52,9 @@ pub fn next_piece<const DIGITS: usize, U: Unit>(units: &[U], pos: usize) -> usiz
 /// `[^\r\n\p{L}\p{N}]?\p{L}+`. No real backtracking: if the prefix
 /// codepoint is present it is not a letter, so a failed `\p{L}+` after it
 /// cannot succeed from the prefix position either.
+#[inline]
 fn word<U: Unit>(units: &[U], pos: usize) -> Option<usize> {
-	let (c, n) = decode_at(units, pos)?;
-	let start = if c != '\r' && c != '\n' && !cls::is_letter(c) && !cls::is_number(c) {
-		pos + n
-	} else {
-		pos
-	};
-	let mut i = start;
-	while let Some((c, n)) = decode_at(units, i) {
-		if !cls::is_letter(c) {
-			break;
-		}
-		i += n;
-	}
-	(i > start).then_some(i)
+	let start = word_prefix_end(units, pos).unwrap_or(pos);
+	let end = take_while(units, start, cls::is_letter);
+	(end > start).then_some(end)
 }

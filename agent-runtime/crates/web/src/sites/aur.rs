@@ -1,107 +1,64 @@
 //! AUR (`aur.archlinux.org/packages/<name>`): package metadata, dependencies
 //! and install instructions from the AUR RPC API in one request.
 
-use std::{fmt::Write, sync::LazyLock};
-
-use regex::Regex;
 use serde_json::Value;
 use url::Url;
 
 use super::{
-	Action, Context, Done, Fetch, Site, arr_of, f64_of, fetch, format_number, segment, str_of,
-	strs_of, u64_of, unix_date,
+	Action, Context, Site, arr_of, f64_of,
+	helpers::{Md, count_str, decode_lossy, fetch_json, host_segs},
+	segment, str_of, strs_of, u64_of, unix_date,
 };
 
-/// Registry entry.
 pub const SITE: Site = Site { name: "aur", open };
 
-const METHOD: &str = "aur";
-const API: &str = "https://aur.archlinux.org/rpc/?v=5&type=info&arg=";
-
-static PATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^/packages/([^/?#]+)").unwrap());
-
 fn open(url: &Url, _: &Context) -> Option<Action> {
-	if url.host_str()? != "aur.archlinux.org" {
+	let segs = host_segs(url, &["aur.archlinux.org"])?;
+	let ["packages", raw, ..] = segs.as_slice() else {
 		return None;
-	}
-	let name = decode_segment(PATH.captures(url.path())?.get(1)?.as_str());
-	fetch(Fetch::get(format!("{API}{}", segment(&name))).accept_json(), move |reply, _| {
-		let data = reply.json_value()?;
+	};
+	let name = decode_lossy(raw);
+	let api = format!("https://aur.archlinux.org/rpc/?v=5&type=info&arg={}", segment(&name));
+	fetch_json(api, move |data, _| {
 		if u64_of(&data, "resultcount").unwrap_or(0) == 0 {
 			return None;
 		}
-		let package = arr_of(&data, "results").first()?;
-		Done::new(markdown(package), METHOD)
-			.title(str_of(package, "Name").unwrap_or(&name))
-			.note("Fetched via AUR RPC API")
-			.finish()
+		let pkg = arr_of(&data, "results").first()?;
+		markdown(pkg).done("aur", str_of(pkg, "Name").unwrap_or(&name), "Fetched via AUR RPC API")
 	})
 }
 
-fn markdown(package: &Value) -> String {
-	let name = str_of(package, "Name").unwrap_or("Unknown");
-	let mut md = format!("# {name}\n\n");
-	if let Some(description) = str_of(package, "Description") {
-		let _ = write!(md, "{description}\n\n");
-	}
+fn ts_or_unknown(pkg: &Value, key: &str) -> String {
+	u64_of(pkg, key).map_or_else(|| "unknown".to_owned(), |d| unix_date(d as i64))
+}
 
-	let _ = write!(md, "**Version:** {}", str_of(package, "Version").unwrap_or("unknown"));
-	if let Some(out_of_date) = u64_of(package, "OutOfDate").filter(|date| *date > 0) {
-		let _ = write!(md, " (flagged out-of-date: {})", unix_date(out_of_date as i64));
+fn markdown(pkg: &Value) -> Md {
+	let name = str_of(pkg, "Name").unwrap_or("Unknown");
+	let mut md = Md::new(name);
+	md.desc(str_of(pkg, "Description"))
+		.fmt(format_args!("**Version:** {}", str_of(pkg, "Version").unwrap_or("unknown")));
+	if let Some(ood) = u64_of(pkg, "OutOfDate").filter(|d| *d > 0) {
+		md.fmt(format_args!(" (flagged out-of-date: {})", unix_date(ood as i64)));
 	}
-	md.push('\n');
-
-	if let Some(maintainer) = str_of(package, "Maintainer") {
-		let _ = writeln!(
-			md,
-			"**Maintainer:** [{maintainer}](https://aur.archlinux.org/account/{maintainer})"
-		);
-	} else {
-		md.push_str("**Maintainer:** Orphaned\n");
+	md.nl();
+	match str_of(pkg, "Maintainer") {
+		Some(m) => {
+			md.kv_req("Maintainer", format_args!("[{m}](https://aur.archlinux.org/account/{m})"))
+		},
+		None => md.kv_req("Maintainer", "Orphaned"),
 	}
-
-	let _ = writeln!(
-		md,
-		"**Votes:** {} · **Popularity:** {:.2}",
-		format_number(u64_of(package, "NumVotes").unwrap_or(0) as f64),
-		f64_of(package, "Popularity").unwrap_or(0.0)
-	);
-
-	let _ = writeln!(
-		md,
-		"**Last Updated:** {} · **First Submitted:** {}",
-		u64_of(package, "LastModified")
-			.map_or_else(|| "unknown".to_owned(), |date| unix_date(date as i64)),
-		u64_of(package, "FirstSubmitted")
-			.map_or_else(|| "unknown".to_owned(), |date| unix_date(date as i64))
-	);
-
-	let licenses = strs_of(package, "License");
-	if !licenses.is_empty() {
-		let _ = writeln!(md, "**License:** {}", licenses.join(", "));
-	}
-	if let Some(url) = str_of(package, "URL") {
-		let _ = writeln!(md, "**Upstream:** {url}");
-	}
-	let keywords = strs_of(package, "Keywords");
-	if !keywords.is_empty() {
-		let _ = writeln!(md, "**Keywords:** {}", keywords.join(", "));
-	}
-
-	let dependencies = strs_of(package, "Depends");
-	if !dependencies.is_empty() {
-		let _ = write!(md, "\n## Dependencies ({})\n\n", dependencies.len());
-		for dependency in dependencies {
-			let _ = writeln!(md, "- {dependency}");
-		}
-	}
-	let make = strs_of(package, "MakeDepends");
-	if !make.is_empty() {
-		let _ = write!(md, "\n## Make Dependencies ({})\n\n", make.len());
-		for dependency in make {
-			let _ = writeln!(md, "- {dependency}");
-		}
-	}
+	.fmt(format_args!(
+		"**Votes:** {} · **Popularity:** {:.2}\n**Last Updated:** {} · **First Submitted:** {}\n",
+		count_str(pkg, "NumVotes"),
+		f64_of(pkg, "Popularity").unwrap_or(0.0),
+		ts_or_unknown(pkg, "LastModified"),
+		ts_or_unknown(pkg, "FirstSubmitted"),
+	))
+	.list_kv("License", &strs_of(pkg, "License"))
+	.kv("Upstream", str_of(pkg, "URL"))
+	.list_kv("Keywords", &strs_of(pkg, "Keywords"))
+	.bullets_counted("Dependencies", &strs_of(pkg, "Depends"))
+	.bullets_counted("Make Dependencies", &strs_of(pkg, "MakeDepends"));
 	for (key, heading) in [
 		("OptDepends", "Optional Dependencies"),
 		("CheckDepends", "Check Dependencies"),
@@ -109,43 +66,15 @@ fn markdown(package: &Value) -> String {
 		("Conflicts", "Conflicts"),
 		("Replaces", "Replaces"),
 	] {
-		let items = strs_of(package, key);
-		if !items.is_empty() {
-			let _ = write!(md, "\n## {heading}\n\n");
-			for item in items {
-				let _ = writeln!(md, "- {item}");
-			}
-		}
+		md.bullets(heading, &strs_of(pkg, key));
 	}
-
-	let base = str_of(package, "PackageBase").unwrap_or(name);
-	md.push_str("\n---\n\n## Installation\n\n```bash\n");
-	md.push_str("# Using an AUR helper (e.g., yay, paru)\n");
-	let _ = write!(md, "yay -S {name}\n\n# Manual installation\n");
-	let _ =
-		write!(md, "git clone https://aur.archlinux.org/{base}.git\ncd {base}\nmakepkg -si\n```\n");
+	let base = str_of(pkg, "PackageBase").unwrap_or(name);
+	md.fmt(format_args!(
+		"\n---\n\n## Installation\n\n```bash\n# Using an AUR helper (e.g., yay, paru)\nyay -S \
+		 {name}\n\n# Manual installation\ngit clone https://aur.archlinux.org/{base}.git\ncd \
+		 {base}\nmakepkg -si\n```\n"
+	));
 	md
-}
-
-/// Percent-decode one URL path segment (`decodeURIComponent`).
-fn decode_segment(text: &str) -> String {
-	let bytes = text.as_bytes();
-	let mut out = Vec::with_capacity(bytes.len());
-	let mut i = 0;
-	while i < bytes.len() {
-		if bytes[i] == b'%'
-			&& i + 2 < bytes.len()
-			&& bytes[i + 1].is_ascii_hexdigit()
-			&& bytes[i + 2].is_ascii_hexdigit()
-		{
-			out.push(u8::from_str_radix(&text[i + 1..i + 3], 16).unwrap_or(bytes[i]));
-			i += 3;
-		} else {
-			out.push(bytes[i]);
-			i += 1;
-		}
-	}
-	String::from_utf8_lossy(&out).into_owned()
 }
 
 #[cfg(test)]
