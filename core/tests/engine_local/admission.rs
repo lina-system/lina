@@ -606,6 +606,122 @@ async fn forgetting(
 }
 
 #[tokio::test]
+async fn a_failed_turn_settles_a_sent_call_beside_the_next_message() {
+    use lina_core::talk::{TestServices, Turn, presend, test_engine, test_run_turn};
+
+    let name = "failed_call_beside_message";
+    let db = support::database(name);
+    alpha(&db);
+    let owner = owner_client(&db).await;
+    let chat = scalar(
+        &owner,
+        "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+         VALUES (gen_random_uuid(), 'alpha', 'app', 'You are alpha.') RETURNING conversation_id",
+        &[],
+    )
+    .await;
+    let id = goal_history::insert_turn(&owner, chat, "queued").await;
+    let failure = json!({"type":"settled","says":1,"outcome":"failed",
+        "error":{"message":"no key for the model","model_call":false}});
+    let words = format!("script:{}", json!([[failure]]));
+    goal_history::insert_msg(
+        &owner,
+        "said",
+        chat,
+        Some(id),
+        "user",
+        "owner",
+        &words,
+        json!({}),
+        None,
+        None,
+        "now()",
+    )
+    .await;
+    owner
+        .execute(
+            "INSERT INTO talk.tool_calls (conversation_id, call_id, agent_id, turn_id, state, tool_name, writes, dispatch)
+             VALUES ($1, 'edit-file', 'alpha', $2, 'staged', 'edit', true, 'sent')",
+            &[&chat, &id],
+        )
+        .await
+        .unwrap();
+    // Lose the first settlement in Host::close. The failed turn must then save the missing
+    // result itself, including the session line whose foreign key locks the conversation.
+    owner
+        .batch_execute(
+            "CREATE FUNCTION memory.miss_result() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 IF NOT pg_try_advisory_xact_lock(2752) THEN
+                     PERFORM pg_advisory_xact_lock(2752);
+                     RAISE EXCEPTION 'lost the first settlement';
+                 END IF;
+                 RETURN NEW;
+             END $$;
+             CREATE TRIGGER miss_result BEFORE UPDATE OF state ON talk.tool_calls
+                 FOR EACH ROW WHEN (NEW.state = 'unknown') EXECUTE FUNCTION memory.miss_result();
+             SELECT pg_advisory_lock(2752)",
+        )
+        .await
+        .unwrap();
+    let (store, pid) = one_session(&db).await;
+    let stand = StandIn::new("admission", name);
+    let services = TestServices::new(store, stand.home.clone(), Arc::new(presend::Disabled));
+    let engine = test_engine(stand.script, stand.home);
+    let turn = Turn::test_new(AgentId::new("alpha"), chat, id, "said".into(), words, false);
+    let (frames, _heard) = tokio::sync::mpsc::unbounded_channel();
+    let text = "I moved the meeting to Friday.";
+    let (other, message) = owner_message(&db, text.into()).await;
+    let admit = async {
+        wait_until("the host never tried to settle the call", async || {
+            scalar::<bool>(
+                &owner,
+                "SELECT pg_backend_pid() = ANY(pg_blocking_pids($1))",
+                &[&pid],
+            )
+            .await
+            .then_some(())
+        })
+        .await;
+        // Queue intake first for events. It needs the same conversation as the failed turn.
+        owner
+            .batch_execute(&format!("BEGIN; {EVENTS_LOCK}"))
+            .await
+            .unwrap();
+        let message = tokio::spawn(message);
+        waits_for_events(&owner, other).await;
+        owner
+            .batch_execute("SELECT pg_advisory_unlock(2752)")
+            .await
+            .unwrap();
+        // The store closed the session whose settlement was lost, so the turn fails on a new one.
+        wait_until(
+            "the failed turn never waited for the events' lock",
+            async || {
+                let waiting: Vec<i32> = col(&owner, EVENTS_WAITERS, &[]).await;
+                waiting.iter().any(|pid| *pid != other).then_some(())
+            },
+        )
+        .await;
+        owner.batch_execute("COMMIT").await.unwrap();
+        message.await.unwrap()
+    };
+    let ((), admitted) = tokio::join!(
+        test_run_turn(&services, &engine, turn, frames, std::future::pending()),
+        admit
+    );
+    assert_eq!(admitted, Ok(()));
+    assert_eq!(queued(&owner, chat, text).await, 1);
+    let settled = "SELECT t.state = 'failed' AND c.state = 'unknown'
+        AND EXISTS (SELECT FROM talk.messages WHERE turn_id = $1 AND tool_call_id = c.call_id AND native ? 'outcome_unknown')
+        AND EXISTS (SELECT FROM talk.session_lines WHERE conversation_id = t.conversation_id
+            AND line::jsonb #>> '{message,details,source}' = 'core_outcome_unknown'
+            AND line::jsonb #>> '{message,toolCallId}' = c.call_id)
+        FROM talk.turns t JOIN talk.tool_calls c USING (turn_id) WHERE t.turn_id = $1";
+    assert!(scalar::<bool>(&owner, settled, &[&id]).await);
+}
+
+#[tokio::test]
 async fn a_message_to_a_goal_and_a_forgotten_message_of_it_both_go_through() {
     for (name, message_first) in [("forget_second", true), ("forget_first", false)] {
         let db = support::database(name);
