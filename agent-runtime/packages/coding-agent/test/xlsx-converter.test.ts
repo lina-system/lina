@@ -470,7 +470,7 @@ describe("XlsxConverter", () => {
 		);
 	});
 
-	it("keeps the fractional seconds that a time format shows", async () => {
+	it("keeps the fractional seconds that a time format shows and labels negative clock times", async () => {
 		const fractionStyles = `<styleSheet xmlns="${NS}">
 <numFmts count="4">
 	<numFmt numFmtId="164" formatCode="[h]:mm:ss.000"/>
@@ -489,6 +489,8 @@ describe("XlsxConverter", () => {
 			[2, 1.4 / 86_400, "00:00:01"],
 			[3, 61.5 / 86_400, "00:01:01.5"],
 			[4, 1.4 / 86_400, "00:00:01"],
+			[2, -0.25, "-0.25 (serial number)"],
+			[2, -1, "-1 (serial number)"],
 		];
 		const input = await workbook(
 			[],

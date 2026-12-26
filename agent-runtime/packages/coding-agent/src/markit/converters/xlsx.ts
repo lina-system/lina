@@ -409,8 +409,8 @@ function formatExcelSerial(
 		return `${sign}${formatHms(Math.round(Math.abs(serial) * ticksPerDay), decimals)}`;
 	}
 	if (kind === "time") {
-		const dayFrac = ((serial % 1) + 1) % 1;
-		return formatHms(Math.round(dayFrac * ticksPerDay) % ticksPerDay, decimals);
+		if (serial < 0) return `${raw} (serial number)`;
+		return formatHms(Math.round((serial % 1) * ticksPerDay) % ticksPerDay, decimals);
 	}
 	if (date1904) {
 		if (serial < MIN_1904_SERIAL || serial > MAX_1904_SERIAL) return `${raw} (serial number)`;
