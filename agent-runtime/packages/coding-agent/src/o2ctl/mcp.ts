@@ -10,6 +10,7 @@ import { type FoundMcpServer, findMcpServerForAuth, reauthorizeMcpServer } from 
 import { cfgMcpEnableProjectConfig } from "../mcp/settings";
 import type { MCPServerConfig } from "../mcp/types";
 import type { ToolSession } from "../tools";
+import { maskedParts } from "../tools/streaming-output";
 import { openPath } from "../utils/open";
 import { usageError, usageHelp } from "./usage";
 
@@ -253,6 +254,7 @@ async function connectWithOAuth(
 				onAuth: info => {
 					page = openAuthorizationPage(info.url);
 				},
+				maskParts: parts => maskedParts(session, parts),
 			});
 		} finally {
 			void page?.then(opened => opened?.close());

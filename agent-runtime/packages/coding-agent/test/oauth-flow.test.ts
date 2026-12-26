@@ -2,10 +2,15 @@ import { afterEach, describe, expect, it, vi } from "bun:test";
 import type { FetchImpl } from "@lina-agent-runtime/ai/types";
 import {
 	type MCPOAuthConfig,
+	MCPOAuthClientIdRequiredError,
 	MCPOAuthFlow,
 	type RefreshMCPOAuthTokenOptions,
 	refreshMCPOAuthToken,
 } from "@lina-agent-runtime/coding-agent/mcp/oauth-flow";
+import { ArtifactManager } from "@lina-agent-runtime/coding-agent/session/artifacts";
+import { maskedParts, NOT_SHOWN } from "@lina-agent-runtime/coding-agent/tools/streaming-output";
+import { sanitizeText } from "@lina-agent-runtime/utils";
+import { each } from "./helpers/keep-text";
 
 afterEach(() => {
 	vi.restoreAllMocks();
@@ -643,5 +648,168 @@ describe("mcp oauth flow", () => {
 		])("refresh keeps or strips the %s resource", async (_name, tokenUrl, resource, options, expected) => {
 			expect((await refreshBody(tokenUrl, "client-id", resource, options)).get("resource")).toBe(expected);
 		});
+	});
+});
+
+describe("masks refused client registration reasons before shortening", () => {
+	const SECRET = `tok_${"q".repeat(20)}`;
+	const leaks = (text: string): boolean => text.includes("tok_") || text.includes("qqqq");
+	type Keep = (text: string) => Promise<string | undefined>;
+	const mask: Keep = async text => text.replaceAll(SECRET, "#");
+	const same: Keep = async text => text;
+	const silent: Keep = async () => undefined;
+
+	function maskConfig(keep?: Keep): Pick<MCPOAuthConfig, "maskParts"> {
+		if (!keep) return {};
+		const manager = new ArtifactManager("/nonexistent", null, undefined, each(keep));
+		return { maskParts: parts => maskedParts({ getArtifactManager: () => manager }, parts) };
+	}
+
+	async function registrationError(
+		register: () => Promise<Response>,
+		keep?: Keep,
+	): Promise<{ error: Error; authorizationRequests: number }> {
+		let authorizationRequests = 0;
+		const flow = new MCPOAuthFlow(
+			{
+				authorizationUrl: "https://provider.example/authorize",
+				tokenUrl: "https://provider.example/token",
+				registrationUrl: "https://provider.example/register",
+				...maskConfig(keep),
+				fetch: async input => {
+					if (String(input) === "https://provider.example/register") return register();
+					authorizationRequests += 1;
+					return new Response("Missing required parameter: client_id", { status: 400 });
+				},
+			},
+			{},
+		);
+		try {
+			await flow.generateAuthUrl("state", "http://127.0.0.1:53190/callback");
+		} catch (error) {
+			return { error: error instanceof Error ? error : new Error(String(error)), authorizationRequests };
+		}
+		throw new Error("expected generateAuthUrl to reject");
+	}
+
+	it("masks a form-only token in JSON error_description before shortening", async () => {
+		const prefixLen = '{"error":"unapproved_client","error_description":"'.length;
+		const early = await registrationError(
+			async () =>
+				Response.json(
+					{ error: "unapproved_client", error_description: `${"x".repeat(10)}${SECRET} tail` },
+					{ status: 403 },
+				),
+			mask,
+		);
+		expect(early.error).toBeInstanceOf(MCPOAuthClientIdRequiredError);
+		expect(early.authorizationRequests).toBe(0);
+		expect(early.error.message).toContain("HTTP 403");
+		expect(early.error.message).toContain("xxxxxxxxxx# tail");
+		expect(leaks(early.error.message)).toBe(false);
+
+		for (let at = 175 - prefixLen; at <= 205 - prefixLen; at++) {
+			const { error, authorizationRequests } = await registrationError(
+				async () =>
+					Response.json(
+						{ error: "unapproved_client", error_description: `${"x".repeat(at)}${SECRET} tail` },
+						{ status: 403 },
+					),
+				mask,
+			);
+			expect(error).toBeInstanceOf(MCPOAuthClientIdRequiredError);
+			expect(authorizationRequests).toBe(0);
+			expect(leaks(error.message)).toBe(false);
+			if (prefixLen + at < 200) expect(error.message).toContain("xxx#");
+		}
+	});
+
+	it("masks a form-only token in a non-JSON body and a network error before shortening", async () => {
+		for (let at = 175; at <= 205; at++) {
+			const body = `${"x".repeat(at)}${SECRET} tail`;
+			const nonJson = await registrationError(async () => new Response(body, { status: 400 }), mask);
+			expect(nonJson.error).toBeInstanceOf(MCPOAuthClientIdRequiredError);
+			expect(nonJson.authorizationRequests).toBe(1);
+			expect(leaks(nonJson.error.message)).toBe(false);
+			if (at < 200) expect(nonJson.error.message).toContain("xxx#");
+
+			const network = await registrationError(async () => {
+				throw new Error(body);
+			}, mask);
+			expect(network.error).toBeInstanceOf(MCPOAuthClientIdRequiredError);
+			expect(network.authorizationRequests).toBe(1);
+			expect(leaks(network.error.message)).toBe(false);
+			if (at < 200) expect(network.error.message).toContain("xxx#");
+		}
+	});
+
+	it.each([
+		["BEL", "\x07"],
+		["ANSI SGR", "\x1b[31m"],
+		["NUL", "\x00"],
+		["bare CR", "\r"],
+	] as const)("masks a token split by %s before shortening", async (_label, control) => {
+		const split = `${SECRET.slice(0, 8)}${control}${SECRET.slice(8)}`;
+		const jsonRaw = `{"error":"unapproved_client","error_description":"${"x".repeat(12)}${split} tail"}`;
+		const jsonResult = await registrationError(
+			async () => new Response(jsonRaw, { status: 403, headers: { "Content-Type": "application/json" } }),
+			mask,
+		);
+		expect(jsonResult.error).toBeInstanceOf(MCPOAuthClientIdRequiredError);
+		expect(jsonResult.authorizationRequests).toBe(0);
+		expect(jsonResult.error.message).toContain("xxx# tail");
+		expect(leaks(jsonResult.error.message)).toBe(false);
+		expect(leaks(sanitizeText(jsonResult.error.message))).toBe(false);
+
+		const plainResult = await registrationError(
+			async () => new Response(`${"x".repeat(185)}${split} tail`, { status: 400 }),
+			mask,
+		);
+		expect(plainResult.error).toBeInstanceOf(MCPOAuthClientIdRequiredError);
+		expect(plainResult.error.message).toContain("xxx#");
+		expect(leaks(plainResult.error.message)).toBe(false);
+		expect(leaks(sanitizeText(plainResult.error.message))).toBe(false);
+	});
+
+	it("names the refusal without the server text when the core does not answer", async () => {
+		const forbidden = await registrationError(
+			async () => Response.json({ error: "unapproved_client", error_description: `bad ${SECRET}` }, { status: 403 }),
+			silent,
+		);
+		expect(forbidden.error).toBeInstanceOf(MCPOAuthClientIdRequiredError);
+		expect(forbidden.authorizationRequests).toBe(0);
+		expect(forbidden.error.message).toContain("POST https://provider.example/register → HTTP 403).");
+		expect(forbidden.error.message).not.toContain(" — ");
+		expect(forbidden.error.message).not.toContain(NOT_SHOWN);
+		expect(leaks(forbidden.error.message)).toBe(false);
+
+		const badRequest = await registrationError(async () => new Response(`bad ${SECRET}`, { status: 400 }), silent);
+		expect(badRequest.error).toBeInstanceOf(MCPOAuthClientIdRequiredError);
+		expect(badRequest.error.message).toContain("POST https://provider.example/register → HTTP 400).");
+		expect(badRequest.error.message).not.toContain(" — ");
+		expect(badRequest.error.message).not.toContain(NOT_SHOWN);
+		expect(leaks(badRequest.error.message)).toBe(false);
+
+		const network = await registrationError(async () => {
+			throw new Error(`boom ${SECRET}`);
+		}, silent);
+		expect(network.error).toBeInstanceOf(MCPOAuthClientIdRequiredError);
+		expect(network.error.message).toContain("POST https://provider.example/register → network error).");
+		expect(network.error.message).not.toContain(" — ");
+		expect(network.error.message).not.toContain(NOT_SHOWN);
+		expect(leaks(network.error.message)).toBe(false);
+	});
+
+	it("keeps text without a secret and the 200-character limit unchanged", async () => {
+		const short = "client registration closed";
+		const long = "p".repeat(260);
+		for (const body of [short, long]) {
+			const withoutMask = await registrationError(async () => new Response(body, { status: 400 }));
+			const withMask = await registrationError(async () => new Response(body, { status: 400 }), same);
+			expect(withMask.error.message).toBe(withoutMask.error.message);
+		}
+		const longResult = await registrationError(async () => new Response(long, { status: 400 }), same);
+		expect(longResult.error.message).toContain(`HTTP 400 — ${"p".repeat(200)}…`);
+		expect(longResult.error.message).not.toContain("p".repeat(201));
 	});
 });
