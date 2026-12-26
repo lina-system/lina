@@ -142,6 +142,7 @@ def test_small_week_reports_job_times_across_pages_without_touching_issues():
     ("success", "success", "1/1 recovered, 0 still red, 0 unknown"),
     ("failure", "success", "0/1 recovered, 1 still red, 0 unknown"),
     ("success", "timed_out", "0/1 recovered, 1 still red, 0 unknown"),
+    ("startup_failure", "success", "0/1 recovered, 1 still red, 0 unknown"),
     ("success", "cancelled", "no decided pairs, 0 still red, 1 unknown"),
     ("success", None, "no decided pairs, 0 still red, 1 unknown"),
     ("missing", "success", "no decided pairs, 0 still red, 1 unknown"),

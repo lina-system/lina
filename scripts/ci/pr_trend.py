@@ -19,6 +19,7 @@ from scripts.ci.nightly_issue import Api, _gh, _paged
 TITLE = "CI: pull requests over their time budget"
 MIN_RUNS = 20
 JOB_LIMIT = 15 * 60
+FAILED = ("failure", "timed_out", "startup_failure")
 
 
 class Budget(NamedTuple):
@@ -119,7 +120,7 @@ def recovery(api: Api, repo: str, trunk: str, pull: dict) -> str:
         if not matches:
             return "unknown"
         latest = max(matches, key=lambda run: (run["created_at"], run["id"]))
-        if latest["status"] != "completed" or latest["conclusion"] not in ("success", "failure", "timed_out"):
+        if latest["status"] != "completed" or latest["conclusion"] not in ("success", *FAILED):
             return "unknown"
         results.append(latest["conclusion"])
     return "recovered" if results == ["success", "success"] else "still red"
@@ -173,7 +174,7 @@ def report(api: Api, repo: str, now: datetime, limits: Budget, trunk: str = "mai
     if seconds:
         p50, p90 = percentiles(seconds)
         summary += f" Elapsed p50={p50}s (limit {limits.p50}s), p90={p90}s (limit {limits.p90}s)."
-    failures = sum(run["conclusion"] in ("failure", "timed_out", "startup_failure") for run in runs)
+    failures = sum(run["conclusion"] in FAILED for run in runs)
     summary += (f"\n\nFailed runs: {failures}/{len(runs)}.\n\n{job_summary(api, repo, runs)}"
                 f"\n\n{revert_summary(api, repo, trunk, start, now)}")
     if len(runs) < MIN_RUNS:
