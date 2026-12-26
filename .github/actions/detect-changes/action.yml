@@ -17,45 +17,24 @@ outputs:
   helper:
     description: Run the LINA Helper macOS job (services/helper/ changes).
     value: ${{ steps.classify.outputs.helper }}
-  macos:
-    description: Run the Rust tests on macOS.
-    value: ${{ steps.classify.outputs.macos }}
-  arm64:
-    description: Run Clippy and Rust tests on Linux arm64.
-    value: ${{ steps.classify.outputs.arm64 }}
   dev_red_fix:
     description: Pull request carries the dev-red-fix or main-red-fix label.
     value: ${{ steps.classify.outputs.dev_red_fix }}
   ci_scripts:
-    description: Run CI's own script tests (tests/ci).
+    description: Run CI script tests and design evaluation checks.
     value: ${{ steps.classify.outputs.ci_scripts }}
-  core:
-    description: Run the Rust tests on Linux (a change outside apps/).
-    value: ${{ steps.classify.outputs.core }}
   app:
     description: Run the app's jobs (apps/ or contracts/openapi/ schema changes).
     value: ${{ steps.classify.outputs.app }}
   glasses:
     description: Run the glasses simulator for lens and simulator input changes.
     value: ${{ steps.classify.outputs.glasses }}
-  contract:
-    description: Run the Engine contract job (any change outside apps/).
-    value: ${{ steps.classify.outputs.contract }}
-  engine:
-    description: Run the Engine build, check, and test jobs (agent-runtime/ or tests/mock-gateway/ changes).
-    value: ${{ steps.classify.outputs.engine }}
-  engine_rs:
-    description: Run the agent runtime's Rust format and Clippy check (check:rs).
-    value: ${{ steps.classify.outputs.engine_rs }}
-  library:
-    description: Run the library script tests (toolbox/ or tests/design-eval/ changes).
-    value: ${{ steps.classify.outputs.library }}
   browser:
     description: Run the browser task suite for its package or browser setup.
     value: ${{ steps.classify.outputs.browser }}
-  talk:
-    description: Run the app's browser test against a real core (app lane, or the core's talk routes).
-    value: ${{ steps.classify.outputs.talk }}
+  browser_service:
+    description: Run browser service checks for either browser package or browser setup.
+    value: ${{ steps.classify.outputs.browser_service }}
 
 runs:
   using: composite
@@ -78,11 +57,8 @@ runs:
         set -euo pipefail
 
         if [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "merge_group" ]; then
-          paths='.files[]?.filename'
-          if [ "$EVENT_NAME" = "pull_request" ]; then
-            # A rename out of a sensitive directory still changes that directory.
-            paths='.files[]? | .filename, (.previous_filename // empty)'
-          fi
+          # A rename out of a sensitive directory still changes that directory.
+          paths='.files[]? | .filename, (.previous_filename // empty)'
           # Use the compare endpoint with the pinned base/head SHAs from the
           # event payload instead of the "current PR files" endpoint. The SHAs
           # are frozen at trigger time, so the file list is deterministic even

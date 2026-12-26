@@ -1,19 +1,19 @@
-"""Which Release jobs run on each event, by GitHub's rules for `needs` and `if` (lina#2055).
+"""Release checks still run on every supported event, but a tag cannot report a release."""
 
-A job without `if` runs only when every job it depends on, directly or not, succeeded; a skipped job anywhere up the
-chain skips it. A pull request skips the macOS engine, so the jobs a pull request still needs must say so in `if`.
-"""
-
-import re
+import subprocess
+from graphlib import TopologicalSorter
 from pathlib import Path
 
+import pytest
 from ruamel.yaml import YAML
+
+from tests.ci._gha_expr import condition
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/release.yml"
 
 
-def _jobs():
-    return YAML(typ="safe").load(WORKFLOW.read_text())["jobs"]
+def _workflow():
+    return YAML(typ="safe").load(WORKFLOW.read_text())
 
 
 def _needs(job):
@@ -21,50 +21,45 @@ def _needs(job):
     return [needs] if isinstance(needs, str) else needs
 
 
-def _ancestors(jobs, name):
-    seen, todo = set(), list(_needs(jobs[name]))
-    while todo:
-        n = todo.pop()
-        if n not in seen:
-            seen.add(n)
-            todo.extend(_needs(jobs[n]))
-    return seen
+def _scheduled(jobs, event, ref_type, failed=None):
+    """Apply the implicit success() gate to each job, assuming the other checks pass."""
+    context = {"github": {"event_name": event, "ref_type": ref_type}}
+    graph = {name: _needs(job) for name, job in jobs.items()}
+    scheduled = set()
+    for name in TopologicalSorter(graph).static_order():
+        if all(dep in scheduled and dep != failed for dep in graph[name]) and condition(jobs[name].get("if"), context):
+            scheduled.add(name)
+    return scheduled
 
 
-def _evaluate(expr, event, ref_type, results):
-    expr = expr.strip()
-    if expr.startswith("${{") and expr.endswith("}}"):
-        expr = expr[3:-2]
-    expr = re.sub(r"needs\.([\w-]+)\.result", lambda m: repr(results[m.group(1)]), expr)
-    expr = expr.replace("github.event_name", repr(event)).replace("github.ref_type", repr(ref_type))
-    expr = expr.replace("!cancelled()", "True").replace("&&", " and ").replace("||", " or ")
-    expr = re.sub(r"!(?!=)", " not ", expr).replace("'", '"')
-    return eval(expr, {"__builtins__": {}}, {"True": True})  # noqa: S307 - the expression is the repository's own
+@pytest.mark.parametrize("event", ["pull_request", "schedule", "workflow_dispatch"])
+def test_branch_runs_check_the_app_and_public_text_with_the_resolved_version(event):
+    workflow = _workflow()
+    assert event in workflow["on"]
+    jobs = workflow["jobs"]
+    assert _scheduled(jobs, event, "branch") == {"version", "public-text", "app"}
+    assert _scheduled(jobs, event, "branch", failed="version") == {"version"}
 
 
-def _results(event, ref_type):
-    jobs, results = _jobs(), {}
-    for _ in jobs:
-        for name, job in jobs.items():
-            if name in results or any(n not in results for n in _needs(job)):
-                continue
-            if "if" in job:
-                runs = _evaluate(str(job["if"]), event, ref_type, results)
-            else:
-                runs = all(results[a] == "success" for a in _ancestors(jobs, name))
-            results[name] = "success" if runs else "skipped"
-    return results
+def test_nightly_report_tracks_release():
+    report = YAML(typ="safe").load(WORKFLOW.with_name("nightly-ci.yml").read_text())
+    workflow = _workflow()
+    assert workflow["on"]["schedule"]
+    assert workflow["name"] in report["on"]["workflow_run"]["workflows"]
 
 
-def test_a_pull_request_skips_the_macos_engine_but_still_packages_and_installs_the_archives():
-    results = _results("pull_request", "branch")
-    assert results["engine-macos"] == "skipped"
-    assert results["package"] == "success"
-    assert results["install"] == "success"
-
-
-def test_a_tag_builds_the_macos_engine_and_reaches_the_release_page():
-    results = _results("push", "tag")
-    assert results["engine-macos"] == "success"
-    assert results["install"] == "success"
-    assert results["release"] == "success"
+@pytest.mark.parametrize("event", ["push", "workflow_dispatch"])
+def test_even_a_tag_that_passes_all_checks_fails_until_server_releases_resume(event, tmp_path):
+    workflow = _workflow()
+    assert "v*" in workflow["on"]["push"]["tags"]
+    jobs = workflow["jobs"]
+    assert _scheduled(jobs, event, "tag") == {"version", "public-text", "app", "release-blocked"}
+    for failed in ("public-text", "app"):
+        assert "release-blocked" not in _scheduled(jobs, event, "tag", failed=failed)
+    guard = jobs["release-blocked"]
+    step, = guard["steps"]
+    assert condition(step.get("if"), {"github": {"event_name": event, "ref_type": "tag"}})
+    assert not guard.get("continue-on-error") and not step.get("continue-on-error")
+    result = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == 1
+    assert "::error::" in result.stdout

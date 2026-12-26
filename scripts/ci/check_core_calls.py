@@ -4,8 +4,8 @@
     python3 scripts/ci/check_core_calls.py [--root <checkout>]
 
 The core makes one-shot model calls without tools: one request, one reply, no earlier answer sent back. Work that
-needs tools or several turns runs on the engine (docs/core/engine.md). The core reaches a chat model through one
-gate, `Magpie::complete` in core/src/platform/models/model/magpie.rs, and its refiners through `refine::ask`.
+needs tools or several turns runs in Psyche. The checks below guard against reintroducing a turn loop
+as the new core takes shape.
 
 - endpoint: no file outside core/src/platform/models/model/ names a chat endpoint.
 - tools: no file under core/src/platform/models/model/ names a tool field or an assistant or tool message.
@@ -237,7 +237,7 @@ WHY = {
     "endpoint": "a chat model is reached only through Magpie::complete in core/src/platform/models/model/magpie.rs",
     "tools": "a request of the core carries one system and one user text: no tools, no earlier answer",
     "loop": "a model call of the core is one request, never one of a loop that may send a reply back; "
-            "work that needs several turns runs on the engine (docs/core/engine.md)",
+            "work that needs several turns runs in Psyche",
 }
 
 

@@ -41,15 +41,14 @@ The edges of the core: `serve` answers HTTP, `tools` holds the tools the core ru
 | --- | --- |
 | Merge an ordinary app route outside the token layer | It would answer without a token. |
 | Query another domain's tables here | `scripts/ci/check_domain_boundaries.py` counts it. The entries for this folder in `.github/domain-boundary-allowlist.txt` are known debt. |
-| Change a frame on one side only | `scripts/ci/check_frame_drift.py` compares the Rust and TypeScript types. |
+| Change a frame on one side only | Run the frame drift check in the matching [Psyche](https://github.com/thisisjun786/psyche) revision to compare the Rust and TypeScript types. |
 | Put the message text in a web push | The push service must not see it. The device reads it over its own session (`push.rs`). |
 | Make a network call inside a transaction | If the transaction holds `events::LOCK`, every other event writer waits. `tools/goal_set.rs` shows the right order. |
 
 ## Commands
 
-From the repository root:
+Once [core tests can run again](../../../docs/development/not-running-yet.md), run from the repository root:
 
 ```sh
 cargo test --locked --package lina-core --lib adapters::
-python3 scripts/ci/check_frame_drift.py
 ```

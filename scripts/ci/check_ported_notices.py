@@ -110,7 +110,9 @@ def check(root: Path) -> list[str]:
                 errors.append(f"{MODULE_LIST}: {path} is excluded, but no folder above it is covered")
             (module if kind == "covered" else excluded).add(path)
         errors.extend(f"{MODULE_LIST}: does not name the folder {f}" for f in MODULE_FOLDERS if f not in folders)
-        if not module:
+        # After the split all four folders are planned and empty. The first file
+        # in any of them restores the coverage requirement, even if excluded.
+        if not module and any(path.startswith(tuple(folders)) for path in tracked):
             errors.append(f"{MODULE_LIST}: names no covered file")
         for path in tracked:
             if path.startswith(tuple(folders)) and path not in module | excluded:

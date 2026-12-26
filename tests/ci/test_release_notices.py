@@ -148,6 +148,29 @@ def test_a_planned_folder_and_a_covered_prompt_pass(tmp_path):
     assert cpn.check(_tree(tmp_path, files)) == []
 
 
+def test_only_absent_planned_folders_need_no_covered_files(tmp_path):
+    planned = "".join(f"planned {folder}\n" for folder in cpn.MODULE_FOLDERS)
+    root = _tree(tmp_path, {cpn.MODULE_LIST: planned, "engine/recall.rs": "fn recall() {}\n"})
+    assert cpn.check(root) == []
+
+    (root / cpn.MODULE_LIST).write_text(
+        planned + "folder engine/\nexcluded engine/recall.rs: utility\nexcluded engine/README.md: docs\n"
+    )
+    assert cpn.check(root) == [f"{cpn.MODULE_LIST}: names no covered file"]
+
+
+def test_reappearing_module_needs_a_coverage_entry(tmp_path):
+    planned = "".join(f"planned {folder}\n" for folder in cpn.MODULE_FOLDERS)
+    root = _tree(tmp_path, {
+        cpn.MODULE_LIST: planned,
+        "engine/recall.rs": "fn recall() {}\n",
+        "core/src/world/new.rs": "fn new() {}\n",
+    })
+    errors = cpn.check(root)
+    assert f"{cpn.MODULE_LIST}: names no covered file" in errors
+    assert any(error.startswith("core/src/world/new.rs: new in a folder") for error in errors)
+
+
 def test_linas_own_wording_in_a_covered_file_passes(tmp_path):
     own = ["The key is derived from sleep/activity signals.", "Copied from bonds/context so both agree.",
            "Licensed under the LINA Module License 1.0.", "Copyright (c) 2026 LINA"]

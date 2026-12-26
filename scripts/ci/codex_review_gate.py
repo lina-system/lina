@@ -30,8 +30,6 @@ RETRY_GRACE_SECONDS = 10 * 60
 QUICK_PR_CHECKS = {
     "Quick lint": "Lint",
     "Quick app types": "App (build, test and capture)",
-    "Quick Rust build": "Rust tests (Linux)",
-    "Quick engine types": "Engine checks",
 }
 FIX_LABELS = frozenset({"dev-red-fix", "main-red-fix"})
 APPROVED_LABELS = frozenset({"dev-red-approved", "main-red-approved"})

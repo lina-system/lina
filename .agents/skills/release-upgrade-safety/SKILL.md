@@ -8,45 +8,34 @@ description: "Run the pre-release upgrade-safety audit before tagging a v<versio
 Run this audit on the exact candidate release commit before pushing its `v<version>` tag. Release versioning rules live in [docs/development/versioning.md](../../../docs/development/versioning.md)
 and store migration rules live in [docs/store.md](../../../docs/store.md).
 
-Server releases are on hold until [the new core can run](../../../docs/development/not-running-yet.md).
-Sections 1 and 2 describe pre-split releases. For a new release, verify migrations against
-the matching Psyche revision and exercise the upgrade with LINA's new core before tagging.
+The root workspace release checks and server release are [unavailable](../../../docs/development/not-running-yet.md)
+until the core, node, Telegram bridge and runtime build for every release target and the package
+can initialize and upgrade a store. Keep the tag on hold until all gates below pass.
 
-## Gates (run from repository root)
+## Release gates
 
 ### 1. Migration immutability and hygiene
 
-The baseline is the previous release tag, not `origin/main`: the candidate is already on `main`, so
-`origin/main` compares it with itself and sees no new migrations. `check_release_migrations.py`
-picks the newest `v*` tag that is not on the candidate commit. Against that tag it fails when a
-released migration was modified, deleted, or renamed, and runs the numbering and data-removal
-checks on every migration added in the release interval. Check that the tag it names is the
-previous release; pass `--tag` otherwise:
-
-```sh
-python3 scripts/ci/check_release_migrations.py
-python3 scripts/ci/check_old_names.py
-```
+Use [Psyche's migration checks](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/.agents/skills/store-migration/SKILL.md)
+at the revision the candidate ships. Compare against the migrations shipped with the previous
+LINA release tag on this release line. The candidate is already on `main`, so comparing against
+`origin/main` can miss the entire interval. Reject any modification, deletion or rename of a
+released migration. Check numbering and data removal for every new migration in the interval.
 
 If any released SQL file in the [migration history](https://github.com/thisisjun786/psyche/tree/995242520892a07d3242651888b3018eab69d300/storage/postgres/migrations) changed, revert it and ship a new
 forward migration instead.
 
 ### 2. Schema upgrade and rollback readiness
 
-Run the store upgrade, data-report, and RLS integration tests against the candidate commit:
-
-```sh
-cargo test --locked --package lina-core --test memory_suite migrate
-cargo test --locked --package lina-core --test memory_suite data_report
-cargo test --locked --package lina-core --test store_rules
-```
+Run the store upgrade, data-report and row-level security integration tests at the matching
+Psyche revision. Exercise the upgrade with LINA's candidate core as well.
 
 Confirm before tagging:
 
 1. Any renamed store table or column is recorded in [Psyche's rename table](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/storage/postgres/renames.tsv) so
    `data report --before` accounts for moved rows.
-2. Any reviewed `DROP` in a new migration is explicitly listed in `REVIEWED_DROPS` in
-   `scripts/ci/check_migration_data.py` with no `CASCADE`, `DELETE`, or `TRUNCATE`.
+2. Each `DROP` in a new migration has been reviewed and explicitly listed in `REVIEWED_DROPS`
+   in Psyche's migration data check. Reject `CASCADE`, `DELETE` and `TRUNCATE` even after review.
 3. PostgreSQL migrations are forward-only.
    Verify release notes call out taking a database dump before upgrading whenever schema changes
    cannot be served by the previous binary.
@@ -56,11 +45,14 @@ Confirm before tagging:
 Verify `Cargo.toml`, `apps/package.json`, `Cargo.lock`, and `apps/package-lock.json` agree on the
 release version, `changelog.d/` fragments are folded into `CHANGELOG.md` via
 `scripts/release/fold_changelog.py`, toolchains stay pinned (`rust-toolchain.toml`,
-`apps/native/rust-toolchain.toml`), dependency policy (`deny.toml`,
-`.github/workflows/cargo-deny.yml`) and inherited-source notices are clean, and public text leaks
-no personal data:
+`apps/native/rust-toolchain.toml`), the root workspace passes the dependency checks in `deny.toml`,
+inherited-source notices are clean, and public text leaks no personal data. Run these checks
+from the LINA repository root.
 
 ```sh
+cargo-deny --locked check bans sources
+cargo-deny --locked check advisories
+python3 scripts/ci/check_old_names.py
 node --input-type=module -e 'import { readBuildVersion } from "./apps/scripts/version.ts"; console.log(readBuildVersion())'
 bash scripts/ci/check_rust_toolchain_pin.sh
 python3 scripts/ci/check_ported_notices.py

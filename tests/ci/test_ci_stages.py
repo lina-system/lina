@@ -17,8 +17,7 @@ _REPO = Path(__file__).resolve().parents[2]
 _JOBS = YAML(typ="safe").load((_REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8-sig"))["jobs"]
 _DECLARED = YAML(typ="safe").load((_REPO / ".github/ci-stages.yml").read_text(encoding="utf-8"))
 _STAGES = ("pull_request", "merge_group", "push", "schedule")
-_LANES = {lane: "true" for lane in ("core", "macos", "arm64", "helper", "ci_scripts", "app", "contract", "engine", "engine_rs", "library",
-                                     "browser", "talk", "glasses")}
+_LANES = {lane: "true" for lane in ("helper", "ci_scripts", "app", "browser", "browser_service", "glasses")}
 
 
 def started(event: str) -> set[str]:
@@ -69,5 +68,5 @@ def test_no_stage_passes_its_budget(event):
     assert minutes <= _DECLARED["budgets"][event], f"{event}: {minutes} min along {' -> '.join(chain)}"
 
 
-def test_a_pull_request_runs_no_macos_job():
-    assert not {name for name in started("pull_request") if "macos" in str(_JOBS[name]["runs-on"])}
+def test_the_helper_is_the_only_macos_job_on_a_pull_request():
+    assert {name for name in started("pull_request") if "macos" in str(_JOBS[name]["runs-on"])} == {"helper-macos"}

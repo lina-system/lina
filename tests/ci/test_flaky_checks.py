@@ -334,46 +334,42 @@ def test_pull_request_runs_are_compared_only_with_their_own_attempts():
 def test_a_gate_over_cancelled_or_failed_parts_is_not_recorded_itself():
     repo = Repo()
     # The queue dropped this entry: its parts were cancelled and each gate over them failed.
-    repo.run(2, "tree-b", "cancelled", [[(22, "Linux workspace (hash:1/3)", "cancelled"),
-                                         (12, "Rust tests (Linux)", "failure"),
-                                         (15, "macOS workspace (hash:1/2)", "cancelled"),
-                                         (16, "Rust tests (macOS)", "failure"),
-                                         (13, "Goal contracts (hash:1/3)", "cancelled"),
-                                         (14, "Engine contract (goal)", "failure")]])
-    repo.run(4, "tree-b", "success", [[(41, "Linux workspace (hash:1/3)", "success"),
-                                       (42, "Rust tests (Linux)", "success"),
-                                       (45, "macOS workspace (hash:1/2)", "success"),
-                                       (46, "Rust tests (macOS)", "success"),
-                                       (43, "Goal contracts (hash:1/3)", "success"),
-                                       (44, "Engine contract (goal)", "success")]])
+    repo.run(2, "tree-b", "cancelled", [[(22, "App tests (unit)", "cancelled"),
+                                         (12, "App (build, test and capture)", "failure"),
+                                         (14, "PR OK", "failure")]])
+    repo.run(4, "tree-b", "success", [[(41, "App tests (unit)", "success"),
+                                       (42, "App (build, test and capture)", "success"),
+                                       (44, "PR OK", "success")]])
     assert _record(repo, 4) == []
 
     # A part that failed is recorded once, with its test, and its gate is not.
-    repo.run(5, "tree-e", "failure", [[(21, "Linux workspace (hash:1/3)", "failure"),
-                                       (12, "Rust tests (Linux)", "failure")]])
-    repo.run(6, "tree-e", "success", [[(51, "Linux workspace (hash:1/3)", "success"),
-                                       (52, "Rust tests (Linux)", "success")]])
-    assert [line.split(" (job")[0] for line in _record(repo, 6)] == ["ledger: Linux workspace (hash:1/3)"]
+    repo.run(5, "tree-e", "failure", [[(21, "App tests (unit)", "failure"),
+                                       (12, "App (build, test and capture)", "failure"),
+                                       (14, "PR OK", "failure")]])
+    repo.run(6, "tree-e", "success", [[(51, "App tests (unit)", "success"),
+                                       (52, "App (build, test and capture)", "success"),
+                                       (54, "PR OK", "success")]])
+    assert _record(repo, 6) == ["ledger: App tests (unit) (job 21, tests ['desk::work_search_finds_related_work'])"]
 
 
 def test_a_part_that_hit_its_time_limit_is_recorded_and_one_cancelled_with_its_run_is_not():
     repo = Repo()
     # GitHub concludes both as cancelled; only the job's annotation tells them apart.
-    repo.run(2, "tree-b", "failure", [[(23, "Linux workspace (hash:1/3)", "cancelled"),
-                                       (24, "Linux workspace (hash:2/3)", "cancelled"),
-                                       (12, "Rust tests (Linux)", "failure")]])
+    repo.run(2, "tree-b", "failure", [[(23, "App tests (browser-1)", "cancelled"),
+                                       (24, "App tests (browser-2)", "cancelled"),
+                                       (12, "App (build, test and capture)", "failure")]])
     repo.annotations = {23: "The job has exceeded the maximum execution time of 30m0s",
                         24: "The run was canceled by @github-actions[bot]."}
-    repo.run(4, "tree-b", "success", [[(41, "Linux workspace (hash:1/3)", "success"),
-                                       (42, "Linux workspace (hash:2/3)", "success"),
-                                       (43, "Rust tests (Linux)", "success")]])
-    assert _record(repo, 4) == ["ledger: Linux workspace (hash:1/3) (job 23, tests [])"]
+    repo.run(4, "tree-b", "success", [[(41, "App tests (browser-1)", "success"),
+                                       (42, "App tests (browser-2)", "success"),
+                                       (43, "App (build, test and capture)", "success")]])
+    assert _record(repo, 4) == ["ledger: App tests (browser-1) (job 23, tests [])"]
 
 
 def _only_reads_results(job):
     return all("uses" not in step and (
         re.search(r"needs\.\w+\.result", str(step.get("env")))
-        or (step.get("env") == {"JOBS": "${{ toJSON(needs) }}"} and '.result == "success"' in step["run"])
+        or (step.get("env") == {"NEEDS": "${{ toJSON(needs) }}"} and '.get("result")' in step["run"])
     ) for step in job["steps"])
 
 
@@ -392,4 +388,5 @@ def test_of_all_failed_ci_jobs_only_those_that_just_read_the_result_of_others_ar
     repo.run(4, "tree-b", "success", [[(400 + i, job["name"], "success") for i, job in enumerate(jobs)]])
     record(repo, lambda job: "", "o/r", 4, NOW)
     recorded = {entry["check"] for entry in flaky_checks.records(sum(repo.comments.values(), []))}
-    assert {job["name"] for job in jobs} - recorded == {job["name"] for job in jobs if _only_reads_results(job)}
+    readers = {job["name"] for job in jobs if _only_reads_results(job)}
+    assert {job["name"] for job in jobs} - recorded == readers == flaky_checks.GATES

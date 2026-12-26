@@ -544,10 +544,8 @@ def test_main_sweep_failed_refresh_exits_nonzero(monkeypatch, capsys):
 @pytest.mark.parametrize("quick_job,checks,expected", [
     ("Quick lint", [_check("Lint")], "success"),
     ("Quick app types", [_check("App (build, test and capture)")], "success"),
-    ("Quick Rust build", [_check("Rust tests (Linux)")], "success"),
-    ("Quick engine types", [_check("Engine checks")], "success"),
-    ("Quick lint", [_check("Engine checks")], "failure"),
-    ("Quick lint", [_check("Lint"), _check("Engine checks", "failure")], "failure"),
+    ("Quick lint", [_check("App (build, test and capture)")], "failure"),
+    ("Quick lint", [_check("Lint"), _check("App (build, test and capture)", "failure")], "failure"),
 ])
 def test_quick_red_fix_needs_check_evidence(monkeypatch, quick_job, checks, expected):
     _red_main(monkeypatch, "quick", ("main-red-fix",), quick_job)
