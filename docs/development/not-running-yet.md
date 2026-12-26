@@ -19,6 +19,7 @@ Restore the nightly `release.yml` schedule with LINA 0.0.1. CI continues nightly
 | Core tests, including goals and conversations | The mock gateway, runtime and MCP fixture moved. The remaining MCP tests still expect the `mcp-fixture` executable. | When the test server can start with these dependencies from Psyche. |
 | Core talk in a browser, including the smoke test | `apps/web/tests/core-talk.spec.ts` uses a real server. `scripts/mock-core.sh` needs the core, runtime, mock gateway and PostgreSQL setup from `storage/`. | When the script can serve a conversation from a fresh database. |
 | The core build in `.lina/warm.json` | A prebuild stops at the first command that fails, so the recipe only installs the app's packages for now. | When `lina-core` builds again. Put `cargo build --locked -p lina-core --tests` back in the recipe. |
+| Weekly Cargo updates for the root workspace | Nothing can compile or test a new dependency version, so `.github/dependabot.yml` opens no version updates. Security updates still open. | When the root workspace builds and its tests run in CI. Remove `open-pull-requests-limit: 0`. |
 | Server release, install and upgrade checks | The release packages the core, node, Telegram bridge and runtime together. | When all four binaries are available for each release target and the package can initialize and upgrade a store. |
 
 Runtime builds and tests, migration checks and library script tests belong with `agent-runtime/`,
