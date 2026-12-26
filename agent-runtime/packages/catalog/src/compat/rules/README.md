@@ -8,7 +8,7 @@ There are three ownership strata:
 - `classes/*.kdl` defines model-lineage truths: behavior inherent to a model line, optionally scoped to the providers or request adapters where the census established it.
 - `providers/<id>.kdl` is a provider's entry: its catalog identity (default model, env keys, discovery wiring, optional authored seed rows — see [Provider catalog grammar](#provider-catalog-grammar)) plus its deployment contract: behavior imposed by the host and documented per-model residue that taxonomy cannot express exactly.
 - `runtime/behavior.kdl` defines heuristics used before or outside exact model lookup: responses routing, API routes, quota tiers, plan requirements, model limits, roster exclusions, hosted defaults, pricing peers.
-- `auth/<provider>.kdl` defines the provider's auth contract: display name, env-var fallback, credential storage/format, and the declarative login / refresh flow that `@lina-agent-runtime/ai`'s registry engines interpret (see [Auth grammar](#auth-grammar)).
+- `auth/<provider>.kdl` defines the provider's auth contract: display name, env-var fallback, credential storage/format, and the declarative login / refresh flow. The compiler still checks the flow, but nothing runs it: LINA accepts no provider sign-in (see [Auth grammar](#auth-grammar)).
 
 Do not move a statistically common provider behavior into a class file, or a lineage truth into a provider file. Absence is not evidence that a capability is stripped. Preserve comments that record census provenance, reviewed exceptions, and why a `models` residue remains.
 
@@ -132,7 +132,7 @@ collapse {
 
 ```kdl
 discovery {
-    recover-canonical-params "gmi-cloud"
+    recover-canonical-params "opencode-go" "yolo-auto"
     borrow-responses-route "opencode-go" "opencode-zen"
     billing-variant-suffix "-free" "-contributor"
     trailing-marker "nitro" "fp8"
@@ -240,7 +240,7 @@ One object axis carries a computed form: `long-context-cost` accepts either the 
 
 `request-encodings` lists the `Content-Encoding`s (`zstd`, `gzip`) a provider's own endpoint decodes on request bodies, most preferred first; pi-ai's `wrapFetchForRequestCompression` reads them through `resolveRequestCompression` and compresses bodies of 1 KiB or more. A proxy, relay, or `ANTHROPIC_BASE_URL` reroute never receives bytes it cannot read. `request-encoding-rejection` is a regular expression for the JSON 400/415 error body the host returns when it cannot decode the body; unassigned, every JSON 400/415 is re-checked with an uncompressed resend. A 400/403/415 whose body is not JSON (empty included) is presumed to come from a proxy in front of the host, such as a TLS-inspecting gateway that refuses compressed uploads, and is re-checked either way, until the uncompressed resend draws the same status from that host. A rejected encoding is dropped for that host only after the uncompressed resend succeeds. Assign them only from a live probe of every endpoint host: a compressed body, the same plain JSON mislabeled as compressed (a decoding host must reject it), and a real request.
 
-`judgment-questions-max` is the most questions one System One judgment request may carry (razorback16/openjev: 256; Cloudflare Clef on Workers AI and through OpenRouter Decisions: 64; unidentified `*openjev*` deployments: 16). The coding agent reads it through `resolveJudgmentQuestionsMax` and `NativeJudge` splits larger requests into parallel chunks; unassigned means the endpoint takes any batch size. [`providers/judgment-questions.kdl`](providers/judgment-questions.kdl) lists the servers verified uncapped or not isolatable.
+`judgment-questions-max` is the most questions one System One judgment request may carry (razorback16/openjev: 256; Cloudflare Clef on Workers AI and through OpenRouter Decisions: 64; unidentified `*openjev*` deployments: 16). Unassigned means the endpoint takes any batch size. No rule assigns it and no code reads it at present.
 
 `judgment-image-input` assigns model-specific native judgment image bounds, read through `resolveJudgmentImageInput`. Its object accepts `mime-types` as a comma-separated lowercase MIME list and positive integer `max-count`, `max-bytes`, `max-total-bytes`, `min-pixels`, `max-pixels`, `min-side`, and `max-side`; byte limits count decoded data. `NativeJudge` enforces these alongside its wire's encoding constraints without resizing, and candidate filtering skips models whose bounds reject the images. Unassigned adds no model-specific bounds. The Jev selectors in [`providers/typesafe.kdl`](providers/typesafe.kdl) and [`providers/openrouter.kdl`](providers/openrouter.kdl) own Jev's limits rather than imposing them on every model using those APIs.
 
@@ -257,11 +257,11 @@ One object axis carries a computed form: `long-context-cost` accepts either the 
 
 Opted in: Muse Code `muse-spark-1.3`, `muse-spark-1.3-contributor`, and the four Wonder variants over `openai-responses` (Meta documents shared-prefix `prompt_cache_key` routing; sibling reuse measured on Spark 1.3 Contributor). OpenCode Go `muse-spark-1.3-contributor`, `muse-spark-1.2-contributor`, `gpt-5.6-luna`, `gpt-6-luna`, and `grok-4.6` over `openai-responses`, and `deepseek-v4-pro` and `omen-alpha` over `openai-completions`. A Go lane qualifies only when a cold / different-family / same-family probe warms on the repeated key and stays cold under the different key; [`providers/opencode-go.kdl`](providers/opencode-go.kdl) records the per-lane tallies and the lanes that warmed under any key (and so gain nothing). The standard Go `muse-spark-1.3`/`1.2` ids stay off: the gateway answers "Model is unavailable". Custom providers opt in only by declaring a matching `providerType`.
 
-`kimi-code-endpoint #true` marks a Kimi Code managed `/coding/v1` deployment (declared at the provider root of [`providers/kimi-code.kdl`](providers/kimi-code.kdl) and [`providers/kimi-code-global.kdl`](providers/kimi-code-global.kdl)). The AI runtime reads it through `isKimiCodeEndpoint` and routes these streams through the dedicated Kimi stream dispatcher, prepends the shared Kimi CLI client headers on the OpenAI-completions transport, and sends the shared prompt-cache affinity identity on the Anthropic transport so both transports warm one cache. The provider's regional base URL and its override env name come from the same files' `base-url` node via `providerBaseUrl` / `providerBaseUrlEnv`; consumers keep env override resolution and any gateway/proxy-specific behavior in code. Unassigned keeps generic dispatch.
+`kimi-code-endpoint #true` marks a Kimi Code managed `/coding/v1` deployment (declared at the provider root of [`providers/kimi-code.kdl`](providers/kimi-code.kdl) and [`providers/kimi-code-global.kdl`](providers/kimi-code-global.kdl)). The AI runtime reads it through `isKimiCodeEndpoint` and routes these streams through the dedicated Kimi stream dispatcher, prepends the shared Kimi CLI client headers on the OpenAI-completions transport, and sends the shared prompt-cache affinity identity on the Anthropic transport so both transports warm one cache. The provider's regional base URL and its override env name come from the same files' `base-url` node via `providerBaseUrl`; consumers keep env override resolution and any gateway/proxy-specific behavior in code. Unassigned keeps generic dispatch.
 
 `image-max-edge` is the longest image edge, in pixels, a host passes to the model; it downscales larger images to fit first (Cursor: 1024 for Claude and GPT). Snapcompact reads it through `resolveImageMaxEdge` and renders frames no wider, so their glyphs reach the model at the size they were drawn; unassigned means the host keeps the image's size.
 
-`snapcompact-variant` and `snapcompact-frame-size` set the frames a reader's snapcompact archive is drawn in: the grid (one of the `SHAPE_VARIANTS` names in `@oh-my-pi/snapcompact`) and, for a resolution tier that reads larger frames at no extra cost, their edge in pixels. Snapcompact reads them through `resolveSnapcompactVariant` and `resolveSnapcompactFrameSize`. Lineage rules live in `classes/*.kdl`; [`providers/snapcompact-shape.kdl`](providers/snapcompact-shape.kdl) holds the residue. Unassigned: the wire API's grid at its own size; frames never exceed `image-max-edge`. A model's configured `snapcompactShape` replaces both, and an explicit `snapcompact.shape` setting replaces that.
+`snapcompact-variant` and `snapcompact-frame-size` set the frames a reader's snapcompact archive is drawn in: the grid and, for a resolution tier that reads larger frames at no extra cost, their edge in pixels. No code reads them at present. Lineage rules live in `classes/*.kdl`; [`providers/snapcompact-shape.kdl`](providers/snapcompact-shape.kdl) holds the residue. Unassigned: the wire API's grid at its own size; frames never exceed `image-max-edge`. A model's configured `snapcompactShape` replaces both, and an explicit `snapcompact.shape` setting replaces that.
 
 `snapcompact-image-reads #true` opts a reader in to getting a fresh `read` result as snapcompact frames when `snapcompact.toolResults` is on. Frames collapse whitespace, so snapcompact draws each row's leading indentation as a count bracket (`[»2]`, `[·4]`) and keeps the `[path#TAG]` header as text beside them. On 3–4 frame reads Opus 5.5 then made exact first edits from frames within one of text (38 vs 39 of 40), so Opus 5.5+ opts in ([`classes/anthropic.kdl`](classes/anthropic.kdl)); Sonnet 5.5 (37 vs 40) and Haiku 5.5 (35 vs 40) still miscounted deep tab indents. Unassigned: `read` results stay text; other tools' results are imaged either way.
 
@@ -455,7 +455,7 @@ auth "anthropic" {
 
 `login-group "<id>" "<id>" … title="<menu title>" label="<row label>"` in `auth/_order.kdl` puts one vendor's sign-in methods, regions and plans under one row of the interactive picker, placed where the first member sits in `login-order`; opening it lists the members in the order given under `title`. The row shows the first member's logo and the first configured member's credential state. Members must have a listed login and belong to one group; a group needs two. A linked member uses its `connected-name`; before sign-in it uses `name`. A group left with one listed member shows that member in its place.
 
-`logo "<provider id>"` makes the provider show another provider's brand logo wherever provider marks appear (pickers, the composer chip, notices), for a regional or alternate deployment whose own id has no logo (`kimi-code-global` → `kimi-code`, `siliconflow-cn` → `siliconflow`). Absent, the provider's own id names its logo.
+`logo "<provider id>"` makes the provider show another provider's brand logo wherever provider marks appear (pickers, the composer chip, notices), for a regional or alternate deployment whose own id has no logo (`kimi-code-global` → `kimi-code`). Absent, the provider's own id names its logo.
 
 `connected-name "<text>"` names the provider on every surface after an account is linked — login success lines, model picker provider scopes, logout and account rows, usage and status output — while `name` stays the pre-sign-in label in the `/login` list. Absent, those surfaces keep showing the provider id (title-cased where they already did). `active-notice "<text>"` adds one dim transcript line, `<text> · <model name>`, when the session switches to one of the provider's models or first runs a turn on one; it shows once per model per session.
 
@@ -475,21 +475,21 @@ Hook names are validated against the hook tables in `@lina-agent-runtime/ai/src/
 The root `provider "<id>"` node of `providers/<id>.kdl` carries the catalog entry next to the cascade rules. A file that declares `default-model` is a catalog provider; a file without it is wire-compat only (custom provider ids such as `llama.cpp`) and may not carry any other entry node. The compiled entries live in `rules.json` under `providers`, keyed by id; runtime accessors are in `src/compat/providers.ts`, and `provider-models/descriptors.ts` pairs each entry with its model-manager factory — the only provider fact that stays in code.
 
 ```kdl
-provider "sakana" {
+provider "example" {
     default-model "fugu"                          // required for a catalog entry
-    env "SAKANA_API_KEY" "FUGU_API_KEY"           // runtime API-key env fallback, in order
-    base-url "https://api.sakana.ai/v1" {         // optional managed deployment URL (chat,
-        env "SAKANA_BASE_URL"                     // discovery, usages, search); optional override env
+    env "EXAMPLE_API_KEY" "FUGU_API_KEY"          // runtime API-key env fallback, in order
+    base-url "https://api.example.com/v1" {       // optional managed deployment URL (chat,
+        env "EXAMPLE_BASE_URL"                    // discovery, usages, search); optional override env
     }
     dynamic-models-authoritative #true            // discovery replaces bundled rows
     allow-unauthenticated #true                   // runtime manager without a key
     skip-cross-provider-reference-fills #true     // generator never backfills from same-id rows elsewhere
     keep-bundled-names #true                      // discovery never renames a bundled row
     use-model-names-in-picker #true              // model rows show display names, not model IDs
-    discovery label="Sakana AI" oauth-provider="sakana" allow-unauthenticated=#true {
-        env "SAKANA_GEN_KEY"                      // generation-time keys; defaults to the provider env
+    discovery label="Example AI" oauth-provider="example" allow-unauthenticated=#true {
+        env "EXAMPLE_GEN_KEY"                     // generation-time keys; defaults to the provider env
     }
-    seed api="openai-responses" base-url="https://api.sakana.ai/v1" bundle="fallback" {
+    seed api="openai-responses" base-url="https://api.example.com/v1" bundle="fallback" {
         model "fugu-ultra" name="Fugu Ultra" {
             reasoning #true
             input "text"
@@ -529,7 +529,7 @@ endpoint-type "engine" {
 
 Entry properties read every entry of a successful, non-empty listing. `detectEndpointType` keeps only the strongest matching level — server identity (`server`, `header-prefix`, `get`) over card owner (`owned-by`) over card shape (`entry-keys`, `entry-has`) — and yields no type when two types match there. So a gateway's headers or a frontend's own route beat the card of an engine behind it; encode a weak signal (a generic owner literal, a stock `Server` header, a bare keyset) only together with the signal that makes it specific. Rules compile into `endpointTypeDetection`; the compiler rejects unknown or empty properties, positional values, body checks without `get`, `json-equals` without `json-key`, a `get` path not starting with `/`, a `detect` outside `endpoint-type`, and one rule declared for two types. Probe outcomes are cached per provider and base URL (`readEndpointTypeDetection` / `writeEndpointTypeDetection`): a detected type for 7 days, no match for 1 day, transport failures not at all.
 
-Only `discovery` enrolls a provider in `generate-models.ts`; providers without it are never fetched at generation time (see the `charm-hyper` entry for why a live gateway deliberately omits it).
+Only `discovery` enrolls a provider in `generate-models.ts`; providers without it are never fetched at generation time.
 
 `automatic-default #false` keeps a provider available for explicit selection but excludes it from startup fallback and automatic model presets. The default is `#true`; `apple` opts out because its on-device context cannot accommodate the standard coding-agent prompt in many projects.
 

@@ -79,7 +79,7 @@ What it does not do:
 
 ## Contexts without a LINA string
 
-- **Defined by a standard.** Web push uses the `info` strings of RFC 8291 and RFC 8188 and signs a VAPID token (RFC 8292). S3 addresses use AWS Signature Version 4. MCP sign-in uses PKCE (RFC 7636). One-time codes follow RFC 6238. The agent runtime signs DPoP proofs (RFC 9449). The node's outbound gate signs X.509 certificates. An owner's passkey signs a WebAuthn challenge, which the core checks. A LINA string would break each of them.
+- **Defined by a standard.** Web push uses the `info` strings of RFC 8291 and RFC 8188 and signs a VAPID token (RFC 8292). S3 addresses use AWS Signature Version 4. MCP sign-in uses PKCE (RFC 7636). One-time codes follow RFC 6238. The node's outbound gate signs X.509 certificates. An owner's passkey signs a WebAuthn challenge, which the core checks. A LINA string would break each of them.
 - **End reports.** A node and the core each seal [end reports](nodes.md) with AES-256-GCM under a key of their own, and the AAD names the report. A node later seals the state of the report's check under the same key and name. Sealed reports are on disk and in the database, so the format stays until #2147 moves them to the envelope and can still read the old ones.
 - **The agent runtime's stored credentials.** `agent-runtime/packages/ai/src/auth/credential-cipher.ts` derives its keys with the HKDF info `omp credential v1`, which it has from upstream. Stored rows depend on it.
 - **Plain checksums and lookup keys.** SHA-256 of a file, page, message or token identifies bytes. No key is involved, and stored rows depend on the values.
