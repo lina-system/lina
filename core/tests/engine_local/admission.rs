@@ -579,17 +579,18 @@ pub(super) async fn queued(owner: &Client, conversation: Uuid, text: &str) -> i6
     scalar(owner, sql, &[&conversation, &text]).await
 }
 
-/// alpha forgets the goal's message for the chat's running turn, and the session it runs on.
+/// alpha forgets the message `uid` for the running turn `asking`, and the session it runs on.
 async fn forgetting(
     db: &Database,
     asking: Uuid,
+    uid: &str,
 ) -> (
     i32,
     impl Future<Output = Result<Vec<String>, String>> + Send + 'static,
 ) {
     let (store, pid) = one_session(db).await;
+    let said = [TargetRef::Message(uid.into())];
     let forgotten = async move {
-        let said = [TargetRef::Message("alpha:complete".into())];
         forget::run(
             &store,
             None,
@@ -605,27 +606,30 @@ async fn forgetting(
     (pid, forgotten)
 }
 
-#[tokio::test]
-async fn a_failed_turn_settles_a_sent_call_beside_the_next_message() {
+/// alpha's turn that fails with a sent call whose first settlement is lost, once `owner` gives up the advisory lock 2752.
+/// Gives its conversation, its id, the session that loses the settlement and the run.
+async fn failing_turn(
+    db: &Database,
+    owner: &Client,
+    name: &str,
+    routine: bool,
+) -> (Uuid, Uuid, i32, impl Future<Output = ()>) {
     use lina_core::talk::{TestServices, Turn, presend, test_engine, test_run_turn};
 
-    let name = "failed_call_beside_message";
-    let db = support::database(name);
-    alpha(&db);
-    let owner = owner_client(&db).await;
+    alpha(db);
     let chat = scalar(
-        &owner,
+        owner,
         "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
          VALUES (gen_random_uuid(), 'alpha', 'app', 'You are alpha.') RETURNING conversation_id",
         &[],
     )
     .await;
-    let id = goal_history::insert_turn(&owner, chat, "queued").await;
+    let id = goal_history::insert_turn(owner, chat, "queued").await;
     let failure = json!({"type":"settled","says":1,"outcome":"failed",
         "error":{"message":"no key for the model","model_call":false}});
     let words = format!("script:{}", json!([[failure]]));
     goal_history::insert_msg(
-        &owner,
+        owner,
         "said",
         chat,
         Some(id),
@@ -664,12 +668,32 @@ async fn a_failed_turn_settles_a_sent_call_beside_the_next_message() {
         )
         .await
         .unwrap();
-    let (store, pid) = one_session(&db).await;
+    let (store, pid) = one_session(db).await;
     let stand = StandIn::new("admission", name);
     let services = TestServices::new(store, stand.home.clone(), Arc::new(presend::Disabled));
     let engine = test_engine(stand.script, stand.home);
-    let turn = Turn::test_new(AgentId::new("alpha"), chat, id, "said".into(), words, false);
-    let (frames, _heard) = tokio::sync::mpsc::unbounded_channel();
+    let agent = AgentId::new("alpha");
+    let turn = Turn::test_new(agent, chat, id, "said".into(), words, routine);
+    let run = async move {
+        let (frames, _heard) = tokio::sync::mpsc::unbounded_channel();
+        test_run_turn(&services, &engine, turn, frames, std::future::pending()).await;
+    };
+    (chat, id, pid, run)
+}
+
+const SETTLED: &str = "SELECT t.state = 'failed' AND c.state = 'unknown'
+    AND EXISTS (SELECT FROM talk.messages WHERE turn_id = $1 AND tool_call_id = c.call_id AND native ? 'outcome_unknown')
+    AND EXISTS (SELECT FROM talk.session_lines WHERE conversation_id = t.conversation_id
+        AND line::jsonb #>> '{message,details,source}' = 'core_outcome_unknown'
+        AND line::jsonb #>> '{message,toolCallId}' = c.call_id)
+    FROM talk.turns t JOIN talk.tool_calls c USING (turn_id) WHERE t.turn_id = $1";
+
+#[tokio::test]
+async fn a_failed_turn_settles_a_sent_call_beside_the_next_message() {
+    let name = "failed_call_beside_message";
+    let db = support::database(name);
+    let owner = owner_client(&db).await;
+    let (chat, id, pid, run) = failing_turn(&db, &owner, name, false).await;
     let text = "I moved the meeting to Friday.";
     let (other, message) = owner_message(&db, text.into()).await;
     let admit = async {
@@ -706,19 +730,101 @@ async fn a_failed_turn_settles_a_sent_call_beside_the_next_message() {
         owner.batch_execute("COMMIT").await.unwrap();
         message.await.unwrap()
     };
-    let ((), admitted) = tokio::join!(
-        test_run_turn(&services, &engine, turn, frames, std::future::pending()),
-        admit
-    );
+    let ((), admitted) = tokio::join!(run, admit);
     assert_eq!(admitted, Ok(()));
     assert_eq!(queued(&owner, chat, text).await, 1);
-    let settled = "SELECT t.state = 'failed' AND c.state = 'unknown'
-        AND EXISTS (SELECT FROM talk.messages WHERE turn_id = $1 AND tool_call_id = c.call_id AND native ? 'outcome_unknown')
-        AND EXISTS (SELECT FROM talk.session_lines WHERE conversation_id = t.conversation_id
-            AND line::jsonb #>> '{message,details,source}' = 'core_outcome_unknown'
-            AND line::jsonb #>> '{message,toolCallId}' = c.call_id)
-        FROM talk.turns t JOIN talk.tool_calls c USING (turn_id) WHERE t.turn_id = $1";
-    assert!(scalar::<bool>(&owner, settled, &[&id]).await);
+    assert!(scalar::<bool>(&owner, SETTLED, &[&id]).await);
+}
+
+#[tokio::test]
+async fn a_failed_turn_and_two_forgets_all_finish_when_the_first_withdraws_a_result_of_the_turn() {
+    for (name, routine) in [
+        ("failed_beside_forgets", false),
+        ("failed_routine_beside_forgets", true),
+    ] {
+        let db = support::database(name);
+        let owner = owner_client(&db).await;
+        let (_, id, pid, run) = failing_turn(&db, &owner, name, routine).await;
+        // The turn has a finished `remember` call. Once its result is forgotten, the call counts as open again.
+        owner
+            .execute(
+                "INSERT INTO talk.messages (uid, source, agent_id, turn_id, role, speaker, scope, content, content_sha256, ts,
+                        tool_calls, tool_call_id, tool_name)
+                 VALUES ('alpha:call', 'agent', 'alpha', $1, 'assistant', 'alpha', 'agent', '', md5(''), now(),
+                        '[{\"id\":\"keep\",\"type\":\"function\",\"function\":{\"name\":\"remember\",\"arguments\":\"{\\\"text\\\":\\\"tea\\\"}\"}}]', NULL, NULL),
+                    ('alpha:result', 'agent', 'alpha', $1, 'tool', 'tool', 'agent', 'kept', md5('kept'), now(), NULL, 'keep', 'remember')",
+                &[&id],
+            )
+            .await
+            .unwrap();
+        let asking: Uuid = scalar(
+            &owner,
+            "WITH chat AS (INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                    VALUES (gen_random_uuid(), 'alpha', 'app', 'You are alpha.') RETURNING conversation_id),
+                turns AS (INSERT INTO talk.turns (turn_id, conversation_id, agent_id, state, model, reasoning_effort)
+                    SELECT gen_random_uuid(), conversation_id, 'alpha', state, 'test-model', 'medium'
+                    FROM chat, unnest(ARRAY['complete', 'running']) AS state RETURNING turn_id, state),
+                said AS (INSERT INTO talk.messages (uid, source, agent_id, turn_id, role, speaker, speaker_ref, scope, content, content_sha256, ts)
+                    SELECT 'alpha:' || state, 'agent', 'alpha', turn_id, 'user', 'owner', 'person:owner', 'agent', words, md5(words), now()
+                    FROM turns, LATERAL (SELECT CASE state WHEN 'running'
+                        THEN 'Delete msg:alpha:result msg:alpha:complete from memory.' ELSE 'I like green tea.' END AS words) AS w)
+             SELECT turn_id FROM turns WHERE state = 'running'",
+            &[],
+        )
+        .await;
+        assert!(!scalar::<bool>(&owner, "SELECT talk.calls_open($1)", &[&id]).await);
+        let (first, forget_result) = forgetting(&db, asking, "alpha:result").await;
+        let (second, forget_other) = forgetting(&db, asking, "alpha:complete").await;
+
+        let forgets = async {
+            wait_until("the host never tried to settle the call", async || {
+                let blocked = "SELECT pg_backend_pid() = ANY(pg_blocking_pids($1))";
+                scalar::<bool>(&owner, blocked, &[&pid]).await.then_some(())
+            })
+            .await;
+            // The first forget holds the forget lock and stands ahead of the failing turn for the events lock.
+            owner
+                .batch_execute(&format!("BEGIN; {EVENTS_LOCK}"))
+                .await
+                .unwrap();
+            let forget_result = tokio::spawn(forget_result);
+            waits_for_events(&owner, first).await;
+            owner
+                .batch_execute("SELECT pg_advisory_unlock(2752)")
+                .await
+                .unwrap();
+            // Not pg_stat_activity: this transaction would keep its first answer, without the turn's new session.
+            let behind = "SELECT pid FROM pg_locks
+                WHERE locktype = 'advisory' AND NOT granted AND $1 = ANY(pg_blocking_pids(pid))";
+            wait_until(
+                "the failing turn never waited behind the forget",
+                async || {
+                    let waiting: Vec<i32> = col(&owner, behind, &[&first]).await;
+                    waiting.iter().any(|waits| *waits != pid).then_some(())
+                },
+            )
+            .await;
+            let forget_other = tokio::spawn(forget_other);
+            wait_until(
+                "the second forget never waited behind the first",
+                async || {
+                    let waiting: Vec<i32> = col(&owner, behind, &[&first]).await;
+                    waiting.contains(&second).then_some(())
+                },
+            )
+            .await;
+            owner.batch_execute("COMMIT").await.unwrap();
+            (forget_result.await.unwrap(), forget_other.await.unwrap())
+        };
+        let ((), (result, other)) = tokio::join!(run, forgets);
+        assert_eq!(result, Ok(vec!["msg:alpha:result".to_owned()]), "{name}");
+        assert_eq!(other, Ok(vec!["msg:alpha:complete".to_owned()]), "{name}");
+        assert!(scalar::<bool>(&owner, SETTLED, &[&id]).await, "{name}");
+        assert!(
+            scalar::<bool>(&owner, "SELECT talk.calls_open($1)", &[&id]).await,
+            "{name}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -741,7 +847,7 @@ async fn a_message_to_a_goal_and_a_forgotten_message_of_it_both_go_through() {
 
         let text = format!("Please update goal:{goal} with the new draft");
         let message = owner_message(&db, text.clone()).await;
-        let forget = forgetting(&db, asking).await;
+        let forget = forgetting(&db, asking, "alpha:complete").await;
         let (message, forgotten) = if message_first {
             meet(&owner, message, forget).await
         } else {
@@ -832,7 +938,7 @@ async fn a_goals_turn_out_of_rounds_ends_beside_a_forgotten_message_the_goal_rea
         .batch_execute("BEGIN; SELECT FROM talk.messages WHERE uid = 'alpha:complete' FOR UPDATE")
         .await
         .unwrap();
-    let (pid, forget) = forgetting(&db, asking).await;
+    let (pid, forget) = forgetting(&db, asking, "alpha:complete").await;
     let forget = tokio::spawn(forget);
     let at_message = "SELECT EXISTS (SELECT FROM pg_locks WHERE pid = $1 AND NOT granted AND locktype <> 'advisory')";
     wait_until("the forget never waited for its message", async || {
