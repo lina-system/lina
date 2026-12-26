@@ -52,7 +52,9 @@ curl -fsSL https://raw.githubusercontent.com/lina-system/lina/main/deploy/server
 ```
 
 The model is a `<provider>/<id>` name your gateway lists. The time zone is read from the machine. `--from <folder>`
-takes the archive and `SHA256SUMS` from a folder you downloaded them to, instead of the release page.
+takes the archive and `SHA256SUMS` from a folder you downloaded them to, instead of the release page. Use it when the
+installer cannot reach GitHub: it gives up when the release look-up takes 30 seconds or a download stands still for a
+minute, and says so.
 
 ### Where things live
 
