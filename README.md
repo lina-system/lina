@@ -36,7 +36,7 @@ Personal agents that carry conversation, experience, and work through to verifie
 
 **Psyche proposes. Core commits.**
 
-The core is a part you can swap. Psyche comes with the [Psyche Core](core/README.md), and LINA uses it. The design lets a service swap in its own core if it follows the same rules. The core keeps identity, permissions, records and the proof that work is done. It hands the engines only what is allowed, and records only what it has checked. When an engine stops, all of this is still there.
+The core is a part you can swap. Psyche comes with the Psyche Core, and a service can keep it or build its own from the same parts, as LINA does with LINA Core. Today the two are not separate yet: both are the one server in [`core/`](core/README.md). A core keeps identity, permissions, records and the proof that work is done. It hands the engines only what is allowed, and records only what it has checked. When an engine stops, all of this is still there.
 
 <br clear="left">
 
@@ -44,7 +44,7 @@ The core is a part you can swap. Psyche comes with the [Psyche Core](core/README
 
 <p align="center"><a href="docs/psyche-system.md"><img src="docs/assets/psyche/psyche-system.svg" alt="Psyche System and its six engines: Icarus, Pieria, Moirai, Cradle, Mnemosyne and Larnax" width="100%"></a></p>
 
-Everything an agent service needs in order to run: a core that is ready to use, six engines, storage and the programs on each device. LINA is a product made with it. LINA brings its nine agents and what each of them does, their world, the apps, and the way it is installed and run.
+Everything an agent service needs in order to run: a core that is ready to use, six engines, storage and the programs on each device. LINA is a product made with it. LINA brings its own core, its nine agents and what each of them does, their world, the apps, and the way it is installed and run.
 
 Icarus runs the agent engines Pieria, Moirai and Cradle. Mnemosyne and Larnax are the foundation engines beneath them.
 

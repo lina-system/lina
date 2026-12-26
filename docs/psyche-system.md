@@ -7,7 +7,7 @@
 *Psyche* is the Greek word for soul. It is also the word for butterfly, and a butterfly is LINA's mark.
 
 > [!NOTE]
-> The structure on this page is decided and only partly built. Psyche does not run without LINA yet, and much of the code of the engines is still inside the Psyche Core. Each engine below says what exists today. The folders move together under `psyche/` before `0.1.0` ([#3052](https://github.com/lina-system/lina/issues/3052)).
+> The structure on this page is decided and only partly built. Psyche does not run without LINA yet, and much of the code of the engines is still inside the core. Each engine below says what exists today. The folders move together under `psyche/` before `0.1.0` ([#3052](https://github.com/lina-system/lina/issues/3052)).
 
 ## Why more than one engine
 
@@ -33,7 +33,11 @@ Psyche gives each of those its own engine, so that one can change or stop withou
 
 ## What a core must do
 
-The core is a part you can swap. Psyche sets the rules for it and comes with the [Psyche Core](../core/README.md). A service can keep that core and set it up in its own way, as LINA does, or swap in another that follows the rules. Swapping is part of the design and is not ready to use yet. No core may skip one of these duties.
+The core is a part you can swap. Psyche sets the rules for it, holds the parts a core is made of, such as goals, permissions and records, and comes with the Psyche Core. A service can keep that core, or build its own from the same parts, as LINA does with LINA Core. LINA Core adds the nine agents, their domains, the rules for permission and the setting of their World.
+
+This is the design. Today the two cores are not separate yet: both are the one server in [`core/`](../core/README.md), and swapping is not ready to use.
+
+No core may skip one of these duties.
 
 | Duty | What the core does |
 | --- | --- |
@@ -47,12 +51,12 @@ Used alone, Psyche will run in a terminal with the Psyche Core and its default s
 
 ## What is Psyche, and what is LINA
 
-Give LINA a goal, and Psyche keeps it, does the work, asks for permission and remembers the result. LINA is the voice that answers and the screen it appears on.
+Give LINA a goal, and its core keeps it, asks for permission and records the result, while the engines do the work. LINA is the voice that answers and the screen it appears on.
 
 | Psyche | LINA |
 | --- | --- |
-| The rules for a core, and the Psyche Core: conversations, goals, permissions, records | Its nine agents, how they behave and what each one does |
-| The six engines | The setting of its World |
+| The rules for a core, the shared parts, and the Psyche Core made from them | LINA Core, made from the same parts |
+| The six engines | Its nine agents, their domains, its rules for permission and the setting of its World |
 | All storage, and the programs that work on each device | The apps and the experience of using them |
 | The library of methods and the shared contracts | How it is installed and run, its name and its brand |
 
