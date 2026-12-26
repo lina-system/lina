@@ -13,8 +13,8 @@ It depends on no other module (`contracts/module-graph.json`), so every engine m
 
 | Duty | What the core does |
 | --- | --- |
-| Define | Says who the agents are |
-| Provide | Hands a run the material it may read, and the answer of a model |
+| Define | Says who the agents and the person are, and who handles what |
+| Provide | Hands a run the material it may read, the answer of a model and embeddings |
 | Permit | Decides before each act whether it may happen |
 | Commit | Checks a result and keeps it. An engine only proposes |
 | Stop | Ends a run. Nothing of it is committed afterwards |
@@ -32,10 +32,12 @@ A folder. [`example/`](example/) is a complete one to copy.
 | `agents/<id>.yaml` | One agent: `name`, `specialty`, `voice`, `model`, `effort`, `timezone`, `color`, `domains` |
 | `world.yaml` | `setting` and `places` |
 | `texts/every-agent.md` | Instructions for every agent of the product |
+| `texts/app-words.md` | One line: the words the product's app uses for its places |
 | `methods/skills/`, `methods/kits/`, `methods/scenarios/` | The product's own methods |
 
 - A field, a file or a feature the reader does not know is an error. A missing optional file means the default.
 - The folder is taken or refused as a whole, and the error names every file that is wrong.
+- An `<id>` has small letters, digits, `-` and `_`. The reader follows links in the folder.
 - No field stands for a duty, so a contract cannot switch one off. One that tries is refused.
 - `made_for` fits a running version with the same major and minor that is not older.
 

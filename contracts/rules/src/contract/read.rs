@@ -16,6 +16,7 @@ use crate::Duty;
 const PRODUCT: &str = "product.yaml";
 const WORLD: &str = "world.yaml";
 const EVERY_AGENT: &str = "every-agent.md";
+const APP_WORDS: &str = "app-words.md";
 
 /// One thing that is wrong, and the file it is in.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,12 +120,11 @@ impl Reader<'_> {
             );
         }
         self.line(PRODUCT, "name", &product.name);
-        if !fits(&product.made_for, running) {
+        if let Some(remedy) = misfit(&product.made_for, running) {
             self.fault(
                 PRODUCT,
                 format!(
-                    "made_for is {}, which does not fit the running version {running}: major and minor must be the \
-                     same, and the running version must not be older",
+                    "made_for is {}, and the running version is {running}: {remedy}",
                     product.made_for
                 ),
             );
@@ -187,16 +187,25 @@ impl Reader<'_> {
     }
 
     fn texts(&mut self) -> Texts {
-        let found = self.entries("texts", &[EVERY_AGENT]);
-        let file = format!("texts/{EVERY_AGENT}");
-        let every_agent = found
-            .contains(EVERY_AGENT)
-            .then(|| self.text(&file))
-            .flatten();
-        if let Some(text) = &every_agent {
-            self.filled(&file, "the text", text);
+        let found = self.entries("texts", &[EVERY_AGENT, APP_WORDS]);
+        let mut text = |name: &str| -> Option<(String, String)> {
+            let file = format!("texts/{name}");
+            let text = found.contains(name).then(|| self.text(&file)).flatten()?;
+            Some((file, text))
+        };
+        let (every_agent, app_words) = (text(EVERY_AGENT), text(APP_WORDS));
+        if let Some((file, text)) = &every_agent {
+            self.filled(file, "the text", text);
         }
-        Texts { every_agent }
+        // An editor ends the file with a line break, which is no part of the words.
+        let app_words = app_words.map(|(file, text)| (file, text.trim().to_owned()));
+        if let Some((file, words)) = &app_words {
+            self.line(file, "the text", words);
+        }
+        Texts {
+            every_agent: every_agent.map(|(_, text)| text),
+            app_words: app_words.map(|(_, words)| words),
+        }
     }
 
     fn methods(&mut self) -> Methods {
@@ -335,9 +344,19 @@ fn duty_named(value: &Value) -> Option<String> {
     }
 }
 
-/// Whether a product made for one version runs on another.
-fn fits(made_for: &Version, running: &Version) -> bool {
-    (made_for.major, made_for.minor) == (running.major, running.minor) && running >= made_for
+/// What to raise when a product made for one version does not run on another. A version fits when major and minor are
+/// the same and it is not older. What stands after a `+` names a build and does not count.
+fn misfit(made_for: &Version, running: &Version) -> Option<String> {
+    if running.cmp_precedence(made_for).is_lt() {
+        Some(format!("raise the running version to {made_for} or later"))
+    } else if (made_for.major, made_for.minor) != (running.major, running.minor) {
+        let Version { major, minor, .. } = running;
+        Some(format!(
+            "check the contract against {major}.{minor}, then raise made_for to a version of {major}.{minor}"
+        ))
+    } else {
+        None
+    }
 }
 
 fn is_id(id: &str) -> bool {

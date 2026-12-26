@@ -88,6 +88,9 @@ pub struct World {
 pub struct Texts {
     /// Instructions every agent of the product gets, after those of the core.
     pub every_agent: Option<String>,
+    /// The words the product's app uses for its places, as part of one sentence. The core's rule on naming them takes
+    /// it as an example, and has none without it.
+    pub app_words: Option<String>,
 }
 
 /// Folders with the product's own methods. The method engine reads and checks what is inside.

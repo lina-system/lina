@@ -1,47 +1,84 @@
 //! The five duties of a core. No method has a default body, so a core that leaves a duty out does not compile.
 
 use std::fmt;
+use std::time::Duration;
 
 use crate::Agent;
 
-/// A core: all five duties, never fewer.
+/// A core: all five duties, never fewer. It may live as long as one open transaction of the engine, so nothing here asks
+/// for `'static`.
 pub trait Core: Define + Provide + Permit + Commit + Stop + Send + Sync {}
 
 impl<T: Define + Provide + Permit + Commit + Stop + Send + Sync> Core for T {}
 
-/// Says who the agents are.
+/// Says who the agents and the person are. What the person changed later wins over the product's contract.
+///
+/// `model`, `effort` and `domains` of an [`Agent`] stay empty in these answers: the core chooses the model, and
+/// [`Define::areas`] says who handles what.
 pub trait Define {
-    /// The agents as they are now. What the person changed later wins over the product's contract.
+    /// The agents that can take work now, in the order of their ids. `voice` and `timezone` may be empty here, because
+    /// they can be the agent's own: ask [`Define::agent`] for them.
     fn agents(&self) -> impl Future<Output = Result<Vec<Agent>, Refusal>> + Send;
+
+    /// One agent with all its fields, or none when it cannot take work.
+    fn agent(&self, id: &str) -> impl Future<Output = Result<Option<Agent>, Refusal>> + Send;
+
+    /// The areas as they are saved, with agents that cannot take work now.
+    fn areas(&self) -> impl Future<Output = Result<Vec<Area>, Refusal>> + Send;
+
+    /// The same areas, with only the agents that can take work now.
+    fn working_areas(&self) -> impl Future<Output = Result<Vec<Area>, Refusal>> + Send;
+
+    /// The person, with the lead as it is saved.
+    fn person(&self) -> impl Future<Output = Result<Person, Refusal>> + Send;
+
+    /// The saved lead, or none when it cannot take work now.
+    fn working_lead(&self) -> impl Future<Output = Result<Option<String>, Refusal>> + Send;
+
+    /// Whether this agent may refine its own character.
+    fn refines_itself(&self, agent: &str) -> impl Future<Output = Result<bool, Refusal>> + Send;
 }
 
 /// Hands an engine what its run may use.
 pub trait Provide {
-    /// Stored material that this run may read. What it may not read is left out.
+    /// Stored material that this run may read. What it may not read is left out. A stopped run gets
+    /// [`Refusal::Stopped`].
     fn material(
         &self,
         run: &Run,
         ask: &Ask,
     ) -> impl Future<Output = Result<Vec<Material>, Refusal>> + Send;
 
-    /// One question to a model and its answer. The core chooses the model by the run's purpose, and ends the call with
-    /// [`Refusal::Stopped`] when the run is stopped.
+    /// One question to a model and its answer. The core chooses the model by the run's purpose. A stop of the run ends
+    /// the call with [`Refusal::Stopped`], and a run that is already stopped gets no call.
     fn answer(
         &self,
         run: &Run,
         call: &ModelCall,
     ) -> impl Future<Output = Result<String, Refusal>> + Send;
+
+    /// One vector for each text, in their order. A stop reaches it as it reaches [`Provide::answer`].
+    fn embed(
+        &self,
+        run: &Run,
+        texts: &[String],
+    ) -> impl Future<Output = Result<Vec<Vec<f32>>, Refusal>> + Send;
 }
 
 /// Decides whether an act may happen.
 pub trait Permit {
-    /// Asked before the act, each time. It may wait for the person. A core that cannot decide refuses.
+    /// Asked before the act, each time. It may wait for the person. A core that cannot decide refuses, and so
+    /// does any core for a stopped run.
     fn permit(&self, run: &Run, act: &Act) -> impl Future<Output = Verdict> + Send;
 }
 
 /// Makes a result count. Only the core writes: an engine proposes.
 pub trait Commit {
-    /// Checks the proposal and keeps it. After a stop of the run it answers [`Refusal::Stopped`] and keeps nothing.
+    /// Checks the proposal and keeps it. After a stop of the run it answers [`Refusal::Stopped`] and keeps nothing. It
+    /// answers [`Refusal::NotPermitted`] when what the proposal needs was withdrawn in the meantime.
+    ///
+    /// A proposal that is already kept gets its first receipt again, also after a stop, and nothing is written. The
+    /// same id with another content is [`Refusal::Invalid`].
     fn commit(
         &self,
         run: &Run,
@@ -51,7 +88,8 @@ pub trait Commit {
 
 /// Ends a run.
 pub trait Stop {
-    /// Stops the run for good. From the moment this returns, nothing of the run is committed.
+    /// Stops the run for good. Once this has returned `Ok`, nothing more of the run is kept, also not by a commit that
+    /// had begun. What was kept before stays.
     fn stop(&self, run: &Run) -> impl Future<Output = Result<(), Refusal>> + Send;
 
     fn is_stopped(&self, run: &Run) -> bool;
@@ -98,11 +136,42 @@ impl fmt::Display for Duty {
 /// One piece of work of an engine. It goes with every question to the core.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Run {
+    /// The id alone says which run is meant, also for a stop. Work in the background has an id of its own.
     pub id: String,
     /// The agent the work is for, or none when it is for no single agent.
     pub agent: Option<String>,
     /// What the work is for, in a word the core knows. It decides the model, the limits and where the cost is counted.
     pub purpose: String,
+}
+
+/// An area of work and who handles it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Area {
+    pub area: String,
+    /// Where the area holds. One area can have other agents in another scope.
+    pub scope: String,
+    pub label: String,
+    pub keywords: Vec<String>,
+    /// The id of the agent that new work goes to.
+    pub default_agent: Option<String>,
+    /// The ids of all agents that handle it, the default one first.
+    pub agents: Vec<String>,
+}
+
+/// The person the agents work for. Agents are named by their ids.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Person {
+    pub name: Option<String>,
+    /// None while the person has saved none.
+    pub timezone: Option<String>,
+    /// Who answers what names no agent.
+    pub lead: Option<String>,
+    /// The lead before the first change of lead.
+    pub first_lead: Option<String>,
+    /// The agent that watches every goal.
+    pub watcher: Option<String>,
+    /// The agent the person chose for their to-dos.
+    pub todo_agent: Option<String>,
 }
 
 /// A question for stored material.
@@ -119,8 +188,17 @@ pub struct Material {
     pub kind: String,
     pub text: String,
     pub source: Source,
-    /// Whether the engine may keep something made from it after the run.
-    pub may_keep: bool,
+    pub reach: Reach,
+}
+
+/// How far an engine may use a material. More answers may come: one that an engine does not know means [`Reach::Run`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Reach {
+    /// Only in this run.
+    Run,
+    /// The engine may also propose something made from it, to be kept after the run.
+    Kept,
 }
 
 /// Whose words a material holds.
@@ -137,8 +215,10 @@ pub enum Source {
 pub struct ModelCall {
     pub instructions: String,
     pub input: String,
-    /// The most tokens the answer may have.
-    pub max_output: u32,
+    /// The most tokens the answer may have. None leaves it to the core.
+    pub max_output: Option<u32>,
+    /// How long the call may take. None leaves it to the core.
+    pub time_limit: Option<Duration>,
 }
 
 /// Something an engine wants to do outside itself.
@@ -160,6 +240,8 @@ pub enum Verdict {
 /// A result an engine wants to count.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Proposal {
+    /// Chosen by the engine and unique within its run: the same run and id are the same proposal.
+    pub id: String,
     /// The kind of result, in a word the core knows. It decides the form of the body.
     pub kind: String,
     pub body: String,
@@ -180,6 +262,11 @@ pub enum Refusal {
     NotPermitted(String),
     #[error("invalid: {0}")]
     Invalid(String),
+    #[error("too long for the model: {0}")]
+    TooLong(String),
+    #[error("the provider refused: {0}")]
+    ProviderRefused(String),
+    /// The core has written the cause to its own log before it answers this.
     #[error("the core could not do it: {0}")]
     Failed(String),
 }

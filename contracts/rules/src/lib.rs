@@ -13,6 +13,6 @@ pub use contract::{
     Agent, Contract, Domain, FORMAT, Fault, Feature, Methods, Refused, Texts, World,
 };
 pub use duties::{
-    Act, Ask, Commit, Core, Define, Duty, Material, ModelCall, Permit, Proposal, Provide, Receipt,
-    Refusal, Run, Source, Stop, Verdict,
+    Act, Area, Ask, Commit, Core, Define, Duty, Material, ModelCall, Permit, Person, Proposal,
+    Provide, Reach, Receipt, Refusal, Run, Source, Stop, Verdict,
 };

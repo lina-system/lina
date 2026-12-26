@@ -62,6 +62,7 @@ fn reads_every_part_of_the_example() {
     assert!(mara.domains[0].default && !oskar.domains[1].default);
     assert_eq!(contract.world.unwrap().places.len(), 3);
     assert!(contract.texts.every_agent.unwrap().contains("one town"));
+    assert!(contract.texts.app_words.unwrap().ends_with("for the notes"));
     assert!(
         contract
             .methods
@@ -109,6 +110,7 @@ fn one_refusal_names_every_wrong_file() {
         ("agents/Mara.yaml", "name: Mara\n"),
         ("agents/oskar.yaml", "name: Oskar\ncolor: blue\n"),
         ("texts/every-agent.md", ""),
+        ("texts/app-words.md", "one\ntwo\n"),
         ("methods/spells/one.md", "x"),
         ("notes.txt", "x"),
     ]);
@@ -121,6 +123,7 @@ fn one_refusal_names_every_wrong_file() {
             "agents/Mara.yaml",
             "agents/oskar.yaml",
             "texts/every-agent.md",
+            "texts/app-words.md",
             "methods/spells/",
         ]
     );
@@ -143,18 +146,31 @@ fn an_area_has_one_default_agent() {
 #[test]
 fn a_contract_fits_the_version_it_was_made_for_and_later_ones_of_the_same_minor() {
     let folder = Folder::new(&[("product.yaml", PRODUCT)]);
-    for (version, fits) in [
-        ("0.1.0-alpha.2", true),
-        ("0.1.0-alpha.2.dev.812+0a1b2c3d4e", true),
-        ("0.1.0", true),
-        ("0.1.7", true),
-        ("0.1.0-alpha.1", false),
-        ("0.2.0", false),
-        ("1.1.0", false),
+    for version in [
+        "0.1.0-alpha.2",
+        "0.1.0-alpha.2.dev.812+0a1b2c3d4e",
+        "0.1.0",
+        "0.1.7",
     ] {
         let read = Contract::read(&folder.0, &running(version));
-        assert_eq!(read.is_ok(), fits, "{version}: {read:?}");
+        assert!(read.is_ok(), "{version}: {read:?}");
     }
+    for (version, remedy) in [
+        (
+            "0.1.0-alpha.1",
+            "raise the running version to 0.1.0-alpha.2",
+        ),
+        ("0.2.0", "raise made_for to a version of 0.2"),
+        ("1.1.0", "raise made_for to a version of 1.1"),
+    ] {
+        let text = Contract::read(&folder.0, &running(version))
+            .unwrap_err()
+            .to_string();
+        assert!(text.contains(remedy), "{version}: {text}");
+    }
+    let build = PRODUCT.replace("alpha.2", "alpha.2+zzz");
+    let build = Folder::new(&[("product.yaml", &build)]).read();
+    assert!(build.is_ok(), "a build of the same version: {build:?}");
     let other = PRODUCT.replace("unstable-1", "unstable-9");
     let (_, text) = refused(&[("product.yaml", &other)]);
     assert!(text.contains("this core reads \"unstable-1\""), "{text}");
