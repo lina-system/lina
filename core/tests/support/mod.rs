@@ -1,6 +1,7 @@
 //! A throwaway store for each test binary, bootstrapped as a real install bootstraps it, and one database for each
 //! test made from it. The store is a temporary cluster of the machine's own Postgres when that Postgres has the
-//! vector extension, as on the project's runners, which have no Docker; otherwise a container of the store's own image.
+//! vector extension, as on the project's runners, which have no Docker; otherwise a container of the tests' own image
+//! (`postgres-image`), or of the installed one when asked for by name. Either way it has to be that image's major version.
 
 use std::env;
 use std::ffi::OsStr;
@@ -138,24 +139,39 @@ fn owner_dsn(port: &str, database: &str) -> String {
     format!("host=127.0.0.1 port={port} user=lina password={OWNER_PASSWORD} dbname={database}")
 }
 
-/// The db service's image line, so the tests always run the image the store runs. On CI, `LINA_TEST_IMAGE` names the
-/// same image already on the runner (scripts/ci/test_image.py checks its digest), so a test never pulls it.
-fn image() -> String {
-    if let Ok(local) = std::env::var("LINA_TEST_IMAGE") {
-        return local;
+/// The tests' own pin. An installed store stays on the image of storage/postgres/compose.yaml, because a new major
+/// version does not open its data.
+const IMAGE: &str = include_str!("postgres-image").trim_ascii();
+
+/// `LINA_TEST_POSTGRES=installed` asks for the image an installed LINA runs. It ends when LINA is built anew on Psyche,
+/// and does not go to Psyche's repository.
+fn installed() -> bool {
+    match env::var("LINA_TEST_POSTGRES") {
+        Ok(name) => {
+            assert_eq!(name, "installed", "LINA_TEST_POSTGRES names no known image");
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn pinned() -> &'static str {
+    if !installed() {
+        return IMAGE;
     }
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../storage/postgres/compose.yaml"
     ))
     .lines()
-    .find_map(|line| {
-        line.trim()
-            .strip_prefix("image: ")
-            .filter(|image| image.starts_with("pgvector/pgvector:"))
-    })
+    .find_map(|line| line.trim().strip_prefix("image: "))
     .unwrap()
-    .to_owned()
+}
+
+/// On CI, `LINA_TEST_IMAGE` names the pinned image already on the runner (scripts/ci/test_image.py checks its digest),
+/// so a test never pulls it.
+fn image() -> String {
+    env::var("LINA_TEST_IMAGE").unwrap_or_else(|_| pinned().to_owned())
 }
 
 fn initdb() -> PathBuf {
@@ -246,6 +262,39 @@ fn local_postgres() -> Option<PathBuf> {
 }
 
 impl Store {
+    /// Every store is made here, so none runs on a PostgreSQL of another major version than the tests asked for, or
+    /// with the client programs of another one, which the core and some tests find on PATH.
+    fn new(postgres: Postgres, port: String, watchdog: Child) -> Self {
+        let store = Self {
+            postgres,
+            port,
+            _watchdog: watchdog,
+        };
+        let version = run(store
+            .client("psql")
+            .args(["-XAtc", "SHOW server_version", "postgres"]));
+        let fits = |version: &str| {
+            let major = version.split('.').next().unwrap();
+            pinned().contains(&format!("-pg{major}-"))
+        };
+        assert!(
+            fits(&version),
+            "the tests need the PostgreSQL of {}, and this one is {version}",
+            pinned()
+        );
+        // Without one, a test that needs it fails with the core's own message.
+        if let Ok(client) = Command::new("pg_dump").arg("--version").output() {
+            let client = String::from_utf8(client.stdout).unwrap();
+            let version = client.split_whitespace().nth(2).unwrap_or_default();
+            assert!(
+                fits(version),
+                "the tests need the client programs of {}, and pg_dump on PATH is {version:?}: scripts/ci/test_image.py takes them out of the image",
+                pinned()
+            );
+        }
+        store
+    }
+
     /// A client tool such as createdb, run against this store as the superuser lina.
     fn client(&self, tool: &str) -> Command {
         match &self.postgres {
@@ -419,11 +468,7 @@ fn start_local(bin: PathBuf, name: &str, ports: impl FnMut() -> u16) -> Store {
 
     // The script calls psql by name.
     let path = format!("{}:{}", bin.display(), env::var("PATH").unwrap_or_default());
-    let store = Store {
-        postgres: Postgres::Local { bin },
-        port,
-        _watchdog: watchdog,
-    };
+    let store = Store::new(Postgres::Local { bin }, port, watchdog);
     run(store.client("createdb").arg("lina"));
     run(Command::new("sh")
         .arg(initdb().join("10-lina-store.sh"))
@@ -445,9 +490,15 @@ fn start_container(name: String) -> Store {
     let watchdog = watchdog(r#"cat >/dev/null; docker rm --force "$1""#, &[&name]);
     let image = image();
 
+    // Each image's volume: PostgreSQL 18 moved it up one folder.
+    let volume = if installed() {
+        "/var/lib/postgresql/data"
+    } else {
+        "/var/lib/postgresql"
+    };
     run(docker(&["run", "--detach", "--rm", "--name", &name])
         .args(["--publish", "127.0.0.1::5432"])
-        .args(["--tmpfs", "/var/lib/postgresql/data"])
+        .args(["--tmpfs", volume])
         .args(["-e", "POSTGRES_USER=lina", "-e", "POSTGRES_DB=lina"])
         .args(["-e", &format!("POSTGRES_PASSWORD={OWNER_PASSWORD}")])
         .args(["-e", &format!("LINA_APP_PASSWORD={APP_PASSWORD}")])
@@ -492,11 +543,7 @@ fn start_container(name: String) -> Store {
         thread::sleep(Duration::from_millis(200));
     }
 
-    Store {
-        postgres: Postgres::Container { name },
-        port,
-        _watchdog: watchdog,
-    }
+    Store::new(Postgres::Container { name }, port, watchdog)
 }
 
 /// A name no other store can have: the pid separates processes, and the number after it rises on every call. The

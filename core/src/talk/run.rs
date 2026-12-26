@@ -25,6 +25,7 @@ use super::presend::{CheckOutcome, DraftReply, HeldOutputs, SafePath, TakenOutpu
 use super::records::{self, Withholding};
 use super::repeats::{self, Repeats};
 use super::{Kind, Mode, Turn, cold, compact, end_frames, send, steer, subagent};
+use crate::application::context::{FeelingScope, InnerUse, Slot};
 use crate::events;
 use crate::goals::session;
 use crate::host::Host;
@@ -60,7 +61,6 @@ use crate::wire::frame::{
 use crate::wire::pump::{Handle, Launch, Report};
 use crate::wire::servers::{self, Access, Granted};
 use crate::wire::session::{End, Event, STOPPED};
-use crate::world::context::{FeelingScope, InnerUse, Slot};
 
 pub struct Engine {
     pub(crate) engines: std::sync::Arc<Engines>,
@@ -219,7 +219,7 @@ impl WorldRecheck {
     async fn hold(&self, services: &Services, turn: &Turn) -> Result<Option<Hold>, Failure> {
         if self.tastes_sent
             && !turn
-                .scoped(&services.store, crate::world::friendships::is_enabled)
+                .scoped(&services.store, crate::world::switch::is_enabled)
                 .await
                 .map_err(Failure::store)?
         {
@@ -544,7 +544,7 @@ impl Setup {
     }
 
     fn turn_context(&self, turn: &Turn) -> TurnContext {
-        let checked = crate::world::context::reply_is_checked(
+        let checked = crate::application::context::reply_is_checked(
             self.kind == Kind::Goal,
             self.talk,
             turn.routine,
@@ -568,7 +568,7 @@ impl Setup {
         }
     }
 
-    /// Whether the reply no longer needs the check once the turn works (`world::context::reply_is_checked`). Then what
+    /// Whether the reply no longer needs the check once the turn works (`application::context::reply_is_checked`). Then what
     /// its tools do is never held back.
     async fn work_ends_hold(&self, services: &Services, turn: &Turn) -> bool {
         let worked = TurnContext {
@@ -1680,7 +1680,7 @@ async fn record_prompt_reads(
 )]
 pub(super) async fn assemble_open_prompt(
     store: &crate::store::Store,
-    world_state: &dyn crate::world::context::Provider,
+    world_state: &dyn crate::application::context::Provider,
     turn: &Turn,
     stored_prompt: &str,
     kind: Kind,
@@ -1711,7 +1711,7 @@ pub(super) async fn assemble_open_prompt(
 )]
 async fn assemble_open_prompt_with_slots(
     store: &crate::store::Store,
-    world_state: &dyn crate::world::context::Provider,
+    world_state: &dyn crate::application::context::Provider,
     turn: &Turn,
     stored_prompt: &str,
     kind: Kind,
@@ -1723,11 +1723,10 @@ async fn assemble_open_prompt_with_slots(
 ) -> Result<(String, Option<Slot>, Option<String>), Failure> {
     let base = turn
         .scoped(store, async |tx| {
-            crate::world::tastes::prompt_for_request(tx, stored_prompt).await
+            crate::application::tastes::prompt_for_request(tx, stored_prompt).await
         })
         .await
         .map_err(Failure::store)?;
-    let base = crate::permissions::redact::stored(&base);
     let slot = world_slot(
         store,
         world_state,
@@ -1740,13 +1739,15 @@ async fn assemble_open_prompt_with_slots(
         feeling,
     )
     .await?;
-    let prompt =
-        crate::world::context::append_slot(&base, slot.as_ref().map(|slot| slot.text.as_str()));
+    let prompt = crate::application::context::append_slot(
+        &base,
+        slot.as_ref().map(|slot| slot.text.as_str()),
+    );
     let redacted_terms = term_slot(store, turn, kind, final_record)
         .await?
         .as_deref()
         .map(crate::permissions::redact::stored);
-    let prompt = crate::world::context::append_slot(&prompt, redacted_terms.as_deref());
+    let prompt = crate::application::context::append_slot(&prompt, redacted_terms.as_deref());
     Ok((prompt, slot, redacted_terms))
 }
 
@@ -1811,7 +1812,7 @@ async fn term_slot(
 )]
 pub(super) async fn world_slot_changed(
     store: &crate::store::Store,
-    world_state: &dyn crate::world::context::Provider,
+    world_state: &dyn crate::application::context::Provider,
     turn: &Turn,
     sent: Option<&str>,
     kind: Kind,
@@ -1841,7 +1842,7 @@ pub(super) async fn world_slot_changed(
 )]
 async fn world_slot_changed_for_attempt(
     store: &crate::store::Store,
-    world_state: &dyn crate::world::context::Provider,
+    world_state: &dyn crate::application::context::Provider,
     turn: &Turn,
     sent: Option<&str>,
     kind: Kind,
@@ -1876,7 +1877,7 @@ async fn world_slot_changed_for_attempt(
 )]
 async fn world_slot(
     store: &crate::store::Store,
-    world_state: &dyn crate::world::context::Provider,
+    world_state: &dyn crate::application::context::Provider,
     turn: &Turn,
     kind: Kind,
     talk: bool,
@@ -1893,10 +1894,10 @@ async fn world_slot(
         return Ok(None);
     }
     let handoff_review = super::transfer_show::review(turn);
-    let ids = crate::world::context::source_message_ids(&snapshot);
+    let ids = crate::application::context::source_message_ids(&snapshot);
     turn.scoped(store, async |tx| {
         // The owner's switch decides, whatever the provider's snapshot says of itself.
-        if !crate::world::friendships::is_enabled(tx).await? {
+        if !crate::world::switch::is_enabled(tx).await? {
             return Ok(None);
         }
         let protected_work = if kind == Kind::App {
@@ -1906,7 +1907,7 @@ async fn world_slot(
         } else {
             false
         };
-        let req_kind = crate::world::context::request_kind(
+        let req_kind = crate::application::context::request_kind(
             kind == Kind::Goal,
             talk,
             turn.routine,
@@ -1917,7 +1918,7 @@ async fn world_slot(
             protected_work,
         );
         let live = super::records::live_revisions(tx, &ids).await?;
-        Ok(crate::world::context::render_slot_scoped(
+        Ok(crate::application::context::render_slot_scoped(
             &snapshot,
             turn.agent.as_str(),
             req_kind,
@@ -2088,12 +2089,12 @@ async fn launch(
     ) = slot_sent.map_or_else(Default::default, |slot| {
         (Some(slot.text), slot.held_lines, slot.inner)
     });
-    setup.world_tastes_sent = crate::world::tastes::without_world_tastes(&prompt).is_some();
+    setup.world_tastes_sent = crate::application::tastes::without_world_tastes(&prompt).is_some();
     setup.term_slot_sent = term_sent;
     open.system_prompt = prompt;
     // A subagent of a conversation works and does not talk with the person: it gets this prompt without the World slot.
     if setup.kind == Kind::App && setup.world_slot_sent.is_some() {
-        open.subagent_prompt = Some(crate::world::context::append_slot(
+        open.subagent_prompt = Some(crate::application::context::append_slot(
             &crate::permissions::redact::stored(&setup.prompt),
             setup.term_slot_sent.as_deref(),
         ));
@@ -4510,7 +4511,7 @@ impl<'a> Conversing<'a, '_> {
             let prompt = self
                 .turn
                 .scoped(&self.services.store, async |tx| {
-                    crate::world::tastes::prompt_for_request(tx, &self.setup.prompt).await
+                    crate::application::tastes::prompt_for_request(tx, &self.setup.prompt).await
                 })
                 .await?;
             let job = super::background::start_job(

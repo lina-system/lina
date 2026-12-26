@@ -43,6 +43,18 @@ def _check(tmp_path: Path, files: dict[str, str]) -> subprocess.CompletedProcess
     )
 
 
+@pytest.mark.parametrize(("page", "old"), [
+    ("engine.md", "$LINA_AGENT_RUNTIME_HOME/state/omp"),
+    ("permissions.md", "process.env.LINA_ENGINE_HOME"),
+    ("README.md", "Skills live in `<home>/profiles/<agent>/skills`."),
+])
+def test_reintroduced_core_pages_have_no_legacy_exceptions(tmp_path: Path, page: str, old: str):
+    path = f"docs/core/{page}"
+    result = _check(tmp_path, {path: old})
+    assert result.returncode == 1
+    assert f"{path}:1: old " in result.stderr
+
+
 def test_the_new_names_pass(tmp_path: Path):
     proc = _check(tmp_path, {
         "src/a.rs": 'const Q: &str = "SELECT name FROM goals.nodes"; // lina-node polls /api/lina/node\n',

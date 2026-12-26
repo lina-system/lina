@@ -30,8 +30,8 @@ A company can have several workspaces. A personal agent may read team informatio
 
 Every feature has to define its behaviour in both modes. A later change must keep private conversations out of team search, summaries and notifications. Agents of different workspaces do not work together until the owner has checked those boundaries and decided again.
 
-Team use comes after 0.2.0, and most of it is not built. The store can already mark a memory as [a person's or a group's](../core/pages.md#scopes-rls-and-trust-grades). Goals and decisions still open only for the owner. We found no workspaces, member accounts or member chat in the core.
+Team use comes after 0.2.0, and most of it is not built. The store can already mark a memory as [a person's or a group's](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/pages.md#scopes-rls-and-trust-grades). Goals and decisions still open only for the owner. We found no workspaces, member accounts or member chat in the core.
 
-[World has one switch](../core/world.md#world-switch) for the whole install, so two spaces on one server cannot differ. The architecture lets personal and group records cross only through explicit sharing, and does not say whether joining a team counts.
+[World has one switch](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/world.md#world-switch) for the whole install, so two spaces on one server cannot differ. The architecture lets personal and group records cross only through explicit sharing, and does not say whether joining a team counts.
 
-[Issue 2142](https://github.com/lina-system/lina/issues/2142) tracks this separation, but speaks of several agents per team. A [store test](../../core/tests/store_rules/holder_isolation.rs) covers separate memories. Nobody has tested two people on one server. [Record 0029](0029-team-authority.md) covers who decides.
+[Issue 2142](https://github.com/lina-system/lina/issues/2142) tracks this separation, but speaks of several agents per team. A [store test](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/core/tests/store_rules/holder_isolation.rs) covers separate memories. Nobody has tested two people on one server. [Record 0029](0029-team-authority.md) covers who decides.

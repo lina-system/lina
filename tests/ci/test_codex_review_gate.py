@@ -353,6 +353,9 @@ def _bridge_api(monkeypatch, *, main_pushes: dict[str, Any] | None = None, defau
     answers = {
         f"repos/{REPO}/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=20":
             main_pushes if main_pushes is not None else {"total_count": 0, "workflow_runs": []},
+        f"repos/{REPO}/actions/workflows/quick.yml/runs?branch=main&event=push&per_page=20":
+            {"workflow_runs": [_run("success")]},
+        f"repos/{REPO}/actions/runs/3/attempts/1/jobs?per_page=1": {"total_count": 0},
         f"repos/{REPO}": {"default_branch": default},
         f"repos/{REPO}/git/ref/heads/main": {"object": ref if ref is not None else {"type": "commit", "sha": MAIN_HEAD}},
         f"repos/{REPO}/actions/workflows/ci.yml/runs?branch=dev&event=push&head_sha={MAIN_HEAD}&per_page=100":
@@ -423,7 +426,10 @@ def test_any_main_push_run_ends_the_bridge(monkeypatch, pushes):
     reads = _bridge_api(monkeypatch, main_pushes=pushes)
     run, red = gate.latest_dev_run(REPO, "main")
     assert (run, red) == (None, frozenset())
-    assert reads == [f"repos/{REPO}/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=20"]
+    expected = [f"repos/{REPO}/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=20"]
+    if any(run["conclusion"] == "cancelled" for run in pushes["workflow_runs"]):
+        expected.append(f"repos/{REPO}/actions/runs/3/attempts/1/jobs?per_page=1")
+    assert reads == expected + [f"repos/{REPO}/actions/workflows/quick.yml/runs?branch=main&event=push&per_page=20"]
 
 
 def test_dev_without_any_push_run_has_no_bridge(monkeypatch):
@@ -443,6 +449,201 @@ def _listed(number: int, sha: str, labels: tuple[str, ...] = ()) -> dict[str, An
     return {"number": number, "state": "open", "head": {"sha": sha, "ref": f"fix/{number}-ok"},
             "labels": [{"name": name} for name in labels],
             "html_url": f"https://github.com/lina-system/lina/pull/{number}"}
+
+
+@pytest.mark.parametrize("workflow", ["ci", "quick"])
+@pytest.mark.parametrize("conclusion,count,retrying,expected", [
+    ("cancelled", 1, False, "failure"),
+    ("cancelled", 0, False, "success"),
+    ("cancelled", 1, True, "failure"),
+    ("timed_out", 1, False, "failure"),
+    ("action_required", 1, False, "failure"),
+    ("startup_failure", 0, False, "failure"),
+])
+def test_main_interrupted_push(monkeypatch, workflow, conclusion, count, retrying, expected):
+    attempt = dict(_run(conclusion, sha=HEAD), id=42, run_attempt=1)
+    latest = dict(attempt, status="in_progress", conclusion=None, run_attempt=2) if retrying else attempt
+    jobs = f"repos/{REPO}/actions/runs/42/attempts/1/jobs?per_page=1"
+    reads = []
+
+    def get(path):
+        reads.append(path)
+        if path == jobs:
+            return {"total_count": count}
+        if path == f"repos/{REPO}/actions/runs/42/attempts/1":
+            return attempt
+        assert "?branch=main&event=push" in path
+        runs = [latest] if f"/{workflow}.yml/" in path else []
+        return {"workflow_runs": [*runs, _run("success", sha=OLD)]}
+
+    monkeypatch.setattr(gate, "gh_json", get)
+    def failed_jobs(*args):
+        assert f"repos/{REPO}/actions/runs/42/attempts/1/jobs?per_page=100" in args
+        return f"Lint\t{conclusion}\n" if count else ""
+
+    monkeypatch.setattr(gate, "_gh", failed_jobs)
+    run, red = gate.latest_dev_run(REPO, "main")
+    assert gate.dev_green_status(run, red, frozenset(), [], trunk="main").state == expected
+    if conclusion == "cancelled":
+        assert jobs in reads
+    assert run["head_sha"] == (HEAD if expected == "failure" else OLD)
+
+
+def _red_main(monkeypatch, workflow, labels=(), quick_job="Quick lint"):
+    monkeypatch.setattr(gate.time, "time", lambda: 1_735_689_601)
+    def get(path):
+        if path == f"repos/{REPO}/actions/runs/1/attempts/1/jobs?per_page=1":
+            return {"total_count": 0}
+        if path == f"repos/{REPO}/actions/runs/1/attempts/1":
+            return dict(_run("failure"), run_attempt=1)
+        assert "?branch=main&event=push" in path
+        if f"/{workflow}.yml/" in path:
+            return {"workflow_runs": [
+                _run("cancelled"), _run("skipped"), dict(_run("failure"), run_attempt=1, updated_at="2025-01-01T00:00:00Z"),
+                dict(_run(None, "in_progress"), run_attempt=2),
+                dict(_run("failure", sha=HEAD), id=9, run_attempt=2), _run("success", sha=OLD),
+            ]}
+        return {"workflow_runs": [_run("success")]}
+
+    def jobs(*args):
+        assert f"repos/{REPO}/actions/runs/9/attempts/2/jobs?per_page=100" in args
+        job = quick_job if workflow == "quick" else "Lint"
+        return f"{job}\tfailure\n"
+
+    monkeypatch.setattr(gate, "gh_json", get)
+    monkeypatch.setattr(gate, "_gh", jobs)
+    monkeypatch.setattr(gate, "_gh_list", lambda path: [_listed(31, OLD, labels)])
+    monkeypatch.setattr(gate, "_latest_posted", lambda *_: {"main green": gate.Status("success", "green")})
+
+
+@pytest.mark.parametrize("workflow", ["quick", "ci"])
+def test_main_sweep_blocks_previously_green_pr_after_confirmed_failure(monkeypatch, workflow):
+    _red_main(monkeypatch, workflow)
+    posted = {}
+    monkeypatch.setattr(gate, "post_status", lambda repo, sha, context, status, url: posted.update({(sha, context): status}))
+    assert gate.main(["--repo", REPO, "--all"]) == 0
+    status = posted[OLD, "main green"]
+    assert status.state == "failure"
+    assert "Lint" in status.description and HEAD[:7] in status.description
+
+
+def test_main_sweep_failed_refresh_exits_nonzero(monkeypatch, capsys):
+    _red_main(monkeypatch, "quick")
+
+    def post(repo, sha, context, status, url):
+        if context == "main green":
+            raise subprocess.CalledProcessError(1, "gh", stderr="status write failed")
+
+    monkeypatch.setattr(gate, "post_status", post)
+    assert gate.main(["--repo", REPO, "--all"]) == 1
+    captured = capsys.readouterr()
+    assert "Could not judge #31" in captured.out
+    assert "status write failed" in captured.err
+
+
+@pytest.mark.parametrize("quick_job,checks,expected", [
+    ("Quick lint", [_check("Lint")], "success"),
+    ("Quick app types", [_check("App (build, test and capture)")], "success"),
+    ("Quick lint", [_check("App (build, test and capture)")], "failure"),
+    ("Quick lint", [_check("Lint"), _check("App (build, test and capture)", "failure")], "failure"),
+])
+def test_quick_red_fix_needs_check_evidence(monkeypatch, quick_job, checks, expected):
+    _red_main(monkeypatch, "quick", ("main-red-fix",), quick_job)
+    monkeypatch.setattr(gate, "_head_check_runs", lambda *_: checks)
+    posted = {}
+    monkeypatch.setattr(gate, "post_status", lambda repo, sha, context, status, url: posted.update({context: status}))
+    assert gate.main(["--repo", REPO, "--all"]) == 0
+    assert posted["main green"].state == expected
+
+
+@pytest.mark.parametrize("age,investigated,attempt,status,conclusion,blocked", [
+    (599, "", 1, "completed", "failure", False),
+    (600, "", 1, "completed", "failure", True),
+    (601, "", 1, "completed", "failure", True),
+    (10, "42", 1, "completed", "failure", True),
+    (10, "43", 1, "completed", "failure", False),
+    (601, "42", 2, "in_progress", None, False),
+    (601, "42", 2, "completed", "success", False),
+])
+def test_first_failure_without_retry(monkeypatch, age, investigated, attempt, status, conclusion, blocked):
+    monkeypatch.setattr(gate, "_latest_posted", lambda repo, sha: {})
+    monkeypatch.setattr(gate.time, "time", lambda: 1_735_689_600 + age)
+    monkeypatch.setenv("INVESTIGATED_RUN_ID", investigated)
+    first = dict(_run("failure", sha=HEAD), id=42, run_attempt=1, updated_at="2025-01-01T00:00:00Z")
+    current = dict(first, run_attempt=attempt, status=status, conclusion=conclusion)
+    monkeypatch.setattr(gate, "gh_json", lambda path: first)
+    run = gate._main_verdict(REPO, "ci.yml", {"workflow_runs": [current, _run("success", sha=OLD)]})
+    assert (run["conclusion"] == "failure") == blocked
+
+
+@pytest.mark.parametrize("age,investigated,blocked", [(599, "", False), (600, "", True), (10, "42", True), (10, "43", False)])
+def test_a_retry_cancelled_before_any_job_does_not_hide_the_first_failure(monkeypatch, age, investigated, blocked):
+    monkeypatch.setattr(gate, "_latest_posted", lambda repo, sha: {})
+    monkeypatch.setattr(gate.time, "time", lambda: 1_735_689_600 + age)
+    monkeypatch.setenv("INVESTIGATED_RUN_ID", investigated)
+    first = dict(_run("failure", sha=HEAD), id=42, run_attempt=1, updated_at="2024-12-31T23:00:00Z")
+    retry = dict(first, run_attempt=2, conclusion="cancelled", updated_at="2025-01-01T00:00:00Z")
+    answers = {
+        f"repos/{REPO}/actions/runs/42/attempts/2/jobs?per_page=1": {"total_count": 0},
+        f"repos/{REPO}/actions/runs/42/attempts/1": first,
+    }
+    monkeypatch.setattr(gate, "gh_json", answers.__getitem__)
+    run = gate._main_verdict(REPO, "ci.yml", {"workflow_runs": [retry, _run("success", sha=OLD)]})
+    assert (run == first) == blocked
+
+
+def test_a_later_refresh_keeps_the_verdict_of_the_investigation(monkeypatch):
+    now = 1_735_689_610
+    monkeypatch.setattr(gate.time, "time", lambda: now)
+    first = dict(_run("failure", sha=HEAD), id=42, run_attempt=1, updated_at="2025-01-01T00:00:00Z")
+    runs = {"workflow_runs": [first, _run("success", sha=OLD)]}
+    recorded = {}
+    monkeypatch.setattr(gate, "post_status", lambda repo, sha, context, status, url: recorded.setdefault(sha, {}).update({context: status}))
+    monkeypatch.setattr(gate, "_latest_posted", lambda repo, sha: recorded.get(sha, {}))
+    monkeypatch.setattr(gate, "_sweep_all", lambda *args: [])
+    assert gate._main_verdict(REPO, "ci.yml", runs)["conclusion"] == "success"
+    monkeypatch.setenv("INVESTIGATED_RUN_ID", "42")
+    monkeypatch.setenv("INVESTIGATED_SHA", HEAD)
+    assert gate.main(["--repo", REPO, "--all"]) == 0
+    monkeypatch.delenv("INVESTIGATED_RUN_ID")
+    assert gate._main_verdict(REPO, "ci.yml", runs) == first
+    # The mark names one run: another workflow's failure on the same commit still waits for its own retry.
+    assert gate._main_verdict(REPO, "quick.yml", {"workflow_runs": [dict(first, id=43), runs["workflow_runs"][1]]})["conclusion"] == "success"
+
+
+def test_an_investigation_that_cannot_be_recorded_still_sweeps_and_fails(monkeypatch):
+    monkeypatch.setenv("INVESTIGATED_RUN_ID", "42")
+    monkeypatch.setenv("INVESTIGATED_SHA", HEAD)
+    def refuse(*args):
+        raise subprocess.CalledProcessError(1, "gh")
+    monkeypatch.setattr(gate, "post_status", refuse)
+    swept = []
+    monkeypatch.setattr(gate, "_sweep_all", lambda *args: swept.append(args) or [])
+    assert gate.main(["--repo", REPO, "--all"]) == 1
+    assert len(swept) == 1
+
+
+def test_failed_investigation_refreshes_a_green_pr_immediately(monkeypatch):
+    _red_main(monkeypatch, "ci")
+    monkeypatch.setenv("INVESTIGATED_RUN_ID", "42")
+    monkeypatch.setenv("INVESTIGATED_SHA", HEAD)
+    first = dict(_run("failure", sha=HEAD), id=42, run_attempt=1, updated_at="2025-01-01T00:00:00Z")
+    monkeypatch.setattr(gate, "gh_json", lambda path: {
+        "workflow_runs": ([first] if "/ci.yml/" in path else []) + [_run("success", sha=OLD)],
+    })
+    monkeypatch.setattr(gate, "_gh", lambda *args: "Lint\tfailure\n")
+    posted = {}
+    monkeypatch.setattr(gate, "post_status", lambda repo, sha, context, status, url: posted.update({context: status}))
+    assert gate.main(["--repo", REPO, "--all"]) == 0
+    assert posted["main green"].state == "failure"
+
+
+def test_newer_pass_supersedes_late_failure_and_first_failure_waits_for_retry(monkeypatch):
+    monkeypatch.setattr(gate, "_latest_posted", lambda repo, sha: {})
+    monkeypatch.setattr(gate.time, "time", lambda: 1_735_689_601)
+    passing = _run("success", sha=HEAD)
+    runs = [dict(_run("failure"), updated_at="2025-01-01T00:00:00Z"), passing, dict(_run("failure", sha=OLD), run_attempt=2)]
+    assert gate._main_verdict(REPO, "ci.yml", {"workflow_runs": runs}) == passing
 
 
 @pytest.mark.parametrize("conclusion,labels,reads", [
@@ -512,7 +713,7 @@ def test_green_trunk_refreshes_pending_queue_statuses(monkeypatch, capsys, trunk
         if "pulls?state=open" in path:
             assert f"&base={trunk}&" in path
             return ""
-        if "/actions/workflows/ci.yml/runs" in path:
+        if "/actions/workflows/ci.yml/runs" in path or "/actions/workflows/quick.yml/runs" in path:
             assert f"?branch={trunk}&" in path
             return json.dumps({"workflow_runs": [{
                 "id": 7, "status": "completed", "conclusion": "success", "head_sha": dev_sha,
@@ -1127,6 +1328,13 @@ def test_only_a_trunk_push_ci_run_sweeps_every_pull_request(tmp_path, trunk, eve
     if started:
         assert started[2:4] == ["--trunk", trunk]
     assert (started and started[4:-2]) == which
+
+
+@pytest.mark.parametrize("branch", ["main", "feature"])
+def test_quick_sweeps_only_main_pushes(tmp_path, branch):
+    run = {"name": "Quick", "id": 9, "event": "push", "head_branch": branch, "pull_requests": []}
+    started = _gate_arguments(tmp_path, run, "main")
+    assert (started and started[4:-2]) == (["--all"] if branch == "main" else None)
 
 
 def _group(workflow_run: dict[str, Any], run_id: int) -> str:

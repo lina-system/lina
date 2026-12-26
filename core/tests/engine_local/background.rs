@@ -518,6 +518,55 @@ async fn cancellation_replacement_and_restart_enforce_eligibility_and_deliver_on
     );
 }
 
+/// A prompt stored before the mask knew a form of key still holds such a key (lina#3083).
+#[tokio::test]
+async fn a_key_in_an_old_stored_prompt_is_masked_for_the_turn_and_its_detached_job() {
+    let stand_in = StandIn::new("engine-bg", "old-prompt");
+    let (db, _magpie, core, _store) = start_server("old_prompt", &stand_in).await;
+    let owner = owner_client(&db).await;
+    stand_in.next(&[answer_frame("a1", Some(1), "Hello.")]);
+    let _ = send_talk(&core, "Hello.").await;
+
+    // Joined here so that no line of this file has the form of a key.
+    let key = ["ASIA", "Q7RK2ZP9LW4XV8BN"].concat();
+    owner
+        .execute(
+            "UPDATE talk.conversations SET system_prompt = $1 || system_prompt WHERE kind = 'app'",
+            &[&format!("An old note: {key}.\n\n")],
+        )
+        .await
+        .unwrap();
+    stand_in.next(&[
+        detach_until_stopped("d1", "Look it up"),
+        json!({"type": "wait", "for": "detach_accepted"}),
+        answer_frame("a2", Some(1), "Started."),
+    ]);
+    let _ = send_talk(&core, "Look it up.").await;
+
+    let prompts = wait_until("the turn and its detached job opened", async || {
+        let prompts: Vec<String> = stand_in
+            .of("open")
+            .iter()
+            .filter_map(|open| open["system_prompt"].as_str())
+            .filter(|prompt| prompt.contains("An old note:"))
+            .map(str::to_owned)
+            .collect();
+        (prompts.len() == 2).then_some(prompts)
+    })
+    .await;
+    let detached = |prompt: &String| prompt.contains("You are detached and read-only:");
+    assert_eq!(prompts.iter().filter(|prompt| detached(prompt)).count(), 1);
+    for prompt in &prompts {
+        let path = if detached(prompt) {
+            "detached job"
+        } else {
+            "turn"
+        };
+        assert!(!prompt.contains(&key), "the {path} sends the key");
+        assert!(prompt.contains("An old note: «redacted:ASIA…»."), "{path}");
+    }
+}
+
 #[tokio::test]
 async fn hosted_stop_cancels_running_detached_job_without_waking() {
     let stand_in = StandIn::new("engine-bg", "stop");

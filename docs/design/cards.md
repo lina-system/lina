@@ -2,7 +2,7 @@
 
 > Architecture: [Apps](../ARCHITECTURE.md#apps)
 
-Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECTURE.md](../ARCHITECTURE.md#apps)). What agents write into each card slot lives in [agents/prompts/base/cards-and-questions.md](../../agents/prompts/base/cards-and-questions.md); this document covers layout and controls handled by the client.
+Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECTURE.md](../ARCHITECTURE.md#apps)). What agents write into each card slot lives in [agents/prompts/base/cards-and-questions.md](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/agents/prompts/base/cards-and-questions.md); this document covers layout and controls handled by the client.
 
 ## Card layout
 
@@ -52,7 +52,7 @@ Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECT
 - **Deterministic completion rules:**
   - Owner to-dos complete by tapping the checkbox, or by a numbered chat reply from an authenticated owner client whose number points into a list sent to the owner. An ordinary message or an evidence line can update the context without checking off the item.
   - Clarification questions (`clarify`) complete by tapping an option tile, by a chat message sent as a reply to the card, or by a message whose whole text is a label or number unique to that card among open cards (the card has no inline text field). Any other chat message ends the question's wait, unless the question is on hold: it goes ahead on its recommendation, and the agent reads the message knowing that.
-  - Approval-floor cards complete **only** via an explicit approve or reject tap on the card itself; ordinary chat messages never count as approval. While [the passkey check](../core/permissions.md#the-passkey-check-on-approvals) is on, an approve also needs a passkey.
+  - Approval-floor cards complete **only** via an explicit approve or reject tap on the card itself; ordinary chat messages never count as approval. While [the passkey check](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/permissions.md#the-passkey-check-on-approvals) is on, an approve also needs a passkey.
 - **One approval, one call.** When the person taps **Approve**, the core saves the answer, the conversation, a digest of the tool name and arguments, and the card summary together. The approval survives a restart and expires 24 hours after the answer. The core checks the current rules on every retry. The approval covers only the same call and summary in that conversation.
   The core records the retry and spends the approval in one transaction before execution. A later turn can reuse the ID of the matching approval card. The core keeps the card and records the retry separately. If the ID belongs to an executed call or the transaction fails, the retry stays blocked and the approval remains available. Once the transaction commits, another attempt needs a new approval even if the core stops before the call finishes.
 - **A yes to a question about an act.** A clarification question may name the act it asks about (`act`: a terminal command, or a tool and its target) and the choice that says yes (`yes`). That choice, tapped or typed as a chat reply, grants the act once in that conversation, as an approval card's approve does, so the act runs without a second card. Only a yes from an owner device grants it. From any other client, a message in Telegram included, the answer counts, and the act asks on its own card. Reopening the question takes back a yes whose act has not run yet, and needs an owner device too. Another answer from an owner device to a later question about the same act takes it back as well. A different command or target follows the rules as before. An act on the approval floor (`core/src/permissions/floor.rs`) never takes this grant, apart from the three codes named below the table: it asks on its own card right before it runs. While the passkey check is on, no act takes it.
@@ -83,7 +83,7 @@ The core attaches the composed kind label only where the agent commits ([ARCHITE
   - "Send the draft to the landlord": the agent shows an approval-floor card, and `Proceed with a draft` sits above the card.
   - "Tidy up the downloads": the agent reads it one way and states that reading in one line, and `Organize` sits above its reply.
 - **Turns without a label:** a plain answer ("What time is the build?"), an explanation, a catch-up, or a discussion.
-- **Phrases.** The methods, targets, and label pieces are in [`toolbox/workflows/index.yaml`](../../toolbox/workflows/index.yaml); the rules the core applies are in [kinds.md](../core/kinds.md).
+- **Phrases.** The methods, targets, and label pieces are in [`toolbox/workflows/index.yaml`](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/workflows/index.yaml); the rules the core applies are in [kinds.md](../core/kinds.md).
 
 ## Examples
 

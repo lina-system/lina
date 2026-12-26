@@ -10,7 +10,7 @@ Reproduce every measured row below with:
 cargo test --locked -p lina-core --test agents_own_view_research -- --test-threads=1 --nocapture
 ```
 
-Harness source: [`core/tests/agents_own_view_research.rs`](../../core/tests/agents_own_view_research.rs).
+Harness source: [`core/tests/agents_own_view_research.rs`](https://github.com/lina-system/lina/blob/5075d9bb562b6fdd7488013d9ede10d3bce24775/core/tests/agents_own_view_research.rs).
 
 ## 1. Current Locations, History, and Budget Drift
 
@@ -18,12 +18,12 @@ Issue #2168 cites pre-refactor paths and an earlier prompt budget. On `ee888d2ed
 
 | Item in #2168 | Current location on `ee888d2ed` | Current text / size |
 | --- | --- | --- |
-| `library/base/how-lina-works.md:10` | [`agents/prompts/base/how-lina-works.md`](../../agents/prompts/base/how-lina-works.md#L10) | `4. Your persona, on tone only.` (`30` chars; file `3,591` chars) |
-| `library/base/talking-to-the-person.md:48` | [`agents/prompts/base/talking-to-the-person.md`](../../agents/prompts/base/talking-to-the-person.md#L48) | `- ask-13: When the person objects, accept the objection, revise your recommendation and edit the same card, without arguing for the first version.` (`146` chars; file `13,199` chars) |
-| `library/base/cards-and-questions.md` | [`agents/prompts/base/cards-and-questions.md`](../../agents/prompts/base/cards-and-questions.md) | `3,176` chars |
+| `library/base/how-lina-works.md:10` | [`agents/prompts/base/how-lina-works.md`](https://github.com/lina-system/lina/blob/5075d9bb562b6fdd7488013d9ede10d3bce24775/agents/prompts/base/how-lina-works.md#L10) | `4. Your persona, on tone only.` (`30` chars; file `3,591` chars) |
+| `library/base/talking-to-the-person.md:48` | [`agents/prompts/base/talking-to-the-person.md`](https://github.com/lina-system/lina/blob/5075d9bb562b6fdd7488013d9ede10d3bce24775/agents/prompts/base/talking-to-the-person.md#L47) | `- ask-13: When the person objects, accept the objection, revise your recommendation and edit the same card, without arguing for the first version.` (`146` chars; file `13,199` chars) |
+| `library/base/cards-and-questions.md` | [`agents/prompts/base/cards-and-questions.md`](https://github.com/lina-system/lina/blob/5075d9bb562b6fdd7488013d9ede10d3bce24775/agents/prompts/base/cards-and-questions.md) | `3,176` chars |
 | `crates/lina-core/src/prompt.rs` (`19,940 / 19,950`) | [`core/src/application/sessions/prompt.rs`](../../core/src/application/sessions/prompt.rs#L18) | `BASE_CHARS = 19_970`; joined total **`19,970` chars (`0` headroom)** after `b0d1467ef` |
 
-Both base-text lines date from the initial import (`91afbd5e7`). Meanwhile, [`agents/prompts/base/talking-to-the-person.md:37`](../../agents/prompts/base/talking-to-the-person.md#L37) (`plan-9`, `349` chars including trailing newline; `338`-char shared rule body) duplicates [`agents/prompts/base/how-lina-works.md:17`](../../agents/prompts/base/how-lina-works.md#L17) verbatim. Removing that duplication is tracked separately in #2169.
+Both base-text lines date from the initial import (`91afbd5e7`). Meanwhile, [`agents/prompts/base/talking-to-the-person.md:37`](https://github.com/lina-system/lina/blob/5075d9bb562b6fdd7488013d9ede10d3bce24775/agents/prompts/base/talking-to-the-person.md) (`plan-9`, `349` chars including trailing newline; `338`-char shared rule body) duplicates [`agents/prompts/base/how-lina-works.md:17`](https://github.com/lina-system/lina/blob/5075d9bb562b6fdd7488013d9ede10d3bce24775/agents/prompts/base/how-lina-works.md#L17) verbatim. Removing that duplication is tracked separately in #2169.
 
 ## 2. Alignment With Existing Rules and Protected Docs
 

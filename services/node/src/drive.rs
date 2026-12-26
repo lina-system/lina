@@ -25,8 +25,8 @@ use lina_core::goals::contract::node_tools::{
 use lina_core::goals::contract::recovery::{Cause as Failure, classify};
 use lina_core::goals::contract::run_result::{Outcome, RunResult};
 use lina_core::large_files::Threshold;
-use lina_core::permissions::redact::Exact;
 use lina_core::wire::worker::placed;
+use psyche_masking::Exact;
 use regex::{Captures, Regex};
 use rustix::process::{self, Pid, Signal};
 use serde_json::{Value, json};
@@ -2085,6 +2085,7 @@ async fn watch(
 fn given_back(
     error: Option<&SetUp>,
     given: &Given,
+    missing_commit: Option<String>,
     no_room: &Mutex<Option<std::time::Instant>>,
 ) -> Release {
     let full = matches!(error, Some(SetUp::Io(e)) if e.kind() == io::ErrorKind::StorageFull);
@@ -2100,6 +2101,9 @@ fn given_back(
         }
         // The core takes this answer only for a run it reserved room for.
         _ if full && given.reservation.is_some() => Release::Disk,
+        Some(SetUp::Git(_)) if given.pinned.is_some() => {
+            missing_commit.map_or(Release::Unavailable, Release::MissingCommit)
+        }
         _ => Release::Unavailable,
     }
 }
@@ -2285,7 +2289,7 @@ where
             Ok(Ok(prepared))=>prepared,
             failure => {
                 let error = failure.as_ref().ok().and_then(|made| made.as_ref().err());
-                let reason = given_back(error, &given, ties.no_room);
+                let reason = given_back(error, &given, folder.missing_commit(), ties.no_room);
                 match failure {
                     Ok(Err(e)) => note(&folder.log, format_args!("the set-up failed: {e}")),
                     _ => note(&folder.log, "runtime preparation timed out"),
@@ -3756,12 +3760,12 @@ esac
         }))
         .unwrap();
         let no_room = Mutex::new(None);
-        assert!(matches!(given_back(Some(&SetUp::SignIn), &given, &no_room), Release::CheckoutFailed));
+        assert!(matches!(given_back(Some(&SetUp::SignIn), &given, None, &no_room), Release::CheckoutFailed));
         given.pinned = Some(lina_core::goals::contract::runtime::Runtime {
             node: lina_core::VERSION.into(), engine: None, kit: None, protocol: None, setup: "s".into(),
             checkout: None, image: None, tool_version: None,
         });
-        assert!(matches!(given_back(Some(&SetUp::SignIn), &given, &no_room), Release::CheckoutFailed), "the run is offered again");
+        assert!(matches!(given_back(Some(&SetUp::SignIn), &given, None, &no_room), Release::CheckoutFailed), "the run is offered again");
     }
 
     #[test]
@@ -3772,14 +3776,64 @@ esac
         .unwrap();
         let no_room = Mutex::new(None);
         let other = SetUp::Io(io::ErrorKind::PermissionDenied.into());
-        assert!(matches!(given_back(Some(&other), &given, &no_room), Release::Unavailable));
+        assert!(matches!(given_back(Some(&other), &given, None, &no_room), Release::Unavailable));
         assert!(no_room.lock().unwrap().is_none(), "the node waits though no disk was full");
         let full = SetUp::Io(io::ErrorKind::StorageFull.into());
-        assert!(matches!(given_back(Some(&full), &given, &no_room), Release::Unavailable), "the core ignores this answer");
+        assert!(matches!(given_back(Some(&full), &given, None, &no_room), Release::Unavailable), "the core ignores this answer");
         assert!(no_room.lock().unwrap().take().is_some_and(|until| until > std::time::Instant::now()), "the node takes the run again at once");
         given.reservation = Some(serde_json::from_value(json!({"memory_mib": 1, "parallelism": 1.0, "limit_mib": 1, "disk_mib": 1})).unwrap());
-        assert!(matches!(given_back(Some(&full), &given, &no_room), Release::Disk));
+        assert!(matches!(given_back(Some(&full), &given, None, &no_room), Release::Disk));
         assert!(no_room.lock().unwrap().is_some());
+    }
+
+    #[test]
+    fn a_missing_pinned_commit_is_returned_only_for_a_pinned_git_failure() {
+        let mut given: Given = serde_json::from_value(json!({
+            "run": Uuid::new_v4(), "claim": Uuid::new_v4(), "task": Uuid::new_v4(),
+        }))
+        .unwrap();
+        let no_room = Mutex::new(None);
+        let sha = "a".repeat(40);
+        let git_err = SetUp::Git("checkout".into());
+        let full = SetUp::Io(io::ErrorKind::StorageFull.into());
+        // Unpinned run still ends as CheckoutFailed.
+        assert!(matches!(
+            given_back(Some(&git_err), &given, Some(sha.clone()), &no_room),
+            Release::CheckoutFailed
+        ));
+        given.pinned = Some(lina_core::goals::contract::runtime::Runtime {
+            node: lina_core::VERSION.into(),
+            engine: None,
+            kit: None,
+            protocol: None,
+            setup: "s".into(),
+            checkout: Some(sha.clone()),
+            image: None,
+            tool_version: None,
+        });
+        assert!(matches!(
+            given_back(Some(&git_err), &given, Some(sha.clone()), &no_room),
+            Release::MissingCommit(ref c) if c == &sha
+        ));
+        assert!(matches!(
+            given_back(Some(&git_err), &given, None, &no_room),
+            Release::Unavailable
+        ));
+        // Full disk never sends MissingCommit.
+        assert!(matches!(
+            given_back(Some(&full), &given, Some(sha.clone()), &no_room),
+            Release::Unavailable
+        ));
+        given.reservation = Some(
+            serde_json::from_value(
+                json!({"memory_mib": 1, "parallelism": 1.0, "limit_mib": 1, "disk_mib": 1}),
+            )
+            .unwrap(),
+        );
+        assert!(matches!(
+            given_back(Some(&full), &given, Some(sha), &no_room),
+            Release::Disk
+        ));
     }
 
     #[tokio::test]

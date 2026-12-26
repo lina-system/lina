@@ -391,7 +391,7 @@ pub async fn serve_with_routine_clock(
     let app_folder = core.app;
     let vapid = push::Vapid::from_env();
     let model = core.model.recording(core.store.clone());
-    let world_clock = crate::world::context::system_clock();
+    let world_clock = crate::application::context::system_clock();
     // Engine runs in its home when the agent has no workdir, so it must exist before the first turn.
     let home = core.home.join(crate::permissions::policy::ENGINE);
     std::fs::create_dir_all(&home)?;

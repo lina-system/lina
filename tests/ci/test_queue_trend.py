@@ -48,7 +48,7 @@ def test_weekly_report_tracks_one_issue_through_recovery():
             offset = (int(params["page"][0]) - 1) * 100
             return {"workflow_runs": batch[offset:offset + 100], "total_count": len(batch)}
         if route.endswith("/milestones"):
-            return [{"title": "Upkeep (rolling)", "number": 8}]
+            return [{"title": "Rolling", "number": 8}]
         if route.endswith("/labels"):
             return [{"name": "Upkeep"}]
         if route.endswith("/issues"):

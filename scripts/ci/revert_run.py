@@ -1,4 +1,4 @@
-"""Investigate a failure on the trunk and publish a candidate only after one failed retry.
+"""Retry failed jobs once. Pushes to main always leave recovery to maintainers.
 
 The trunk is the repository's default branch, read from the event (main when the event names none).
 """
@@ -64,7 +64,15 @@ def candidate(api: Api, repo: str, run: Run) -> Merge:
     return Merge(tip, parents, merged, paths)
 
 
+def main_push(run: Run) -> bool:
+    return run["event"] == "push" and run["head_branch"] == "main"
+
+
 def investigate(api: Api, repo: str, run: Run) -> str:
+    if main_push(run):
+        # The gate needs a verdict for this run even if another merge has landed.
+        result = retry_once(api, repo, run) or f"The same jobs failed on [attempt 2]({run['html_url']}/attempts/2)."
+        return f"{result} If main is still red, recover manually."
     merge = candidate(api, repo, run)
     trunk = run["head_branch"]
     path = f"repos/{repo}/actions/workflows/ci.yml/runs?branch={trunk}&event={run['event']}&per_page=100"
@@ -85,14 +93,16 @@ def track(api: Api, repo: str, run: Run) -> int:
         _, number = nightly_failure(api, repo, run)
     else:
         trunk = run["head_branch"]
-        name = f"CI: {trunk} push failed at {run['head_sha'][:12]}"
+        name = f"{run['name']}: {trunk} push failed at {run['head_sha'][:12]}"
         _, number = record_failure(api, repo, name,
                                    f"[Failed run]({run['html_url']}/attempts/1) on `{run['head_sha']}`.",
-                                   "Check the failed jobs before merging more changes.", f"CI passes on {trunk}.")
+                                   "Check the failed jobs before merging more changes.", f"{run['name']} passes on {trunk}.")
     return number
 
 
 def publish(api: Api, repo: str, run: Run) -> None:
+    if main_push(run):
+        return
     issue, pull = int(os.environ["ISSUE"]), int(os.environ["PULL"])
     sha, trunk = run["head_sha"], run["head_branch"]
     branch = f"revert/{trunk}-{sha}"
@@ -129,7 +139,11 @@ def main() -> None:
     repo = os.environ["GITHUB_REPOSITORY"]
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     run = event["workflow_run"]
-    if run["head_branch"] != trunk_of(event) or run["path"] != ".github/workflows/ci.yml":
+    if run["head_branch"] != trunk_of(event) or run["event"] not in ("push", "schedule"):
+        return
+    if run["path"] != ".github/workflows/ci.yml" and not (main_push(run) and run["path"] == ".github/workflows/quick.yml"):
+        return
+    if run["run_attempt"] != 1 or run["conclusion"] != "failure":
         return
     if sys.argv[1] == "investigate":
         issue = track(_gh, repo, run)

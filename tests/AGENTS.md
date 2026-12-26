@@ -1,6 +1,6 @@
 # Shared tests
 
-Tests and test tools that belong to no single module. Tests of the core are in [core/tests](../core/tests/AGENTS.md), and browser specs of the web app are in `apps/web/tests/`.
+Tests and test tools that belong to no single module. Tests of the core are in [core/tests](../core/tests/), and browser specs of the web app are in `apps/web/tests/`.
 
 ## Where to look
 
@@ -11,8 +11,7 @@ Tests and test tools that belong to no single module. Tests of the core are in [
 | Evaluate a workflow's `if:` in a test | `tests/ci/_gha_expr.py` |
 | Add a browser task | `tests/browser/src/tasks/`, with the types in `tests/browser/src/model.ts` |
 | Change how a browser under test is driven | `tests/browser/src/targets/` |
-| Add a scripted model reply for Rust tests | `Reply` in `tests/mock-gateway/src/lib.rs` |
-| Add a step to the JSON script | `Step` in `tests/mock-gateway/src/main.rs`, and [mock.md](../docs/core/mock.md) |
+| Script a model reply (`Reply`) or a JSON step (`Step`) | [Mock gateway guide](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/mock.md) |
 | Check a design prototype by replay | `tests/design-eval/` ([README](design-eval/README.md)) |
 
 [browser.md](../docs/core/browser.md) explains the browser suite: its groups, targets and options.
@@ -22,7 +21,7 @@ Tests and test tools that belong to no single module. Tests of the core are in [
 - **`tests/ci/`** uses `pytest` and `ruamel.yaml` only, the two packages CI installs. Most check tests build a small tree or Git repository in `tmp_path` and run the real script on it.
 - **`tests/browser/`** is an npm package of its own. Node 24 runs its TypeScript directly.
 - **`services/browser/test/` imports files from `tests/browser/src/`**, such as `gate.ts` and `world.ts`. CI does not run those tests, so run `npm test` in `services/browser/` after you change a shared file.
-- **`tests/mock-gateway/`** is the crate `lina-mock-magpie` of the root Cargo workspace. Core tests use it as a library. The engine's tests and `scripts/mock-core.sh` use the built program.
+- **The mock gateway** is maintained in [Psyche](https://github.com/thisisjun786/psyche/tree/995242520892a07d3242651888b3018eab69d300). Core tests use it as a library. The engine's tests and `scripts/mock-core.sh` use the built program.
 - **`tests/design-eval/`** needs no packages. All people, results and recordings in it are invented, so its results say nothing about a real model. Its folders share `tests/design-eval/shared/` and the replay in `tests/design-eval/correction/`.
 
 ## Anti-patterns
@@ -43,7 +42,6 @@ From the repository root. The first needs the two Python packages above.
 ```sh
 python3 -m pytest tests/ci -q
 node --test "tests/design-eval/**/*.test.mjs"
-cargo test --locked -p lina-mock-magpie
 ```
 
 From `tests/browser/`, after `npm ci` and `npx playwright-core install chromium`:

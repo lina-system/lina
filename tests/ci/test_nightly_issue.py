@@ -32,7 +32,7 @@ class Repo:
             next(i for i in self.issues if i["number"] == int(route.split("/")[-1]))["state"] = body["state"]
             return None
         if route.endswith("/milestones"):
-            return [{"title": "Upkeep (rolling)", "number": 9}]
+            return [{"title": "Rolling", "number": 9}]
         if route.endswith("/issues"):
             return [i for i in self.issues if i["state"] == "open"]
         if route.endswith("/jobs"):

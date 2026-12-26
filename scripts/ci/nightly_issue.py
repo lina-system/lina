@@ -29,7 +29,7 @@ def titles(workflow: str, branch: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys((title(workflow, branch), title(workflow, FORMER_TRUNK))))
 
 
-UPKEEP_MILESTONE = "Upkeep (rolling)"
+ROLLING_MILESTONE = "Rolling"
 
 
 def _paged(api: Api, path: str, key: str | None = None) -> list[dict]:
@@ -91,7 +91,7 @@ def record_failure(api: Api, repo: str, name: str, text: str, summary: str, done
             "body": (f"## Summary\n{text}\n\n{summary}\n\n"
                      f"## Done when\n- [ ] {done}\n\n## Context\nDepends on: none.\n\nSize: S")}
     for milestone in _paged(api, f"repos/{repo}/milestones?state=open"):
-        if milestone["title"] == UPKEEP_MILESTONE:
+        if milestone["title"] == ROLLING_MILESTONE:
             body["milestone"] = milestone["number"]
     opened = api(f"repos/{repo}/issues", method="POST", body=body)
     return "opened", opened["number"]

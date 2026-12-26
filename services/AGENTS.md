@@ -15,13 +15,13 @@ Read the guide of the program you change: [node](node/AGENTS.md), [browser](brow
 | Telegram: a reply on its way out | `services/telegram/src/delivery.rs` |
 | Telegram: released notifications and their cards | `services/telegram/src/outgoing.rs` |
 | Telegram: what is handled once across restarts | `services/telegram/src/receipts.rs` |
-| Telegram: behaviour as the owner sees it | [Telegram bridge](../docs/core/README.md#telegram-bridge-lina-telegram) |
+| Telegram: behaviour as the owner sees it | [Telegram bridge](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/README.md#telegram-bridge-lina-telegram) |
 | Server install, slot image | `deploy/server/`, `deploy/slot/` |
 
 ## Conventions
 
 - `services/node` and `services/telegram` are crates of the root Cargo workspace. `services/browser` is a Node package and `services/helper/macos` a SwiftPM package, each with its own checks.
-- The two Rust programs take shared code from `lina-core`: HTTP clients from `lina_core::http_client`, large files from `lina_core::large_files`. Both modules live in `storage/src/`.
+- The two Rust programs take shared code from `lina-core`: HTTP clients from `lina_core::http_client`, large files from `lina_core::large_files`. See [Psyche](https://github.com/thisisjun786/psyche/tree/995242520892a07d3242651888b3018eab69d300) for the shared storage code.
 - `core/tests/` starts `lina-node` and `lina-telegram` as built programs from the folder of `lina-core`. Build the one you changed first, or the test runs an old binary or finds none.
 - The bridge keeps no memory and no business rules. A rule about what a message means belongs in the core.
 

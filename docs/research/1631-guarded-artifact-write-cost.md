@@ -8,8 +8,8 @@ Reproduce from `agent-runtime/` (after `bun install --frozen-lockfile && bun run
 bun run lina/bench/session-guard-write.ts --sizes 10,100,1000,10000 --samples 20 --warmup 3 --json out.json
 ```
 
-Harness: [`agent-runtime/lina/bench/session-guard-write.ts`](../../agent-runtime/lina/bench/session-guard-write.ts).
-Contract tests: [`agent-runtime/lina/test/session-guard.test.ts`](../../agent-runtime/lina/test/session-guard.test.ts).
+Harness: [`agent-runtime/lina/bench/session-guard-write.ts`](https://github.com/lina-system/lina/blob/5075d9bb562b6fdd7488013d9ede10d3bce24775/agent-runtime/lina/bench/session-guard-write.ts).
+Contract tests: [`agent-runtime/lina/test/session-guard.test.ts`](https://github.com/lina-system/lina/blob/5075d9bb562b6fdd7488013d9ede10d3bce24775/agent-runtime/lina/test/session-guard.test.ts).
 
 ## Setup
 

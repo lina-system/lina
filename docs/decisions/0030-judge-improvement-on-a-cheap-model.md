@@ -1,6 +1,6 @@
 # 0030. An improvement counts when it shows on a cheap model in a paired comparison
 
-**Accepted** · [Decision index](README.md) · [Before accepting an entry](../../toolbox/LIBRARY-GUIDE.md#before-accepting-an-entry)
+**Accepted** · [Decision index](README.md) · [Before accepting an entry](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/LIBRARY-GUIDE.md#before-accepting-an-entry)
 
 ## The choice
 

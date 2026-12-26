@@ -578,14 +578,14 @@ test.describe("conversation surfaces", () => {
         text: row.querySelector(".item-card-title, strong")!.getBoundingClientRect().left,
       };
     }
-    for (const width of [390, 1440]) {
+    for (const [width, layout] of [[390, "phone"], [1440, "wide"]] as const) {
       await page.setViewportSize({ width, height: 900 });
       for (const colorScheme of ["light", "dark"] as const) {
         await page.emulateMedia({ colorScheme });
         await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&todos=prepared");
-        const reference = await page.locator(".talk-card .item-card.is-todo.is-row:has(.prepared)").first().evaluate(surface);
+        const reference = await page.locator(`[data-layout="${layout}"] .talk-card .item-card.is-todo.is-row:has(.prepared)`).first().evaluate(surface);
         await gotoSynthetic(page, "#/threads/ag-1/G1", "&chats=demo&todos=prepared");
-        const card = page.locator(".thread-context > ul:first-child"), rows = card.locator(":scope > li");
+        const card = page.locator(`[data-layout="${layout}"] .thread-context > ul:first-child`), rows = card.locator(":scope > li");
         await expect(rows).toHaveCount(2);
         await expect(rows.nth(1)).toContainText("할 일");
         // One card holds every row: the same surface and column as the agent conversation's card, its rows ruled apart.
@@ -1201,11 +1201,16 @@ test.describe("phone screen change and arrivals (lina#665)", () => {
     const samples = await row.evaluate(async (link) => {
       const matrix = (pseudo: string) => { const v = /matrix\(([^)]+)\)/.exec(getComputedStyle(document.documentElement, pseudo).transform); return v ? v[1].split(",").map(Number) : null; };
       (link as HTMLElement).click();
+      const transition = document.activeViewTransition;
+      if (!transition) throw new Error("The chat push did not start a view transition");
+      // Snapshot capture precedes the first animated frame and can outlast a click-relative sample window.
+      await transition.ready;
       const out: { group: number[] | null; next: number[] | null }[] = [];
-      for (const t0 = performance.now(); performance.now() - t0 < 500;) {
-        await new Promise((r) => requestAnimationFrame(r));
+      do {
         out.push({ group: matrix("::view-transition-group(phone-screen)"), next: matrix("::view-transition-new(phone-screen)") });
-      }
+        await new Promise(requestAnimationFrame);
+      } while (document.activeViewTransition === transition);
+      await transition.finished;
       return out;
     });
     await expect(page).toHaveURL(/#\/talk\/ag-/);

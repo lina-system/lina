@@ -10,7 +10,7 @@ Reproduce the deterministic harness with:
 cargo test --locked -p lina-core --test model_selection_research -- --test-threads=1 --nocapture
 ```
 
-Harness source: [`core/tests/model_selection_research.rs`](../../core/tests/model_selection_research.rs).
+Harness source: [`core/tests/model_selection_research.rs`](https://github.com/lina-system/lina/blob/5075d9bb562b6fdd7488013d9ede10d3bce24775/core/tests/model_selection_research.rs).
 
 ## 1. Current Implementation and Observability Audit (`84c943d20`)
 

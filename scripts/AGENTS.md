@@ -15,7 +15,7 @@ Scripts for CI, releases and local development. They are not part of the product
 | Test an install or an upgrade | `scripts/release/check_install.sh`, which runs `scripts/release/check_upgrade.sh` |
 | List the checks for your change | `scripts/dev/verify_plan.py` |
 | Reserve ports for several worktrees | `scripts/dev/worktree_registry.py` |
-| Run a core with a scripted model | `scripts/mock-core.sh` ([mock.md](../docs/core/mock.md)) |
+| Run a core with a scripted model | `scripts/mock-core.sh` ([mock.md](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/mock.md)) |
 | Run a whole goal with a real model | `scripts/dev/worker_goal.sh` ([grade.md](../docs/core/grade.md#collect-a-live-run)) |
 | Change the documentation viewer | `scripts/docs-viewer/` ([guide](../docs/development/docs-viewer.md)) |
 
