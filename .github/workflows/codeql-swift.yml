@@ -1,14 +1,8 @@
 name: Swift static analysis
 
 on:
-  pull_request:
-    branches: [dev, main]
-    paths: ["services/helper/macos/**", "!services/helper/macos/AGENTS.md", "!services/helper/macos/**/AGENTS.md"]
   push:
-    branches: [dev, main]
-    paths: ["services/helper/macos/**"]
-  schedule:
-    - cron: "0 7 * * 1"
+    branches: [trial/swift-analysis-final]
 
 permissions:
   contents: read
@@ -43,6 +37,11 @@ jobs:
         env:
           PART: ${{ matrix.part }}
         run: scripts/ci/codeql_swift_build.sh "$PART"
+      - name: List what was extracted
+        run: |
+          find "$RUNNER_TEMP/codeql_databases" -maxdepth 4 | head -n 40 | sed 's/^/TREE /'
+          find "$RUNNER_TEMP/codeql_databases" -path '*log*' -name '*.log' -exec grep -h -o -E 'main. > .*[.]swift' {} + | sed 's|.*/app/||' | sort | uniq -c | sed 's/^/SOURCE /'
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: "/language:swift/${{ matrix.part }}"
+          upload: never
