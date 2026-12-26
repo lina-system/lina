@@ -45,6 +45,8 @@ impl fmt::Display for Refused {
 struct Product {
     format: String,
     name: String,
+    #[serde(default)]
+    former_names: Vec<String>,
     made_for: Version,
     #[serde(default)]
     features: BTreeSet<Feature>,
@@ -99,6 +101,7 @@ impl Reader<'_> {
         let product = product?;
         Some(Contract {
             name: product.name,
+            former_names: product.former_names,
             made_for: product.made_for,
             features: product.features,
             agents,
@@ -120,6 +123,9 @@ impl Reader<'_> {
             );
         }
         self.line(PRODUCT, "name", &product.name);
+        for name in &product.former_names {
+            self.line(PRODUCT, "former_names", name);
+        }
         if let Some(remedy) = misfit(&product.made_for, running) {
             self.fault(
                 PRODUCT,
@@ -276,19 +282,34 @@ impl Reader<'_> {
 
     fn yaml<T: DeserializeOwned>(&mut self, file: &str) -> Option<T> {
         let text = self.text(file)?;
-        // A duty gets an answer of its own, not only "unknown field".
-        if let Ok(value) = serde_norway::from_str::<Value>(&text)
-            && let Some(named) = duty_named(&value)
-        {
-            self.fault(
-                file,
-                format!(
-                    "names {named:?}: the duties of a core ({}) always hold, and no contract can change or switch \
-                     one off",
-                    Duty::ALL.map(Duty::name).join(", ")
-                ),
-            );
-            return None;
+        // Broken YAML gets its error from the second reading, which names the line.
+        if let Ok(value) = serde_norway::from_str::<Value>(&text) {
+            // A duty gets an answer of its own, not only "unknown field".
+            if let Some(named) = duty_named(&value) {
+                self.fault(
+                    file,
+                    format!(
+                        "names {named:?}: the duties of a core ({}) always hold, and no contract can change or \
+                         switch one off",
+                        Duty::ALL.map(Duty::name).join(", ")
+                    ),
+                );
+                return None;
+            }
+            // Read as a type, such a field would count as left out.
+            let mut empty = BTreeSet::new();
+            fields_without_value(&value, "", &mut empty);
+            if !empty.is_empty() {
+                for field in empty {
+                    let hint = if field == "color" {
+                        ": a # begins a comment, so write the color in quotes, as \"#1a2b3c\""
+                    } else {
+                        ": give it one, or leave the field out"
+                    };
+                    self.fault(file, format!("{field} has no value{hint}"));
+                }
+                return None;
+            }
         }
         match serde_norway::from_str(&text) {
             Ok(value) => Some(value),
@@ -318,6 +339,32 @@ impl Reader<'_> {
             file: file.to_owned(),
             problem: problem.into(),
         });
+    }
+}
+
+/// The fields that are written but have no value, at any depth: `domains.label` for a label of one of the domains.
+fn fields_without_value(value: &Value, field: &str, empty: &mut BTreeSet<String>) {
+    match value {
+        Value::Null if !field.is_empty() => {
+            empty.insert(field.to_owned());
+        }
+        Value::Mapping(map) => {
+            for (key, value) in map {
+                let key = key.as_str().unwrap_or_default();
+                let inner = if field.is_empty() {
+                    key.to_owned()
+                } else {
+                    format!("{field}.{key}")
+                };
+                fields_without_value(value, &inner, empty);
+            }
+        }
+        Value::Sequence(items) => {
+            for item in items {
+                fields_without_value(item, field, empty);
+            }
+        }
+        _ => {}
     }
 }
 

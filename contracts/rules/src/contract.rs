@@ -18,6 +18,8 @@ pub const FORMAT: &str = "unstable-1";
 pub struct Contract {
     /// The product's name, as a person and a model read it.
     pub name: String,
+    /// Names the product had before. What was stored under them is still read.
+    pub former_names: Vec<String>,
     /// The version the product was made for.
     pub made_for: Version,
     /// What the product may use. A switch the person has still decides.
@@ -88,7 +90,7 @@ pub struct World {
 pub struct Texts {
     /// Instructions every agent of the product gets, after those of the core.
     pub every_agent: Option<String>,
-    /// The words the product's app uses for its places, as part of one sentence. The core's rule on naming them takes
+    /// The words the product's screen uses for its places, as part of one sentence. The core's rule on naming them takes
     /// it as an example, and has none without it.
     pub app_words: Option<String>,
 }

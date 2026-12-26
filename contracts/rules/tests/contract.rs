@@ -53,6 +53,7 @@ fn reads_every_part_of_the_example() {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("example");
     let contract = Contract::read(&folder, &running("0.1.0-alpha.2")).unwrap();
     assert_eq!(contract.name, "Harbor");
+    assert_eq!(contract.former_names, ["Old Quay"]);
     assert!(contract.features.contains(&Feature::World));
     let [mara, oskar] = &contract.agents[..] else {
         panic!("two agents: {:?}", contract.agents)
@@ -131,6 +132,44 @@ fn one_refusal_names_every_wrong_file() {
 }
 
 #[test]
+fn a_field_that_is_written_has_a_value() {
+    let (files, text) = refused(&[
+        (
+            "product.yaml",
+            &format!("{PRODUCT}former_names: [Quay, ]\nfeatures:\n"),
+        ),
+        (
+            "world.yaml",
+            "setting: A harbor.\nplaces:\n  - # the quay\n",
+        ),
+        ("agents/mara.yaml", "name: Mara\ncolor: #1a6b8c\n"),
+        (
+            "agents/oskar.yaml",
+            "name: Oskar\ndomains:\n  - {area: berths, label: }\n",
+        ),
+    ]);
+    assert_eq!(
+        files,
+        [
+            "product.yaml",
+            "world.yaml",
+            "agents/mara.yaml",
+            "agents/oskar.yaml"
+        ]
+    );
+    for part in [
+        "features has no value",
+        "places has no value",
+        "domains.label has no value",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    let color =
+        "color has no value: a # begins a comment, so write the color in quotes, as \"#1a2b3c\"";
+    assert!(text.contains(color), "{text}");
+}
+
+#[test]
 fn an_area_has_one_default_agent() {
     let agent = "name: A\ndomains:\n  - {area: Berths, label: Berths, default: true}\n";
     let other = agent.replace("Berths,", "berths,");
@@ -171,6 +210,9 @@ fn a_contract_fits_the_version_it_was_made_for_and_later_ones_of_the_same_minor(
     let build = PRODUCT.replace("alpha.2", "alpha.2+zzz");
     let build = Folder::new(&[("product.yaml", &build)]).read();
     assert!(build.is_ok(), "a build of the same version: {build:?}");
+    let named = format!("{PRODUCT}former_names: [Quay, ' ']\n");
+    let (_, text) = refused(&[("product.yaml", &named)]);
+    assert!(text.contains("former_names must not be empty"), "{text}");
     let other = PRODUCT.replace("unstable-1", "unstable-9");
     let (_, text) = refused(&[("product.yaml", &other)]);
     assert!(text.contains("this core reads \"unstable-1\""), "{text}");

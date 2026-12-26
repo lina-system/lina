@@ -1,4 +1,5 @@
 format: unstable-1
 name: Harbor
+former_names: [Old Quay]
 made_for: 0.1.0-alpha.2
 features: [feelings, world]
