@@ -341,6 +341,42 @@ async fn set_in_place(
     Ok((set.0 > 0 && total == prev).then_some(SetInPlace { set: set.0, added }))
 }
 
+/// How many migrations the store recorded beside the ones of the before report, when all of those are there unchanged.
+/// In another cluster the report's snapshot says nothing about a row's age, but the ledger's own order does: `migrate`
+/// refuses one below the newest recorded, so the first rows by version must give the report's count and digest.
+async fn later_migrations(
+    tx: &Transaction<'_>,
+    name: &str,
+    columns: &[String],
+    prev: Part,
+) -> Result<Option<i64>, Error> {
+    if name != "public.schema_migrations" {
+        return Ok(None);
+    }
+    let cols: Vec<_> = columns.iter().map(|c| format!("t.{}", quote(c))).collect();
+    let sql = format!(
+        "SELECT count(*), coalesce(sum(('x' || substr(h, 1, 16))::bit(64)::bigint), 0)::text, \
+         coalesce(sum(('x' || substr(h, 17, 16))::bit(64)::bigint), 0)::text, (SELECT count(*) FROM {name}) \
+         FROM (SELECT md5(ROW({row})::text) AS h FROM {name} AS t ORDER BY t.version COLLATE \"C\" LIMIT $1) AS r",
+        row = cols.join(", "),
+    );
+    let r = tx.query_one(&sql, &[&prev.0]).await?;
+    let half = |i| {
+        r.get::<_, String>(i)
+            .parse::<i128>()
+            .map(|s| s as u64)
+            .expect("bigint sum")
+    };
+    let first = (
+        r.get(0),
+        Digest {
+            high: half(1),
+            low: half(2),
+        },
+    );
+    Ok((first == prev).then(|| r.get::<_, i64>(3) - prev.0))
+}
+
 async fn compare(
     tx: &Transaction<'_>,
     before: &Report,
@@ -463,6 +499,8 @@ async fn compare(
                     rows: found.added,
                 });
             }
+        } else if let Some(rows) = later_migrations(tx, &name, &columns, prev).await? {
+            cmp.added_rows.push(Rows { table: name, rows });
         } else {
             cmp.changed.push(Changed {
                 table: name,

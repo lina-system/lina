@@ -331,6 +331,59 @@ async fn a_dump_restored_into_another_database_holds_the_same_data() {
     eq! { cmp["same"], read_json(&before)["tables"].as_array().unwrap().len() };
 }
 
+/// Another cluster counts its transactions anew, so the report's snapshot says nothing about which rows it saw.
+#[tokio::test]
+async fn migrations_run_after_a_dump_into_another_cluster_are_only_additions() {
+    let (db, taken) = seeded("data_report_ledger").await;
+    let owner = db.owner_dsn();
+    let srv = connect_pg(&in_store(&owner, "postgres")).await;
+    batch! { srv, "CREATE DATABASE data_report_ledger_new TEMPLATE template0" };
+    dump_and_restore(&db, "data_report_ledger", "data_report_ledger_new");
+    let dsn = in_store(&owner, "data_report_ledger_new");
+    let c = connect_pg(&dsn).await;
+    batch! { c, "INSERT INTO public.schema_migrations (version, name) VALUES ('9998', 'one'), ('9999', 'two')" };
+    // A cluster that has counted further than the old one, and one that has not yet come as far.
+    let behind = file("data_report_ledger_behind");
+    let mut report_before = read_json(&taken);
+    report_before["boundary"] = json!("4000000000:4000000000:");
+    fs::write(&behind, report_before.to_string()).unwrap();
+    let ledger = |cmp: &Value| {
+        cmp["changed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["table"] == "public.schema_migrations")
+    };
+    for (case, before) in [("ahead", &taken), ("behind", &behind)] {
+        let (code, cmp) = compared(&dsn, &format!("data_report_ledger_{case}_after"), before);
+        eq! { (code, &cmp["changed"]), (Some(0), &json!([])), "{case}" };
+        eq! { cmp["added_rows"], json!([{"table": "public.schema_migrations", "rows": 2}]), "{case}" };
+    }
+    for (case, sql, back) in [
+        (
+            "altered",
+            "UPDATE public.schema_migrations SET applied_at = applied_at + interval '1 day' WHERE version = '0100'",
+            "UPDATE public.schema_migrations SET applied_at = applied_at - interval '1 day' WHERE version = '0100'",
+        ),
+        (
+            "missing",
+            "DELETE FROM public.schema_migrations WHERE version = '0100'",
+            "",
+        ),
+    ] {
+        batch! { c, sql };
+        for (cluster, before) in [("ahead", &taken), ("behind", &behind)] {
+            let (code, cmp) = compared(
+                &dsn,
+                &format!("data_report_ledger_{case}_{cluster}"),
+                before,
+            );
+            ok! { code == Some(1) && ledger(&cmp), "{case} {cluster}: {cmp}" };
+        }
+        batch! { c, back };
+    }
+}
+
 #[tokio::test]
 async fn a_role_under_row_level_security_is_refused() {
     let db = support::database("data_report_app");
