@@ -140,6 +140,8 @@
     {"name": "JSON field token", "text": ["{\"token\": \"", {"secret": ["ena", "bled"]}, "\", \"id\": 7}"]},
     {"name": "a word under a name that ends in token", "text": ["bot-token: ", {"secret": ["ena", "bled"]}]},
     {"name": "a word under a joined name that ends in token", "text": ["botToken: ", {"secret": ["ena", "bled"]}]},
+    {"name": "a word under a joined name that ends in token, with an equals sign", "text": ["refreshToken=", {"secret": ["ena", "bled"]}]},
+    {"name": "stays: tokenCount=5", "text": ["tokenCount=5"]},
     {"name": "a word under token before a comma", "text": ["token: ", {"secret": ["ena", "bled"]}, ", retry: 3"]},
     {"name": "a word under token at the end of a sentence", "text": ["session token: ", {"secret": ["ena", "bled"]}, "."]},
     {"name": "token in a web address", "text": ["https://a.example/x?token=", {"secret": ["ena", "bled"]}, "&b=1"]},

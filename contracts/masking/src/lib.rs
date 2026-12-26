@@ -1418,7 +1418,8 @@ fn assigned(name: &str, value: &str) -> String {
         }
     };
     let password = parts.iter().any(|p| has_part(PASSWORD_PARTS, p));
-    if !masks(label(&parts, true), inner, password) {
+    // The words of a joined name (`refreshToken`) are read as in any other field.
+    if !masks(label(&parts, true), inner, password) && !conceal(name, inner, false) {
         return value.to_owned();
     }
     format!("{quote}{SECRET}{rest}")
