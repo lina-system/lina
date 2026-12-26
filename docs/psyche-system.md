@@ -7,7 +7,7 @@
 *Psyche* is the Greek word for soul. It is also the word for butterfly, and a butterfly is LINA's mark.
 
 > [!NOTE]
-> The structure on this page is decided and only partly built. Psyche does not run without LINA yet, and much of the code of the engines is still inside the core. Each engine below says what exists today. The folders move together under `psyche/` before `0.1.0` ([#3052](https://github.com/lina-system/lina/issues/3052)).
+> The structure on this page is decided and only partly built. Psyche does not run without LINA yet, and much of the code of the engines is still inside the core. Each engine below says what exists today. For now all of it is in this repository. The code will move to a repository of its own, which is not open yet, and the engine folders and packages take their new names right after that ([#3052](https://github.com/lina-system/lina/issues/3052)).
 
 ## Why more than one engine
 
