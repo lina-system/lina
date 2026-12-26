@@ -30,11 +30,21 @@ Personal agents that carry conversation, experience, and work through to verifie
 - **Approval only where it counts.** Routine steps run without nagging. Spending, external delivery, and irreversible acts ask first. Silence is never taken for consent.
 - **Outlives any device or model.** Decisions, deliverables, and knowledge stay in your own core. Swap devices or upgrade models and keep your memory.
 
+## Core
+
+<img src="docs/assets/psyche/core.svg" alt="Core mark" width="96" align="left" hspace="16">
+
+**Psyche proposes. Core commits.**
+
+The [core](core/README.md) keeps identity, permissions, records and the proof that work is done. It hands the Psyche System only what is allowed, and records only what it has checked. When an engine stops, all of this is still there.
+
+<br clear="left">
+
 ## Psyche System
 
 <p align="center"><a href="docs/psyche-system.md"><img src="docs/assets/psyche/psyche-system.svg" alt="Psyche System and its six engines: Icarus, Pieria, Moirai, Cradle, Mnemosyne and Larnax" width="100%"></a></p>
 
-The engines that let LINA's agents act, think and live. The core stands beside them and keeps identity, permissions and proof of work.
+The engines that let LINA's agents act, think and live. They stand beside the core.
 
 | Engine | What it does |
 | --- | --- |

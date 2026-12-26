@@ -25,7 +25,7 @@ LINA gives each of those its own engine, so that one can change or stop without 
 
 <p align="center"><img src="assets/psyche/structure.svg" alt="The core stands beside the Psyche System. Inside the system, the agent engines Pieria, Moirai and Cradle run on Icarus. Mnemosyne and Larnax sit next to them." width="100%"></p>
 
-- **The core stands beside the system.** It keeps identity, permissions, who is responsible, and proof that work is done. When an engine stops, those are still there.
+- **Psyche proposes. Core commits.** The core stands beside the system. It keeps identity, permissions, records and the proof that work is done. It hands the engines only what is allowed, and records only what it has checked. When an engine stops, all of this is still there.
 - **Three agent engines share one runtime.** Pieria, Moirai and Cradle run on Icarus and never depend on one another.
 - **Two more hold what lasts.** Mnemosyne keeps the records. Larnax keeps the ways of working.
 
