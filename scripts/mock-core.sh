@@ -17,6 +17,8 @@ engine=${LINA_AGENT_RUNTIME:-$root/agent-runtime/packages/coding-agent/dist/lina
 cargo build --locked --manifest-path "$root/Cargo.toml" --bin lina-core --bin lina-mock-magpie
 target=${CARGO_TARGET_DIR:-$root/target}/debug
 bin=$(pg_config --bindir)
+version=$("$bin/postgres" --version | sed 's/[^0-9]*//')
+grep -q -e "-pg${version%%.*}-" "$root/core/tests/support/postgres-image" || { echo "mock-core: the tests need the PostgreSQL of core/tests/support/postgres-image, and $bin has $version" >&2; exit 2; }
 
 dir= store= mock_pid= core_pid=
 stop_pid() { [ -n "${1:-}" ] && { kill "$1" 2>/dev/null || true; wait "$1" 2>/dev/null || true; } || true; }

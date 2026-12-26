@@ -1,6 +1,6 @@
 # 0027. Apps that LINA builds are separate from scenarios
 
-**Accepted** · [Decision index](README.md) · [What a scenario promises](../../toolbox/LIBRARY-GUIDE.md#a-scenario-promises-one-familiar-result)
+**Accepted** · [Decision index](README.md) · [What a scenario promises](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/LIBRARY-GUIDE.md#a-scenario-promises-one-familiar-result)
 
 ## The choice
 

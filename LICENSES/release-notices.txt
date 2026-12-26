@@ -4,19 +4,13 @@
 # lina-agent-runtime (macOS arm64: the engine alone).
 # scripts/ci/check_ported_notices.py checks this list.
 LICENSE lina-server lina-agent-runtime
-LICENSES/LINA-Module-1.0.txt lina-server
+LICENSES/LINA-Module-1.1.txt lina-server
 LICENSES/module-files.txt lina-server
 LICENSES/Hermes-MIT.txt lina-server
 LICENSES/LCM-X-MIT.txt lina-server
 LICENSES/Apache-2.0.txt lina-server
 LICENSES/Pretendard-OFL-1.1.txt lina-server
 LICENSES/Lucide-ISC.txt lina-server
-agent-runtime/LICENSE lina-server lina-agent-runtime
-agent-runtime/packages/coding-agent/THIRD-PARTY-NOTICES.txt lina-server lina-agent-runtime
-agent-runtime/packages/natives/THIRD-PARTY-NOTICES.txt lina-server lina-agent-runtime
-agent-runtime/crates/shell/NOTICE lina-server lina-agent-runtime
-agent-runtime/packages/coding-agent/src/markit/NOTICE lina-server lina-agent-runtime
-toolbox/NOTICES.md lina-server
 LICENSES/Paperthin-MIT.txt lina-server
 LICENSES/pstack-MIT.txt lina-server
 LICENSES/Korean-Protocol-MIT.txt lina-server

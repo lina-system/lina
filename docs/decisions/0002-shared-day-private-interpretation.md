@@ -1,6 +1,6 @@
 # 0002. Agents share the person's day but remember it individually
 
-**Accepted** · [Decision index](README.md) · [Memory scopes](../core/pages.md#scopes-rls-and-trust-grades)
+**Accepted** · [Decision index](README.md) · [Memory scopes](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/pages.md#scopes-rls-and-trust-grades)
 
 ## The choice
 
@@ -24,4 +24,4 @@ Facts and interpretations need separate records. A shared fact names its source.
 
 Shared knowledge gives no reason to browse. An agent opens a colleague's conversation when its work needs the decision made there. Curiosity is no reason. Team use has [different rules](0028-personal-and-team-one-product.md).
 
-The code does not do all of this yet. Facts on shared pages reach every agent, but an agent's [search](../core/pages.md#search) does not return what the person told a colleague. [Agent roles](../AGENT-ROLES.md#separate-conversation-advice-handoffs-and-workers) still keeps a summary of a private conversation private. Both are narrower than this decision and the [manifesto](../MANIFESTO.md#one-conversation-room-for-a-life). No [capture source](../core/capture.md#what-exists-today) records the rest of the day. How an agent keeps its former views is [open research](https://github.com/lina-system/lina/issues/2163). Whether agents in conversation keep what they saw apart from what they were told is unverified.
+The code does not do all of this yet. Facts on shared pages reach every agent, but an agent's [search](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/pages.md#search) does not return what the person told a colleague. [Agent roles](../AGENT-ROLES.md#separate-conversation-advice-handoffs-and-workers) still keeps a summary of a private conversation private. Both are narrower than this decision and the [manifesto](../MANIFESTO.md#one-conversation-room-for-a-life). No [capture source](../core/capture.md#what-exists-today) records the rest of the day. How an agent keeps its former views is [open research](https://github.com/lina-system/lina/issues/2163). Whether agents in conversation keep what they saw apart from what they were told is unverified.

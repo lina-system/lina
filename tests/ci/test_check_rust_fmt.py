@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-import re
-import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,18 +9,7 @@ from pathlib import Path
 _REPO = Path(__file__).resolve().parents[2]
 
 
-def ci_format_command(repo: Path) -> str:
-    text = (repo / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    matches = re.findall(
-        r"-\s*name:\s*Check formatting\s*\n(?:\s*#.*\n|\s*(?:if|env|working-directory):.*\n)*\s*run:\s*(.+)",
-        text,
-    )
-    if len(matches) != 1:
-        raise AssertionError(f"expected exactly one 'Check formatting' run command, found {matches!r}")
-    return matches[0].strip()
-
-
-def make_temp_workspace(tmp: Path, repo: Path) -> Path:
+def make_temp_workspace(tmp: Path) -> Path:
     (tmp / "Cargo.toml").write_text(
         '[workspace]\nmembers = ["core"]\nresolver = "3"\n',
         encoding="utf-8",
@@ -40,17 +28,12 @@ def make_temp_workspace(tmp: Path, repo: Path) -> Path:
         encoding="utf-8",
     )
     (core / "tests" / "talk" / "clean.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
-    script = repo / "scripts" / "ci" / "check_rust_fmt.py"
-    if script.exists():
-        dest = tmp / "scripts" / "ci" / "check_rust_fmt.py"
-        dest.parent.mkdir(parents=True)
-        shutil.copy2(script, dest)
     return tmp
 
 
-def run_ci_format(cwd: Path, command: str) -> subprocess.CompletedProcess[str]:
+def run_ci_format(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", "-lc", command],
+        [sys.executable, _REPO / "scripts/ci/check_rust_fmt.py", "--root", cwd, *args],
         cwd=cwd,
         check=False,
         capture_output=True,
@@ -60,16 +43,15 @@ def run_ci_format(cwd: Path, command: str) -> subprocess.CompletedProcess[str]:
 
 class CheckRustFmtTest(unittest.TestCase):
     def test_ci_format_command_rejects_unformatted_talk_files(self) -> None:
-        command = ci_format_command(_REPO)
         with tempfile.TemporaryDirectory() as raw:
-            root = make_temp_workspace(Path(raw), _REPO)
+            root = make_temp_workspace(Path(raw))
 
-            clean = run_ci_format(root, command)
+            clean = run_ci_format(root)
             self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
 
             unlisted = root / "core" / "tests" / "talk" / "new_unlisted.rs"
             unlisted.write_text("fn bad(){let x=1;}\n", encoding="utf-8")
-            bad_top = run_ci_format(root, command)
+            bad_top = run_ci_format(root)
             self.assertNotEqual(
                 bad_top.returncode,
                 0,
@@ -81,7 +63,7 @@ class CheckRustFmtTest(unittest.TestCase):
             nested = root / "core" / "tests" / "talk" / "sub" / "nested_unlisted.rs"
             nested.parent.mkdir(parents=True)
             nested.write_text("fn bad(){let x=1;}\n", encoding="utf-8")
-            bad_nested = run_ci_format(root, command)
+            bad_nested = run_ci_format(root)
             self.assertNotEqual(
                 bad_nested.returncode,
                 0,
@@ -90,12 +72,23 @@ class CheckRustFmtTest(unittest.TestCase):
             self.assertIn("nested_unlisted.rs", bad_nested.stdout + bad_nested.stderr)
 
             nested.write_text("fn bad() {\n    let x = 1;\n}\n", encoding="utf-8")
-            fixed = run_ci_format(root, command)
+            fixed = run_ci_format(root)
             self.assertEqual(fixed.returncode, 0, fixed.stdout + fixed.stderr)
 
-    def test_real_checkout_passes_ci_format_command(self) -> None:
-        command = ci_format_command(_REPO)
-        result = run_ci_format(_REPO, command)
+    def test_talk_only_rejects_unformatted_files_without_a_workspace(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = make_temp_workspace(Path(raw))
+            (root / "Cargo.toml").unlink()
+            clean = run_ci_format(root, "--talk-only")
+            self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+            unlisted = root / "core/tests/talk/unlisted.rs"
+            unlisted.write_text("fn bad(){let x=1;}\n", encoding="utf-8")
+            bad = run_ci_format(root, "--talk-only")
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn(unlisted.name, bad.stdout + bad.stderr)
+
+    def test_real_checkout_passes_talk_formatting(self) -> None:
+        result = run_ci_format(_REPO, "--talk-only")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 

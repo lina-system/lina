@@ -75,7 +75,7 @@ The boundary is who starts the work and who owns its stop, retry and cleanup, no
 | 1 | Has an outside effect: a payment, a send, a publication or a production change | Draft anywhere. Execute only after confirmation on an authenticated owner device. Never retry automatically. |
 | 2 | Needs the owner's apps, accounts or screen | The owner's computer directly, or the helper within its grant. The helper yields on owner input. It never runs arbitrary commands or hands over browser profiles. A run that was granted a site account goes to an approved host instead ([signed-in runs](browser.md#signed-in-runs-accounts-leases-and-runtime)). |
 | 3 | Is short work the owner is doing now | The owner's computer |
-| 4 | Reads large inputs | A node, when the inputs are in the canonical store. When they exist only on the owner's computer, the [interim rule](storage.md#until-originals-move) applies. |
+| 4 | Reads large inputs | A node, when the inputs are in the canonical store. When they exist only on the owner's computer, the [interim rule](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/storage.md#until-originals-move) applies. |
 | 5 | Is independent work that LINA owns end to end | A node of the matching kind, in a container or in the Mac isolation described [below](#fixed-host-disposable-work) |
 
 When a step that goes to a node needs a GPU, and no owned card fits it or can finish it by its deadline, it may run on a rented GPU instead, only with the export, the spending and the teardown approved.
@@ -86,7 +86,7 @@ These checks accept the boundary. Each needs its own test where the behavior is 
 
 - With a full queue, an idle user computer that does not host the core takes nothing.
 - Owner input during screen assistance stops the assistance.
-- The [large input checks](storage.md#acceptance-checks) pass.
+- The [large input checks](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/storage.md#acceptance-checks) pass.
 
 ### Add-ons
 
@@ -312,7 +312,7 @@ This is the central rule of the build roles, and of the main core's build share.
 "No services" means exactly this: nothing a run starts may outlive it as a long-running process, an open port, a database or a schedule that something else comes to depend on. A test database that starts inside a run's container and ends with it is allowed.
 
 - **Owner labels, written first.** Every object a run creates carries an owner label (run, goal, expiry): containers, volumes, networks, images it builds, and its temporary folder. The node writes the label to a local ledger before it creates the object, so an object created just before a crash is still known. For a container, volume, network or image, the entry also names the container runtime (Docker or Podman) that creates it. The node also keeps the names of the runtimes its runs have used, in `container-runtimes` beside the ledger. The sweep of a node without container slots runs only those. It runs every installed runtime when an entry of one of these four kinds names none, or when either file cannot be read.
-- **Reclaim after any end.** The node reclaims every labelled object it can reach through these records whose run has ended, whose claim the core no longer holds, or whose expiry has passed. It sweeps at start, after every run, and on every poll, so a kill, a node daemon crash, a container runtime restart and a reboot all end the same way. This follows Kubernetes owner references and garbage collection, and ephemeral CI runners. Each entry is checked and removed in the runtime it names. When that runtime is no longer installed or does not answer, the entry stays and keeps its capacity until the runtime can be asked again. An entry written before entries named a runtime is looked up in every installed runtime, by its labels when there are several, and the object is removed wherever it is found. If none holds it, the entry is cleared only when all of them answer. On Linux, before the sweep signals a leftover host process from the ledger, the node compares the recorded boot id, PID, start time and executable with the live process, and sends no signal when any of them differs or when one of the first three cannot be read. Those three name one process instance. The executable cannot be read of a process that is not dumpable, as the [engine](engine.md) is, and then does not count. A macOS account slot is cleaned by account instead: the node ends every process of the run's own account, then removes the account.
+- **Reclaim after any end.** The node reclaims every labelled object it can reach through these records whose run has ended, whose claim the core no longer holds, or whose expiry has passed. It sweeps at start, after every run, and on every poll, so a kill, a node daemon crash, a container runtime restart and a reboot all end the same way. This follows Kubernetes owner references and garbage collection, and ephemeral CI runners. Each entry is checked and removed in the runtime it names. When that runtime is no longer installed or does not answer, the entry stays and keeps its capacity until the runtime can be asked again. An entry written before entries named a runtime is looked up in every installed runtime, by its labels when there are several, and the object is removed wherever it is found. If none holds it, the entry is cleared only when all of them answer. On Linux, before the sweep signals a leftover host process from the ledger, the node compares the recorded boot id, PID, start time and executable with the live process, and sends no signal when any of them differs or when one of the first three cannot be read. Those three name one process instance. The executable cannot be read of a process that is not dumpable, as the [engine](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md) is, and then does not count. A macOS account slot is cleaned by account instead: the node ends every process of the run's own account, then removes the account.
 - **Declared caches with caps.** Build caches, package caches, model files and container images may outlive runs. The role baseline declares each one's path, size cap and eviction rule (oldest first by last use). Images the baseline pins are never evicted.
 - **Allowlist drift.** Anything on the host that the baselines do not name and no live run owns is a violation: a service or timer, a listening port, a container, a volume, a cron entry, or a folder over the size floor in the home, the temporary areas or the work volume. A violating service, timer or container is stopped without asking. A violating file or folder is reported, and deleting it needs approval.
 
@@ -375,7 +375,7 @@ Either report changes only the shown status. The server keeps the last one in me
 
 ### Rendered places
 
-Each roster fact that another system needs has a renderer and a checker. The checker reports a place that names a machine, address or key that is not in the roster. LINA renders the places it owns: the node registry, the person's own hosts for [remote command rules](permissions.md#rules-for-a-terminal-command), and backup targets. The person can register other places with a renderer and a checker, such as a network access list, a gateway allowlist or a terminal's machine list.
+Each roster fact that another system needs has a renderer and a checker. The checker reports a place that names a machine, address or key that is not in the roster. LINA renders the places it owns: the node registry, the person's own hosts for [remote command rules](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/permissions.md#rules-for-a-terminal-command), and backup targets. The person can register other places with a renderer and a checker, such as a network access list, a gateway allowlist or a terminal's machine list.
 
 ## The upkeep pass
 
@@ -394,7 +394,7 @@ Each roster fact that another system needs has a renderer and a checker. The che
 | A reboot, firmware update, disk wipe or purchase | Ask | One plan. |
 | A backup requirement is not met | To-do | The to-do says what is missing and when the last good copy was made. |
 
-An ask is one card with the whole plan, on the [approval floor](permissions.md#rules-for-a-terminal-command). The approval applies that plan and nothing else.
+An ask is one card with the whole plan, on the [approval floor](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/permissions.md#rules-for-a-terminal-command). The approval applies that plan and nothing else.
 
 ## Changing a machine
 

@@ -1,6 +1,7 @@
-"""A red run of the trunk needs a unique merge and a second failure on that merge."""
+"""Main pushes retry once. A nightly revert needs a unique merge and a repeated failure."""
 
 import json
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 
@@ -9,7 +10,7 @@ from ruamel.yaml import YAML
 
 from scripts.ci import revert_run
 from scripts.ci.auto_revert import Merge, blocker, reproduction
-from tests.ci._gha_expr import condition
+from tests.ci._gha_expr import condition, evaluate
 from tests.ci.test_nightly_issue import Repo
 
 WORKFLOWS = Path(__file__).resolve().parents[2] / ".github/workflows"
@@ -61,13 +62,45 @@ def test_only_the_initial_trunk_failure_can_request_a_retry(change, starts, defa
     """The trunk is the default branch: dev until the rename, main after it. Both names start the workflow."""
     workflow = YAML(typ="safe").load((WORKFLOWS / "auto-revert.yml").read_text())
     trigger = workflow["on"]["workflow_run"]
-    assert trigger["workflows"] == ["CI"] and trigger["types"] == ["completed"]
+    assert trigger["workflows"] == ["CI", "Quick"] and trigger["types"] == ["completed"]
     assert set(trigger["branches"]) == {"dev", "main"}
     swap = {"main": default, "dev": "main" if default == "dev" else "dev"}
     run = {**RUN, **change}
     run["head_branch"] = swap.get(run["head_branch"], run["head_branch"])
     ctx = {"github": {"event": {"workflow_run": run, "repository": {"default_branch": default}}}}
     assert condition(workflow["jobs"]["investigate"]["if"], ctx) is starts
+    run["path"] = change.get("path", ".github/workflows/quick.yml")
+    assert condition(workflow["jobs"]["investigate"]["if"], ctx) is (starts and default == "main" and run["event"] == "push")
+
+
+@pytest.mark.parametrize(("result", "event", "branch", "sweeps"), [
+    ("success", "push", "main", True), ("failure", "push", "main", True),
+    ("cancelled", "push", "main", True), ("skipped", "push", "main", False), ("success", "schedule", "main", False),
+    ("success", "push", "dev", False),
+])
+def test_sweep_after_main_retry_even_if_reporting_failed(result, event, branch, sweeps):
+    workflow = YAML(typ="safe").load((WORKFLOWS / "auto-revert.yml").read_text())
+    sweep = workflow["jobs"]["sweep"]
+    ctx = {"github": {"event": {"workflow_run": {"id": 42, "event": event, "head_branch": branch, "head_sha": "untrusted"},
+                                "repository": {"default_branch": "main"}}},
+           "needs": {"investigate": {"result": result}}, "__status__": {"always": True, "success": result == "success"}}
+    assert sweep["needs"] == "investigate"
+    assert condition(sweep["if"], ctx) is sweeps
+    assert evaluate(sweep["steps"][0]["with"]["ref"], ctx) == "main"
+    assert evaluate(sweep["steps"][-1]["env"]["INVESTIGATED_RUN_ID"], ctx) == 42
+    assert evaluate(sweep["steps"][-1]["env"]["INVESTIGATED_SHA"], ctx) == ctx["github"]["event"]["workflow_run"]["head_sha"]
+
+
+def test_sweep_propagates_gate_failure(tmp_path):
+    workflow = YAML(typ="safe").load((WORKFLOWS / "auto-revert.yml").read_text())
+    sweep = workflow["jobs"]["sweep"]
+    step = sweep["steps"][-1]
+    assert not sweep.get("continue-on-error") and not step.get("continue-on-error")
+    script = """python3() { printf '%s\\n' "$@"; return 17; }\n""" + step["run"]
+    result = subprocess.run(["bash", "-e", "-c", script], cwd=tmp_path, capture_output=True, text=True,
+                            env={"GITHUB_REPOSITORY": "o/r"})
+    assert result.stdout.splitlines()[:6] == ["scripts/ci/codex_review_gate.py", "--repo", "o/r", "--trunk", "main", "--all"]
+    assert result.returncode == 17
 
 
 @pytest.mark.parametrize(("changes", "reports"), [
@@ -116,6 +149,39 @@ def test_rerun_cannot_authorize_a_different_commit_or_a_later_attempt(monkeypatc
     assert len(attempts) == 2
 
 
+@pytest.mark.parametrize("workflow", ["CI", "Quick"])
+def test_main_push_retries_only_failed_jobs_even_after_another_merge(tmp_path, monkeypatch, workflow):
+    repo = Repo()
+    repo.run(7, "failure", ["Build"], event="push", workflow=workflow)
+    run = {**repo.runs[7], "path": f".github/workflows/{workflow.lower()}.yml"}
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"workflow_run": run}))
+    output = tmp_path / "output"
+    retries = []
+
+    def api(path, method="GET", body=None):
+        if path == "repos/o/r/actions/runs/7/rerun-failed-jobs" and method == "POST":
+            retries.append(path)
+            repo.runs[7].update(run_attempt=2, status="completed")
+            return None
+        return repo(path, method, body)
+
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setattr(revert_run, "_gh", api)
+    monkeypatch.setattr(revert_run, "candidate", lambda *_: replace(MERGE, tip="later"))
+    monkeypatch.setattr(revert_run.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(revert_run.sys, "argv", ["revert_run", "investigate"])
+    revert_run.main()
+    assert "manually" in repo.comments[-1][1]
+    revert_run.main()  # A replay of the first event sees the existing retry.
+    assert len(retries) == 1
+    assert output.read_text().splitlines() == ["issue=500", "issue=500"]
+    monkeypatch.setattr(revert_run.sys, "argv", ["revert_run", "publish"])
+    revert_run.main()  # No publication even if invoked directly without a pull output.
+
+
 def test_candidate_restores_the_first_parent_on_a_new_branch_only(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     git = revert_run.git
@@ -131,7 +197,7 @@ def test_candidate_restores_the_first_parent_on_a_new_branch_only(tmp_path, monk
     git("switch", "main")
     git("merge", "--no-ff", "topic", "-m", "merge")
     sha = git("rev-parse", "HEAD").strip()
-    run = {**RUN, "head_sha": sha, "html_url": "https://ci/7"}
+    run = {**RUN, "event": "schedule", "head_sha": sha, "html_url": "https://ci/7"}
     writes = {}
 
     def api(path, method="GET", body=None):
@@ -167,7 +233,7 @@ def test_candidate_restores_the_first_parent_on_a_new_branch_only(tmp_path, monk
 def test_only_a_run_of_the_default_branch_is_investigated(tmp_path, monkeypatch, repository, branch, acts):
     """A run of the former or a future trunk name is never reverted: only the default branch is (main without one)."""
     event = tmp_path / "event.json"
-    event.write_text(json.dumps({"repository": repository, "workflow_run": {**RUN, "head_branch": branch}}))
+    event.write_text(json.dumps({"repository": repository, "workflow_run": {**RUN, "event": "schedule", "head_branch": branch}}))
     monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
     monkeypatch.setattr(revert_run.sys, "argv", ["revert_run", "publish"])

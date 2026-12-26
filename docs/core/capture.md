@@ -151,7 +151,7 @@ Only the path into LINA and the destination count. The kind of content, the numb
 - **A changed path is a different case.** An album sent through a messenger is a `channels` original. A share sheet that sends to an agent's conversation is question 2. A messenger photo that the owner saves and then attaches in a LINA client is question 2 as well.
 - **"This" screen.** The owner's words are the `talk` original. The device collects the read, so the read is a `capture` original. The turn keeps a reference to it and no copy of its text, so expiry and forgetting reach the read.
 - **Speech addressed to an agent.** Once it is sent into a conversation as a message, it is a `talk` original, and an open listening session does not keep the same words again. Its words were heard, so they stay `external`, and by voice alone nothing lasting changes (#90).
-- **`screen_capture` parts.** The [input part](talk.md#owner-input) of that name is a picture the owner attaches. It is not a capture source.
+- **`screen_capture` parts.** The [input part](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/talk.md#owner-input) of that name is a picture the owner attaches. It is not a capture source.
 
 ## One reference for every original
 
@@ -165,7 +165,7 @@ Each original on any of the three paths has one reference with these fields.
 | Revision | Which version of that event this is |
 | Observed time | When it happened or was seen at the source |
 | Received time | When the core first kept it |
-| Holder | Whose data it is: the owner, a linked person or a group, as in [pages.md](pages.md#scopes-rls-and-trust-grades) |
+| Holder | Whose data it is: the owner, a linked person or a group, as in [pages.md](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/pages.md#scopes-rls-and-trust-grades) |
 
 The owner, instance, event id, revision and holder identify the original. The two times describe it.
 
@@ -205,7 +205,7 @@ The owner decided on 2026-12-24 that this is masking to a reasonable degree. Fix
 
 The writers do this for the text and fields they are given. The rules below for imported files, for photos and for text a step takes from an original are required, not built: no `capture` route takes a file, and `capture` has no extraction step.
 
-Masking covers text. An imported file that decodes as text is masked before it is kept, as `talk` does with an attached one. A photo or another binary file is kept as sent. Text a step takes from it is masked before it is stored or reaches another step. A photo's location metadata is removed before it leaves the core, and a photo marked private is not sent to an outside model ([#1972](https://github.com/lina-system/lina/issues/1972)). A picture the owner attaches in a conversation follows [the rule of `talk`](talk.md#owner-input) and goes to the model as sent.
+Masking covers text. An imported file that decodes as text is masked before it is kept, as `talk` does with an attached one. A photo or another binary file is kept as sent. Text a step takes from it is masked before it is stored or reaches another step. A photo's location metadata is removed before it leaves the core, and a photo marked private is not sent to an outside model ([#1972](https://github.com/lina-system/lina/issues/1972)). A picture the owner attaches in a conversation follows [the rule of `talk`](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/talk.md#owner-input) and goes to the model as sent.
 
 No ambient source (listening, screen reading, the computer's sound) writes audio or a picture of the screen to the database, the large-file store, a file or a log. Speech and sound are kept as text, and so is a screen read. A photo or another binary file the owner imports is kept as sent, a screenshot or a voice memo included.
 
@@ -294,9 +294,9 @@ No other domain call to or from `capture` is allowed.
 | Masking | `permissions::redact` masks credentials in the text of owner input and imported messages. Captured text goes through `redact::captured`, which also masks the common forms of card, account and national ID numbers. Owner input and messages keep those numbers. Run activity has its own rules for card and IBAN numbers, and for labelled account and national ID numbers (`core/src/goals/activity/privacy.rs`). Pictures and files that are not text are not masked. |
 | Coverage | Capture sources have [intervals](#coverage). For messengers, `channels.passes` keeps the last good and the last failed pass for each messenger and machine. It keeps no history. |
 | Quoted block | `core/src/platform/quoted.rs` treats only the kinds `msg`, `line` and `chan` as external. A capture kind has to be added. |
-| Bytes | The large-file store names objects by SHA-256. The app's upload route refuses a file at or below the [large-file threshold](storage.md#large-file-threshold), and a picture in a conversation is stored in its message row. |
-| Cleanup and backup | The daily sweep knows Forge pointers, run artifacts and conversation files, so it would remove an object that only a capture original names. `storage backup` copies the built-in large-file store into each set ([storage.md](storage.md#lina-core-storage-backup)). |
-| Forgetting | Deleting a source message removes the lines that depend on it. The store appends a `withdrawn` row for each decision that cites it ([permissions.md](permissions.md#sources-and-withdrawal)). |
+| Bytes | The large-file store names objects by SHA-256. The app's upload route refuses a file at or below the [large-file threshold](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/storage.md#large-file-threshold), and a picture in a conversation is stored in its message row. |
+| Cleanup and backup | The daily sweep knows Forge pointers, run artifacts and conversation files, so it would remove an object that only a capture original names. `storage backup` copies the built-in large-file store into each set ([storage.md](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/storage.md#lina-core-storage-backup)). |
+| Forgetting | Deleting a source message removes the lines that depend on it. The store appends a `withdrawn` row for each decision that cites it ([permissions.md](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/permissions.md#sources-and-withdrawal)). |
 | LINA Helper | It can read messengers, return an accessibility tree and take a screenshot when its policy allows. None of these is a capture source, and it has no never-capture rules. |
 
 ## Undecided

@@ -11,7 +11,6 @@ The module root is `core/src/goals.rs`. It holds the shared writer helpers and t
 | `activity/` | Masking of a run's activity lines |
 | `check/` | The stored evidence of a typed check |
 | `drift/` | Parser that turns a decision's sentence into a rule `drift.rs` can compare |
-| `kit/` | Work kits and the core's rerun of each kit's proof |
 | `run/` | Node placement and the wake of a waiting node |
 | `sizing/` | Capacity a node reports and what a run reserves |
 | `spend/` | Budget cards, metered judgments, settlement |
@@ -40,11 +39,11 @@ The module root is `core/src/goals.rs`. It holds the shared writer helpers and t
 
 - **The caller owns the transaction.** Writers take `&Transaction`, so a change commits together with its message and its event.
 - **Lock first.** A writer calls `lock` in `core/src/goals.rs` before its first row write. This prevents deadlocks and keeps event order equal to commit order.
-- **Forget lock before the events lock.** A transaction that may wake a goal first takes the lock in `core/src/memory/forget.rs`. The comment on `LOCK` there explains the deadlock.
+- **Forget lock before the events lock.** A transaction that may wake a goal first takes the memory domain's forget lock to prevent deadlocks.
 - **Emit an event for a change the driver or a client must see.** Use `emit` or `event`. The driver finds changed goals through events with source `goals`.
 - **Move `changed_at` with the `changed_at!` macro.** A transaction can wait for the lock, so a plain `now()` can be older than a change that is already committed.
 - **Standing of many goals:** run the query through `query_standing`, which reuses the plans of the step functions.
-- **Prompt homes.** Worker prompts are in `agents/prompts/workers/`. The goal session's instructions are `session.md` in this folder. Kit pages are in `toolbox/kits/`.
+- **Prompt homes.** Worker prompts are in `agents/prompts/workers/`. The goal session's instructions are `session.md` in this folder. See the [Psyche source snapshot](https://github.com/thisisjun786/psyche/tree/995242520892a07d3242651888b3018eab69d300) for work kits and their proofs.
 
 ## ANTI-PATTERNS
 
@@ -71,4 +70,4 @@ LINA_AGENT_RUNTIME=<absolute path to lina-agent-runtime> \
   cargo test --locked --package lina-core --features engine --test goal_suite
 ```
 
-[Build the engine](../../../docs/core/engine.md#build) before the second target. A new file in `core/tests/goal_suite/` also needs a `mod` line in `core/tests/goal_suite.rs`.
+[Build the engine](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md#build) before the second target. A new file in `core/tests/goal_suite/` also needs a `mod` line in `core/tests/goal_suite.rs`.

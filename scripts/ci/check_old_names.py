@@ -173,7 +173,6 @@ ALLOWED = {
     "agent-runtime/lina/state.ts": {"engine state"},
     "agent-runtime/lina/test/state.test.ts": {"engine state", "runtime variable"},
     "agent-runtime/lina/test/legacy-natives.test.ts": {"engine variable", "runtime variable"},
-    "docs/core/engine.md": {"engine state", "runtime variable"},
     # Launchers also pass the runtime's variables under their names before the rename, and the runtime reads them.
     "core/src/adapters/wire/pump.rs": {"runtime variable"},
     "core/src/permissions/policy.rs": {"runtime variable"},
@@ -184,7 +183,6 @@ ALLOWED = {
     "agent-runtime/packages/utils/src/env.ts": {"runtime variable"},
     "agent-runtime/packages/utils/src/dirs.ts": {"runtime variable"},
     "agent-runtime/packages/natives/native/loader-state.js": {"runtime variable"},
-    "docs/core/permissions.md": {"runtime variable"},
     # The module map says which names from before the rename stay, and names the document aliases of the modules.
     "docs/development/modules.md": {"engine state", "runtime variable"},
     # These notices and recorded token and session inputs retain the original text.
@@ -211,7 +209,6 @@ ALLOWED = {
     # The core moves each agent's folder once, and the notes say where it was.
     "core/src/world/folders.rs": {"agent folder"},
     "core/src/adapters/serve.rs": {"agent folder"},
-    "docs/core/README.md": {"agent folder"},
     # The migration renames the events' source, and its test seeds the old one.
     "storage/postgres/migrations/0212_events_source_goals.sql": {"events source"},
     # An applied migration names the node table where it was, and 0220 moves the platform tables to public.

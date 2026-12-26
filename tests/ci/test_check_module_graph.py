@@ -23,6 +23,38 @@ def test_real_repository_checkout_passes() -> None:
     assert mod.check_repo(ROOT) == []
 
 
+def test_missing_local_directories_fail(tmp_path: Path) -> None:
+    _make_valid_repo(tmp_path)
+    required = ("agents", "apps", "core", "services")
+    for name in required:
+        (tmp_path / name).rmdir()
+    errors = mod.check_repo(tmp_path)
+    for name in required:
+        assert f"{mod.GRAPH_PATH}: module '{name}' path '{name}' does not exist" in errors
+
+
+def test_local_module_cannot_be_made_external(tmp_path: Path) -> None:
+    graph = _make_valid_repo(tmp_path)
+    graph["modules"]["core"].update(path=None, external=True)
+    (tmp_path / "core").rmdir()
+    (tmp_path / mod.GRAPH_PATH).write_text(json.dumps(graph), encoding="utf-8")
+    assert any("module 'core'" in error for error in mod.check_repo(tmp_path))
+
+
+def test_forbidden_edges_to_absent_external_modules_fail(tmp_path: Path) -> None:
+    _make_valid_repo(tmp_path)
+    assert mod.check_repo(tmp_path) == []
+    (tmp_path / "apps/native").mkdir()
+    (tmp_path / "apps/native/Cargo.toml").write_text(
+        '[dependencies]\nfoo = { path = "../../storage" }\n', encoding="utf-8"
+    )
+    (tmp_path / "apps/scripts").mkdir()
+    (tmp_path / "apps/scripts/bad.ts").write_text('import "../../agent-runtime/lina";\n', encoding="utf-8")
+    errors = mod.check_repo(tmp_path)
+    assert any("apps/native/Cargo.toml" in err and "apps -> storage" in err for err in errors), errors
+    assert any("apps/scripts/bad.ts" in err and "apps -> agent-runtime" in err for err in errors), errors
+
+
 def test_seeded_cycle_fails_and_names_cycle(tmp_path: Path) -> None:
     graph = _make_valid_repo(tmp_path)
     graph["modules"]["contracts"]["allowed_dependencies"] = ["core"]
@@ -43,6 +75,7 @@ def test_forbidden_edges_fail_invariants(tmp_path: Path) -> None:
 
 def test_undeclared_cross_module_cargo_and_import_edges_fail(tmp_path: Path) -> None:
     _make_valid_repo(tmp_path)
+    (tmp_path / "agent-runtime").mkdir(exist_ok=True)
     (tmp_path / "agent-runtime" / "Cargo.toml").write_text(
         '[package]\nname = "rt"\nversion = "0.0.1"\n\n'
         '[dependencies]\nfoo = { path = "../core" }\n',
