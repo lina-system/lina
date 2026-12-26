@@ -5,8 +5,8 @@
     python3 scripts/ci/test_image.py <cache dir>   # load or pull the image, then name it for the tests
 
 The image is the tests' own pin, core/tests/support/postgres-image, as the tests read it (core/tests/support/mod.rs).
-With a cache dir the Actions cache restored, the image is loaded from it and
-kept only when its id is the one recorded when it was pulled by its digest. Otherwise it is pulled by its digest, with
+With LINA_TEST_POSTGRES=installed it is the one an installed LINA runs, storage/postgres/compose.yaml.
+With a cache dir the Actions cache restored, the image is loaded from it and kept only when its id is the one recorded when it was pulled by its digest. Otherwise it is pulled by its digest, with
 a wait between attempts, and saved into the cache dir with its id. Either way it gets a local name the tests run
 (`LINA_TEST_IMAGE`, written to $GITHUB_ENV): a saved and loaded image may lose the digest it was pulled by, and the
 tests would pull it again.
@@ -23,17 +23,26 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PIN = ROOT / "core/tests/support/postgres-image"
+INSTALLED = ROOT / "storage/postgres/compose.yaml"
 REPOSITORY = "pgvector/pgvector"
 # Seconds to wait after each failed pull; one more attempt than waits.
 WAITS = (15, 30, 60, 120)
 
 
 def pinned(pin: Path = PIN) -> str:
-    """The tests' image, `pgvector/pgvector:<tag>@sha256:<digest>`."""
-    image = pin.read_text(encoding="utf-8").strip()
-    if not re.fullmatch(re.escape(REPOSITORY) + r":[\w.-]+@sha256:[0-9a-f]{64}", image):
-        sys.exit(f"{pin}: {image!r} is no {REPOSITORY} image pinned by a digest")
-    return image
+    """The image `pin` names, `pgvector/pgvector:<tag>@sha256:<digest>`."""
+    image = re.search(rf"^ *(?:image: )?({re.escape(REPOSITORY)}:[\w.-]+@sha256:[0-9a-f]{{64}})$", pin.read_text(encoding="utf-8"), re.MULTILINE)
+    if not image:
+        sys.exit(f"{pin}: no {REPOSITORY} image pinned by a digest")
+    return image[1]
+
+
+def wanted() -> str:
+    """The image to run the tests on, chosen as core/tests/support/mod.rs chooses it."""
+    name = os.environ.get("LINA_TEST_POSTGRES")
+    if name not in (None, "installed"):
+        sys.exit(f"LINA_TEST_POSTGRES={name} names no known image")
+    return pinned(INSTALLED if name else PIN)
 
 
 def digest(image: str) -> str:
@@ -98,11 +107,11 @@ def pulled_into(cache: Path, image: str) -> str:
 
 def main(argv: list[str]) -> int:
     if argv == ["--digest"]:
-        print(digest(pinned()))
+        print(digest(wanted()))
         return 0
     if len(argv) != 1:
         sys.exit(__doc__)
-    image, cache = pinned(), Path(argv[0])
+    image, cache = wanted(), Path(argv[0])
     loaded = from_cache(cache, image)
     ready = loaded or pulled_into(cache, image)
     name = local_name(image)

@@ -69,6 +69,17 @@ def test_an_image_without_a_whole_digest_or_of_another_repository_is_refused(tmp
         test_image.pinned(tmp_path / "pin")
 
 
+def test_the_installed_image_is_used_only_when_asked_for_by_name(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
+    installed = test_image.pinned(test_image.INSTALLED)
+    assert installed != PINNED and test_image.wanted() == PINNED
+    monkeypatch.setenv("LINA_TEST_POSTGRES", "installed")
+    test_image.main(["--digest"])
+    assert capsys.readouterr().out.strip() == test_image.digest(installed)
+    monkeypatch.setenv("LINA_TEST_POSTGRES", "15")
+    with pytest.raises(SystemExit):
+        test_image.wanted()
+
+
 def test_a_failed_pull_is_tried_again_after_a_wait_and_the_log_names_the_pull(
     fake: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ):
