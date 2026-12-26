@@ -27,7 +27,7 @@ Whatever a person opens from an agent's chat (a card, a goal, a report, the agen
 - Resizing: crossing 900 px in either direction keeps the open item, the browser's visits, the block being read in a report, the selected words and the keyboard focus. A sidebar that comes to cover the chat takes the focus from it, on its head's first button.
 - Focus: closing the sidebar returns the focus to what opened it, or to the chat head's panel button when the sidebar was opened by its address. A step inside the sidebar keeps the focus inside it. When the goal list and its strip replace each other, the focus moves to the same agent or to-do link in the other.
 - Escape closes one layer at a time: the search, then the recent screens, then the sidebar. Closing the recent screens returns the focus to the button that opened them.
-- An icon-only control in the rail or the folded goal list shows its name beside itself while the keyboard is on it.
+- An icon-only control in the rail or the folded goal list shows its name beside itself while the keyboard is on it. The name never lies over an open list, menu or dialog, and the open search shows none beside it.
 
 ## Sub-features
 

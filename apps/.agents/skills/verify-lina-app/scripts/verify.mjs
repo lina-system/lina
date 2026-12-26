@@ -2088,6 +2088,23 @@ const drivers = {
       await page.getByTestId("screen-me").waitFor();
       return new URL(page.url()).hash;
     });
+    if (wide) await step("Tab from Home to the folded goal list past the open recent screens", async () => {
+      await openApp(page, "#/talk");
+      await page.getByTestId("goal-talk-1").getByRole("link").click();
+      await page.getByTestId("agent-talk").waitFor();
+      await page.getByTestId("toggle-goals").click();
+      await page.getByTestId("goal-strip").waitFor();
+      await page.getByTestId("nav-home").hover();
+      await page.mouse.down();
+      const list = page.locator(".recent-tabs");
+      try { await list.waitFor(); } finally { await page.mouse.up(); }
+      const cell = page.locator(".strip-cell:focus-visible");
+      for (let tab = 0; tab < 20 && !await cell.count(); tab += 1) await page.keyboard.press("Tab");
+      check(await cell.count() === 1 && await list.isVisible(), "Tab lost the folded goal list or the recent screens");
+      await page.keyboard.press("Escape");
+      await list.waitFor({ state: "detached" });
+      return new URL(page.url()).hash;
+    });
   },
 
   "feed": async (page, step) => {
