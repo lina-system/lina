@@ -411,6 +411,8 @@ const YAML_MARK: &str = r"(?:[&!][A-Za-z0-9_./!-]*|!<[^\s<>]*>)";
 
 /// A field with its value in quotes: the pattern of a closed value, and of one no quote closes before the text ends.
 struct Quoted {
+    /// The quote around the value.
+    quote: char,
     closed: Regex,
     open: Regex,
     /// A name without quotes before a colon, as in YAML: sentences and code hold it too, so [`plain_value`] judges it.
@@ -444,6 +446,7 @@ static FIELD_PATTERNS: LazyLock<(Vec<Quoted>, Regex)> = LazyLock::new(|| {
     ];
     let colon = format!(r#"(?im)(?P<name>{f})\s*:\s*(?P<value>[^\s,;&|"']+)[ \t]*\r?(?:$|[,;&])"#);
     let quoted = quoted.into_iter().map(|(field, q, plain, mixed)| Quoted {
+        quote: q,
         plain,
         mixed,
         closed: Regex::new(&format!(r"(?i){field}{q}(?P<value>(?:\\.|[^{q}\\])*){q}")).unwrap(),
@@ -696,8 +699,16 @@ fn quoted_fields<'a>(text: &'a str, patterns: &[Quoted]) -> Cow<'a, str> {
         if inside && !again {
             break;
         }
+        // Only a value over several lines can be cut.
+        if cut && !text.contains('\n') {
+            continue;
+        }
         let mut read = Cow::Borrowed(text);
         for pattern in patterns {
+            // Without this, each pattern searches a long text to its end several times.
+            if !read.contains(pattern.quote) {
+                continue;
+            }
             let values = quoted_values(&read, pattern, cut, inside, &mut again);
             if values.is_empty() {
                 continue;
