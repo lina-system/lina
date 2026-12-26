@@ -6,8 +6,15 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 swift="${SWIFT:-swift}"
 package="$root/services/helper/macos/app"
 
-if [[ ${1:-} == release-onone ]]; then
-    exec "$swift" build --package-path "$package" -c release --disable-keychain -Xswiftc -Onone
+# SwiftPM compiles Package.swift before the targets, which takes seven minutes under CodeQL's tracer.
+# Leave SwiftPM untraced and hand the tracer to the compilers it starts for the targets.
+if [[ -n ${DYLD_INSERT_LIBRARIES:-} ]]; then
+    compiler="$(xcrun -f swiftc)"
+    wrapper="$(mktemp -d)/swiftc"
+    printf '#!/bin/bash\nexport DYLD_INSERT_LIBRARIES=%q\nexec %q "$@"\n' "$DYLD_INSERT_LIBRARIES" "$compiler" > "$wrapper"
+    chmod +x "$wrapper"
+    export SWIFT_EXEC="$wrapper" SWIFT_EXEC_MANIFEST="$compiler"
+    unset DYLD_INSERT_LIBRARIES
 fi
 
 case "${1:-all}" in

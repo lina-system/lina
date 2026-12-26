@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [test, release, release-onone]
+        part: [test, release]
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
@@ -37,21 +37,10 @@ jobs:
         env:
           PART: ${{ matrix.part }}
         run: scripts/ci/codeql_swift_build.sh "$PART"
-      - name: Keep the tracer's log
-        if: always()
+      - name: List what was extracted
         run: |
-          d="$RUNNER_TEMP/codeql_databases/swift/log"
-          python3 -I - "$d/build-tracer.log" <<'E'
-          import re,sys
-          p=None
-          for l in open(sys.argv[1],errors="replace"):
-              m=re.match(r"\[T (\d\d):(\d\d):(\d\d) (\d+)\] (.*)",l)
-              if not m: continue
-              t=int(m[1])*3600+int(m[2])*60+int(m[3])
-              if p and t-p[0]>=5: print(f"GAP {t-p[0]}s  {p[1][:200]}  ->  {l.strip()[:200]}")
-              p=(t,l.strip())
-          E
-          for f in "$d"/swift/extractor/*.log; do echo "EXTRACT $(head -n 1 "$f" | cut -c12-19) ~ $(tail -n 1 "$f" | cut -c12-19) $(grep -c 'extractor/main. > ' "$f") $(grep -o -m1 -E 'module-name [A-Za-z]+' "$f")"; done
+          find "$RUNNER_TEMP/codeql_databases" -maxdepth 4 | head -n 40 | sed 's/^/TREE /'
+          find "$RUNNER_TEMP/codeql_databases" -path '*log*' -name '*.log' -exec grep -h -o -E 'main. > .*[.]swift' {} + | sed 's|.*/app/||' | sort | uniq -c | sed 's/^/SOURCE /'
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: "/language:swift/${{ matrix.part }}"
