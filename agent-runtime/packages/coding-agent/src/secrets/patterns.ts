@@ -22,7 +22,9 @@ export interface CredentialPattern {
 	literalPrefixes?: readonly string[];
 }
 
-const B = "(?<![A-Za-z0-9_-])"; // left boundary
+// Left boundary. A hyphen can join a key to the word before it; the lengths below keep ordinary names apart. An
+// underscore joins the parts of one identifier.
+const B = "(?<![A-Za-z0-9_])";
 const E = "(?![A-Za-z0-9_-])"; // right boundary
 
 // Standard PEM private-key block: five dashes, BEGIN, optional algorithm label,

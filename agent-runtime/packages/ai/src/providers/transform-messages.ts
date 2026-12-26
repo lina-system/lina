@@ -805,6 +805,15 @@ function normalizeAnthropicTargetToolCallId<TApi extends Api>(
  * - Injects synthetic "aborted" tool results
  */
 /**
+ * An `sk-` that a hyphen joins to a word and that goes on as a name: `sk` is also a language, as in
+ * `messages-sk-translations`. None of its parts of nine or more characters is then anything but a word, a number or a
+ * time, while a key has a part that mixes digits and letters near its start. The bound keeps a long line linear.
+ */
+const NAME_AFTER_HYPHEN =
+	/sk-(?![a-z0-9_*-]{0,64}?(?<![a-z0-9])(?!(?:[a-z]{0,24}\d{0,4}|\d{1,14}[a-z]{0,2}|\d{8}t\d{4,6}z?)(?![a-z0-9]))[a-z0-9]{9})/
+		.source;
+
+/**
  * Credential-shaped token patterns scrubbed from outbound provider traffic when
  * credential redaction is enabled. Exported so hosts can route the same shapes
  * through reversible obfuscation (keyed placeholders restored before local tool
@@ -812,8 +821,10 @@ function normalizeAnthropicTargetToolCallId<TApi extends Api>(
  * an irreversible placeholder echoed back in edit-tool `old_string` can never
  * match the real bytes on disk.
  */
-export const SENSITIVE_TOKEN_RE =
-	/(?<![a-zA-Z0-9_*-])(gh[opusr]_[a-zA-Z0-9_*]{36,}|github_pat_[a-zA-Z0-9_*]{36,}|glpat-[a-zA-Z0-9_*-]{20,}|sk-proj-[a-zA-Z0-9_*-]{36,}|sk-ant-[a-zA-Z0-9_*-]{36,}|sk-[a-zA-Z0-9_*-]{48,})(?![a-zA-Z0-9_*-])/gi;
+export const SENSITIVE_TOKEN_RE = new RegExp(
+	`(?:(?<![a-zA-Z0-9_*-])|(?<=-)(?!${NAME_AFTER_HYPHEN}))${/(gh[opusr]_[a-zA-Z0-9_*]{36,}|github_pat_[a-zA-Z0-9_*]{36,}|glpat-[a-zA-Z0-9_*-]{20,}|sk-proj-[a-zA-Z0-9_*-]{36,}|sk-ant-[a-zA-Z0-9_*-]{36,}|sk-[a-zA-Z0-9_*-]{48,})(?![a-zA-Z0-9_*-])/.source}`,
+	"gi",
+);
 
 function hasPlausibleCredentialEntropy(token: string): boolean {
 	const lower = token.toLowerCase();

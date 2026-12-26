@@ -1225,4 +1225,37 @@ final class CaptureTextTests: XCTestCase {
         }
         XCTAssertEqual(CaptureMask.masked("비밀번호는 hunter2야"), "비밀번호는 \(CaptureMask.mask)야")
     }
+
+    func testAKeyThatAHyphenJoinsToAWordIsMasked() {
+        // Joined here so that no line of this file has the form of a key.
+        let random = "q7Rk2Zp9Lw4Xv8Bn3Td6"
+        for (prefix, body) in [("sk-", "proj-\(random)_\(random)"), ("sk-", "abcdefghij0123456789"), ("SK-", random),
+                               ("ghp_", random), ("glpat-", "Vr7uUsv-xBClA81-QzD1"), ("AKIA", "QWERTYUIOPASDFGH"),
+                               ("SG.", "\(random).\(random)"), ("npm_", random)] {
+            XCTAssertEqual(CaptureMask.masked("open /srv/backup-\(prefix)\(body)/notes.txt"),
+                           "open /srv/backup-\(CaptureMask.mask)/notes.txt")
+        }
+    }
+
+    func testKeysOfMoreProvidersAreMaskedAndTheWordAsiaStays() {
+        let random = "q7Rk2Zp9Lw4Xv8Bn3Td6Yc5Hs1Mf0Jg8Ea2Uo4"
+        for key in ["whsec_" + random, "ASIA" + "Q7RK2ZP9LW4XV8BN", "rk_test_" + random, "GHP_" + random,
+                    "SG." + random + "." + random] {
+            for before in ["use ", "/srv/", "backup-"] {
+                XCTAssertEqual(CaptureMask.masked("\(before)\(key) now"), "\(before)\(CaptureMask.mask) now")
+            }
+        }
+        for text in ["asia-pacific-headquarters", "ASIAPACIFIC offices", "Asia1234567890123456"] {
+            XCTAssertEqual(CaptureMask.masked(text), text)
+        }
+    }
+
+    func testANameThatHoldsTheLettersOfAPrefixAfterAHyphenStays() {
+        for text in ["docs/risk-management-plan-2026.md", "desk-booking-overview and disk-space-report-20241215T101500",
+                     "locales/messages-sk-translations.json", "dist/messages-sk-DfG3kLm9.js", "WEB-SK-MESSAGES-2024-01-15",
+                     "messages-en-SG.properties", "app-zh-sg.translation-file.json", "run-npm_configuration.log",
+                     "publish-pypi-package-v1beta1"] {
+            XCTAssertEqual(CaptureMask.masked(text), text)
+        }
+    }
 }

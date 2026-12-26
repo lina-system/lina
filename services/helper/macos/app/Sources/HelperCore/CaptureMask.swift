@@ -48,9 +48,21 @@ enum CaptureMask {
     private static let link = #"["']?(?:은|는|이|가)?(?:\s*[:=：]\s*|\s+is\s+)"#
     private static let value = #"(?:"([^"\n]+)|'([^'\n]+)|([^\s"',;&]+))"#
 
+    /// Prefixes of keys that no ordinary name holds.
+    private static let keyPrefix = #"(?:ctx7sk-|bb_live_|glpat-|gh[pousr]_|github_pat_|[sr]k_(?:live|test)_|do[po]_v1_|tvly-|gsk_|whsec_|xox[baprs]-|xapp-|ntn_|AIza|AKIA|gAAAA)"#
+    /// Prefixes whose letters ordinary names hold too: a language (`messages-sk-translations`), a
+    /// country (`messages-en-SG.properties`), a tool or a product.
+    private static let namePrefix = #"(?:sk-|fal_|SG\.|pypi-|hf_|r8_|npm_|xai-)"#
+    private static let keyBody = #"[A-Za-z0-9_.=-]{9,}[A-Za-z0-9_=-]"#
+
     private static let rules: [Rule] = [
         Rule(#"-----BEGIN[A-Z ]{0,48}PRIVATE KEY-----[\s\S]*?(?:-----END[A-Z ]{0,48}PRIVATE KEY-----|\z)"#),
-        Rule(#"(?<![A-Za-z0-9_-])(?:sk-|ctx7sk-|fal_|bb_live_|SG\.|pypi-|glpat-|gh[pousr]_|github_pat_|[sr]k_(?:live|test)_|hf_|r8_|npm_|do[po]_v1_|tvly-|gsk_|xox[baprs]-|xapp-|xai-|ntn_|AIza|AKIA|gAAAA)[A-Za-z0-9_.=-]{9,}[A-Za-z0-9_=-]"#),
+        Rule(#"(?<![A-Za-z0-9_-])(?:\#(keyPrefix)|\#(namePrefix))\#(keyBody)"#),
+        // A hyphen can join a key to the word before it. An underscore joins the parts of one identifier.
+        Rule(#"(?<=-)\#(keyPrefix)\#(keyBody)"#),
+        Rule(#"(?<=-)\#(namePrefix)\#(keyBody)"#, accepts: { !readsAsName($0) }),
+        // "Asia" is a word, so its case and the length of the key count.
+        Rule(#"(?<![A-Za-z0-9_])(?-i:ASIA[A-Z0-9]{16})(?![A-Za-z0-9_-])"#),
         Rule(#"eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_=-]{4,}){0,2}"#),
         Rule(#"[a-z][a-z0-9+.-]*://[^\s/@:]*:([^\s@/]+)@"#),
         Rule(#"[a-z][a-z0-9+.-]*://([^\s:@/]{8,})@"#),
@@ -113,8 +125,23 @@ enum CaptureMask {
 
     @Sendable private static func looksRandom(_ text: Substring) -> Bool {
         let letters = text.contains(where: \.isLetter), digit = text.contains(where: \.isNumber)
-        let flips = zip(text, text.dropFirst()).filter { $0.isLowercase && $1.isUppercase }.count
-        return (text.count >= 8 && letters && digit) || (text.count >= 16 && flips >= 3)
+        return (text.count >= 8 && letters && digit) || (text.count >= 16 && caseFlips(text) >= 3)
+    }
+
+    private static func caseFlips(_ text: Substring) -> Int {
+        zip(text, text.dropFirst()).filter { $0.isLowercase && $1.isUppercase }.count
+    }
+
+    /// Whether the text from one of `namePrefix` on is a part of a name: words, numbers and times, and
+    /// at most one short hash. A key has a long part that mixes digits and cases. As `reads_as_name` in
+    /// `core/src/permissions/redact.rs`.
+    private static func readsAsName(_ text: Substring) -> Bool {
+        let plain = #"^(?:[A-Za-z]{0,24}[0-9]{0,4}|[0-9]{1,14}[A-Za-z]{0,2}|[0-9]{8}T[0-9]{4,6}Z?)$"#
+        let others = text.split(whereSeparator: { "_.=-".contains($0) }).filter { part in
+            part.range(of: plain, options: .regularExpression) == nil
+                || (part.count >= 8 && part.count < 4 * (caseFlips(part) + 1))
+        }
+        return others.count <= 1 && others.allSatisfy { $0.count <= 8 }
     }
 
     @Sendable private static func luhn(_ text: Substring) -> Bool {
