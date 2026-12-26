@@ -10,14 +10,14 @@ Everything that does the work. **Psyche holds all that an agent service needs in
 
 | | Psyche | LINA |
 | --- | --- | --- |
-| Holds | The rules of a core, and Psyche Core, which follows them: conversations, goals, permissions, records, messengers, devices. The six engines. All storage with its tables. The programs that work on each device. The library of methods and the shared contracts | How the nine agents behave, and the domain of each. The setting of their World. The apps and the whole experience of using them. How LINA is installed and run. Its name and brand |
+| Holds | The rules of a core. The shared parts a core is built from: conversations, goals, permissions, records, messengers, devices. Psyche Core, the default core built from them. The six engines. All storage with its tables. The programs that work on each device. The library of methods and the shared contracts | LINA Core, built from the shared parts: how the nine agents behave, the domain of each, and what needs permission. The setting of their World. The apps and the whole experience of using them. How LINA is installed and run. Its name and brand |
 | Decides | How an agent remembers, acts, asks and stops | Who the agents are and how a person meets them |
 
 When a person gives LINA a goal, Psyche keeps the goal, does the work, asks for permission and remembers the result. LINA is the voice that answers and the screen it appears on.
 
-**The core is a place with published rules, and each agent service attaches the core that suits it.** Psyche brings one, Psyche Core. Used alone, Psyche runs with Psyche Core and default settings. A product can take Psyche Core and set it up in its own way, or attach another core that keeps the rules. **Changing the core is how a developer makes Psyche their own:** they name another core, and the engines run on it without a change.
+**The core is a place with published rules, and each agent service attaches the core that suits it.** Psyche brings one, Psyche Core. Used alone, Psyche runs with Psyche Core and default settings. A product can take Psyche Core and set it up in its own way, build a core of its own from the same parts, or attach any other core that keeps the rules. **Changing the core is how a developer makes Psyche their own:** they name another core, and the engines run on it without a change.
 
-LINA takes Psyche Core. It says in a contract how it uses Psyche: which agents and domains it adds, which World, which features are on, and which version it was made for.
+**LINA has a core of its own, LINA Core.** It joins Psyche's shared parts and adds the nine agents, their domains, what needs permission and the setting of World. The parts themselves stay in Psyche, so a repair to one reaches both cores. LINA says in a contract how it uses Psyche: which agents and domains it adds, which World, which features are on, and which version it was made for.
 
 The rules give every core five duties:
 
@@ -41,13 +41,15 @@ A product can choose and add. It cannot leave out one of these duties.
 
 **Keep Psyche as the inside of LINA.** Nothing has to be separated. Every other use would then have to remove LINA first.
 
-**Write a second, smaller core for the terminal.** It would be light. We would then keep two cores, and each repair would be made twice.
+**Run LINA on Psyche Core.** There would be one core to keep. LINA could then decide only what that core lets a product set.
+
+**Keep today's core as LINA's and write a new one for Psyche.** Less code would move. Goals, permissions and records would then exist twice, and each repair would be made twice.
 
 ## Consequences
 
 Psyche gets a repository of its own in the owner's personal account, and is finished there ahead of LINA `0.1.0`. The code moves with its history, and the repository becomes public at that time. Until then the work stays in this repository, which remains LINA's afterwards. Its name, its releases and the address an installed LINA upgrades from do not change.
 
-Psyche must not depend on LINA. Nothing in it uses LINA's apps, agents or installation, and where Psyche Core says "LINA" to a person or to a model today, it takes the name from the product. LINA takes one fixed version of Psyche and is tested with it.
+Psyche must not depend on LINA. Nothing in it uses LINA's apps, agents or installation, and where a shared part says "LINA" to a person or to a model today, it takes the name from the product. LINA takes one fixed version of Psyche and is tested with it.
 
 What the terminal needs in order to use Psyche Core without a separate database installation is still open.
 
