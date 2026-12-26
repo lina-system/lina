@@ -5,10 +5,10 @@
 //! (such as short replies to long ones or long replies to a question back) never carry model-written
 //! text: they store a fixed `BehaviorCode` rendered only as one of the core's fixed sentences.
 //!
-//! Adoption uses the same episode gate as tastes (`world.tastes`, #96): 3+ independent conversations
+//! Adoption uses the same episode gate as tastes (`memory.tastes`, #96): 3+ independent conversations
 //! over 2+ distinct days with no contrary conversation promote `candidate -> adopted`. Forgetting a
 //! style line removes it through the `forget` path and keeps its hash permanently so it is never
-//! proposed again, without touching `world.tastes`.
+//! proposed again, without touching `memory.tastes`.
 
 use std::fmt::Write as _;
 

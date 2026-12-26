@@ -365,7 +365,7 @@ These steps are for an install that the command did not make, and for checking t
 
    `data report --before` exits `0` only on `only additions` (a reviewed drop migration such as `0204` lists its dropped
    tables under `missing`; verify any mismatch against `storage/postgres/migrations/`). An upgrade that drops the
-   constant `world.bond_kinds.recovery_pace_days`, which nothing read, lists that one column. A store that `migrate`
+   constant `memory.bond_kinds.recovery_pace_days`, which nothing read, lists that one column. A store that `migrate`
    took past `0212` lists `public.events` as `rewritten by a migration`: `0212` renames the source of the goals domain's events
    from `work` to `goals`, and the report accepts exactly the rows that migration wrote, with nothing else changed.
    `data read-back` starts the engine from a folder in `TMPDIR` (`/tmp` when unset); where `/tmp` does not allow

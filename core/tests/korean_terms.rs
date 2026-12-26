@@ -3,10 +3,10 @@
 use std::fs;
 use std::path::Path;
 
+use lina_core::application::context::Disabled;
 use lina_core::application::evaluation::terms::{TermEvalSet, evaluate_terms};
 use lina_core::store::{AgentId, Store};
 use lina_core::talk::test_assemble_open_prompt;
-use lina_core::world::context::Disabled;
 use serde_json::json;
 use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;

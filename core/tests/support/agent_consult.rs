@@ -10,7 +10,7 @@ use lina_core::talk::consult::{
 use lina_core::talk::routing::Participant;
 use lina_core::talk::routing::panel::SourceItem;
 use lina_core::views::Can;
-use lina_core::world::friendships;
+use lina_core::world::switch;
 use serde_json::json;
 use std::collections::BTreeSet;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -830,7 +830,7 @@ async fn world_off_readonly_slot_lookup_stays_usable_revises_in_flight_and_respe
     let config = IntakeConfig::default();
 
     let world_on = store
-        .shared(async |tx| friendships::is_enabled(tx).await)
+        .shared(async |tx| switch::is_enabled(tx).await)
         .await
         .unwrap();
     assert!(!world_on, "test must run with World activity off");

@@ -11,8 +11,8 @@ use uuid::Uuid;
 use super::{Completion, Magpie, ModelError, Purpose, Request};
 use crate::store::{AgentId, Store, StoreError};
 use crate::talk::failure::Failure;
-use crate::world::friendships;
 use crate::world::models::{WorldModels, WorldStep};
+use crate::world::switch;
 
 /// One World call. Callers supply no model or effort; routing comes only from `world::models::TABLE`.
 pub struct WorldRequest<'a> {
@@ -56,7 +56,7 @@ impl WorldClient {
     }
 
     async fn complete(&self, request: Request<'_>) -> Result<Completion, WorldCallError> {
-        if !self.store.shared_quiet(friendships::is_enabled).await? {
+        if !self.store.shared_quiet(switch::is_enabled).await? {
             return Err(WorldCallError::Off);
         }
         self.gateway

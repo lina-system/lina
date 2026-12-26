@@ -3,15 +3,16 @@
 
 use std::collections::BTreeMap;
 
+use lina_core::application::tastes;
+use lina_core::application::tastes::{
+    EpisodeEvidenceInput, EpisodeKind, FROZEN_BLOCK_CAP, OriginKind, RecordKind, SourceKind,
+    StatedWhereaboutsInput, TasteKind, TasteStatus, Valence, Visit, VisitReason,
+};
 use lina_core::goals;
+use lina_core::memory::tastes::{FROZEN_INTRO, GOAL_INTRO};
 use lina_core::store::{AgentId, OwnerStore, Store};
 use lina_core::talk;
 use lina_core::world::events::{self, EventKind, NewEvent, TrustGrade};
-use lina_core::world::tastes::{
-    self, EpisodeEvidenceInput, EpisodeKind, FROZEN_BLOCK_CAP, FROZEN_INTRO, GOAL_INTRO,
-    OriginKind, RecordKind, SourceKind, StatedWhereaboutsInput, TasteKind, TasteStatus, Valence,
-    Visit, VisitReason,
-};
 use tokio_postgres::Client;
 use tokio_postgres::error::SqlState;
 use uuid::Uuid;
@@ -254,7 +255,7 @@ async fn adoption_gate_counts_independent_episodes_across_days_and_rejects_noise
     // No numeric strength or legacy origin stored on episode-mode rows.
     let null_fields = r2::<Option<String>, Option<String>>(
         &owner,
-        "SELECT strength::text, origin::text FROM world.tastes WHERE id = $1",
+        "SELECT strength::text, origin::text FROM memory.tastes WHERE id = $1",
         &[&taste_id],
     )
     .await;
@@ -564,7 +565,7 @@ async fn whereabouts_gate_person_entry_and_hypothetical_exclusion() {
     check! {
         after_b.record.whereabouts_time.as_deref() => Some("evenings");
         after_b.record.whereabouts_days => vec!["weekends".to_owned()];
-        one::<i64>(&owner, "SELECT source_message_id FROM world.tastes WHERE id = $1", &[&stated_wb]).await => msg2_id;
+        one::<i64>(&owner, "SELECT source_message_id FROM world.whereabouts WHERE id = $1", &[&stated_wb]).await => msg2_id;
     }
     assert!(block_b.contains("lantern cafe (evenings; weekends)"));
     assert!(block_b.contains("harbor roof (mornings; weekdays)"));
@@ -592,7 +593,7 @@ async fn whereabouts_gate_person_entry_and_hypothetical_exclusion() {
         after_forget_b.evidence.len() => 2;
         r2::<i64, String>(
             &owner,
-            "SELECT source_message_id, source_revision FROM world.tastes WHERE id = $1",
+            "SELECT source_message_id, source_revision FROM world.whereabouts WHERE id = $1",
             &[&stated_wb],
         ).await => (msg2_id, msg2_rev);
     }
@@ -684,7 +685,7 @@ async fn episode_taste_coexists_with_matching_legacy_taste_row() {
     // Seed a live legacy taste matching the identity that will be recorded in episode mode.
     let legacy_id: i64 = one(
         &owner,
-        "INSERT INTO world.tastes (agent_id, target_kind, label, valence, strength, status, origin)
+        "INSERT INTO memory.tastes (agent_id, target_kind, label, valence, strength, status, origin)
          VALUES ('alpha', 'method', 'grid sorting', 'like', 0.4, 'active', 'outcome')
          RETURNING id",
         &[],
@@ -727,12 +728,12 @@ async fn episode_taste_coexists_with_matching_legacy_taste_row() {
         episode_id.status => TasteStatus::Adopted;
         r2::<String, String>(
             &owner,
-            "SELECT entry_mode, status::text FROM world.tastes WHERE id = $1",
+            "SELECT entry_mode, status::text FROM memory.tastes WHERE id = $1",
             &[&legacy_id],
         ).await => ("legacy".to_owned(), "active".to_owned());
         r2::<String, String>(
             &owner,
-            "SELECT entry_mode, status::text FROM world.tastes WHERE id = $1",
+            "SELECT entry_mode, status::text FROM memory.tastes WHERE id = $1",
             &[&episode_id.taste_id],
         ).await => ("episode".to_owned(), "adopted".to_owned());
     }
@@ -762,10 +763,9 @@ async fn protected_ground_label_injection_and_persona_non_veto() {
     ] {
         let res = alpha
             .execute(
-                "SELECT * FROM world.record_taste_evidence(
-                    'taste', 'method', $1, 'like', 1::smallint, 'conv:1:2026-12-01', 'conversation',
+                "SELECT * FROM memory.record_taste_evidence('method', $1, 'like', 1::smallint, 'conv:1:2026-12-01', 'conversation',
                     '2026-12-01'::date, 'agent_reaction', 'msg:1', 'rev:1', NULL, NULL, NULL, NULL,
-                    'real', false, '{}', NULL, '{}', NULL, '2026-12-01T12:00:00Z'::timestamptz
+                    'real', false, '{}', NULL, '2026-12-01T12:00:00Z'::timestamptz
                 )",
                 &[&bad],
             )
@@ -872,10 +872,9 @@ async fn protected_ground_rust_and_sql_parity() {
 
         let res = alpha
             .execute(
-                "SELECT * FROM world.record_taste_evidence(
-                    'taste', 'method', $1, 'like', 1::smallint, 'conv:pg:2026-12-01', 'conversation',
+                "SELECT * FROM memory.record_taste_evidence('method', $1, 'like', 1::smallint, 'conv:pg:2026-12-01', 'conversation',
                     '2026-12-01'::date, 'agent_reaction', 'msg:pg', 'rev:1', NULL, NULL, NULL, NULL,
-                    'real', false, '{}', NULL, '{}', NULL, '2026-12-01T12:00:00Z'::timestamptz
+                    'real', false, '{}', NULL, '2026-12-01T12:00:00Z'::timestamptz
                 )",
                 &[&label],
             )
@@ -945,17 +944,17 @@ async fn per_agent_isolation_and_direct_dml_refusal_for_episode_rows() {
 
     let alpha = agent(&db, "alpha").await;
     refused! { &alpha, SqlState::INSUFFICIENT_PRIVILEGE =>
-        "INSERT INTO world.tastes (agent_id, target_kind, label, label_hash, valence, status, entry_mode, record_kind)
+        "INSERT INTO memory.tastes (agent_id, target_kind, label, label_hash, valence, status, entry_mode, record_kind)
          VALUES ('alpha', 'topic', 'forged', sha256(convert_to('forged', 'UTF8')), 'like', 'candidate', 'episode', 'taste')";
-        "UPDATE world.tastes SET status = 'adopted', adopted_at = now(), adopted_on = CURRENT_DATE, adopted_after_seq = 0 WHERE entry_mode = 'episode'";
-        "DELETE FROM world.tastes WHERE entry_mode = 'episode'";
-        "DELETE FROM world.taste_evidence WHERE NOT is_legacy";
-        "INSERT INTO world.taste_events (agent_id, taste_id, reason, changed_by) VALUES ('alpha', 1, 'adopted', 'world')";
-        "SELECT world.forget_taste_quotes('alpha', 1, 'alpha:1')";
+        "UPDATE memory.tastes SET status = 'adopted', adopted_at = now(), adopted_on = CURRENT_DATE, adopted_after_seq = 0 WHERE entry_mode = 'episode'";
+        "DELETE FROM memory.tastes WHERE entry_mode = 'episode'";
+        "DELETE FROM memory.taste_evidence WHERE NOT is_legacy";
+        "INSERT INTO memory.taste_events (agent_id, taste_id, reason, changed_by) VALUES ('alpha', 1, 'adopted', 'world')";
+        "SELECT memory.forget_taste_quotes('alpha', 1, 'alpha:1')";
     }
     let flip = alpha
         .execute(
-            "UPDATE world.tastes SET entry_mode = 'legacy' WHERE id = $1",
+            "UPDATE memory.tastes SET entry_mode = 'legacy' WHERE id = $1",
             &[&taste_id],
         )
         .await;
@@ -1424,24 +1423,31 @@ async fn a_forget_takes_the_words_of_the_message_out_of_each_taste_record_and_no
     // A row from before names its messages by uid: one as its journal, the other among what it read.
     owner
         .batch_execute(
-            "INSERT INTO world.tastes (agent_id, target_kind, label, valence, strength, status, origin)
+            "INSERT INTO memory.tastes (agent_id, target_kind, label, valence, strength, status, origin)
                  VALUES ('alpha', 'method', 'grid sorting', 'like', 0.4, 'active', 'outcome');
-             INSERT INTO world.taste_evidence (agent_id, taste_id, journal_uid, message_uids, observed_on, route, sign, weight, note)
+             INSERT INTO memory.taste_evidence (agent_id, taste_id, journal_uid, message_uids, observed_on, route, sign, weight, note)
                  SELECT 'alpha', id, 'alpha:heart', ARRAY['alpha:kept', 'alpha:gone'], CURRENT_DATE, 'outcome', 1, 0.15, 'QUOTE kettle'
-                 FROM world.tastes WHERE entry_mode = 'legacy'",
+                 FROM memory.tastes WHERE entry_mode = 'legacy'",
         )
         .await
         .unwrap();
 
     // Everything but the notes, which are compared on their own.
     let rest = "SELECT jsonb_build_array(
-        (SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM world.tastes AS t),
-        (SELECT jsonb_agg(to_jsonb(e) - 'note' ORDER BY evidence_seq) FROM world.taste_evidence AS e),
-        (SELECT jsonb_agg(to_jsonb(h) - 'note' ORDER BY event_id) FROM world.taste_events AS h))";
-    let quoting = "SELECT (SELECT count(*) FROM world.taste_evidence WHERE note LIKE 'QUOTE%')
-        + (SELECT count(*) FROM world.taste_events WHERE note LIKE 'QUOTE%')";
-    let others = "SELECT note FROM world.taste_evidence WHERE note NOT LIKE 'QUOTE%'
-        UNION ALL SELECT note FROM world.taste_events WHERE note NOT LIKE 'QUOTE%' ORDER BY note";
+        (SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM memory.tastes AS t),
+        (SELECT jsonb_agg(to_jsonb(e) - 'note' ORDER BY evidence_seq) FROM memory.taste_evidence AS e),
+        (SELECT jsonb_agg(to_jsonb(h) - 'note' ORDER BY event_id) FROM memory.taste_events AS h),
+        (SELECT jsonb_agg(to_jsonb(w) ORDER BY id) FROM world.whereabouts AS w),
+        (SELECT jsonb_agg(to_jsonb(e) - 'note' ORDER BY evidence_seq) FROM world.whereabouts_evidence AS e),
+        (SELECT jsonb_agg(to_jsonb(h) - 'note' ORDER BY event_id) FROM world.whereabouts_events AS h))";
+    let quoting = "SELECT (SELECT count(*) FROM memory.taste_evidence WHERE note LIKE 'QUOTE%')
+        + (SELECT count(*) FROM memory.taste_events WHERE note LIKE 'QUOTE%')
+        + (SELECT count(*) FROM world.whereabouts_evidence WHERE note LIKE 'QUOTE%')
+        + (SELECT count(*) FROM world.whereabouts_events WHERE note LIKE 'QUOTE%')";
+    let others = "SELECT note FROM memory.taste_evidence WHERE note NOT LIKE 'QUOTE%'
+        UNION ALL SELECT note FROM memory.taste_events WHERE note NOT LIKE 'QUOTE%'
+        UNION ALL SELECT note FROM world.whereabouts_evidence WHERE note NOT LIKE 'QUOTE%'
+        UNION ALL SELECT note FROM world.whereabouts_events WHERE note NOT LIKE 'QUOTE%' ORDER BY note";
     let before: serde_json::Value = one(&owner, rest, &[]).await;
     let kept_notes = q1::<String>(&owner, others, &[]).await;
     assert_eq!(count_of(&owner, quoting, &[]).await, 10);
@@ -1474,10 +1480,12 @@ async fn a_forget_takes_the_words_of_the_message_out_of_each_taste_record_and_no
 
     // The history stays append-only for everything else.
     refused! { &owner, SqlState::CHECK_VIOLATION =>
-        "UPDATE world.taste_events SET note = 'rewritten'";
-        "UPDATE world.taste_events SET note = NULL, reason = 'created' WHERE reason = 'disagreed'";
-        "DELETE FROM world.taste_events";
-        "UPDATE world.taste_evidence SET note = 'rewritten' WHERE is_legacy";
+        "UPDATE memory.taste_events SET note = 'rewritten'";
+        "UPDATE memory.taste_events SET note = NULL, reason = 'created' WHERE reason = 'disagreed'";
+        "DELETE FROM memory.taste_events";
+        "UPDATE world.whereabouts_events SET note = 'rewritten'";
+        "DELETE FROM world.whereabouts_events";
+        "UPDATE memory.taste_evidence SET note = 'rewritten' WHERE is_legacy";
     }
 }
 
@@ -1922,9 +1930,8 @@ async fn a_visit_counts_for_a_place_only_with_a_reason_while_whereabouts_count_e
             // A caller from before visits were told apart names none, so its place is a bare visit too.
             let older = tx
                 .query_one(
-                    "SELECT eligible, support_episodes FROM world.record_taste_evidence(
-                         'taste', 'place', 'harbor library', 'like', 1::smallint, 'conv:old', 'conversation', '2026-12-05',
-                         'agent_reaction', 'msg:old', '1', NULL, NULL, NULL, NULL, 'real', false, '{}', NULL, '{}',
+                    "SELECT eligible, support_episodes FROM memory.record_taste_evidence('place', 'harbor library', 'like', 1::smallint, 'conv:old', 'conversation', '2026-12-05',
+                         'agent_reaction', 'msg:old', '1', NULL, NULL, NULL, NULL, 'real', false, '{}',
                          NULL, NULL)",
                     &[],
                 )
@@ -1994,17 +2001,17 @@ async fn the_store_takes_the_known_visit_reasons_and_no_other() {
     let (db, owner) = open_world("world_tastes_visit_reasons").await;
     seed_agent(&owner, "alpha", "Alpha.").await;
     let alpha = agent(&db, "alpha").await;
-    let record = async |kind: [&str; 2], label: &str, visit: Option<bool>, reason: Option<&str>| {
+    let record = async |kind: &str, label: &str, visit: Option<bool>, reason: Option<&str>| {
         alpha
             .query_one(
-                "SELECT eligible FROM world.record_taste_evidence(
-                     $1, $2, $3, 'like', 1::smallint, 'conv:1', 'conversation', '2026-12-01', 'agent_reaction', 'msg:1',
-                     '1', NULL, NULL, NULL, NULL, 'real', false, '{}', NULL, '{}', NULL, NULL, $4, $5)",
-                &[&kind[0], &kind[1], &label, &visit, &reason],
+                "SELECT eligible FROM memory.record_taste_evidence(
+                     $1, $2, 'like', 1::smallint, 'conv:1', 'conversation', '2026-12-01', 'agent_reaction', 'msg:1',
+                     '1', NULL, NULL, NULL, NULL, 'real', false, '{}', NULL, NULL, $3, $4)",
+                &[&kind, &label, &visit, &reason],
             )
             .await
     };
-    let place = ["taste", "place"];
+    let place = "place";
     for reason in VisitReason::ALL {
         let label = format!("{} pier", reason.as_str());
         let row = record(place, &label, None, Some(reason.as_str())).await;
@@ -2018,10 +2025,10 @@ async fn the_store_takes_the_known_visit_reasons_and_no_other() {
         (place, None, Some("")),
         (place, Some(true), Some("Learned")),
         (place, Some(false), Some("learned")),
-        (["taste", "media"], None, Some("learned")),
-        (["whereabouts", "whereabouts"], None, Some("weather")),
-        // A taste under this kind would share its record with where the agent was.
-        (["taste", "whereabouts"], None, None),
+        ("media", None, Some("learned")),
+        ("whereabouts", None, Some("weather")),
+        // Where the agent was is no taste.
+        ("whereabouts", None, None),
     ] {
         let refused = record(kind, "refused pier", visit, reason).await;
         assert_eq!(
@@ -2032,7 +2039,7 @@ async fn the_store_takes_the_known_visit_reasons_and_no_other() {
     }
     let kept: i64 = one(
         &owner,
-        "SELECT count(*) FROM world.tastes WHERE label = 'refused pier'",
+        "SELECT count(*) FROM memory.tastes WHERE label = 'refused pier'",
         &[],
     )
     .await;
@@ -2949,10 +2956,9 @@ async fn late_or_concurrent_message_forget_and_correction_block_evidence_and_whe
         let tx = writer1.transaction().await.unwrap();
         let res = tx
             .query_one(
-                "SELECT * FROM world.record_taste_evidence(
-                    'taste', 'media', 'matcha tea', 'like', 1::smallint, 'conv:race:2026-12-01',
+                "SELECT * FROM memory.record_taste_evidence('media', 'matcha tea', 'like', 1::smallint, 'conv:race:2026-12-01',
                     'conversation', '2026-12-01'::date, 'agent_reaction', 'msg:alpha:race-ev', $1,
-                    $2, NULL, NULL, NULL, 'real', false, '{}', NULL, '{}', 'race taste',
+                    $2, NULL, NULL, NULL, 'real', false, '{}', 'race taste',
                     '2026-12-01T12:00:00Z'::timestamptz
                 )",
                 &[&m_race_ev_rev, &m_race_ev],
@@ -3047,8 +3053,10 @@ async fn late_or_concurrent_message_forget_and_correction_block_evidence_and_whe
         // Whichever came first, no copy of a forgotten message is left.
         count_of(
             &owner,
-            "SELECT (SELECT count(*) FROM world.taste_evidence WHERE note IS NOT NULL)
-                + (SELECT count(*) FROM world.taste_events WHERE note IN ('race taste', 'hold place'))",
+            "SELECT (SELECT count(*) FROM memory.taste_evidence WHERE note IS NOT NULL)
+                + (SELECT count(*) FROM memory.taste_events WHERE note = 'race taste')
+                + (SELECT count(*) FROM world.whereabouts_evidence WHERE note IS NOT NULL)
+                + (SELECT count(*) FROM world.whereabouts_events WHERE note = 'hold place')",
             &[],
         )
         .await => 0;

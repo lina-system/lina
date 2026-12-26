@@ -899,8 +899,10 @@ async fn connect(dsn: &str) -> Client {
 
 /// The migration that removed corrections and withdrawals of World events.
 const REMOVED_BY: &str = "_keep_settled_tastes.sql";
+/// The migration that moved the tables those corrections and withdrawals read, and a function of [`REMOVED_BY`].
+const MOVED_BY: &str = "_cognition_owns_affection.sql";
 
-/// Applies every migration but [`REMOVED_BY`] to an empty store, and turns World on.
+/// Applies every migration before [`MOVED_BY`] but [`REMOVED_BY`] to an empty store, and turns World on.
 async fn migrate_to_the_measured_store(owner: &Client) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../storage/postgres/migrations");
     let mut files: Vec<String> = std::fs::read_dir(&dir)
@@ -911,6 +913,8 @@ async fn migrate_to_the_measured_store(owner: &Client) {
     files.sort();
     let removed = files.iter().position(|n| n.ends_with(REMOVED_BY)).unwrap();
     files.remove(removed);
+    let moved = files.iter().position(|n| n.ends_with(MOVED_BY)).unwrap();
+    files.truncate(moved);
     owner
         .batch_execute(
             "CREATE ROLE honcho LOGIN PASSWORD 'p';

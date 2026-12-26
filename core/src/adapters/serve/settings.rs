@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 use super::gate::Device;
 use super::passkeys::refused;
 use super::{App, AppState, JsonRes, Refusal, Res, holds, query, stamped};
-use crate::application::relationship_line;
+use crate::application::{relationship_line, tastes};
 use crate::goals::{self, spend::Caps};
 use crate::model::Embed as _;
 use crate::permissions::passkey::{self, Assertion};
@@ -23,8 +23,8 @@ use crate::settings::{self, ModelChoice, SettingsEdit, SettingsRevision, Setting
 use crate::store::AgentId;
 use crate::world::agent::{self, Apply, Fault, Levels, SetError, Settings};
 use crate::world::assignments::{self, Change, SaveError};
-use crate::world::friendships::{self, EngineState, SwitchWrite};
 use crate::world::responsibilities;
+use crate::world::switch::{self, EngineState, SwitchWrite};
 
 const HISTORY: i64 = 20;
 const MOST_HISTORY: i64 = 500;
@@ -392,9 +392,7 @@ async fn world_switch(State(app): AppState, device: Option<Device>) -> Res {
         .transaction()
         .await
         .map_err(|e| Refusal::store(e.into()))?;
-    let state = friendships::engine_state(&tx)
-        .await
-        .map_err(Refusal::store)?;
+    let state = switch::engine_state(&tx).await.map_err(Refusal::store)?;
     world_view(&state, device.is_some())
 }
 
@@ -425,7 +423,7 @@ async fn put_world_switch(
         .transaction()
         .await
         .map_err(|e| Refusal::store(e.into()))?;
-    match friendships::switch(&tx, version, input.enabled)
+    match switch::switch(&tx, version, input.enabled)
         .await
         .map_err(Refusal::store)?
     {
@@ -701,10 +699,11 @@ async fn agent_settings(
     let view = app
         .scoped(&id, async |tx| {
             let mut view = agent::settings_view(tx, &id).await?;
-            if let Some(view) = &mut view
-                && let Some(line) = relationship_line::current(tx).await?
-            {
-                view["relationship"] = Value::String(line);
+            if let Some(view) = &mut view {
+                view["relationship"] = Value::String(relationship_line::shown(tx, &id).await?);
+                if let Some(summary) = tastes::summary(tx).await? {
+                    view["taste_summary"] = Value::String(summary);
+                }
             }
             Ok(view)
         })

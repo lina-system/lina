@@ -12,14 +12,11 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 
+use crate::application::{affection, friendships};
+use crate::memory::bonds;
 use crate::store::{AgentId, Store, StoreError, Transaction};
-use crate::world::{bonds, friendships};
-
-/// Server-set marker identifying fictional World records separately from trust grades.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FictionOrigin {
-    World,
-}
+use crate::world::events::FictionOrigin;
+use crate::world::switch;
 
 /// Identity and revision of an original record a World entry depends on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,8 +38,8 @@ pub struct WorldEventRecall {
 /// Bond state and ephemeral per-turn situational facts restricted to eligible social requests.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BondSlot {
-    pub state: crate::world::bonds::BondState,
-    pub display_override: Option<crate::world::bonds::DisplayRule>,
+    pub state: bonds::BondState,
+    pub display_override: Option<bonds::DisplayRule>,
     pub heavy_news: bool,
     pub reluctant_reply: bool,
 }
@@ -169,8 +166,10 @@ pub trait Provider: Send + Sync {
 /// Whether private feeling may reach a social request: World is on and a judge model can check the
 /// reply before it is sent. Without a judge the guard could only hold every reply back.
 pub async fn feeling_is_live(tx: &Transaction<'_>) -> Result<bool, StoreError> {
-    Ok(friendships::is_enabled(tx).await?
-        && crate::platform::settings::judge_model(tx).await?.is_some())
+    Ok(
+        switch::is_enabled(tx).await?
+            && crate::platform::settings::judge_model(tx).await?.is_some(),
+    )
 }
 
 /// Clock hook for deterministic mood decay in tests.
@@ -204,7 +203,7 @@ impl Provider for Live {
                         snapshot.private_feeling = None;
                         return Ok(snapshot);
                     }
-                    let state = bonds::read(tx, agent, bonds::OWNER_PERSON_ID, now).await?;
+                    let state = affection::read(tx, agent, bonds::OWNER_PERSON_ID, now).await?;
                     snapshot
                         .private_feeling
                         .get_or_insert_with(PrivateFeeling::default)
@@ -352,7 +351,7 @@ fn held(feeling: &PrivateFeeling) -> impl Iterator<Item = &str> {
 fn render_feeling(feeling: &PrivateFeeling, omit_mood: bool) -> Option<String> {
     let mut lines = Vec::new();
     if let Some(bond) = &feeling.bond
-        && let Some(rendered) = crate::world::bonds::render_bond_state(
+        && let Some(rendered) = bonds::render_bond_state(
             &bond.state,
             bond.display_override.as_ref(),
             bond.heavy_news,

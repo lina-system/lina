@@ -3,11 +3,11 @@
 
 use crate::application::display_rule::Reading;
 use crate::application::inner_life::Refusals;
-use crate::memory::{briefing, refine, relationship};
+use crate::memory::{bonds, briefing, refine, relationship};
 use crate::model::{Magpie, Purpose, Request};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::voice::checks;
-use crate::world::{bonds, friendships};
+use crate::world::{character, switch};
 
 const SYSTEM: &str = "You are the agent whose persona is below. Write one plain sentence to the person about what you \
 and they have been doing together lately, in your own voice and in the language of the notes. The persona and the \
@@ -21,7 +21,7 @@ async fn card(tx: &Transaction<'_>) -> Result<Option<String>, StoreError> {
 
 /// The stored sentence, while World is on and the relationship memory it was written from is unchanged.
 pub async fn current(tx: &Transaction<'_>) -> Result<Option<String>, StoreError> {
-    if !friendships::is_enabled(tx).await? {
+    if !switch::is_enabled(tx).await? {
         return Ok(None);
     }
     let Some((line, digest)) = relationship::line(tx).await? else {
@@ -33,6 +33,20 @@ pub async fn current(tx: &Transaction<'_>) -> Result<Option<String>, StoreError>
         .map(|_| line))
 }
 
+/// What the chat's right panel says of `agent` and the person: its own sentence, or whether they have a history yet.
+pub async fn shown(tx: &Transaction<'_>, agent: &AgentId) -> Result<String, StoreError> {
+    if let Some(line) = current(tx).await? {
+        return Ok(line);
+    }
+    let known = bonds::has_shared_history(tx, agent, bonds::OWNER_PERSON_ID).await?;
+    Ok(if known {
+        "함께 이야기를 나눠 왔어요."
+    } else {
+        "아직 관계 기록이 없어요."
+    }
+    .to_owned())
+}
+
 /// Writes `agent`'s sentence again when its relationship memory changed since the last one.
 pub async fn write(
     store: &Store,
@@ -42,10 +56,10 @@ pub async fn write(
 ) -> Result<Reading, StoreError> {
     let due = store
         .scoped(agent, async |tx| {
-            if !friendships::is_enabled(tx).await? || current(tx).await?.is_some() {
+            if !switch::is_enabled(tx).await? || current(tx).await?.is_some() {
                 return Ok(None);
             }
-            let Some(source) = bonds::reading_source(tx).await? else {
+            let Some(source) = character::reading_source(tx).await? else {
                 return Ok(None);
             };
             Ok(card(tx).await?.map(|card| (source, card)))
@@ -83,7 +97,7 @@ pub async fn write(
     // sentence rests on. The switch is taken before the memory, as every World writer does (migration 0427).
     let stored = store
         .scoped(agent, async |tx| {
-            if friendships::active_since(tx).await?.is_none()
+            if switch::active_since(tx).await?.is_none()
                 || !relationship::hold(tx).await?
                 || self::card(tx).await?.as_ref() != Some(&card)
             {

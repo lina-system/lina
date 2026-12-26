@@ -16,10 +16,21 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
+use lina_core::application::context;
+use lina_core::application::context::{
+    PrivateFeeling, Provider, Snapshot, SnapshotFuture, WorldEventRecall, system_clock,
+};
+use lina_core::application::friendships::Kept;
 use lina_core::application::inner_deriver::{
     self, AppraisalConfig, DeriverError, ScanOutcome, StepOutcome,
 };
 use lina_core::application::inner_layer::StoredInner;
+use lina_core::application::tastes::{
+    EpisodeEvidenceInput, EpisodeKind, OriginKind, RecordKind, SourceKind, StatedWhereaboutsInput,
+    TasteKind, Valence, Visit, VisitReason,
+};
+use lina_core::application::{affection, friendships, tastes};
+use lina_core::memory::bonds::{BondEventInput, EventKind};
 use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::memory::inner::{InnerSource, OWNER_PERSON_ID};
 use lina_core::memory::inner_deriver::{
@@ -33,21 +44,14 @@ use lina_core::store::{AgentId, OwnerStore, Store};
 use lina_core::talk::bond_guard::BondReplyBoundary;
 use lina_core::talk::presend::{self, Boundary, CheckOutcome, DraftReply, NeedsCheck, TurnContext};
 use lina_core::talk::{self, TestServices, Turn};
-use lina_core::world::bonds::{BondEventInput, EventKind};
-use lina_core::world::context::{
-    self, FictionOrigin, PrivateFeeling, Provider, Snapshot, SnapshotFuture, WorldEventRecall,
-    system_clock,
-};
+use lina_core::world::encounters::{Effect, PeerUpdate};
+use lina_core::world::events::FictionOrigin;
 use lina_core::world::events::{self, NewEvent, TrustGrade};
-use lina_core::world::friendships;
 use lina_core::world::models::{WorldModels, WorldStep};
 use lina_core::world::runner::{
     CycleOutcome, CyclePlan, DaySpec, ExchangeOutcome, ExchangeSpec, WorldRunner,
 };
-use lina_core::world::tastes::{
-    self, EpisodeEvidenceInput, EpisodeKind, OriginKind, RecordKind, SourceKind,
-    StatedWhereaboutsInput, TasteKind, Valence, Visit, VisitReason,
-};
+use lina_core::world::switch;
 use lina_mock_magpie::{Magpie, Reply};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -924,6 +928,7 @@ impl World {
             self.owner_store.clone(),
             self.store.clone(),
             Arc::new(self.client()),
+            Arc::new(Kept),
         )
     }
 
@@ -1043,7 +1048,7 @@ impl World {
         for (n, table) in [
             "world.shared_events",
             "world.posts",
-            "world.bond_events",
+            "memory.bond_events",
             "memory.inner_notes",
             "memory.inner_deriver_jobs",
             "public.outgoing",
@@ -1131,7 +1136,7 @@ async fn world_off_makes_no_job_call_event_post_or_chance_and_keeps_what_is_ther
         (SELECT jsonb_agg(to_jsonb(e) ORDER BY event_id) FROM world.shared_events e),
         (SELECT jsonb_agg(to_jsonb(o) ORDER BY observation_id) FROM world.observations o),
         (SELECT jsonb_agg(to_jsonb(p) ORDER BY post_id) FROM world.posts p),
-        (SELECT jsonb_agg(to_jsonb(b) ORDER BY agent_id, person_id) FROM world.bonds b),
+        (SELECT jsonb_agg(to_jsonb(b) ORDER BY agent_id, person_id) FROM memory.bonds b),
         (SELECT jsonb_agg(to_jsonb(m) ORDER BY message_id) FROM talk.messages m))";
     let kept: Value = world.own.query_one(KEPT, &[]).await.unwrap().get(0);
     assert!(
@@ -1279,8 +1284,9 @@ async fn while_world_is_off_tastes_and_whereabouts_form_from_real_conversations_
             .await
     };
     const HELD: &str =
-        "SELECT (SELECT count(*) FROM world.tastes) + (SELECT count(*) FROM world.taste_evidence)
-        + (SELECT count(*) FROM world.taste_events)";
+        "SELECT (SELECT count(*) FROM memory.tastes) + (SELECT count(*) FROM memory.taste_evidence)
+        + (SELECT count(*) FROM memory.taste_events) + (SELECT count(*) FROM world.whereabouts)
+        + (SELECT count(*) FROM world.whereabouts_evidence) + (SELECT count(*) FROM world.whereabouts_events)";
     let kinds = [
         (RecordKind::Taste, TasteKind::Place),
         (RecordKind::Whereabouts, TasteKind::Whereabouts),
@@ -1387,6 +1393,93 @@ async fn while_world_is_off_tastes_and_whereabouts_form_from_real_conversations_
     }
 }
 
+/// How close an agent stands to the person and to another agent, what it likes, and the work it accepted, with the
+/// history of each: none of it moves when World goes off and comes back.
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_world_off_and_on_leaves_closeness_tastes_and_accepted_work_as_they_were() {
+    let world = World::new("world_switch_closeness").await;
+    like_a_place_in_world(&world).await;
+    let mut client = world.owner_store.client().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    let met = NewEvent {
+        kind: events::EventKind::PrivateExchange,
+        participants: vec!["alpha".into(), "beta".into()],
+        outcome: Some(events::PrivateExchangeOutcome {
+            summary: "Shared tea.".to_owned(),
+            agreement: None,
+            mood_shift: None,
+            tags: Vec::new(),
+        }),
+        participant_views: ["alpha", "beta"]
+            .map(|agent| (agent.to_owned(), "Tea.".to_owned()))
+            .into(),
+        ..walk()
+    };
+    let closer = [("alpha", "beta"), ("beta", "alpha")].map(|(agent, peer)| PeerUpdate {
+        agent_id: agent.to_owned(),
+        peer_agent_id: peer.to_owned(),
+        effect: Effect::Closer,
+        note: "Kind over tea.".to_owned(),
+    });
+    friendships::record_private_exchange(&tx, None, &met, &closer)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    for day in 0..4 {
+        let at = now() - TimeDelta::days(day);
+        let done = BondEventInput::record_fact(
+            EventKind::WorkDoneTogether,
+            format!("goal:{day}"),
+            at.date_naive(),
+            at,
+        );
+        inner_deriver::apply_record_fact(&world.store, &world.alpha, &done)
+            .await
+            .unwrap();
+    }
+    world.own.batch_execute(ACCEPTED).await.unwrap();
+
+    const HELD: &str = "SELECT jsonb_build_array(
+        (SELECT jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)) FROM memory.bonds AS r),
+        (SELECT jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)) FROM memory.bond_events AS r),
+        (SELECT jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)) FROM memory.friendships AS r),
+        (SELECT jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)) FROM memory.friendship_events AS r),
+        (SELECT jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)) FROM memory.tastes AS r),
+        (SELECT jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)) FROM memory.taste_evidence AS r),
+        (SELECT jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)) FROM memory.taste_events AS r),
+        (SELECT jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)) FROM goals.goals AS r),
+        (SELECT jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)) FROM permissions.decisions AS r))";
+    let at = now();
+    let read = async || {
+        let held: Value = world.own.query_one(HELD, &[]).await.unwrap().get(0);
+        let state = world.store.scoped(&world.alpha, async |tx| {
+            affection::read(tx, &world.alpha, OWNER_PERSON_ID, at).await
+        });
+        (held, state.await.unwrap())
+    };
+    let before = read().await;
+    assert!(
+        before
+            .0
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|rows| !rows.is_null()),
+        "{}",
+        before.0
+    );
+    for enabled in [false, true] {
+        switch(&world.own, enabled).await;
+        assert_eq!(read().await, before, "World on: {enabled}");
+    }
+}
+
+/// Work the agent accepted, with a decision the person made for it.
+const ACCEPTED: &str = "INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction)
+        SELECT gen_random_uuid(), 'alpha', conversation_id, 'Harbor report', 'Check the tide table.' FROM talk.conversations;
+    INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice)
+        SELECT 'alpha', conversation_id, 'allowed', 'Send the harbor report', 'allowed' FROM talk.conversations";
+
 /// Three walks on three days make a place the agent likes in its World. World is on since long ago.
 async fn like_a_place_in_world(world: &World) {
     world
@@ -1406,9 +1499,9 @@ async fn like_a_place_in_world(world: &World) {
         };
         let event = events::commit_event(&tx, &event).await.unwrap();
         tx.commit().await.unwrap();
-        let sql = "SELECT status FROM world.record_taste_evidence('taste', 'place', 'misty pier', 'like', 1::smallint,
+        let sql = "SELECT status FROM memory.record_taste_evidence('place', 'misty pier', 'like', 1::smallint,
             'world:event:' || $1::uuid, 'world_event', $3::text::date, 'agent_reaction', 'world:obs:' || $2::uuid, 'rev:1',
-            NULL, NULL, $1, $2, 'world', false, '{}', NULL, '{}', NULL, NULL, true, 'learned')";
+            NULL, NULL, $1, $2, 'world', false, '{}', NULL, NULL, true, 'learned')";
         world
             .store
             .scoped(&world.alpha, async |tx| {
@@ -1420,7 +1513,7 @@ async fn like_a_place_in_world(world: &World) {
             .unwrap();
     }
     let adopted =
-        "SELECT count(*) FROM world.tastes WHERE status = 'adopted' AND origin_kind = 'world'";
+        "SELECT count(*) FROM memory.tastes WHERE status = 'adopted' AND origin_kind = 'world'";
     assert_eq!(count(&world.own, adopted).await, 1);
 }
 
@@ -1429,23 +1522,21 @@ async fn like_a_place_in_world(world: &World) {
 async fn while_world_is_off_a_world_reference_is_known_in_any_spelling() {
     let world = World::new("world_switch_spellings").await;
     like_a_place_in_world(&world).await;
-    const TALKED: &str = "SELECT taste_id FROM world.record_taste_evidence('taste', 'place', 'quiet harbor', 'like',
+    const TALKED: &str = "SELECT taste_id FROM memory.record_taste_evidence('place', 'quiet harbor', 'like',
         1::smallint, 'conv:1', 'conversation', current_date, 'agent_reaction', 'msg:1', 'rev:1', NULL, NULL, NULL, NULL,
-        'real', false, '{}', NULL, '{}', NULL, NULL)";
+        'real', false, '{}', NULL, NULL)";
     let talked = world.store.scoped(&world.alpha, async |tx| {
         Ok(tx.query_one(TALKED, &[]).await?.get::<_, i64>(0))
     });
     let real = talked.await.unwrap();
-    let of_world = "SELECT id FROM world.tastes WHERE origin_kind = 'world'";
+    let of_world = "SELECT id FROM memory.tastes WHERE origin_kind = 'world'";
     let fictional = count(&world.own, of_world).await;
     switch(&world.own, false).await;
 
     // Each key in each of the three fields that cite something.
-    let sql = "SELECT array_agg(world.forms_taste_while_off(jsonb_populate_record(NULL::world.taste_evidence,
-            '{\"episode_kind\": \"conversation\", \"origin_kind\": \"real\", \"source_kind\": \"agent_reaction\",
-              \"episode_key\": \"conv:1\", \"source_ref\": \"msg:m-1\", \"made_from_keys\": []}'::jsonb || cited)))
-        FROM (VALUES (jsonb_build_object('episode_key', $1::text)), (jsonb_build_object('source_ref', $1::text)),
-            (jsonb_build_object('made_from_keys', jsonb_build_array('msg:m-2', $1::text)))) AS v (cited)";
+    let sql = "SELECT array_agg(public.forms_while_off('conversation', 'real', 'agent_reaction', made_from || episode || ref))
+        FROM (VALUES ('{}'::text[], $1::text, 'msg:m-1'), ('{}', 'conv:1', $1), (ARRAY['msg:m-2', $1], 'conv:1', 'msg:m-1'))
+            AS v (made_from, episode, ref)";
     let forms =
         async |key: &str| -> Vec<bool> { world.own.query_one(sql, &[&key]).await.unwrap().get(0) };
     let refused = [
@@ -1626,8 +1717,8 @@ async fn while_world_is_off_no_interpretation_of_its_events_is_written() {
 async fn put_off(world: &World) -> Result<(), lina_core::store::StoreError> {
     let mut client = world.owner_store.client().await?;
     let tx = client.transaction().await?;
-    let generation = friendships::engine_state(&tx).await?.generation;
-    friendships::switch(&tx, generation, false).await?;
+    let generation = switch::engine_state(&tx).await?.generation;
+    switch::switch(&tx, generation, false).await?;
     Ok(tx.commit().await?)
 }
 
@@ -1850,7 +1941,7 @@ async fn turning_world_off_waits_for_a_batch_forget_and_for_a_world_writer_witho
     let (go, start) = oneshot::channel();
     let go = std::sync::Mutex::new(Some(go));
     let writer = world.store.scoped(&world.alpha, async |tx| {
-        friendships::active_since(tx).await?;
+        switch::active_since(tx).await?;
         go.lock().unwrap().take().unwrap().send(()).unwrap();
         blocked(&world.own, 2).await;
         holder.batch_execute("COMMIT").await.unwrap();
@@ -1994,12 +2085,11 @@ async fn a_batch_forget_and_a_writer_that_cites_its_messages_do_not_deadlock() {
     switch(&world.own, true).await;
     world.person_writes().await;
     world.person_writes().await;
-    const CITE: &str = "SELECT r.taste_id FROM talk.messages AS m, LATERAL world.record_taste_evidence('taste', 'place',
+    const CITE: &str = "SELECT r.taste_id FROM talk.messages AS m, LATERAL memory.record_taste_evidence('place',
         'quiet harbor', 'like', 1::smallint, 'conv:' || m.uid, 'conversation', current_date, 'agent_reaction',
-        'msg:' || m.uid, m.message_id || ':' || m.xmin::text, m.message_id, NULL, NULL, NULL, 'real', false, '{}',
-        NULL, '{}', NULL, NULL) AS r WHERE m.uid = $1";
+        'msg:' || m.uid, m.message_id || ':' || m.xmin::text, m.message_id, NULL, NULL, NULL, 'real', false, '{}', NULL, NULL) AS r WHERE m.uid = $1";
     let cite = world.store.scoped(&world.alpha, async |tx| {
-        friendships::active_since(tx).await?;
+        switch::active_since(tx).await?;
         tx.query_one(CITE, &[&"m-1"]).await?;
         Ok(())
     });
@@ -2013,7 +2103,7 @@ async fn a_batch_forget_and_a_writer_that_cites_its_messages_do_not_deadlock() {
     let (go, start) = oneshot::channel();
     let go = std::sync::Mutex::new(Some(go));
     let writer = world.store.scoped(&world.alpha, async |tx| {
-        friendships::active_since(tx).await?;
+        switch::active_since(tx).await?;
         tx.query("SELECT FROM talk.messages WHERE uid = 'm-2' FOR SHARE", &[])
             .await?;
         go.lock().unwrap().take().unwrap().send(()).unwrap();

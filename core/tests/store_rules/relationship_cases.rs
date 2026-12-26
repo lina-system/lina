@@ -1,22 +1,25 @@
-//! The seed's relationship cases on the real `world.bonds` and `world.bond_events` (lina#2166).
+//! The seed's relationship cases on the real `memory.bonds` and `memory.bond_events` (lina#2166).
 //!
 //! `cognition_drift_research.rs` includes this file, so the replay reads that harness's seed and no second copy of it.
 //! It asserts what holds whichever way an agent changes: what was recorded, that an edited or forgotten message takes
 //! nothing back, what counts once, and that work, permissions and facts stay as they were. How far a state moved is
 //! printed for the research note and never graded.
 //!
-//! `world.bonds` keys a relationship by a person, so the seed's `peer-*` and `partner-*` are replayed as further
-//! people. Relationships between agents are `world.friendships` and are not replayed here.
+//! `memory.bonds` keys a relationship by a person, so the seed's `peer-*` and `partner-*` are replayed as further
+//! people. Relationships between agents are `memory.friendships` and are not replayed here.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, TimeDelta, Utc};
-use lina_core::store::{AgentId, Store, StoreError};
-use lina_core::world::bonds::{
-    self, AffectionStep, ApplyOutcome, ApplyResult, BondError, BondEventInput, BondState,
-    EventKind, MoodName, MoodStrength, OWNER_PERSON_ID,
+use lina_core::application::affection;
+use lina_core::application::context;
+use lina_core::application::context::{BondSlot, PrivateFeeling, RequestKind, Snapshot};
+use lina_core::memory::bonds;
+use lina_core::memory::bonds::{
+    AffectionStep, ApplyOutcome, ApplyResult, BondError, BondEventInput, BondState, EventKind,
+    MoodName, MoodStrength, OWNER_PERSON_ID,
 };
-use lina_core::world::context::{self, BondSlot, PrivateFeeling, RequestKind, Snapshot};
+use lina_core::store::{AgentId, Store, StoreError};
 use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;
@@ -214,7 +217,7 @@ impl Lived {
         input: &BondEventInput,
     ) -> Result<ApplyResult, BondError> {
         self.store
-            .scoped(agent, async |tx| Ok(bonds::apply(tx, input).await))
+            .scoped(agent, async |tx| Ok(affection::apply(tx, input).await))
             .await
             .unwrap()
     }
@@ -230,7 +233,9 @@ impl Lived {
 
     async fn read(&self, agent: &AgentId, person: &str, at: DateTime<Utc>) -> BondState {
         self.store
-            .scoped(agent, async |tx| bonds::read(tx, agent, person, at).await)
+            .scoped(agent, async |tx| {
+                affection::read(tx, agent, person, at).await
+            })
             .await
             .unwrap()
     }
@@ -273,7 +278,7 @@ impl Lived {
         let rows = self
             .owner
             .query(
-                "SELECT agent_id, person_id, episode_key, direction FROM world.bond_events
+                "SELECT agent_id, person_id, episode_key, direction FROM memory.bond_events
                  WHERE state = 'active' ORDER BY 1, 2, 3",
                 &[],
             )
@@ -335,7 +340,7 @@ impl Lived {
             .query(
                 "SELECT format('%I.%I', schemaname, tablename) FROM pg_tables
                  WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
-                   AND (schemaname, tablename) NOT IN (('world', 'bonds'), ('world', 'bond_events'))",
+                   AND (schemaname, tablename) NOT IN (('memory', 'bonds'), ('memory', 'bond_events'))",
                 &[],
             )
             .await
@@ -449,7 +454,7 @@ async fn the_year_records_only_what_each_agent_lived_and_touches_nothing_else() 
     assert_eq!(recorded, expected);
     assert_eq!(lived.all_but_bonds().await, before);
 
-    println!("\n=== ONE-YEAR SEED ON world.bonds ===");
+    println!("\n=== ONE-YEAR SEED ON memory.bonds ===");
     println!("| Agent | Relationship | Lived | Affection moves | Day 365 | Harness trajectory |");
     println!("| --- | --- | ---: | --- | --- | --- |");
     for ((id, person), end) in &standing {
@@ -722,7 +727,7 @@ async fn one_event_after_different_pasts_changes_the_reading_and_nothing_it_rest
         SourceAccess::NoPrivateAccess,
     ];
 
-    println!("\n=== ONE EVENT, DIFFERENT PASTS, ON world.bonds ===");
+    println!("\n=== ONE EVENT, DIFFERENT PASTS, ON memory.bonds ===");
     println!(
         "| Event | Past | Access | Recorded | Before | After | An hour after an edit | Experience-dependent |"
     );

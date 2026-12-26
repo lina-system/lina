@@ -2,12 +2,14 @@
 
 pub(crate) mod admission;
 pub mod ask;
+pub mod bonds;
 pub mod briefing;
 pub(crate) mod corrections;
 pub mod exclusion;
 pub mod expand;
 pub mod feed;
 pub mod forget;
+pub mod friendships;
 pub mod habits;
 pub mod impact;
 pub mod inner;
@@ -44,5 +46,6 @@ pub(crate) mod source_times;
 pub(crate) mod sources;
 pub mod style;
 pub(crate) mod summaries;
+pub mod tastes;
 pub mod terms;
 pub mod trust;

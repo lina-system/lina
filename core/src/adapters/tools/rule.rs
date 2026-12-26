@@ -1,6 +1,7 @@
 //! Standing instructions and corrections come only from the person's text on this turn.
 use super::{Ctx, Needs, Step, ToolErr, Tools, arg_str, err, parse_args};
 use crate::goals::{GoalId, session};
+use crate::memory::bonds::DisplayReveal;
 use crate::memory::corrections::{self, Reach, ReachKind};
 use crate::memory::exclusion;
 use crate::memory::habits;
@@ -8,7 +9,7 @@ use crate::memory::learn::findings;
 use crate::memory::terms::{self, TermEntry, TermInput, TermStatus};
 use crate::store::Transaction;
 use crate::talk::records;
-use crate::world::bonds::{self, DisplayReveal};
+use crate::world::character;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -545,7 +546,7 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
         .await?;
     }
     if let Some(reveal) = args.feelings {
-        bonds::set_feeling_rule(tx, id, reveal).await?;
+        character::set_feeling_rule(tx, id, reveal.as_str()).await?;
     }
     let mut out = json!({"id":id,"version":version,"status":status,"scope":reply_scope});
     if let Some(goal_id) = place_ref.as_deref().and_then(|p| p.strip_prefix("goal:")) {

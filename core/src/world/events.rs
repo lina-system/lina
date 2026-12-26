@@ -13,7 +13,13 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::store::{StoreError, Transaction};
-use crate::world::context::FictionOrigin;
+use crate::world::switch;
+
+/// Server-set marker identifying fictional World records separately from trust grades.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FictionOrigin {
+    World,
+}
 
 /// Trust grade stored separately from [`FictionOrigin`]. Never marks a World record real.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,7 +145,7 @@ pub fn event_source_ref(event_id: Uuid, revision: i32) -> String {
     format!("world:event:{event_id}@{revision}")
 }
 
-fn outcome_json(outcome: Option<&PrivateExchangeOutcome>) -> Option<Value> {
+pub(super) fn outcome_json(outcome: Option<&PrivateExchangeOutcome>) -> Option<Value> {
     outcome.map(|o| {
         let mut map = serde_json::Map::new();
         map.insert("summary".to_owned(), Value::String(o.summary.clone()));
@@ -159,7 +165,7 @@ fn outcome_json(outcome: Option<&PrivateExchangeOutcome>) -> Option<Value> {
     })
 }
 
-fn views_json(views: &BTreeMap<String, String>) -> Value {
+pub(super) fn views_json(views: &BTreeMap<String, String>) -> Value {
     let mut map = serde_json::Map::with_capacity(views.len());
     for (agent, detail) in views {
         map.insert(agent.clone(), Value::String(detail.clone()));
@@ -170,7 +176,7 @@ fn views_json(views: &BTreeMap<String, String>) -> Value {
 /// Takes the World switch before the event rows a writer locks: the lock order of 0345. The store itself refuses the
 /// new row while World is off (`0427_world_switch.sql`).
 async fn hold_switch(tx: &Transaction<'_>) -> Result<(), StoreError> {
-    crate::world::friendships::active_since(tx).await.map(drop)
+    switch::active_since(tx).await.map(drop)
 }
 
 pub async fn commit_event(
@@ -316,6 +322,33 @@ pub async fn list_active_observations(
     Ok(out)
 }
 
+/// One observation as the agent may recall it, with how it knows. `None` when nothing of it is left.
+pub(crate) fn recall_line(obs: &Observation) -> Option<String> {
+    let detail = obs.detail.trim();
+    if detail.is_empty() {
+        return None;
+    }
+    let source = obs.source_ref.trim();
+    let provenance = match obs.how.as_str() {
+        "witnessed" => format!("[witnessed; source={source}]"),
+        "heard" => {
+            let from = obs
+                .heard_from_agent
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("unknown");
+            if obs.heard_from_post_id.is_some() {
+                format!("[heard from {from}'s post; source={source}]")
+            } else {
+                format!("[heard from {from}; source={source}]")
+            }
+        }
+        other => format!("[{other}; source={source}]"),
+    };
+    Some(format!("{provenance} {detail}"))
+}
+
 /// One event the calling agent took part in, in its own remembered view.
 pub(crate) struct Witnessed {
     pub(crate) observation: Uuid,
@@ -435,6 +468,86 @@ pub async fn list_published_posts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recall_preserves_witnessed_relayed_and_post_provenance() {
+        let ev = Uuid::nil();
+        let src_obs = Uuid::from_u128(1);
+        let src_post = Uuid::from_u128(2);
+        let base = |how: &str,
+                    from: Option<&str>,
+                    post: Option<Uuid>,
+                    obs: Option<Uuid>,
+                    source_ref: &str,
+                    detail: &str| Observation {
+            observation_id: Uuid::from_u128(9),
+            event_id: ev,
+            event_revision: 1,
+            agent_id: "gamma".to_owned(),
+            how: how.to_owned(),
+            heard_from_agent: from.map(str::to_owned),
+            heard_from_post_id: post,
+            heard_from_observation_id: obs,
+            source_ref: source_ref.to_owned(),
+            detail: detail.to_owned(),
+            state: "active".to_owned(),
+            origin: FictionOrigin::World,
+            trust_grade: TrustGrade::External,
+        };
+        assert_eq!(
+            recall_line(&base(
+                "witnessed",
+                None,
+                None,
+                None,
+                &format!("world:event:{ev}@1"),
+                "Walked past the shop.",
+            ))
+            .as_deref(),
+            Some(
+                "[witnessed; source=world:event:00000000-0000-0000-0000-000000000000@1] Walked past the shop."
+            )
+        );
+        assert_eq!(
+            recall_line(&base(
+                "heard",
+                Some("alpha"),
+                None,
+                Some(src_obs),
+                &format!("obs:{src_obs}"),
+                "The shop sells cedar pencils.",
+            ))
+            .as_deref(),
+            Some(
+                "[heard from alpha; source=obs:00000000-0000-0000-0000-000000000001] The shop sells cedar pencils."
+            )
+        );
+        assert_eq!(
+            recall_line(&base(
+                "heard",
+                Some("alpha"),
+                Some(src_post),
+                None,
+                &format!("post:{src_post}"),
+                "The shop sells cedar pencils.",
+            ))
+            .as_deref(),
+            Some(
+                "[heard from alpha's post; source=post:00000000-0000-0000-0000-000000000002] The shop sells cedar pencils."
+            )
+        );
+        assert_eq!(
+            recall_line(&base(
+                "heard",
+                Some("alpha"),
+                None,
+                Some(src_obs),
+                "obs:1",
+                "   "
+            )),
+            None
+        );
+    }
 
     #[test]
     fn private_exchange_outcome_rejects_transcript_and_origin_fields() {
