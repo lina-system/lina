@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from scripts.ci import check_arch_doc_links as mod
@@ -96,7 +97,7 @@ def _make_valid_repo(tmp: Path) -> None:
             "",
             "## Development and evaluation tools",
             "",
-            "- [docs/core/mock.md](core/mock.md)",
+            "- [docs/core/browser.md](core/browser.md)",
             "",
         ]),
     )
@@ -110,7 +111,7 @@ def _make_valid_repo(tmp: Path) -> None:
         "docs/core/talk.md",
         "# Talk\n\n> Architecture: [Core domains](../ARCHITECTURE.md#core-domains)\n",
     )
-    _write(tmp, "docs/core/mock.md", "# Mock\n\nTool doc.\n")
+    _write(tmp, "docs/core/browser.md", "# Browser\n\nTool doc.\n")
 
 
 def test_real_repository_passes() -> None:
@@ -121,12 +122,36 @@ def test_map_reaches_both_editions_and_the_delivery_process() -> None:
     index = ROOT / "docs/README.md"
     for entry in (ROOT / "AGENTS.md", ROOT / "README.md"):
         assert "docs/README.md" in mod.relative_links(entry.read_text(encoding="utf-8").splitlines())
-    targets = mod.relative_links(index.read_text(encoding="utf-8").splitlines())
-    guides = ("MANIFESTO", "ARCHITECTURE", "AGENT-ROLES", "WORKFLOWS", "design/agent-roles-guide", "../toolbox/LIBRARY-GUIDE")
+    targets = mod.markdown_links(index.read_text(encoding="utf-8").splitlines())
+    guides = ("MANIFESTO", "ARCHITECTURE", "AGENT-ROLES", "WORKFLOWS", "design/agent-roles-guide")
     for guide in guides:
         assert f"{guide}.md" in targets
         assert f"{guide}.ko.md" in targets
     assert "development/delivery.md" in targets
+    psyche = {
+        match[1] for target in targets
+        if (match := re.fullmatch(r"https://github\.com/thisisjun786/psyche/blob/[0-9a-f]{40}/(.+)", target))
+    }
+    assert {"toolbox/LIBRARY-GUIDE.md", "toolbox/LIBRARY-GUIDE.ko.md"} <= psyche
+    for component in ("agent-runtime", "cognition-engine", "storage", "toolbox"):
+        assert f"{component}/README.md" in psyche
+    for page in (
+        "README", "crypto", "engine", "events", "feed", "learn", "mcp", "mock", "model-uses",
+        "ontology", "pages", "permissions", "secrets", "storage", "talk", "voice", "world",
+    ):
+        assert f"docs/core/{page}.md" in psyche
+
+
+def test_only_used_guide_references_count_as_links() -> None:
+    assert mod.markdown_links([
+        "[English][guide]",
+        "`[Example][guide-ko]`",
+        "```md",
+        "[Example][guide-ko]",
+        "```",
+        "[guide]: https://example.org/guide.md",
+        "[guide-ko]: https://example.org/guide.ko.md",
+    ]) == ["https://example.org/guide.md"]
 
 
 def test_workflow_links_resolve_from_their_own_directory(tmp_path: Path) -> None:
@@ -191,8 +216,8 @@ def test_tool_doc_in_non_arch_cannot_declare_header(tmp_path: Path) -> None:
     _make_valid_repo(tmp_path)
     _write(
         tmp_path,
-        "docs/core/mock.md",
-        "# Mock\n\n> Architecture: [Core domains](../ARCHITECTURE.md#core-domains)\n",
+        "docs/core/browser.md",
+        "# Browser\n\n> Architecture: [Core domains](../ARCHITECTURE.md#core-domains)\n",
     )
     errors = mod.check_repo(tmp_path)
     assert any("NON_ARCH_DOCS" in e for e in errors)

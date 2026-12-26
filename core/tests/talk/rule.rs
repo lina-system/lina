@@ -1,5 +1,6 @@
 use super::*;
-use lina_core::world::bonds;
+use lina_core::application::affection;
+use lina_core::memory::bonds;
 
 const ALL: &str = "All agents, never add explanations to a mockup.";
 const LOCAL: &str = "Always sign as Cedar.";
@@ -282,7 +283,7 @@ async fn a_rule_on_feelings_sets_how_much_shows_until_it_is_changed_or_ended() {
         for (agent, shows, source) in [("alpha", shows, source), ("beta", "some", "persona")] {
             let id = AgentId::new(agent);
             let state = s.scoped(&id, async |tx| {
-                bonds::read(
+                affection::read(
                     tx,
                     &id,
                     bonds::OWNER_PERSON_ID,

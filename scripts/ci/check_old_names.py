@@ -173,7 +173,6 @@ ALLOWED = {
     "agent-runtime/lina/state.ts": {"engine state"},
     "agent-runtime/lina/test/state.test.ts": {"engine state", "runtime variable"},
     "agent-runtime/lina/test/legacy-natives.test.ts": {"engine variable", "runtime variable"},
-    "docs/core/engine.md": {"engine state", "runtime variable"},
     # Launchers also pass the runtime's variables under their names before the rename, and the runtime reads them.
     "core/src/adapters/wire/pump.rs": {"runtime variable"},
     "core/src/permissions/policy.rs": {"runtime variable"},
@@ -184,7 +183,6 @@ ALLOWED = {
     "agent-runtime/packages/utils/src/env.ts": {"runtime variable"},
     "agent-runtime/packages/utils/src/dirs.ts": {"runtime variable"},
     "agent-runtime/packages/natives/native/loader-state.js": {"runtime variable"},
-    "docs/core/permissions.md": {"runtime variable"},
     # The module map says which names from before the rename stay, and names the document aliases of the modules.
     "docs/development/modules.md": {"engine state", "runtime variable"},
     # These notices and recorded token and session inputs retain the original text.
@@ -211,7 +209,6 @@ ALLOWED = {
     # The core moves each agent's folder once, and the notes say where it was.
     "core/src/world/folders.rs": {"agent folder"},
     "core/src/adapters/serve.rs": {"agent folder"},
-    "docs/core/README.md": {"agent folder"},
     # The migration renames the events' source, and its test seeds the old one.
     "storage/postgres/migrations/0212_events_source_goals.sql": {"events source"},
     # An applied migration names the node table where it was, and 0220 moves the platform tables to public.
@@ -237,6 +234,30 @@ ALLOWED = {
     "storage/postgres/migrations/0351_forget_quoted_results.sql": {"store"},
     "storage/postgres/migrations/0380_channel_messages_long.sql": {"store"},
     "storage/postgres/migrations/0384_channel_records.sql": {"store"},
+    # These applied migrations name affection, friendships and tastes in world, and 0461 moves them to memory.
+    "storage/postgres/migrations/0345_world_friendships.sql": {"store"},
+    "storage/postgres/migrations/0346_world_tastes.sql": {"store"},
+    "storage/postgres/migrations/0358_world_bonds.sql": {"store"},
+    "storage/postgres/migrations/0359_style_lines.sql": {"store"},
+    "storage/postgres/migrations/0370_memory_inner_notes.sql": {"store"},
+    "storage/postgres/migrations/0376_memory_inner_deriver.sql": {"store"},
+    "storage/postgres/migrations/0418_world_held_moods.sql": {"store"},
+    "storage/postgres/migrations/0419_world_unanswered_first_message.sql": {"store"},
+    "storage/postgres/migrations/0420_world_bonds_outlive_their_source.sql": {"store"},
+    "storage/postgres/migrations/0423_visit_reasons.sql": {"store"},
+    "storage/postgres/migrations/0424_keep_settled_tastes.sql": {"store"},
+    "storage/postgres/migrations/0425_taste_turns.sql": {"store"},
+    "storage/postgres/migrations/0427_world_switch.sql": {"store"},
+    "storage/postgres/migrations/0449_memory_inner_notes_outlive_their_source.sql": {"store"},
+    "storage/postgres/migrations/0451_world_misreading_and_counted_silence.sql": {"store"},
+    "storage/postgres/migrations/0453_memory_exclusions.sql": {"store"},
+    "storage/postgres/migrations/0461_cognition_owns_affection.sql": {"store"},
+    "core/tests/fixtures/affection_before_0461.sql": {"store"},
+    "core/tests/memory_suite/affection_moves.rs": {"store"},
+    # Dated research records say where these tables were when they were read.
+    "docs/research/2166-long-term-behaviour.md": {"store"},
+    "docs/research/2166-seed-and-rubric.md": {"store"},
+    "docs/research/2188-worker-task-context.md": {"store"},
     # The upgrade notes name what an installed server still holds and what its clients still send.
     "docs/operations/upgrade-domain-names.md": {
         "program", "settings key", "header", "route", "agent folder", "events source", "tool field", "placeholder", "home",

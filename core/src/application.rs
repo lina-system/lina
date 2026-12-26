@@ -1,6 +1,9 @@
+pub mod affection;
 pub mod capture;
+pub mod context;
 pub mod display_rule;
 pub mod evaluation;
+pub mod friendships;
 pub mod inner_deriver;
 pub mod inner_events;
 pub mod inner_layer;
@@ -10,4 +13,5 @@ pub mod relationship_line;
 pub(crate) mod self_refiner;
 pub(crate) mod services;
 pub(crate) mod sessions;
+pub mod tastes;
 pub mod upkeep;

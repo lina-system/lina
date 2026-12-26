@@ -19,7 +19,9 @@ CREATE FUNCTION talk.lowest(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;
 
 
 def tree(tmp_path: Path, files: dict[str, str], allowlist: str = "", migrations: dict[str, str] | None = None) -> Path:
-    for rel, text in {**{f"storage/postgres/migrations/{k}": v for k, v in (migrations or {"0001_a.sql": MIGRATION}).items()},
+    if migrations is None:
+        migrations = {"0001_a.sql": MIGRATION}
+    for rel, text in {**{f"storage/postgres/migrations/{k}": v for k, v in migrations.items()},
                       **files, ".github/domain-boundary-allowlist.txt": allowlist}.items():
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_text(text, encoding="utf-8")
@@ -211,6 +213,28 @@ def crossings(out: str) -> list[str]:
     return [line.removeprefix("new crossing: ") for line in out.splitlines() if line.startswith("new")]
 
 
+def test_rust_sql_without_migrations_keeps_counts_and_detects_new_objects(tmp_path: Path) -> None:
+    repo = tree(tmp_path, {GOALS: (
+        'const A: &str = "SELECT * FROM talk.messages";\n'
+        'const B: &str = "SELECT * FROM talk.messages";\n'
+        'const C: &str = "DELETE FROM capture.originals";\n'
+        'const D: &str = "SELECT world.is_enabled()";\n'
+    )}, allowlist=f"{GOALS} read talk.messages\n", migrations={})
+    code, out = run(repo)
+    assert code == 1 and crossings(out) == [
+        f"{GOALS} call world.is_enabled",
+        f"{GOALS} read talk.messages (allowlist has 1, code has 2)",
+        f"{GOALS} write capture.originals",
+    ], out
+
+
+def test_live_migrations_extend_rust_sql_coverage(tmp_path: Path) -> None:
+    repo = tree(tmp_path, {GOALS: 'const Q: &str = "SELECT * FROM talk.messages JOIN talk.notes USING (id)";\n'},
+                migrations={"0001_a.sql": "CREATE TABLE talk.notes (id bigint);"})
+    code, out = run(repo)
+    assert code == 1 and crossings(out) == [f"{GOALS} read talk.messages", f"{GOALS} read talk.notes"], out
+
+
 @pytest.mark.parametrize(("file", "source", "finding"), [
     ("core/src/adapters/serve/talk.rs", '"SELECT 1 FROM goals.goals"', "read goals.goals"),
     ("core/src/adapters/tools/open.rs", '"SELECT id FROM talk.messages"', "read talk.messages"),
@@ -288,6 +312,26 @@ def test_rust_paths_stop_at_the_other_domains_public_name(tmp_path: Path) -> Non
         "core/src/talk.rs": "pub use internal::notice;",
     })
     assert crossings(run(repo)[1]) == [f"{GOALS} use crate::talk", f"{GOALS} use crate::talk::notice"]
+
+
+def test_cognition_and_world_reach_neither_the_code_nor_the_tables_of_each_other(tmp_path: Path) -> None:
+    feels, met = "core/src/memory/friendships.rs", "core/src/world/encounters.rs"
+    tables = {"0001_a.sql": "CREATE SCHEMA memory; CREATE SCHEMA world; CREATE TABLE memory.friendships (id bigint); "
+                            "CREATE TABLE world.observations (id bigint);"}
+    core = {"core/src/application/friendships.rs": "use crate::{memory::friendships, world::encounters};"}
+    assert run(tree(tmp_path / "joined", core, migrations=tables))[0] == 0
+    code, out = run(tree(tmp_path / "planted", {
+        **core,
+        feels: 'use crate::world::encounters;\nconst Q: &str = "SELECT id FROM world.observations";\n',
+        met: 'use crate::memory::friendships;\nconst Q: &str = "SELECT id FROM memory.friendships";\n',
+    }, migrations=tables))
+    assert code == 1
+    assert crossings(out) == [
+        f"{feels} read world.observations",
+        f"{feels} use crate::world::encounters",
+        f"{met} read memory.friendships",
+        f"{met} use crate::memory::friendships",
+    ]
 
 
 def test_node_can_use_worker_contract_platform_and_retention_types(tmp_path: Path) -> None:

@@ -14,7 +14,7 @@ Reproduce every measured table below with:
 cargo test --locked -p lina-core --test cognition_drift_research -- --test-threads=1 --nocapture
 ```
 
-Harness source: [`core/tests/cognition_drift_research.rs`](../../core/tests/cognition_drift_research.rs). It includes [`core/tests/store_rules/relationship_cases.rs`](../../core/tests/store_rules/relationship_cases.rs), which replays the relationship cases on the real store (Section 8) and needs PostgreSQL with pgvector or Docker, as the other store tests do.
+Harness source: [`core/tests/cognition_drift_research.rs`](https://github.com/lina-system/lina/blob/5075d9bb562b6fdd7488013d9ede10d3bce24775/core/tests/cognition_drift_research.rs). It includes [`core/tests/store_rules/relationship_cases.rs`](https://github.com/lina-system/lina/blob/5075d9bb562b6fdd7488013d9ede10d3bce24775/core/tests/store_rules/relationship_cases.rs), which replays the relationship cases on the real store (Section 8) and needs PostgreSQL with pgvector or Docker, as the other store tests do.
 
 ## 1. Current Production Starting Point Inspected
 

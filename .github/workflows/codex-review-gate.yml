@@ -3,8 +3,9 @@ name: Merge gates
 # Sets four merge gates on a pull request's head commit. During the rename, the trunk gate
 # posts both "dev green" and "main green". The ruleset requires "dev green" until the switch
 # and "main green" after it.
-# The latest trunk push must pass unless a fix removes failures without introducing new
-# ones or an administrator approves the merge. Both dev- and main-prefixed red labels work.
+# A confirmed failure of either Quick or CI on main blocks merges until that workflow
+# passes again, unless a fix removes failures without introducing new ones or an
+# administrator approves the merge. Both dev- and main-prefixed red labels work.
 # The other gates are "Automated review", "Linked issue" and "Manifesto freeze".
 # See docs/development/ci.md for their requirements.
 # Judged by scripts/ci/codex_review_gate.py.
@@ -14,7 +15,7 @@ name: Merge gates
 # public repositories. A pull request's opened, synchronize, reopened, edited, labeled and
 # unlabeled events start Merge gate signal, which has no token and runs nothing. This
 # workflow runs from the default branch when that signal completes, checks out the gate
-# script from the default branch, and judges that one pull request. A finished CI push run of the
+# script from the default branch, and judges that one pull request. A finished CI or Quick push run of the
 # default branch changes both trunk statuses for every open pull request, so it sets those two on them
 # all. A pull request's own finished CI run judges that pull request alone, and a merge
 # group's CI run judges nothing here: its merge_group event does (#451: a sweep for every
@@ -27,7 +28,7 @@ on:
   issue_comment:
     types: [created, edited, deleted]
   workflow_run:
-    workflows: [CI, "Merge gate signal"]
+    workflows: [CI, Quick, "Merge gate signal"]
     types: [completed]
   # The merge queue waits for every required check on its own merge commit.
   # The script still checks itself out from the default branch, so the queued change cannot rewrite the verdict.
@@ -42,7 +43,7 @@ concurrency:
   # newer run of the group replaces a pending one, which judges the same pull request. Only a
   # default branch push's CI run sweeps, in `all`. A CI run that judges nothing gets a group of its own,
   # so it never replaces a pending sweep or a pull request's run (#451).
-  group: merge-gates-${{ github.event.merge_group.head_ref || github.event.pull_request.number || github.event.issue.number || (github.event.workflow_run.name == 'Merge gate signal' && (github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_branch)) || (github.event.workflow_run.name == 'CI' && (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == github.event.repository.default_branch && 'all' || github.event.workflow_run.pull_requests[0].number || format('none-{0}', github.run_id))) || 'all' }}
+  group: merge-gates-${{ github.event.merge_group.head_ref || github.event.pull_request.number || github.event.issue.number || (github.event.workflow_run.name == 'Merge gate signal' && (github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_branch)) || ((github.event.workflow_run.name == 'CI' || github.event.workflow_run.name == 'Quick') && (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == github.event.repository.default_branch && 'all' || github.event.workflow_run.pull_requests[0].number || format('none-{0}', github.run_id))) || 'all' }}
   cancel-in-progress: false
 
 jobs:
@@ -79,7 +80,7 @@ jobs:
           TRIGGER_WORKFLOW: ${{ github.event.workflow_run.name }}
           TRIGGER_RUN_ID: ${{ github.event.workflow_run.id }}
           # A push to the default branch sweeps; a CI run of a pull request names it; any other CI run is neither.
-          CI_SWEEP: ${{ github.event.workflow_run.name == 'CI' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == github.event.repository.default_branch }}
+          CI_SWEEP: ${{ (github.event.workflow_run.name == 'CI' || github.event.workflow_run.name == 'Quick') && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == github.event.repository.default_branch }}
           CI_PR: ${{ github.event.workflow_run.name == 'CI' && github.event.workflow_run.pull_requests[0].number || '' }}
           # Empty unless this run was started by Merge gate signal and the event named the pull request.
           SIGNAL_PR: ${{ github.event.workflow_run.name == 'Merge gate signal' && github.event.workflow_run.pull_requests[0].number || '' }}
@@ -109,6 +110,9 @@ jobs:
                 ;;
             esac
             PR=$SIGNAL_PR
+          fi
+          if [ "$TRIGGER_WORKFLOW" = "Quick" ] && [ "$CI_SWEEP" != "true" ]; then
+            exit 0
           fi
           if [ -z "$PR" ] && [ "$TRIGGER_WORKFLOW" = "CI" ] && [ "$CI_SWEEP" != "true" ]; then
             case "$CI_PR" in

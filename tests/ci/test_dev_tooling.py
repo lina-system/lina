@@ -56,46 +56,29 @@ def _find_free_port() -> int:
 
 
 @pytest.mark.parametrize(
-    ("files", "expected_surfaces", "expected_ids", "forbidden_ids"),
+    ("files", "expected_surfaces", "expected_ids"),
     [
+        (["apps/web/src/app.tsx"], ["app"], ["app-test"]),
+        (["scripts/ci/classify_changes.py"], ["ci_scripts"], ["ci-scripts-pytest"]),
+        (["scripts/dev/verify_plan.py"], ["ci_scripts"], ["ci-scripts-pytest"]),
+        (["docs/development/ci.md"], [], []),
+        (["core/src/lib.rs"], [], []),
+        (["core/src/goals/check.rs"], [], []),
+        (["services/helper/macos/Package.swift"], ["helper"], ["helper-test"]),
+        (["apps/glasses/src/main.ts"], ["app", "glasses"], ["app-test"]),
+        (["services/browser/index.ts"], ["browser", "browser_service"], []),
         (
-            ["apps/web/src/app.tsx"],
-            ["app", "talk"],
-            {"lint-ruff", "lint-agent-text", "lint-skill-homes", "app-test"},
-            {"core-fmt", "core-clippy", "ci-scripts-pytest"},
-        ),
-        (
-            ["scripts/ci/classify_changes.py"],
-            ["ci_scripts", "contract", "core"],
-            {"lint-ruff", "ci-scripts-pytest", "core-fmt", "core-clippy"},
-            {"app-test", "helper-test", "engine-check-ts"},
-        ),
-        (
-            ["docs/development/ci.md"],
-            [],
-            {"lint-ruff", "lint-agent-text", "lint-skill-homes"},
-            {"ci-scripts-pytest", "app-test", "core-fmt", "core-clippy", "helper-test", "library-tests-check", "engine-check-ts"},
-        ),
-        (
-            ["core/src/lib.rs"],
-            ["contract", "core"],
-            {"lint-ruff", "core-fmt", "core-clippy"},
-            {"app-test", "ci-scripts-pytest", "helper-test"},
-        ),
-        (
-            ["core/src/goals/check.rs"],
-            ["arm64", "contract", "core", "macos"],
-            {"core-fmt", "core-clippy"},
-            {"app-test", "helper-test"},
+            [".github/workflows/ci.yml"],
+            ["app", "browser", "browser_service", "ci_scripts", "glasses", "helper"],
+            ["ci-scripts-pytest", "app-test", "helper-test"],
         ),
     ],
-    ids=["app", "ci-scripts", "plain-doc", "crates", "platforms"],
+    ids=["app", "ci-scripts", "dev-scripts", "plain-doc", "crates", "platforms", "helper", "glasses", "browser", "workflow"],
 )
 def test_verify_plan_classifies_surfaces_and_checks(
     files: list[str],
     expected_surfaces: list[str],
-    expected_ids: set[str],
-    forbidden_ids: set[str],
+    expected_ids: list[str],
 ):
     proc = _run_verify_cli("--files", *files)
     assert proc.returncode == 0, proc.stderr
@@ -104,15 +87,14 @@ def test_verify_plan_classifies_surfaces_and_checks(
     assert data["affected_surfaces"] == expected_surfaces
     assert data["changed_files"] == sorted(files)
 
-    command_ids = {item["id"] for item in data["runnable_commands"]}
-    assert expected_ids <= command_ids
-    assert command_ids.isdisjoint(forbidden_ids)
+    command_ids = [item["id"] for item in data["runnable_commands"]]
+    assert command_ids == ["lint-ruff", "lint-agent-text", *expected_ids]
     assert all(item["safe"] is True for item in data["runnable_commands"])
 
 
 def test_verify_plan_json_output_is_order_independent():
-    first = _run_verify_cli("--files", "core/src/lib.rs", "apps/web/src/app.tsx")
-    second = _run_verify_cli("--files", "apps/web/src/app.tsx", "core/src/lib.rs")
+    first = _run_verify_cli("--files", "services/helper/macos/Package.swift", "apps/web/src/app.tsx")
+    second = _run_verify_cli("--files", "apps/web/src/app.tsx", "services/helper/macos/Package.swift")
     assert first.returncode == 0
     assert second.returncode == 0
     assert first.stdout == second.stdout
@@ -146,12 +128,12 @@ def test_default_comparison_follows_checkout_then_event(tmp_path, monkeypatch, b
 def test_verify_plan_counts_both_paths_of_a_rename_across_surfaces(tmp_path: Path, committed: bool):
     repo = tmp_path / "repo"
     (repo / "apps" / "web" / "src").mkdir(parents=True)
-    (repo / "core" / "src").mkdir(parents=True)
+    (repo / "services" / "helper" / "macos").mkdir(parents=True)
     (repo / "apps" / "web" / "src" / "moved.tsx").write_text("export const moved = 1;\n" * 20)
     _git(repo, "init", "-q")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "base")
-    _git(repo, "mv", "apps/web/src/moved.tsx", "core/src/moved.rs")
+    _git(repo, "mv", "apps/web/src/moved.tsx", "services/helper/macos/moved.swift")
     if committed:
         _git(repo, "commit", "-q", "-m", "move across surfaces")
         base = "HEAD~1"
@@ -161,10 +143,10 @@ def test_verify_plan_counts_both_paths_of_a_rename_across_surfaces(tmp_path: Pat
     changed = verify_plan.collect_git_changed_files(base, repo_root=repo)
     plan = verify_plan.build_plan(list(changed), base=base)
 
-    assert set(plan.changed_files) == {"apps/web/src/moved.tsx", "core/src/moved.rs"}
-    assert {"app", "core"} <= set(plan.affected_surfaces)
+    assert set(plan.changed_files) == {"apps/web/src/moved.tsx", "services/helper/macos/moved.swift"}
+    assert {"app", "helper"} == set(plan.affected_surfaces)
     command_ids = {item["id"] for item in plan.runnable_commands}
-    assert {"app-test", "core-clippy"} <= command_ids
+    assert {"app-test", "helper-test"} <= command_ids
 
 
 def test_verify_plan_run_propagates_pass_and_fail(tmp_path: Path, monkeypatch, capsys):

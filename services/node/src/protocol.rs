@@ -252,8 +252,6 @@ fn encode_b64<S: serde::Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Erro
 pub enum Next {
     Ask(PreviewAsk),
     Idle,
-    /// The claim no longer holds the run.
-    Stale,
 }
 
 #[derive(Deserialize)]
@@ -427,6 +425,7 @@ pub struct Core {
 pub enum Release {
     Disk,
     Unavailable,
+    MissingCommit(String),
     NotHanded,
     CheckoutFailed,
 }
@@ -601,6 +600,9 @@ impl Core {
         let body = match reason {
             Release::Disk => json!({"disk_refused":held}),
             Release::Unavailable => json!({"release":held}),
+            Release::MissingCommit(commit) => {
+                json!({"release":held,"missing_commit":commit})
+            }
             Release::NotHanded => json!({"release":held,"not_handed":true}),
             Release::CheckoutFailed => json!({"checkout_failed":held}),
         };
@@ -874,7 +876,6 @@ impl Core {
         match resp.status() {
             StatusCode::OK => Ok(Next::Ask(resp.json().await?)),
             StatusCode::NO_CONTENT => Ok(Next::Idle),
-            StatusCode::CONFLICT => Ok(Next::Stale),
             status => Err(CallError::Status(status)),
         }
     }

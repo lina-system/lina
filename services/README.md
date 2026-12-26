@@ -8,8 +8,8 @@ Programs and device hosts owned by the `services` product module.
 
 - Owns `node/` (`lina-node` worker node), `telegram/` (`lina-telegram` bridge), `helper/macos/` (the signed macOS companion `lina-helper` that controls the owner's screen under core permissions and yields immediately on owner input), and `browser/` (the browser host `lina-browser-host`).
 - `lina-node` and `lina-telegram` build as separate workspace crates under `services/node/` and `services/telegram/`.
-- Deployment recipes live outside runtime services under `deploy/server/` and `deploy/slot/`. The development mock gateway lives under `tests/mock-gateway/`.
-- Allowed outbound module dependencies: `contracts/`, `core/`, `agent-runtime/`.
+- LINA keeps deployment recipes under `deploy/server/` and `deploy/slot/`. Psyche maintains the [development mock gateway](https://github.com/thisisjun786/psyche/tree/995242520892a07d3242651888b3018eab69d300/tests/mock-gateway).
+- Allowed outbound module dependencies: `contracts`, `core`, and [Psyche's agent runtime](https://github.com/thisisjun786/psyche/tree/995242520892a07d3242651888b3018eab69d300/agent-runtime).
 
 ## Physical entry points
 

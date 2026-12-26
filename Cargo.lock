@@ -1279,14 +1279,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lina-cognition"
-version = "0.1.0-alpha.2"
-dependencies = [
- "serde_json",
- "uuid",
-]
-
-[[package]]
 name = "lina-core"
 version = "0.1.0-alpha.2"
 dependencies = [
@@ -1309,10 +1301,7 @@ dependencies = [
  "image",
  "jsonschema",
  "libc",
- "lina-cognition",
  "lina-core",
- "lina-mock-magpie",
- "lina-storage",
  "num-bigint 0.5.1",
  "p256",
  "percent-encoding",
@@ -1336,14 +1325,6 @@ dependencies = [
  "url",
  "uuid",
  "zeroize",
-]
-
-[[package]]
-name = "lina-mock-magpie"
-version = "0.1.0-alpha.2"
-dependencies = [
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -1375,31 +1356,6 @@ dependencies = [
  "url",
  "uuid",
  "webpki-roots",
-]
-
-[[package]]
-name = "lina-storage"
-version = "0.1.0-alpha.2"
-dependencies = [
- "axum",
- "base16ct",
- "base64 0.23.1",
- "chrono",
- "deadpool-postgres",
- "futures-util",
- "getrandom 0.4.4",
- "hmac",
- "regex",
- "reqwest",
- "rustls",
- "serde",
- "sha2",
- "subtle",
- "thiserror",
- "tokio",
- "tokio-postgres",
- "url",
- "uuid",
 ]
 
 [[package]]

@@ -21,7 +21,7 @@ Start UI changes in the [canonical prototype](prototype/README.md). Run its [che
 
 [Agent roles](../AGENT-ROLES.md) ([한국어](../AGENT-ROLES.ko.md)) explains who owns a result. [Assignment examples](agent-roles-guide.md) ([한국어](agent-roles-guide.ko.md)) show what to ask a colleague and what to verify in the answer.
 
-For a reusable entry, follow the [Larnax guide](../../toolbox/LIBRARY-GUIDE.md) ([한국어](../../toolbox/LIBRARY-GUIDE.ko.md)).
+For a reusable entry, follow the [Larnax guide](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/LIBRARY-GUIDE.md) ([한국어](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/LIBRARY-GUIDE.ko.md)).
 
 ## Required sections
 

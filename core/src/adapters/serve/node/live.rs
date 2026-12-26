@@ -2,9 +2,20 @@ use super::{MachineId, Refusal};
 pub(super) use crate::goals::sizing::capacity::Live;
 use crate::goals::sizing::capacity::{Offer, Pressure};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::time::SystemTime;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, SystemTime};
 use uuid::Uuid;
+
+const RELEASE_BACKOFF_BASE: Duration = Duration::from_secs(5);
+const RELEASE_BACKOFF_MAX: Duration = Duration::from_secs(300);
+const RELEASE_BACKOFF_TTL: Duration = Duration::from_secs(1800);
+
+struct ReleaseBackoff {
+    offer: String,
+    count: u32,
+    until: Option<SystemTime>,
+    updated: SystemTime,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -62,6 +73,7 @@ pub(in crate::adapters::serve) struct Reports {
     current: HashMap<Uuid, (SystemTime, Option<Offer>)>,
     reclaims: HashMap<(Uuid, Uuid, i64), CleanupReport>,
     limited: HashMap<Uuid, String>,
+    release_backoffs: HashMap<(Uuid, Uuid), ReleaseBackoff>,
     pub(super) idle: HashMap<Uuid, super::wait::Idle>,
     /// By name, what the machines that run no node last reported.
     pub(in crate::adapters::serve) machines:
@@ -107,6 +119,7 @@ impl Reports {
             current: HashMap::new(),
             reclaims: HashMap::new(),
             limited: HashMap::new(),
+            release_backoffs: HashMap::new(),
             idle: HashMap::new(),
             machines: HashMap::new(),
         }
@@ -171,11 +184,77 @@ impl Reports {
             .collect()
     }
 
+    pub(super) fn record_release_backoff(
+        &mut self,
+        machine: MachineId,
+        run: Uuid,
+        offer: String,
+        immediate: bool,
+        now: SystemTime,
+    ) {
+        self.release_backoffs.retain(|_, entry| {
+            !now.duration_since(entry.updated)
+                .is_ok_and(|age| age > RELEASE_BACKOFF_TTL)
+        });
+        let entry = self
+            .release_backoffs
+            .entry((machine.0, run))
+            .or_insert_with(|| ReleaseBackoff {
+                offer: offer.clone(),
+                count: 0,
+                until: None,
+                updated: now,
+            });
+        if entry.offer == offer {
+            entry.count = entry.count.saturating_add(1);
+        } else {
+            entry.offer = offer;
+            entry.count = 1;
+        }
+        entry.updated = now;
+        if immediate {
+            let shift = entry.count.saturating_sub(1).min(6);
+            let delay = RELEASE_BACKOFF_BASE
+                .saturating_mul(1u32 << shift)
+                .min(RELEASE_BACKOFF_MAX);
+            entry.until = Some(now + delay);
+        } else if entry.count >= 2 {
+            let shift = (entry.count - 2).min(6);
+            let delay = RELEASE_BACKOFF_BASE
+                .saturating_mul(1u32 << shift)
+                .min(RELEASE_BACKOFF_MAX);
+            entry.until = Some(now + delay);
+        } else {
+            entry.until = None;
+        }
+    }
+
+    pub(super) fn backed_off(&self, now: SystemTime) -> HashSet<(Uuid, Uuid)> {
+        self.release_backoffs
+            .iter()
+            .filter_map(|(&key, entry)| entry.until.is_some_and(|until| until > now).then_some(key))
+            .collect()
+    }
+
+    pub(super) fn next_backoff(&self, machine: MachineId, now: SystemTime) -> Option<Duration> {
+        self.release_backoffs
+            .iter()
+            .filter(|&(&(m, _), _)| m == machine.0)
+            .filter_map(|(_, entry)| entry.until?.duration_since(now).ok())
+            .filter(|d| !d.is_zero())
+            .min()
+    }
+
+    pub(super) fn clear_release_backoff(&mut self, run: Uuid) {
+        self.release_backoffs.retain(|&(_, r), _| r != run);
+    }
+
     pub(in crate::adapters::serve) fn forget(&mut self, machine: MachineId) {
         self.idle.remove(&machine.0);
         self.current.remove(&machine.0);
         self.limited.remove(&machine.0);
         self.reclaims.retain(|&(m, _, _), _| m != machine.0);
+        self.release_backoffs.retain(|&(m, _), _| m != machine.0);
     }
 
     pub(in crate::adapters::serve) fn timestamps(&self) -> serde_json::Value {
@@ -206,5 +285,60 @@ impl Reports {
             .iter()
             .map(|(&id, (at, live))| (id, (*at, live.is_some())))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn release_backoff_handles_immediate_repeated_reset_and_cleanup() {
+        let mut reports = Reports::new(Duration::from_secs(60));
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let m1 = MachineId(Uuid::new_v4());
+        let m2 = MachineId(Uuid::new_v4());
+        let run = Uuid::new_v4();
+
+        // Immediate (missing_commit): 5s, 10s, ..., capped at 300s.
+        reports.record_release_backoff(m1, run, "o1".into(), true, now);
+        assert!(reports.backed_off(now).contains(&(m1.0, run)));
+        assert_eq!(reports.next_backoff(m1, now), Some(Duration::from_secs(5)));
+        reports.record_release_backoff(m1, run, "o1".into(), true, now);
+        assert_eq!(reports.next_backoff(m1, now), Some(Duration::from_secs(10)));
+        for _ in 0..8 {
+            reports.record_release_backoff(m1, run, "o1".into(), true, now);
+        }
+        assert_eq!(
+            reports.next_backoff(m1, now),
+            Some(Duration::from_secs(300))
+        );
+        // Changed offer resets to 5s.
+        reports.record_release_backoff(m1, run, "o2".into(), true, now);
+        assert_eq!(reports.next_backoff(m1, now), Some(Duration::from_secs(5)));
+
+        // Plain release (no missing_commit): first release has no delay; second identical backs off 5s.
+        reports.record_release_backoff(m2, run, "o1".into(), false, now);
+        assert!(!reports.backed_off(now).contains(&(m2.0, run)));
+        assert_eq!(reports.next_backoff(m2, now), None);
+        reports.record_release_backoff(m2, run, "o1".into(), false, now);
+        assert!(reports.backed_off(now).contains(&(m2.0, run)));
+        assert_eq!(reports.next_backoff(m2, now), Some(Duration::from_secs(5)));
+        reports.record_release_backoff(m2, run, "o1".into(), false, now);
+        assert_eq!(reports.next_backoff(m2, now), Some(Duration::from_secs(10)));
+        // Changed offer resets plain release to count 1 (no delay).
+        reports.record_release_backoff(m2, run, "o2".into(), false, now);
+        assert!(!reports.backed_off(now).contains(&(m2.0, run)));
+        assert_eq!(reports.next_backoff(m2, now), None);
+
+        // Clear and forget.
+        reports.record_release_backoff(m2, run, "o2".into(), false, now);
+        assert!(reports.backed_off(now).contains(&(m2.0, run)));
+        reports.clear_release_backoff(run);
+        assert!(reports.backed_off(now).is_empty());
+
+        reports.record_release_backoff(m1, run, "o1".into(), true, now);
+        reports.forget(m1);
+        assert_eq!(reports.next_backoff(m1, now), None);
     }
 }

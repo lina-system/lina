@@ -1,13 +1,7 @@
-"""Tests for scripts/ci/classify_changes.py.
-
-Check some common patterns of file modifications and the CI lanes they should run.
-We should always fail open. We may run a lane we didn't need, never skip one a
-change could have broken.
-"""
+"""Check exact CI lane selection and fail-open behavior for unavailable diffs."""
 
 from __future__ import annotations
 
-import importlib.util
 import io
 import json
 import subprocess
@@ -17,304 +11,225 @@ from pathlib import Path
 import pytest
 from ruamel.yaml import YAML
 
+from scripts.ci import classify_changes as classifier
+
 _REPO = Path(__file__).resolve().parents[2]
-_PATH = _REPO / "scripts" / "ci" / "classify_changes.py"
-_spec = importlib.util.spec_from_file_location("classify_changes", _PATH)
-if _spec is None or _spec.loader is None:
-    raise ImportError("Failed to load classify_changes.py")
-_mod = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_mod)
-classify = _mod.classify
-pull_request_changed_files = _mod.pull_request_changed_files
-pull_request_labels = _mod.pull_request_labels
-main = _mod.main
-
-LANES = ("helper", "macos", "arm64", "ci_scripts", "core", "app", "contract", "engine", "engine_rs", "library", "browser", "talk", "glasses")
+LANES = {"helper", "ci_scripts", "app", "glasses", "browser", "browser_service"}
+APP = {"app", "glasses"}
+BROWSER = {"browser", "browser_service"}
 
 
-def _lanes(*on: str) -> dict[str, bool]:
-    """The lanes named, plus ``core`` and ``contract``: the Rust tests on Linux and the turns on the real engine
-    run for every path outside apps/."""
-    assert set(on) <= set(LANES)
-    return {lane: lane in on or lane in ("core", "contract") for lane in LANES}
+def _flags(selected):
+    return {lane: lane in selected for lane in LANES}
 
 
-def _only(*on: str) -> dict[str, bool]:
-    assert set(on) <= set(LANES)
-    return {lane: lane in on for lane in LANES}
+@pytest.mark.parametrize("files,selected", [
+    (["README.md", "docs/guide.md", "AGENTS.md", ".agents/skills/delivery/SKILL.md", "changelog.d/1.md"], set()),
+    (["apps/README.md", "apps/native/README.md", "services/helper/macos/README.md",
+      "services/helper/macos/unlock/README.md"], set()),
+    (["Cargo.toml"], APP),
+    (["apps/glasses/src/lens.ts"], APP),
+    (["apps/glasses/vitest.glasses.config.ts"], APP),
+    (["scripts/ci/browser-apt.sh"], {"ci_scripts"} | BROWSER | APP),
+    (["services/helper/macos/app/Sources/HelperApp/main.swift"], {"helper"}),
+    (["contracts/masking/inputs.json"], {"helper"}),
+    (["scripts/ci/classify_changes.py"], {"ci_scripts"}),
+    (["scripts/ci/check_arch_doc_links.py"], {"ci_scripts"}),
+    (["scripts/dev/verify_plan.py"], {"ci_scripts"}),
+    (["scripts/trunk.py"], {"ci_scripts"}),
+    (["deploy/server/install.sh"], {"ci_scripts"}),
+    (["tests/ci/test_macos_lane.py"], {"ci_scripts"}),
+    (["tests/design-eval/correction/judge.mjs", "tests/design-eval/README.md"], {"ci_scripts"}),
+    (["scripts/ci/codex_review_gate.py"], {"ci_scripts"}),
+    ([".github/workflows/ci.yml"], LANES),
+    ([".github/actions/retry/action.yml"], LANES),
+    ([".github/workflows/codex-review-gate.yml"], {"ci_scripts"}),
+    ([".github/blob-size-allowlist.txt"], {"ci_scripts"}),
+    (["apps/web/src/app.tsx", "apps/native/app/src/macos.rs"], {"app"}),
+    (["contracts/openapi/goals.yaml"], APP),
+    (["contracts/openapi/other.json"], set()),
+    (["contracts/models/efforts.json"], APP),
+    (["docs/design/tokens.json"], APP),
+    (["tests/browser/src/tasks/tabs.ts", "tests/browser/package-lock.json"], BROWSER),
+    (["services/browser/package.json"], BROWSER),
+    (["apps/web/src/app.tsx", "contracts/masking/inputs.json", "services/browser/test/gate.ts"], BROWSER | {"app", "helper"}),
+    ([], LANES),
+    (["", "  "], LANES),
+])
+def test_classify(files, selected):
+    assert classifier.classify(files) == _flags(selected)
 
 
-EVERY = _lanes(*LANES)
-# The targeted checks have their own inputs even on CI edits.
-GITHUB = ("helper", "macos", "arm64", "ci_scripts", "app", "engine", "engine_rs", "library", "talk")
-
-CASES = {
-    "plain docs → no lane": (["README.md", "docs/guide.md", "AGENTS.md", ".agents/skills/delivery/SKILL.md", "changelog.d/1.md"], _only()),
-    "module readmes → no lane": ([
-        "apps/README.md", "agent-runtime/README.md", "services/helper/macos/README.md",
-        "toolbox/README.md", "storage/README.md", "cognition-engine/README.md", "core/README.md",
-    ], _only()),
-    "embedded kits readme → library + core + contract": (["toolbox/kits/README.md"], _lanes("library")),
-    "engine wire doc → core + contract": (["docs/core/engine.md"], _lanes()),
-    "embedded base prompt → core + contract": (["agents/prompts/base/how-lina-works.md"], _lanes()),
-    "embedded core doc → core + contract": (["core/src/goals/session.md"], _lanes()),
-    "rust core → core + contract": (["core/src/lib.rs"], _lanes()),
-    "core tests → check engine coverage": (["core/src/lib.rs", "core/tests/engine_wire.rs"], _lanes("ci_scripts")),
-    "core targets → check engine coverage": (["core/Cargo.toml"], _lanes("ci_scripts")),
-    "storage manifest → check engine coverage": (["storage/Cargo.toml"], _lanes("ci_scripts")),
-    "cognition manifest → check engine coverage": (["cognition-engine/Cargo.toml"], _lanes("ci_scripts")),
-    "node manifest → check engine coverage": (["services/node/Cargo.toml"], _lanes("ci_scripts")),
-    "telegram manifest → check engine coverage": (["services/telegram/Cargo.toml"], _lanes("ci_scripts")),
-    "workspace lock and toolchain": (["Cargo.lock", "rust-toolchain.toml"], _lanes()),
-    "lens build version": (["Cargo.toml"], _lanes("glasses")),
-    "lens source": (["apps/glasses/src/lens.ts"], _only("app", "talk", "glasses")),
-    "lens config": (["apps/glasses/vitest.glasses.config.ts"], _only("app", "talk", "glasses")),
-    "browser setup": (["scripts/ci/browser-apt.sh"], _lanes("ci_scripts", "browser", "glasses")),
-    "mock model → engine + talk": (["tests/mock-gateway/src/lib.rs"], _lanes("engine", "talk")),
-    # The real-core browser test follows the app and the core's talk routes, and nothing else of the core.
-    "talk routes → talk": (["core/src/adapters/serve/talk.rs", "core/src/talk/history.rs", "scripts/mock-core.sh"],
-                           _lanes("talk")),
-    "store migration → nothing": (["storage/postgres/migrations/0001_memory_messages.sql"], _lanes()),
-    "storage crate → core + contract": (["storage/src/store.rs"], _lanes()),
-    "LINA Helper source → helper": (["services/helper/macos/app/Sources/HelperApp/main.swift"], _lanes("helper")),
-    "CI script → ci_scripts": (["scripts/ci/classify_changes.py"], _lanes("ci_scripts")),
-    "CI runner script → ci_scripts + core + contract": (["scripts/ci/cargo_test_parallel.py"], _lanes("ci_scripts")),
-    "CI lint check → ci_scripts alone": (["scripts/ci/check_arch_doc_links.py"], _only("ci_scripts")),
-    "library check → ci_scripts + library": (["scripts/ci/check_library_tests.py"],
-                                             _lanes("ci_scripts", "library")),
-    "rust fmt check → ci_scripts + core + contract": (["scripts/ci/check_rust_fmt.py"], _lanes("ci_scripts")),
-    "skill script → ci_scripts + library": (["toolbox/skills/dedash/scripts/find.mjs"], _lanes("ci_scripts", "library")),
-    "skill reach script → ci_scripts": (["scripts/dev/skill_reach.py"], _lanes("ci_scripts")),
-    "skill reach cases → ci_scripts": (["scripts/dev/skill_reach_cases.json"], _lanes("ci_scripts")),
-    "CI test → ci_scripts alone": (["tests/ci/test_macos_lane.py"], _only("ci_scripts")),
-    "review gate → ci_scripts alone": (["scripts/ci/codex_review_gate.py"], _only("ci_scripts")),
-    "ci workflow → github lanes": ([".github/workflows/ci.yml"], _lanes(*GITHUB)),
-    "composite action → github lanes": ([".github/actions/retry/action.yml"], _lanes(*GITHUB)),
-    "other workflow → ci_scripts alone": ([".github/workflows/codex-review-gate.yml"], _only("ci_scripts")),
-    "other .github data → ci_scripts alone": ([".github/blob-size-allowlist.txt"], _only("ci_scripts")),
-    # The app is its own: no core lane, whatever a path under it is called.
-    "app → app alone": (["apps/web/src/app.tsx", "apps/native/app/src/macos.rs"],
-                        _lanes("app", "talk") | {"core": False, "contract": False}),
-    "API schema → app too": (["contracts/openapi/goals.yaml"], _lanes("app", "talk", "glasses")),
-    # The engine lane runs engine builds/checks/tests alongside the contract jobs, without core.
-    "engine → engine + contract": (["agent-runtime/crates/natives/src/desktop/macos/mod.rs", "agent-runtime/python/x.py",
-                                    "agent-runtime/Cargo.lock"], _lanes("engine", "engine_rs") | {"core": False}),
-    "engine TS only → engine without engine_rs": (["agent-runtime/lina/entry.ts"], _lanes("engine") | {"core": False}),
-    "engine Rust config → engine + engine_rs": (["agent-runtime/rustfmt.toml", "agent-runtime/scripts/run-rs-task.ts"],
-                                                _lanes("engine", "engine_rs") | {"core": False}),
-    # The browser task suite is its own Node package: no Rust or engine contract run.
-    "browser suite → browser alone": (["tests/browser/src/tasks/tabs.ts", "tests/browser/package-lock.json"],
-                                      _only("browser")),
-    "design evaluation → library alone": (["tests/design-eval/correction/judge.mjs", "tests/design-eval/README.md"],
-                                          _only("library")),
-    # Fail open: empty / blank diffs run everything.
-    "empty diff → all": ([], EVERY),
-    "blank lines → all": (["", "  "], EVERY),
-}
-
-
-@pytest.mark.parametrize("files,expected", CASES.values(), ids=CASES.keys())
-def test_classify(files, expected):
-    assert classify(files) == expected
-
-
-def _main_output(monkeypatch, capsys, paths: list[str]) -> list[str]:
-    """main() on a pull request diff with no labels: the lines it prints."""
-    monkeypatch.setattr(_mod, "pull_request_labels", list)
+def _main_output(monkeypatch, capsys, paths, event="pull_request", labels=()):
+    monkeypatch.setattr(classifier, "pull_request_labels", lambda: labels)
     monkeypatch.setattr(sys, "stdin", io.StringIO("".join(f"{p}\n" for p in paths)))
-    monkeypatch.setenv("EVENT_NAME", "pull_request")
+    monkeypatch.setenv("EVENT_NAME", event)
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
-    assert main() == 0
-    return capsys.readouterr().out.splitlines()
+    monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
+    assert classifier.main() == 0
+    return set(capsys.readouterr().out.splitlines())
 
 
-@pytest.mark.parametrize("paths,ci_scripts", [
-    (["core/src/lib.rs", "Cargo.lock", "rust-toolchain.toml"], "false"),
-    (["storage/postgres/migrations/0004_work.sql", "storage/postgres/compose.yaml"], "false"),
-    ([".github/workflows/ci.yml"], "true"),
-    (["tests/ci/test_classify_changes.py"], "true"),
-], ids=["rust-only", "store-only", "workflow", "ci-test"])
-def test_main_starts_the_ci_script_tests_for_their_own_files(monkeypatch, capsys, paths, ci_scripts):
-    assert f"ci_scripts={ci_scripts}" in _main_output(monkeypatch, capsys, paths)
+def _expected(selected, *, full=False, red_fix=False):
+    flags = _flags(selected) | {"full": full, "dev_red_fix": red_fix}
+    return {f"{key}={str(on).lower()}" for key, on in flags.items()}
 
 
-def test_a_compiler_bump_alone_still_runs_rust_on_macos(monkeypatch, capsys):
-    """rust-toolchain.toml is the only place a compiler bump touches (#1552)."""
-    assert "macos=true" in _main_output(monkeypatch, capsys, ["rust-toolchain.toml"])
+@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+@pytest.mark.parametrize("path", [
+    ".github/ci-stages.yml", ".github/workflows/ci.yml", ".github/actions/detect-changes/action.yml",
+    "rust-toolchain.toml", ".config/nextest.toml", "apps/native/.cargo/config.toml",
+    "scripts/ci/check_old_names.py", "scripts/ci/codex_review_gate.py", "scripts/ci/revert_run.py",
+    "scripts/ci/queue_tested.py", "scripts/ci/flaky_checks.py", "scripts/ci/classify_changes.py",
+    "scripts/ci/browser-apt.sh", "scripts/ci/new_runner.py", "deploy/server/install.sh",
+    "services/helper/macos/app/Sources/HelperCore/excluded-apps.txt",
+    ".github/workflows/release.yml", ".github/release-milestones.json",
+    "scripts/release/about.toml", "LICENSES/release-notices.txt",
+])
+def test_sensitive_changes_run_every_area(monkeypatch, capsys, event, path):
+    assert _main_output(monkeypatch, capsys, ["README.md", path], event) == _expected(LANES, full=True)
 
 
-@pytest.mark.parametrize("path", [".config/nextest.toml", "scripts/ci/cargo_test_parallel.py"])
-def test_what_writes_and_reads_the_macos_archive_runs_rust_on_macos(monkeypatch, capsys, path):
-    assert "macos=true" in _main_output(monkeypatch, capsys, [path])
+@pytest.mark.parametrize("path", [
+    "services/helper/macos/Makefile", "apps/native/app/macos/bundle.sh",
+    "apps/native/app/ios/Info.plist", "apps/native/app/src/Helper.swift",
+    "apps/native/app/src/windows-branding.ts", "services/browser/src/linux.ts",
+    "apps/native/app/src/darwin_path.rs", "apps/native/app/src/launchd_agent.rs",
+    "apps/scripts/keychain.py", "apps/native/app/src/landlock.rs",
+])
+def test_os_specific_pr_runs_every_area_beside_a_guide_and_a_check(monkeypatch, capsys, path):
+    paths = ["scripts/ci/check_anti_slop.py", "services/helper/macos/AGENTS.md", path]
+    assert _main_output(monkeypatch, capsys, paths) == _expected(LANES, full=True)
 
 
-@pytest.mark.parametrize("paths,core,app", [
-    (["apps/web/src/screens/talk.tsx", "apps/native/app/src/macos.rs", "apps/package-lock.json"], "false", "true"),
-    (["core/src/lib.rs"], "true", "false"),
-    (["README.md"], "false", "false"),
-    (["docs/core/engine.md"], "true", "false"),
-    (["contracts/openapi/goals.yaml"], "true", "true"),
-    (["contracts/openapi/other.json"], "true", "false"),
-    (["storage/postgres/compose.yaml"], "true", "true"),
-    (["storage/postgres/migrations/0004_work.sql"], "true", "false"),
-    (["core/src/lib.rs", "apps/client/src/api/goals.generated.ts"], "true", "true"),
-    ([], "true", "true"),
-], ids=["app-only", "core-only", "docs-only", "engine-doc", "api-schema", "other-api-file", "postgres-image", "migration", "both", "empty-diff"])
-def test_main_splits_the_app_from_the_core(monkeypatch, capsys, paths, core, app):
-    out = _main_output(monkeypatch, capsys, paths)
-    assert f"core={core}" in out
-    assert f"app={app}" in out
+@pytest.mark.parametrize("path,selected", [
+    ("services/helper/macos/AGENTS.md", {"helper"}),
+    ("services/helper/macos/README.md", set()),
+    ("services/helper/macos/docs/capture.md", {"helper"}),
+    (".github/actions/test-image/README.md", {"ci_scripts"}),
+    ("scripts/ci/AGENTS.md", {"ci_scripts"}),
+    ("deploy/server/README.md", set()),
+    ("scripts/release/notes.txt", {"ci_scripts"}),
+])
+def test_guides_in_sensitive_folders_do_not_expand_a_pr(monkeypatch, capsys, path, selected):
+    assert _main_output(monkeypatch, capsys, [path]) == _expected(selected)
 
 
-@pytest.mark.parametrize("paths,core,contract", [
-    (["agent-runtime/lina/entry.ts"], "false", "true"),
-    (["core/src/adapters/wire/session.rs"], "true", "true"),
-    (["core/src/store.rs"], "true", "true"),
-    (["apps/web/src/app.tsx"], "false", "false"),
-    ([], "true", "true"),
-], ids=["engine-only", "wire", "other-core-file", "app-only", "empty-diff"])
-def test_main_runs_the_engine_contract_for_the_engine_and_for_every_core_change(
-        monkeypatch, capsys, paths, core, contract):
-    out = _main_output(monkeypatch, capsys, paths)
-    assert f"core={core}" in out
-    assert f"contract={contract}" in out
+@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+@pytest.mark.parametrize("path,selected", [
+    ("scripts/ci/check_anti_slop.py", {"ci_scripts"}),
+    ("tests/ci/test_classify_changes.py", {"ci_scripts"}),
+    ("README.md", set()),
+    ("apps/web/src/screens/talk.tsx", APP),
+    ("apps/package-lock.json", APP),
+    ("apps/client/src/api/goals.generated.ts", APP),
+    ("apps/web/src/app.tsx", {"app"}),
+    ("contracts/openapi/goals.yaml", APP),
+    ("contracts/openapi/other.json", set()),
+    ("tests/browser/src/desktop/macos.ts", BROWSER),
+    ("services/browser/src/gate.ts", BROWSER),
+])
+def test_ordinary_changes_remain_selective(monkeypatch, capsys, path, selected, event):
+    assert _main_output(monkeypatch, capsys, [path], event) == _expected(selected)
 
 
-def test_a_browser_suite_path_named_for_macos_starts_no_macos_run(monkeypatch, capsys):
-    """tests/browser is its own Node package, whatever a file under it is called."""
-    out = _main_output(monkeypatch, capsys, ["tests/browser/src/desktop/macos.ts"])
-    assert "macos=false" in out
-    assert "browser=true" in out
-
-
-def test_an_app_change_starts_no_core_suite(monkeypatch, capsys):
-    """A path under apps/ is the app's alone, whatever its name: no Rust on Linux or macOS."""
-    out = _main_output(monkeypatch, capsys, ["apps/native/app/src/macos.rs", "apps/scripts/keychain.py"])
-    assert "core=false" in out
-    assert "macos=false" in out
+@pytest.mark.parametrize("event", ["push", "schedule", "workflow_dispatch", "unknown", ""])
+def test_full_events_ignore_a_narrow_diff(monkeypatch, capsys, event):
+    assert _main_output(monkeypatch, capsys, ["README.md"], event) == _expected(LANES, full=True)
 
 
 def test_every_lane_reaches_the_composite_action():
-    """The action is the one surface every consumer reads, so it must carry all of them."""
-    yaml = YAML(typ="safe")
-    action = yaml.load(
-        (_REPO / ".github/actions/detect-changes/action.yml").read_text(encoding="utf-8-sig"))
-    assert set(action["outputs"]) == set(LANES) | {"dev_red_fix"}
-    assert set(LANES) == set(classify(["README.md"]))
+    action = YAML(typ="safe").load((_REPO / ".github/actions/detect-changes/action.yml").read_text(encoding="utf-8-sig"))
+    assert set(action["outputs"]) == LANES | {"dev_red_fix", "full"}
+    for lane, output in action["outputs"].items():
+        assert output["value"] == "${{ steps.classify.outputs." + lane + " }}"
+    assert set(classifier.classify(["README.md"])) == LANES
 
 
-def _write_event(tmp_path, number: int | None = 88442) -> Path:
-    payload = {"pull_request": {"number": number}} if number is not None else {}
+def _event(tmp_path, monkeypatch, payload, name="pull_request"):
     path = tmp_path / "event.json"
     path.write_text(json.dumps(payload), encoding="utf-8")
-    return path
-
-
-def test_pull_request_changed_files_skips_non_pr_events(monkeypatch):
-    monkeypatch.setenv("EVENT_NAME", "push")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(path))
+    monkeypatch.setenv("EVENT_NAME", name)
     monkeypatch.setenv("REPO", "lina-system/lina-next")
-    assert pull_request_changed_files() == []
 
 
-def test_pull_request_changed_files_skips_without_pr_number(tmp_path, monkeypatch):
-    monkeypatch.setenv("EVENT_NAME", "pull_request")
-    monkeypatch.setenv("REPO", "lina-system/lina-next")
-    monkeypatch.setenv("GITHUB_EVENT_PATH", str(_write_event(tmp_path, number=None)))
-    assert pull_request_changed_files() == []
+@pytest.mark.parametrize("event", ["push", "merge_group", "pull_request"])
+def test_pull_request_changed_files_skips_without_pr_context(tmp_path, monkeypatch, event):
+    _event(tmp_path, monkeypatch, {} if event == "pull_request" else {"pull_request": {"number": 7}}, event)
+    monkeypatch.setattr(classifier, "_gh_lines", lambda *args: pytest.fail("unexpected PR files request"))
+    assert classifier.pull_request_changed_files() == []
 
 
-def test_pull_request_changed_files_parses_gh_output(tmp_path, monkeypatch):
-    monkeypatch.setenv("EVENT_NAME", "pull_request")
-    monkeypatch.setenv("REPO", "lina-system/lina-next")
-    monkeypatch.setenv("GITHUB_EVENT_PATH", str(_write_event(tmp_path)))
+@pytest.mark.parametrize("code", [0, 1])
+def test_pull_request_changed_files_parses_gh_output_only_on_success(tmp_path, monkeypatch, code):
+    _event(tmp_path, monkeypatch, {"pull_request": {"number": 7}})
 
-    def fake_run(*args, **kwargs):
-        return subprocess.CompletedProcess(args[0], 0, stdout="core/src/lib.rs\nREADME.md\n", stderr="")
+    def fake_run(args, **kwargs):
+        assert args == ["gh", "api", "--paginate", "repos/lina-system/lina-next/pulls/7/files", "--jq",
+                        ".[] | .filename, (.previous_filename // empty)"]
+        return subprocess.CompletedProcess(args, code, stdout="apps/web/src/app.tsx\nREADME.md\n")
 
-    monkeypatch.setattr(_mod.subprocess, "run", fake_run)
-    assert pull_request_changed_files() == ["core/src/lib.rs", "README.md"]
-
-
-def test_pull_request_changed_files_returns_empty_when_gh_fails(tmp_path, monkeypatch):
-    monkeypatch.setenv("EVENT_NAME", "pull_request")
-    monkeypatch.setenv("REPO", "lina-system/lina-next")
-    monkeypatch.setenv("GITHUB_EVENT_PATH", str(_write_event(tmp_path)))
-
-    def fake_run(*args, **kwargs):
-        return subprocess.CompletedProcess(args[0], 1, stdout="", stderr="gh: Not Found")
-
-    monkeypatch.setattr(_mod.subprocess, "run", fake_run)
-    assert pull_request_changed_files() == []
+    monkeypatch.setattr(classifier.subprocess, "run", fake_run)
+    expected = ["apps/web/src/app.tsx", "README.md"] if code == 0 else []
+    assert classifier.pull_request_changed_files() == expected
 
 
 def test_main_recovers_pr_files_instead_of_fail_open(monkeypatch, capsys):
     """A fork compare 404 must not turn every lane on for a narrow change."""
-    monkeypatch.setattr(
-        _mod,
-        "pull_request_changed_files",
-        lambda: ["core/src/lib.rs", "README.md"],
-    )
-    monkeypatch.setattr(sys, "stdin", io.StringIO("\n"))
-    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
-
-    assert main() == 0
-    out = capsys.readouterr().out.splitlines()
-    assert "core=true" in out
-    assert "helper=false" in out
-    assert "ci_scripts=false" in out
+    monkeypatch.setattr(classifier, "pull_request_changed_files", lambda: ["apps/web/src/app.tsx", "README.md"])
+    assert _main_output(monkeypatch, capsys, []) == _expected({"app"})
 
 
-def test_main_still_fail_opens_when_recovery_is_empty(monkeypatch, capsys):
-    monkeypatch.setattr(_mod, "pull_request_changed_files", list)
-    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
-    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
-
-    assert main() == 0
-    out = capsys.readouterr().out.splitlines()
-    assert all(f"{lane}=true" in out for lane in LANES)
+@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+def test_main_still_fail_opens_when_recovery_is_empty(monkeypatch, capsys, event):
+    monkeypatch.setattr(classifier, "pull_request_changed_files", list)
+    assert _main_output(monkeypatch, capsys, [], event) == _expected(LANES, full=True)
 
 
 def test_a_capped_compare_list_classifies_the_pull_request_files(monkeypatch, capsys):
-    """The compare API stops at 300 files: a core path past the cap must still start the core."""
-    engine = [f"agent-runtime/packages/f{i}.ts" for i in range(300)]
-    monkeypatch.setattr(_mod, "pull_request_changed_files", lambda: [*engine, "core/src/lib.rs"])
-    assert "core=true" in _main_output(monkeypatch, capsys, engine)
+    """A path beyond the compare API's 300-file cap must still start its jobs."""
+    docs = [f"docs/f{i}.md" for i in range(300)]
+    monkeypatch.setattr(classifier, "pull_request_changed_files", lambda: [*docs, "services/browser/test/gate.ts"])
+    assert _main_output(monkeypatch, capsys, docs) == _expected(BROWSER)
 
 
-def test_a_capped_list_fails_open_when_the_files_endpoint_is_capped_too(monkeypatch, capsys):
-    engine = [f"agent-runtime/packages/f{i}.ts" for i in range(3000)]
-    monkeypatch.setattr(_mod, "pull_request_changed_files", lambda: engine)
-    out = _main_output(monkeypatch, capsys, engine[:300])
-    assert all(f"{lane}=true" in out for lane in LANES)
+@pytest.mark.parametrize("count", [0, 299, 3000])
+def test_a_capped_list_fails_open_when_recovery_is_incomplete(monkeypatch, capsys, count):
+    docs = [f"docs/f{i}.md" for i in range(3000)]
+    monkeypatch.setattr(classifier, "pull_request_changed_files", lambda: docs[:count])
+    assert _main_output(monkeypatch, capsys, docs[:300]) == _expected(LANES, full=True)
 
 
-@pytest.mark.parametrize("label,expected", [
-    ("dev-red-fix", "true"), ("main-red-fix", "true"),
-    ("dev-red-approved", "false"), ("main-red-approved", "false"),
+@pytest.mark.parametrize("event", ["pull_request", "merge_group"])
+@pytest.mark.parametrize("label,fix", [
+    ("dev-red-fix", True), ("main-red-fix", True),
+    ("dev-red-approved", False), ("main-red-approved", False),
 ])
-def test_only_fix_labels_force_the_red_fix_lanes(monkeypatch, capsys, label, expected):
-    monkeypatch.setattr(_mod, "pull_request_labels", lambda: [label])
-    monkeypatch.setattr(sys, "stdin", io.StringIO("README.md\n"))
-    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
-    assert main() == 0
-    output = capsys.readouterr().out.splitlines()
-    assert f"dev_red_fix={expected}" in output
-    assert f"macos={expected}" in output
+def test_only_fix_labels_force_the_red_fix_lanes(monkeypatch, capsys, event, label, fix):
+    out = _main_output(monkeypatch, capsys, ["README.md"], event, [label])
+    assert out == _expected(LANES if fix else set(), full=fix, red_fix=fix)
 
 
 def test_pull_request_labels_prefers_the_live_labels_over_the_replayed_event(tmp_path, monkeypatch):
-    """A rerun replays the push's payload; a label added since must still count."""
-    event = tmp_path / "event.json"
-    event.write_text(json.dumps({"pull_request": {"number": 7, "labels": []}}), encoding="utf-8")
-    monkeypatch.setenv("EVENT_NAME", "pull_request")
-    monkeypatch.setenv("REPO", "lina-system/lina-next")
-    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
-
+    """A rerun replays the push's payload. A label added since must still count."""
+    _event(tmp_path, monkeypatch, {"pull_request": {"number": 7, "labels": []}})
     live = subprocess.CompletedProcess([], 0, stdout="dev-red-fix\n", stderr="")
-    monkeypatch.setattr(_mod.subprocess, "run", lambda *a, **k: live)
-    assert pull_request_labels() == ["dev-red-fix"]
+    monkeypatch.setattr(classifier.subprocess, "run", lambda *a, **k: live)
+    assert classifier.pull_request_labels() == ["dev-red-fix"]
 
     failed = subprocess.CompletedProcess([], 1, stdout="", stderr="gh: Not Found")
-    monkeypatch.setattr(_mod.subprocess, "run", lambda *a, **k: failed)
-    event.write_text(json.dumps({"pull_request": {"number": 7, "labels": [{"name": "dev-red-fix"}]}}), encoding="utf-8")
-    assert pull_request_labels() == ["dev-red-fix"]
+    monkeypatch.setattr(classifier.subprocess, "run", lambda *a, **k: failed)
+    _event(tmp_path, monkeypatch, {"pull_request": {"number": 7, "labels": [{"name": "dev-red-fix"}]}})
+    assert classifier.pull_request_labels() == ["dev-red-fix"]
+
+
+def test_merge_group_reads_the_live_fix_label_for_its_pr(tmp_path, monkeypatch):
+    _event(tmp_path, monkeypatch, {"merge_group": {"head_ref": "refs/heads/gh-readonly-queue/main/pr-7-abcd"}}, "merge_group")
+
+    def fake_run(args, **kwargs):
+        assert args == ["gh", "api", "repos/lina-system/lina-next/pulls/7", "--jq", ".labels[].name"]
+        return subprocess.CompletedProcess(args, 0, stdout="main-red-fix\n")
+
+    monkeypatch.setattr(classifier.subprocess, "run", fake_run)
+    assert classifier.pull_request_labels() == ["main-red-fix"]
