@@ -144,4 +144,32 @@ describe("resolveModelPolicy cache isolation", () => {
 		expect(overridden.compat.sessionHeader).toBe("x-override");
 		expect(overridden.compat.supportsStore).toBe(false);
 	});
+
+	test("a change to one answer does not reach the defaults of another model", () => {
+		const model = (id: string, api: "openai-completions" | "openai-responses"): ModelSpec<typeof api> => ({
+			id,
+			name: id,
+			api,
+			provider: "lina-shared-defaults",
+			baseUrl: "http://127.0.0.1:9999/v1",
+			reasoning: true,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 200_000,
+			maxTokens: 16_384,
+		});
+		for (const api of ["openai-completions", "openai-responses"] as const) {
+			const first = resolveModelPolicy(model("unknown-first", api));
+			const samplingParameters = [...first.compat.samplingParameters];
+			const efforts = [...(first.thinking?.efforts ?? [])];
+			expect(samplingParameters.length).toBeGreaterThan(0);
+			expect(efforts.length).toBeGreaterThan(0);
+			(first.compat.samplingParameters as string[]).length = 0;
+			(first.thinking?.efforts as Effort[]).length = 0;
+
+			const other = resolveModelPolicy(model("unknown-other", api));
+			expect(other.compat.samplingParameters).toEqual(samplingParameters as typeof other.compat.samplingParameters);
+			expect(other.thinking?.efforts).toEqual(efforts);
+		}
+	});
 });

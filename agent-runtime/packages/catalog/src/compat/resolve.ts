@@ -567,7 +567,7 @@ function detectOpenAICompat(
 		supportsReasoningParams: true,
 		reasoningOpaqueReplay: false,
 		supportsSamplingParams: true,
-		samplingParameters: STANDARD_SAMPLING_PARAMETERS,
+		samplingParameters: [...STANDARD_SAMPLING_PARAMETERS],
 		supportsPenaltyAndStopParams: !(isGrok && reasoningCapable),
 		reasoningEffortMap: {},
 		supportsUsageInStreaming: !isCerebrasHost,
@@ -796,7 +796,7 @@ function resolveOpenAIResponsesPolicy(
 		reasoningEffortMap: {},
 		supportsReasoningParams: true,
 		supportsSamplingParams: true,
-		samplingParameters: STANDARD_SAMPLING_PARAMETERS,
+		samplingParameters: [...STANDARD_SAMPLING_PARAMETERS],
 		supportsPenaltyAndStopParams: !isXaiHost,
 		thinkingFormat,
 		reasoningDisableMode: resolveReasoningDisableMode(thinkingFormat),
@@ -1251,7 +1251,7 @@ function resolveThinkingPolicy<TApi extends Api>(
 		if ((spec.kind ?? "chat") !== "chat" || (!supportedApi && rule.unverified !== true)) return undefined;
 		return markThinkingDialect(spec, axes, {
 			mode: rule.mode ?? defaultThinkingMode(spec, facts),
-			efforts: THINKING_EFFORTS,
+			efforts: [...THINKING_EFFORTS],
 			unverified: true,
 		});
 	}
@@ -1265,7 +1265,7 @@ function resolveThinkingPolicy<TApi extends Api>(
 	if (rule.efforts?.length === 0) return undefined;
 	const config: ThinkingConfig = {
 		mode: rule.mode ?? defaultThinkingMode(spec, facts),
-		efforts: rule.efforts ?? fallbackEfforts(spec, compat),
+		efforts: [...(rule.efforts ?? fallbackEfforts(spec, compat))],
 	};
 	if (config.efforts.length === 0) {
 		throw new Error(`Model ${spec.provider}/${spec.id} resolved to an empty thinking range`);
