@@ -28,6 +28,7 @@ EXPECTED_MODULES = frozenset({
 })
 
 _CARGO_MANIFESTS = (
+    ("contracts", "contracts/rules/Cargo.toml"),
     ("core", "core/Cargo.toml"),
     ("storage", "storage/Cargo.toml"),
     ("cognition-engine", "cognition-engine/Cargo.toml"),
