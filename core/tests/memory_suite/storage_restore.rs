@@ -417,6 +417,58 @@ async fn a_restore_into_a_clean_cluster_brings_the_whole_installation_back() {
     cli_ok(&check);
 }
 
+/// Every membership in the group with its options, whichever of them this version of PostgreSQL has: before 16 the member
+/// itself says whether it inherits.
+async fn memberships(c: &Client) -> Vec<String> {
+    rows! { c, "SELECT concat_ws(' ', u.rolname, u.rolinherit, (to_jsonb(m) - '{oid,roleid,member,grantor}'::text[])::text)
+    FROM pg_auth_members m JOIN pg_roles u ON u.oid = m.member WHERE m.roleid = 'r3106_group'::regrole ORDER BY 1" }
+}
+
+#[tokio::test]
+async fn a_restore_keeps_the_options_of_a_membership_and_refuses_one_that_differs() {
+    let r = Rig::new("restore_members").await;
+    batch! { r.c, "CREATE ROLE r3106_group; CREATE ROLE r3106_plain; CREATE ROLE r3106_admin NOINHERIT;
+        GRANT SELECT ON world.agents TO r3106_plain, r3106_admin;
+        GRANT r3106_group TO r3106_plain; GRANT r3106_group TO r3106_admin WITH ADMIN OPTION;
+        DO $$ BEGIN
+            IF current_setting('server_version_num')::int >= 160000 THEN
+                EXECUTE 'GRANT r3106_group TO r3106_admin WITH INHERIT FALSE, SET FALSE';
+            END IF;
+        END $$" };
+    let had = memberships(&r.c).await;
+    eq! { had.len(), 2 };
+    cli_ok(&r.backup());
+
+    // The new cluster already lets the plain member hand the group on. The set does not.
+    let server = connect_pg(&r.target.owner_dsn("postgres")).await;
+    batch! { server, "CREATE ROLE r3106_group; CREATE ROLE r3106_plain; GRANT r3106_group TO r3106_plain WITH ADMIN OPTION" };
+    let said = cli_err(&r.restore());
+    for line in [
+        "not in the restored store: membership of r3106_plain in r3106_group admin=false",
+        "not in the set: membership of r3106_plain in r3106_group admin=true",
+    ] {
+        ok! { said.contains(line) && !r.opened().await, "{said}" };
+    }
+    batch! { server, "REVOKE ADMIN OPTION FOR r3106_group FROM r3106_plain" };
+    cli_ok(&r.restore());
+    eq! { memberships(&r.restored().await).await, had };
+
+    // A set of an earlier version knows no options. It is restored as before and says so.
+    let manifest = r.set().join("manifest.json");
+    let mut earlier = read_json(&manifest);
+    earlier["rights"].as_object_mut().unwrap().remove("members");
+    for role in earlier["rights"]["roles"].as_array_mut().unwrap() {
+        role.as_object_mut().unwrap().remove("inherit");
+    }
+    fs::write(&manifest, earlier.to_string()).unwrap();
+    batch! { server, "DROP DATABASE lina" };
+    fs::remove_dir_all(r.new_home()).unwrap();
+    let said = r.restore();
+    cli_ok(&said);
+    let said = String::from_utf8_lossy(&said.stderr);
+    ok! { said.contains("options of its role memberships were not compared"), "{said}" };
+}
+
 #[tokio::test]
 async fn a_set_with_a_missing_or_damaged_payload_opens_nothing() {
     let r = Rig::new("restore_payload").await;

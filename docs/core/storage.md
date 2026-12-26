@@ -270,7 +270,7 @@ Uses `LINA_STORE_OWNER_DSN` (`PGPASSWORD` via env, never argv) to write `<folder
    an agent with `--workdir` is not in the set: `storage backup` names it, a scheduled backup does not, so copy it yourself.
    Without `LINA_HOME` the backup says that it holds the database and the repositories only.
 4. `manifest.json`, last: the size and SHA-256 of every payload, every table's row count and digest, the refs of each
-   repository, every role, grant and row-level security rule, and the settings of the roles and the database.
+   repository, every role, membership with its options, grant and row-level security rule, and the settings of the roles and the database.
 
 The dump, the counts and the reference check read one database snapshot, so a running core can be backed up. If a file the
 snapshot names went away during the copy, the set is taken again, three times at most. What the store names and nothing
@@ -341,7 +341,8 @@ repository that is already there, and a set with a missing or damaged payload or
 
 1. makes the roles the cluster lacks, the app role with the password of `LINA_STORE_DSN`, and restores the dump into
    `<database>_restoring`, a name no reader opens, with the database's grants and the settings of the roles and the database;
-2. compares every table's row count and digest, and every role, grant and rule, with the manifest;
+2. compares every table's row count and digest, and every grant, rule and role membership with its options, with the
+   manifest (a set of an earlier version holds no options, and the restore says so);
 3. restores the repositories and files beside their places and compares refs and SHA-256 sums;
 4. applies pending migrations and the withdrawals made since the backup, to the database, the Brain repository and the
    files of the sign-ins to tool servers;
