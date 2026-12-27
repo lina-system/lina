@@ -2,4 +2,4 @@
 //! Intake and provenance of captured records.
 
 /// Public operations available to the app API.
-pub mod sdk {}
+pub mod sdk;
