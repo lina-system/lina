@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
+[workspace]
+members = ["lina-*", "../apps/lina-*"]
+resolver = "3"
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license-file = "../LICENSE"
+publish = false

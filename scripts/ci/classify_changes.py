@@ -32,7 +32,7 @@ _FULL_TEXT = {
 _PROSE = (".md", ".mdx", ".rst", ".txt")
 _CI_SCRIPT_PATHS = (
     "tests/ci/", "tests/design-eval/", "scripts/ci/", ".github/", "deploy/server/install.sh", "scripts/release/",
-    "scripts/dev/", "scripts/trunk.py",
+    "scripts/dev/", "scripts/trunk.py", "crates/", "apps/lina-", "contracts/module-graph.json",
 )
 _MODULE_READMES = {
     "apps/README.md", "apps/native/README.md",
@@ -57,7 +57,10 @@ def classify(files: list[str]) -> dict[str, bool]:
     return {
         "helper": every or any(f.startswith(_HELPER_PATHS) and f not in _MODULE_READMES for f in files),
         "ci_scripts": scripts,
-        "app": every or schema or any((f.startswith("apps/") and f not in _MODULE_READMES) or f in _APP_FILES for f in files),
+        "app": every or schema or any(
+            (f.startswith("apps/") and not f.startswith("apps/lina-") and f not in _MODULE_READMES)
+            or f in _APP_FILES for f in files
+        ),
         "glasses": every or schema or any(f.startswith(_GLASSES_PATHS) or f in _GLASSES_FILES for f in files),
         "browser": browser,
         "browser_service": browser,
