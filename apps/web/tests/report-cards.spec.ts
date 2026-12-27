@@ -17,7 +17,7 @@ import { serveCore, withToken } from "./helpers";
  * phone's report was still sliding in then.
  * LINA_REPORT_CARDS=1 runs it, after `npm run build`.
  */
-test.skip(process.env.LINA_REPORT_CARDS !== "1", "A measurement, run on request with LINA_REPORT_CARDS=1");
+test.use({ serviceWorkers: "block" });
 test.describe.configure({ mode: "serial" });
 
 const DELAY_MS = 100, QUIET_MS = 2000, RUNS = 3;
@@ -66,6 +66,32 @@ async function conversation(page: Page, cards: number) {
   return { begin, step, drop: (thenResync: boolean) => { resync = thenResync; return socket!.close(); }, sockets: () => opened, newest: idOf(cards - 1) };
 }
 
+test("report cards read only in view across open, reload, scroll and resync", async ({ page }) => {
+  const core = await conversation(page, 20), cards = page.getByTestId("report-card");
+  await withToken(page, "kept");
+  let from = core.begin();
+  await page.goto("/app/#/talk/ag-1");
+  await expect(cards.last()).toContainText("Pesk");
+  expect((await core.step(from)).offScreen).toBe(0);
+
+  from = core.begin();
+  await page.reload();
+  await expect(cards.last()).toContainText("Pesk");
+  expect((await core.step(from)).offScreen).toBe(0);
+  await expect(cards.first()).not.toBeInViewport();
+  await cards.first().scrollIntoViewIfNeeded();
+  await expect(cards.first()).toContainText("차트, 흐름도, 확인 기록까지");
+  await expect(cards.first()).toContainText("Pesk");
+
+  from = core.begin();
+  const before = core.sockets();
+  await core.drop(true);
+  await expect.poll(core.sockets).toBeGreaterThan(before);
+  const resync = await core.step(from);
+  expect(resync.reports).toBeGreaterThan(0);
+  expect(resync.offScreen).toBe(0);
+});
+
 /** Page times, from the start of the navigation: the last click, and when a message and a report with words first stood in the window. */
 interface Times { clicked?: number; firstMessage?: number; reportShown?: number; sliding?: boolean; }
 async function watchTimes(page: Page): Promise<void> {
@@ -93,6 +119,7 @@ const reportOpened = async (page: Page) => (await page.waitForFunction(() => {
 
 for (const width of [390, 1280]) for (const cards of [10, 50, 150]) {
   test(`${cards} report cards at ${width} px`, async ({ browser }, info) => {
+    test.skip(process.env.LINA_REPORT_CARDS !== "1", "A measurement, run on request with LINA_REPORT_CARDS=1");
     test.setTimeout(300_000);
     const rows: Record<string, number | string | boolean>[] = [];
     for (let run = 1; run <= RUNS; run++) {

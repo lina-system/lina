@@ -32,12 +32,31 @@ const ReportRow = ({ title, agent, line }: { title: string; agent: string | unde
 
 export function ReportCard({ id, reference, known, action }: { id: string; reference?: ReportReference; known?: CoreReportSummary; action?: string }) {
   const { model, store } = useApp(), open = useOpen();
-  useEffect(() => { if (!known) store.ensure([["report", id]]); }, [id, Boolean(known)]);
-  const report = store.get("report", id) ?? known, title = report?.summary || report?.title || reference?.summary || REPORT_WORD.report;
+  const card = useRef<HTMLAnchorElement>(null);
+  useLayoutEffect(() => {
+    if (known || !card.current) return;
+    let live = true, unwatch: (() => void) | undefined;
+    const observer = new IntersectionObserver((entries) => {
+      if (!live) return;
+      if (entries[entries.length - 1]?.isIntersecting) {
+        unwatch ??= store.watchReportCard(id);
+      } else {
+        unwatch?.();
+        unwatch = undefined;
+      }
+    });
+    observer.observe(card.current);
+    return () => {
+      live = false;
+      observer.disconnect();
+      unwatch?.();
+    };
+  }, [store, id, Boolean(known)]);
+  const report = known ?? store.get("report", id), title = report?.summary || report?.title || reference?.summary || REPORT_WORD.report;
   // Under a summary the line names the report as well; a card whose title is the report's name does not repeat it.
   const line = action || [report ? agentName(model, report.agent) : "", report?.summary ? report.title : ""].filter(Boolean).join(SEP);
   return (
-    <a class="report-card" href={href({ name: "report", id })} data-testid="report-card" data-report={id} onClick={(e) => { if (!plainClick(e)) return; e.preventDefault(); open({ kind: "report", id }); }}>
+    <a ref={card} class="report-card" href={href({ name: "report", id })} data-testid="report-card" data-report={id} onClick={(e) => { if (!plainClick(e)) return; e.preventDefault(); open({ kind: "report", id }); }}>
       <ReportRow title={title} agent={report?.agent} line={line} />
       <ChevronIcon />
     </a>

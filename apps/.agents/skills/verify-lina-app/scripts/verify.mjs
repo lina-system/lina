@@ -3031,7 +3031,8 @@ const drivers = {
     await step("open the first agent's window: one card per report, its conclusion and the agent, no body and no time", async () => {
       await openApp(page, "#/talk/ag-1", "&reports=demo");
       const cards = page.getByTestId("agent-talk").getByTestId("report-card");
-      await cards.nth(1).waitFor({ timeout: 10_000 });
+      await cards.first().getByText("차트, 흐름도, 확인 기록까지").waitFor({ timeout: 10_000 });
+      await cards.nth(1).getByText("백업 세 곳의 상태").waitFor({ timeout: 10_000 });
       // The summary as the title (lina-app#293), under it the agent's face and name and the report's own title.
       const lines = await cards.evaluateAll((nodes) => nodes.map((node) => [node.querySelector(".report-card-title").innerText.trim(), node.querySelector(".report-card-line > .one-line").innerText.trim()].join(" | ")));
       check(lines.length === 2 && lines[0] === "차트, 흐름도, 확인 기록까지 | Pesk · 가상 릴리스 변경 정리 · 중간 보고" && lines[1] === "백업 세 곳의 상태 | Pesk · 가상 백업 점검 메모", "the cards read " + JSON.stringify(lines));
@@ -3196,7 +3197,8 @@ const drivers = {
       check(await viewer().isVisible(), "the viewer closed with the large image");
       await page.keyboard.press("Escape");
       await viewer().waitFor({ state: "detached", timeout: 5_000 });
-      return "image, then viewer; " + new URL(page.url()).hash;
+      await page.getByTestId("agent-talk").getByTestId("report-card").first().getByText("추가 문단 1개").waitFor({ timeout: 5_000 });
+      return "image, then viewer, back to the updated card at " + new URL(page.url()).hash;
     });
     await step("open a report whose images sit only inside blocks: each is drawn, none stays loading", async () => {
       await openApp(page, "#/reports/rep_3a7c0e5f9b21", "&reports=demo");

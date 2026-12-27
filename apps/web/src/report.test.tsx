@@ -13,7 +13,7 @@ import { parseBlock } from "./report/blocks";
 import { ownImage, ReportBody } from "./report/body";
 import { messageParts, referencesAsSummaries, reportOfPage } from "./report/reference";
 import { currentPath, href, isFrame, parse } from "./router";
-import { setWide, typeText } from "./test/helpers";
+import { holdReads, openApp, setWide, typeText } from "./test/helpers";
 
 const mermaid = vi.hoisted(() => ({ initialize: vi.fn(), render: vi.fn() }));
 vi.mock("mermaid", () => ({ default: mermaid }));
@@ -44,6 +44,65 @@ describe("report viewer, references, versions, inspector and live report card", 
     return { view, source };
   };
 
+  function observeCards(initiallyVisible = false) {
+    const visibility = new Map<Element, (shown: boolean) => void>();
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(private readonly seen: IntersectionObserverCallback) {}
+      observe(target: Element) {
+        visibility.set(target, (isIntersecting) => this.seen([{ target, isIntersecting } as IntersectionObserverEntry], this as unknown as IntersectionObserver));
+        if (initiallyVisible) visibility.get(target)!(true);
+      }
+      disconnect() {}
+    });
+    return (card: Element, shown: boolean) => visibility.get(card)!(shown);
+  }
+
+  test("only visible cards follow refreshes and edits, including after a missed change", async () => {
+    const show = observeCards();
+    const source = new SyntheticSource({ reports: true }), read = vi.spyOn(source, "read");
+    const reports = () => read.mock.calls.filter(([name]) => name === "report").map(([, id]) => id);
+    const view = await openApp("#/talk/ag-1", { source });
+    const [card] = await view.findAllByTestId("report-card");
+    await waitFor(() => expect(view.store.refreshes).toBeGreaterThan(1));
+    expect(reports()).toEqual([]);
+    await act(async () => show(card, true));
+    await waitFor(() => expect(card.textContent).toContain("차트, 흐름도, 확인 기록까지"));
+    expect(card.textContent).toContain("Pesk");
+    expect(reports()).toEqual([REPORT_IDS.long]);
+
+    source.reportEditedElsewhere(REPORT_IDS.long);
+    await waitFor(() => expect(card.textContent).toContain("추가 문단 1개"));
+    show(card, false);
+    read.mockClear();
+    const before = view.store.refreshes;
+    source.reportEditedElsewhere(REPORT_IDS.long);
+    source.resyncStreams();
+    await waitFor(() => expect(view.store.refreshes).toBeGreaterThan(before));
+    expect(reports()).toEqual([]);
+    await act(async () => show(card, true));
+    await waitFor(() => expect(card.textContent).toContain("추가 문단 2개"));
+    expect(reports()).toEqual([REPORT_IDS.long]);
+  });
+
+  test("opening a report before its card intersects bypasses a pending refresh and shares the read", async () => {
+    const source = new SyntheticSource({ reports: true });
+    const view = await openApp("#/talk/ag-1", { source });
+    const [card] = await view.findAllByTestId("report-card");
+    await waitFor(() => expect(view.store.refreshes).toBeGreaterThan(1));
+    const gate = holdReads(source, "items"), refresh = view.store.refresh();
+    const reports = () => vi.mocked(source.read).mock.calls.filter(([name]) => name === "report");
+    try {
+      await waitFor(() => expect(gate.waiting()).toBe(true));
+      fireEvent.click(card);
+      await view.findByTestId("report-lead");
+      expect(reports()).toEqual([["report", REPORT_IDS.long]]);
+    } finally {
+      gate.open();
+      await act(async () => refresh);
+    }
+    expect(reports()).toEqual([["report", REPORT_IDS.long]]);
+  });
+
   test("reference parsing, routing, report card in chat/detail, links and version history", async () => {
     const text = `보고를 올렸어요.\n[[report:${REPORT_IDS.long}|https://hub.invalid/reports/${REPORT_IDS.long}/page|중간 보고]]\n끝.`;
     expect(messageParts(text)).toEqual([
@@ -61,6 +120,7 @@ describe("report viewer, references, versions, inspector and live report card", 
     expect(routePath("report", `${REPORT_IDS.long}@2`)).toBe(`/api/lina/reports/${REPORT_IDS.long}?version=2`);
     expect(routePath("reports", "k-101")).toBe("/api/lina/reports?item=k-101");
 
+    observeCards(true);
     const v1 = (await openRep("#/talk/ag-1", true)).view;
     const talk = within(v1.getByTestId("agent-talk"));
     await waitFor(() => expect(talk.getAllByTestId("report-card")).toHaveLength(2));
