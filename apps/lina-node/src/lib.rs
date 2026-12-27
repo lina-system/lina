@@ -13,6 +13,14 @@ enum Job {
     Pending(Box<[u8]>),
     Recorded(Box<[u8]>),
     Conflict,
+    AwaitingExit,
+}
+
+/// A stop discards pending output. A lost assignment keeps it for comparison.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExitReason {
+    Cancelled,
+    Lost,
 }
 
 pub struct WorkerNode {
@@ -50,15 +58,22 @@ impl WorkerNode {
     }
 
     /// Called with the stopped worker's exit receipt, never just a stop request.
-    pub fn cancel_after_exit(&mut self, core: &mut NodeRuns, claim: &Claim) -> bool {
+    pub fn confirm_exit(&mut self, core: &mut NodeRuns, claim: &Claim, reason: ExitReason) -> bool {
         if !self.jobs.contains_key(claim) {
             return false;
         }
-        core.cancel(claim);
+        if reason == ExitReason::Cancelled {
+            core.cancel(claim);
+        }
         if !core.exited(claim) {
             return false;
         }
-        self.jobs.remove(claim);
+        if let (ExitReason::Lost, Some(Job::Pending(body))) = (reason, self.jobs.remove(claim)) {
+            // An accepted exit proves the claim is revoked. The core can only
+            // retain these bytes as a late report, even after reassignment.
+            let receipt = core.report(claim, &body);
+            debug_assert_eq!(receipt, Err(ReportError::StaleClaim));
+        }
         true
     }
 
@@ -66,6 +81,7 @@ impl WorkerNode {
     pub fn finish(&mut self, claim: &Claim, body: &[u8]) -> Result<Receipt, ReportError> {
         let job = self.jobs.get_mut(claim).ok_or(ReportError::StaleClaim)?;
         match job {
+            Job::AwaitingExit => return Err(ReportError::StaleClaim),
             Job::Conflict => return Err(ReportError::ChangedBody),
             Job::Running => *job = Job::Pending(body.into()),
             Job::Pending(saved) | Job::Recorded(saved) if saved.as_ref() != body => {
@@ -78,29 +94,25 @@ impl WorkerNode {
     }
 
     /// Retry pending results and count acknowledgements. A revoked worker's
-    /// report remains in the core for comparison only. Its exit frees its slot.
+    /// result is for comparison only and cannot confirm process exit.
     pub fn reconnect(&mut self, core: &mut NodeRuns) -> Result<usize, ReportError> {
         let mut recorded = 0;
         let mut conflict = false;
-        self.jobs.retain(|claim, job| {
-            let Job::Pending(body) = job else { return true };
+        for (claim, job) in &mut self.jobs {
+            let Job::Pending(body) = job else { continue };
             match core.report(claim, body) {
                 Ok(Receipt::Recorded) => {
                     *job = Job::Recorded(std::mem::take(body));
                     recorded += 1;
                 }
                 Ok(Receipt::Pending) => {}
-                Err(ReportError::StaleClaim) => {
-                    core.exited(claim);
-                    return false;
-                }
+                Err(ReportError::StaleClaim) => *job = Job::AwaitingExit,
                 Err(ReportError::ChangedBody) => {
                     *job = Job::Conflict;
                     conflict = true;
                 }
             }
-            true
-        });
+        }
         if conflict {
             Err(ReportError::ChangedBody)
         } else {
@@ -131,7 +143,7 @@ mod tests {
             node.claim(&mut core, task("next"), 0, slot),
             Err(ClaimError::Busy)
         );
-        assert!(node.cancel_after_exit(&mut core, &task("first")));
+        assert!(node.confirm_exit(&mut core, &task("first"), ExitReason::Cancelled));
         node.claim(&mut core, task("next"), 0, slot).unwrap();
     }
 }
