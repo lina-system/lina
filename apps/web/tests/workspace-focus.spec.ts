@@ -646,6 +646,22 @@ for (const [opener, visit] of [["nav-home", "#/talk/ag-1"], ["nav-desk", "#/desk
   });
 }
 
+test("mouse-opened recent screens stay available until selection, Close or focus leaving the rail", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openCore(page, "#/talk/ag-1");
+  const list = page.locator(".recent-tabs");
+  await holdForRecent(page, "nav-home");
+  await list.getByRole("button").click();
+  await expect(list).toHaveCount(0);
+  await holdForRecent(page, "nav-home");
+  await list.getByRole("link").first().click();
+  await expect(list).toHaveCount(0);
+  await holdForRecent(page, "nav-home");
+  await field(page).click();
+  await expect(field(page)).toBeFocused();
+  await expect(list).toHaveCount(0);
+});
+
 test("a recent screen that is chosen keeps the focus it takes, away from the rail", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await openCore(page);
@@ -778,6 +794,48 @@ async function listUnchanged(page: Page, list: Locator): Promise<boolean> {
 }
 
 for (const [width, height] of [[1280, 800], [1440, 900]] as const) {
+  test(`${width}: Tab through recent screens uncovers the folded goal controls`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await openCore(page, "#/threads/ag-1/G1");
+    await byId(page, "toggle-goals").click();
+    await holdForRecent(page, "nav-home");
+    const list = page.locator(".recent-tabs");
+    for (const id of ["nav-feed", "nav-desk", "chat-search", "nav-preferences", "nav-settings"]) {
+      await page.keyboard.press("Tab");
+      await expect(byId(page, id)).toBeFocused();
+      await expect(list).toBeVisible();
+    }
+    await page.keyboard.press("Tab");
+    await expect(list.getByRole("link").first()).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(list.getByRole("button")).toBeFocused();
+    for (const id of ["toggle-goals", "home-todos"]) {
+      await page.keyboard.press("Tab");
+      const icon = byId(page, id);
+      await expect(icon).toBeFocused();
+      await expect(list).toHaveCount(0);
+      await expect(icon.and(page.locator(":focus-visible"))).toHaveCount(1);
+      expect(await icon.evaluate(el => {
+        const { x, y, width, height } = el.getBoundingClientRect();
+        const cx = x + width / 2, cy = y + height / 2;
+        const points = [[cx, cy], [x + 1, cy], [x + width - 1, cy], [cx, y + 1], [cx, y + height - 1]];
+        return parseFloat(getComputedStyle(el).outlineWidth) > 0 &&
+          points.every(([px, py]) => el.contains(document.elementFromPoint(px, py)));
+      })).toBe(true);
+    }
+  });
+
+  test(`${width}: Shift+Tab out of recent screens leaves focus on the last rail button`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await openCore(page, "#/threads/ag-1/G1");
+    await holdForRecent(page, "nav-home");
+    const list = page.locator(".recent-tabs");
+    await list.getByRole("link").first().focus();
+    await page.keyboard.press("Shift+Tab");
+    await expect(byId(page, "nav-settings")).toBeFocused();
+    await expect(list).toHaveCount(0);
+  });
+
   test(`${width}: names leave recent screens clear and stay readable beside unobstructed icons`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await page.clock.setFixedTime(Date.now());
@@ -787,23 +845,20 @@ for (const [width, height] of [[1280, 800], [1440, 900]] as const) {
     const strip = byId(page, "goal-strip"), list = page.locator(".recent-tabs");
     const agents = strip.locator('a[href^="#/talk/"]');
     await expect(agents).toHaveCount(3);
-    const icons = ["brand-home", "nav-home", "nav-feed", "nav-desk", "chat-search", "nav-preferences", "nav-settings", "toggle-goals", "home-todos"].map((id) => byId(page, id));
-    icons.push(...await agents.all());
+    const rail = ["brand-home", "nav-home", "nav-feed", "nav-desk", "chat-search", "nav-preferences", "nav-settings"].map((id) => byId(page, id));
+    const icons = [...rail, byId(page, "toggle-goals"), byId(page, "home-todos"), ...await agents.all()];
     await holdForRecent(page, "nav-home");
     await page.mouse.move(width - 1, height - 1);
     await expect(list.getByRole("link", { name: "릴리스 노트 정리" })).toBeVisible();
     await page.evaluate(async () => { await document.fonts.ready; });
-    // The list stays open while Tab goes on behind it, to the to-dos of the folded goal list.
-    for (let tab = 1; tab <= 9; tab += 1) await page.keyboard.press("Tab");
-    await expect(byId(page, "home-todos")).toBeFocused();
-    expect.soft(await listUnchanged(page, list), "nine Tabs from Home leave the list alone").toBe(true);
+    await page.keyboard.press("Tab");
     const seen = new Set<string>();
     for (const open of [true, false]) {
       if (!open) {
         await page.keyboard.press("Escape");
         await expect(list).toHaveCount(0);
       }
-      for (const icon of icons) {
+      for (const icon of open ? rail : icons) {
         await icon.focus();
         await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => done())));
         await settledAnimations(page);

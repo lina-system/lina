@@ -7,7 +7,7 @@ import { approvalOf } from "./fixtures/approvals";
 import { navigate } from "./router";
 import type { RouteName, Routes, TodoItem } from "../../client/src/api/client";
 import type { AgentTalkResult, ReadResult } from "../../client/src/data/source";
-import { openApp, openGate, typeText } from "./test/helpers";
+import { makeRun, makeTask, openApp, openGate, typeText } from "./test/helpers";
 
 afterEach(async () => {
   await act(async () => cleanup());
@@ -156,9 +156,10 @@ describe("a message to one goal, by quoting its card in the chat", () => {
   });
 
   class ClosingGoal extends SyntheticSource {
-    closeGoal(id: string) {
-      this.scene.rows.find(row => row.id === id)!.state = "done";
-      this.changed({ source: "goals", kind: "goal", id });
+    closeItem(id: string, state: "done" | "stopped" = "done") {
+      const item = this.scene.rows.find(row => row.id === id)!;
+      item.state = state;
+      this.changed({ source: "goals", kind: item.kind, id });
     }
   }
 
@@ -175,7 +176,7 @@ describe("a message to one goal, by quoting its card in the chat", () => {
     const sendButton = talk.getByRole("button", { name: "보내기" });
     expect(sendButton.hasAttribute("disabled")).toBe(false);
     if (queued) fireEvent.click(sendButton);
-    source.closeGoal("G1");
+    source.closeItem("G1");
     await act(async () => { await view.store.refresh(); });
     gate.open();
     await talk.findByTestId("attach-picture");
@@ -202,7 +203,7 @@ describe("a message to one goal, by quoting its card in the chat", () => {
     await talk.findByTestId("attach-picture");
     send(talk, "초안");
     await waitFor(() => expect(item).toHaveBeenCalledTimes(1));
-    source.closeGoal("G1");
+    source.closeItem("G1");
     await act(async () => { await view.store.refresh(); });
     await act(async () => gate.open());
     await waitFor(() => expect(field(talk).value).toBe("초안"));
@@ -259,7 +260,7 @@ describe("a message to one goal, by quoting its card in the chat", () => {
     await waitFor(() => expect(item).toHaveBeenCalledTimes(1));
     fireEvent.click(await quote(talk, "온보딩 문서 갱신"));
     typeText(field(talk), "두 번째 초안");
-    source.closeGoal("G4");
+    source.closeItem("G4");
     await act(async () => { await view.store.refresh(); });
     await talk.findByRole("button", { name: "일반 대화 선택" });
     typeText(field(talk), "");
@@ -273,7 +274,23 @@ describe("a message to one goal, by quoting its card in the chat", () => {
     expect(item).toHaveBeenCalledTimes(1);
   });
 
-  test("closing a goal blocks both retry and the next draft until another goal is chosen", async () => {
+  test("a live run waiting for input keeps its goal available for quoting and retry after a sibling stops", async () => {
+    const source = new SyntheticSource({ todoList: true });
+    source.scene.rows.find(row => row.id === "G1")!.state = "waiting";
+    source.scene.rows.find(row => row.id === "k-101")!.state = "stopped";
+    source.scene.rows.push(makeTask({ agent: "ag-1", goal_id: "G1", state: "waiting", detail: ["보낼까요?"],
+      task: { n: 2, runs: [makeRun({ state: "running", mid_state: "awaiting_input" })] } }));
+    const item = vi.spyOn(source, "talk").mockResolvedValueOnce({ ok: false, status: 0, code: null });
+    const { talk } = await chat(source);
+    await talk.findByRole("textbox");
+    expect(talk.getByTestId("doing-line").textContent).toContain("릴리스 노트 정리");
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    send(talk, "그대로 보내 주세요");
+    fireEvent.click(await talk.findByTestId("talk-resend"));
+    await waitFor(() => expect(item.mock.calls.map(([id]) => id)).toEqual(["G1", "G1"]));
+  });
+
+  test.each(["done", "stopped", "last task stopped"] as const)("retry and the next draft wait for a new goal (%s)", async state => {
     const source = new ClosingGoal({ todoList: true });
     source.scene.rows.find(row => row.id === "G4")!.state = "running";
     const item = vi.spyOn(source, "talk").mockResolvedValueOnce({ ok: false, status: 0, code: null });
@@ -284,8 +301,10 @@ describe("a message to one goal, by quoting its card in the chat", () => {
     await talk.findByTestId("talk-resend");
     fireEvent.click(await quote(talk, "릴리스 노트 정리"));
     typeText(field(talk), "일정도 확인해 주세요");
-    source.closeGoal("G1");
+    if (state === "last task stopped") source.closeItem("k-101", "stopped");
+    else source.closeItem("G1", state);
     await act(async () => { await view.store.refresh(); });
+    expect(talk.queryByRole("button", { name: quoteOf("릴리스 노트 정리") })).toBeNull();
     fireEvent.click(talk.getByTestId("talk-resend"));
     fireEvent.keyDown(field(talk), { key: "Enter" });
     expect(item).toHaveBeenCalledTimes(1);

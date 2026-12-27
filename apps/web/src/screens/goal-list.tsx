@@ -20,7 +20,7 @@ import { PhonePage } from "../ui/phone-page";
 import { useSideNav } from "../ui/side-nav";
 import { READING_WORD, SEP, stateLabel, STATE_WORD, THREAD_WORD as T, W } from "../../../client/src/words";
 import { GoalPlan, useGoalSteps } from "./goal-plan";
-import { goalStatus, pointAtGoal, TalkPreview } from "./talk";
+import { goalStatus, pointAtGoal, TalkPreview, useReplyWord } from "./talk";
 import "./goal-list.css";
 
 const key = "lina-app:goal-list";
@@ -193,8 +193,17 @@ export function GoalStrip({ route }: { route: Route }) {
   </nav>;
 }
 
-// An agent shows one state: working, else waiting on the person. The goals that wait carry their own label.
-const WaitMark = () => <span class="state-dot" data-tone="away" data-testid="talk-wait" aria-hidden="true" />;
+function AgentState({ agent }: { agent: string }) {
+  const { model } = useApp(), reply = useReplyWord(agent);
+  const active = reply ?? (model.running.has(agent) ? STATE_WORD.in_progress : null);
+  const waiting = model.todos.waitingSince.has(agent);
+  return <>
+    {active ? <span class="state-dot" data-tone="online" data-testid="talk-running" role="img" aria-label={active} />
+      : <span class="state-dot" data-tone={waiting ? "away" : undefined} data-testid={waiting ? "talk-wait" : undefined} aria-hidden="true" />}
+    <span class="goal-agent-state">{active ?? (waiting ? READING_WORD.ceiling : STATE_WORD.waiting)}</span>
+  </>;
+}
+
 const PILL: Partial<Record<string, string>> = { in_progress: "active", waiting: "wait", stopped: "stopped" };
 
 const linkedGoals = ({ goal }: GoalLine["item"]) => [...(goal.follows ? [[goal.follows, T.earlier]] : []), ...goal.followed_by.map(id => [id, T.later])];
@@ -397,7 +406,6 @@ export function GoalList({ route }: { route: Route }) {
       {groups.map(({ agent: { id, name, index }, goals: rows }) => {
         const folded = owner === id ? nav.fold : prefs.folded.includes(id);
         const top = wide ? side.stackOf(id).at(-1) : undefined;
-        const running = model.running.has(id), waiting = model.todos.waitingSince.has(id);
         return <section key={id} class="goal-group">
           <div class="goal-agent" data-testid={`goal-talk-${index}`}>
             <button type="button" class="goal-fold" aria-expanded={!folded} aria-label={`${name} ${folded ? T.unfold : T.fold}`} onClick={() => owner === id ? nav.setFold(!folded) : nav.save({ folded: toggle(prefs.folded, id) })}><ChevronIcon /></button>
@@ -405,10 +413,7 @@ export function GoalList({ route }: { route: Route }) {
               <AgentMark id={id} />
               <span class="goal-agent-title" data-testid="talk-name-line">
                 <span class="goal-agent-name one-line">{name}</span>
-                {running ? <span class="state-dot" data-tone="online" data-testid="talk-running" role="img" aria-label={STATE_WORD.in_progress} />
-                  : !waiting && <span class="state-dot" aria-hidden="true" />}
-                {!running && waiting && <WaitMark />}
-                <span class="goal-agent-state">{running ? STATE_WORD.in_progress : waiting ? READING_WORD.ceiling : STATE_WORD.waiting}</span>
+                <AgentState agent={id} />
                 <small>{rows.length}</small>
               </span>
               <TalkPreview agent={id} unseen={model.unseen.has(id)} />

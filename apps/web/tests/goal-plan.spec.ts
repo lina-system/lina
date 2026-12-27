@@ -64,7 +64,7 @@ test("a goal keeps parallel steps, their evidence and the chat destination throu
   const list = page.getByTestId("goal-row").filter({ hasText: "Review records" });
   for (const stop of [false, true]) {
     if (stop) setGoal(true);
-    const line = stop ? "Review stopped" : "Review in progress";
+    const line = stop ? "중단됨" : "Review in progress";
     await expect(chat.locator(".item-card-status .one-line")).toHaveText(line);
     if (phoneViewport(page)) {
       await page.goto("/app/#/talk");
@@ -77,7 +77,7 @@ test("a goal keeps parallel steps, their evidence and the chat destination throu
       await expect(list.locator(".goal-status")).toHaveText(line);
       await list.getByText("Review records", { exact: true }).click();
     }
-    await expect(page.getByTestId("goal-line")).toHaveText(line);
+    await expect(page.getByTestId("goal-line")).toHaveText(stop ? "Review stopped" : line);
     await expect(head).toHaveText(stop ? "중단됨" : "진행 중");
     if (stop) await expect(states).toHaveText(["완료", "중단됨", "중단됨", "대기", "예정", "중단됨", "중단됨"]);
     await coreShot(page, info, `goal-${stop ? "stopped" : "partial"}-${info.project.name}.png`);

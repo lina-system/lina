@@ -3,7 +3,7 @@ import { useEffect, useId, useState } from "preact/hooks";
 import type { Item } from "../../../client/src/api/client";
 import { Glass } from "../kit/glass";
 import { cardOf, optionAnswer, type Card } from "../../../client/src/model/card";
-import { assignedOther, ownTodo } from "../../../client/src/model/items";
+import { assignedOther, displayGoal, itemOpen, ownTodo } from "../../../client/src/model/items";
 import { heldQuestion } from "../../../client/src/model/todos";
 import { dayLabel, dueLabel } from "../../../client/src/time";
 import { DETAIL_WORD, PUSH_RECOMMEND, SEP, W } from "../../../client/src/words";
@@ -117,7 +117,7 @@ export function ItemCard({ id, docked = false, dockLabel, selected = false, reas
         </span>
         {goal ? <span class="item-card-goal one-line" title={goal}>{goal}</span> : null}
         {line ? <span class="item-card-due">{day ? <span class={`due-date${tone}`}>{day}</span> : null}<span role="img" aria-label={agentName(model, face)}><AgentMark id={face} /></span></span> : null}
-        {quote && !docked && item.kind === "goal" && item.state !== "done" && item.state !== "dropped" ? (
+        {quote && !docked && item.kind === "goal" && itemOpen(displayGoal(store.listed(), item)) ? (
           <button type="button" class="item-card-quote" aria-pressed={quote.quoted} aria-label={W.quoteGoal(card.title)} data-testid="goal-quote" onClick={quote.toggle}>{W.quote}</button>
         ) : null}
       </div>

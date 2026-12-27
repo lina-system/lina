@@ -554,6 +554,7 @@ describe("agent talk", () => {
     const gAns = new Promise<void>((r) => (ans = r)), sH = new SyntheticSource(), tH = sH.agentTalk.bind(sH);
     sH.agentTalk = async (a, b, sig) => { await gAns; return tH(a, b, sig); };
     const vH = await open("#/talk/ag-1", { wide: true, source: sH });
+    const status = () => vH.getByTestId("goal-talk-0").querySelector(".goal-agent-state")?.textContent;
     const { box, field, send } = parts(vH), line = () => box.queryByTestId("doing-line");
     expect([field.tagName, send.textContent, send.disabled, line()?.tagName]).toEqual(["TEXTAREA", "", true, "BUTTON"]);
     field.value = "가짜 질문 하나";
@@ -562,13 +563,16 @@ describe("agent talk", () => {
     fireEvent.click(send);
     await waitFor(() => expect(box.getAllByTestId("talk-mine").at(-1)?.dataset.state).toBe("sending"));
     expect([send.disabled, line()?.textContent]).toEqual([true, "보내는 중"]);
+    expect(status()).toBe("진행 중");
     ans();
     await waitFor(() => expect(box.getAllByTestId("talk-live")).toHaveLength(1));
     expect([send.disabled, line()?.textContent]).toEqual([true, "답하는 중"]);
+    expect(status()).toBe("답하는 중");
     expect(vH.getByTestId("agent-talk").querySelector(".agent-talk-turns")?.textContent).not.toContain("답하는 중");
     await tick(TALK_FRAME_MS * 20);
     await waitFor(() => expect(box.queryAllByTestId("talk-live")).toHaveLength(0), { timeout: 5000 });
     expect([line()?.tagName, line()?.textContent]).toEqual(["BUTTON", "릴리스 노트 정리"]);
+    expect(status()).toBe("진행 중");
     vH.unmount();
   });
 

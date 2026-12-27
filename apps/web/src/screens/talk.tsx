@@ -9,7 +9,7 @@ import { readJson, readStorage, storageOf, writeJson, writeStorage } from "../..
 import { SIGN_IN_KEY } from "../../../client/src/data/token";
 import { Markdown, plainLine } from "../markdown";
 import { storedTitle } from "../../../client/src/model";
-import { itemOpen } from "../../../client/src/model/items";
+import { currentGoals, displayGoal, itemOpen } from "../../../client/src/model/items";
 import { type Arrival, flush, type Paced, pace } from "../../../client/src/model/pace";
 import { answerLabel, openTodos } from "../../../client/src/model/todos";
 import { messageParts, referencesAsSummaries } from "../report/reference";
@@ -558,7 +558,8 @@ function useLastLineRedraw(): void {
   const [, redraw] = useState(0), bump = () => redraw((c) => c + 1);
   useEffect(() => { lastLineWatchers.add(bump); return () => void lastLineWatchers.delete(bump); }, []);
 }
-function keepHistoryGoing(source: Source, agent: string, going: boolean) {
+function keepHistoryGoing(source: Source, agent: string, flight: HistoryFlight) {
+  const going = flight.streaming ? "streaming" : flight.queued ? "queued" : false;
   const box = outbox(source, agent);
   if (box.historyGoing !== going) { box.historyGoing = going; tellRows(); }
 }
@@ -619,7 +620,7 @@ export function TalkPreview({ agent, unseen = false }: { agent: string; unseen?:
         if (!live || result.kind !== "data" || outbox(store.source, agent).revision !== revision) return;
         const brokenOff = outbox(store.source, agent).turns.filter((t) => t.state === "failed").map((t) => t.message);
         const flight = historyFlight(result.data);
-        keepHistoryGoing(store.source, agent, flight.streaming || flight.queued);
+        keepHistoryGoing(store.source, agent, flight);
         keepLastLine(store.source, agent, lastLineOf(result.data, brokenOff));
       });
     });
@@ -628,6 +629,14 @@ export function TalkPreview({ agent, unseen = false }: { agent: string; unseen?:
   const box = outbox(store.source, agent), text = boxGoing(box, true) ? doingWord(box.turns) : box.lastLine;
   if (!text && !unseen) return null;
   return <span class="talk-preview-line">{text && <span class="sub talk-preview" data-testid="talk-preview" title={text}>{text}</span>}{unseen && <span class="talk-unseen" data-testid="talk-unseen" aria-hidden="true" />}</span>;
+}
+
+/** A sent or queued message alone is not evidence that the agent is answering. */
+export function useReplyWord(agent: string) {
+  const box = outbox(useApp().store.source, agent);
+  useLastLineRedraw();
+  const replying = box.turns.some((t) => t.state === "streaming") || (!outboxOwns(box.turns) && box.historyGoing === "streaming");
+  return replying ? doingWord(box.turns) : null;
 }
 
 /** The step of the turn that is going, null when none is, undefined while no history has said. */
@@ -714,7 +723,7 @@ export interface Sent {
 }
 interface Refusal { readonly replyTo?: ReplyTo; readonly question?: string; readonly line: string; readonly message: string; readonly attached: Attached; readonly quote: Quoted | null; readonly overPrior?: true; readonly goal?: TalkTarget; }
 interface TalkWindow { closed(question: string): void; redraw(): void; failed(line?: string): void; reread(): void; refused(refusal: Refusal): void; }
-interface Outbox extends ReadingPosition { readingPictures: number; draft: Draft; readonly turns: Sent[]; window: TalkWindow | null; known: number | null; last: string | null; started: number; applied: number; refusal: Refusal | null; lastLine?: string; heldLine?: string; hasHeld: boolean; historyGoing: boolean | null; revision: number; goalSends: GoalSend[]; }
+interface Outbox extends ReadingPosition { readingPictures: number; draft: Draft; readonly turns: Sent[]; window: TalkWindow | null; known: number | null; last: string | null; started: number; applied: number; refusal: Refusal | null; lastLine?: string; heldLine?: string; hasHeld: boolean; historyGoing: "streaming" | "queued" | false | null; revision: number; goalSends: GoalSend[]; }
 const outboxes = new WeakMap<Source, Map<string, Outbox>>(), replyFor = new WeakMap<Sent, Sent>(), liveOwner = new WeakMap<Sent, Sent>(), handedOff = new WeakSet<Sent>();
 let sentKeys = 0;
 
@@ -936,7 +945,7 @@ function finalizeTurn(source: Source, agent: string, box: Outbox, turn: Sent, me
   turn.tools = [];
   const owner = liveOwner.get(turn);
   for (const fed of [turn, owner]) if (fed) fed.bubbles = fed.bubbles.filter((b) => !b.draft);
-  if (turn.bubbles.length > 0 || handedOff.has(turn)) keepHistoryGoing(source, agent, false);
+  if (turn.bubbles.length > 0 || handedOff.has(turn)) keepHistoryGoing(source, agent, NO_FLIGHT);
   if (cancelled) {
     stopTurn(turn, "stopped"); if (owner?.state === "streaming") stopTurn(owner, "done");
     turn.told = true; keepLastLine(source, agent, firstLine(message));
@@ -987,13 +996,22 @@ async function deliver(store: Store, agent: string, box: Outbox, turn: Sent, req
   }
   turn.from = box.started + 1;
   if (!box.turns.some((other) => other !== turn && (other.state === "streaming" || other.state === "queued"))) openReply(turn, true);
+  tellRows();
   box.window?.reread();
   const state = { failed: false, cancelled: false, delivery: undefined as TalkDelivery | undefined };
   let heard = false;
-  try { for await (const event of result.events) { heard = true; applyStreamEvent(source, agent, box, turn, message, event, state); } }
+  try {
+    for await (const event of result.events) {
+      heard = true;
+      const before = turn.state;
+      applyStreamEvent(source, agent, box, turn, message, event, state);
+      if (before !== turn.state) tellRows();
+    }
+  }
   catch (reason) { state.failed = true; console.warn("agent talk stream ended early", reason); }
-  if (!heard) { Object.assign(turn, { state: "unsent", bubbles: [], from: null }); box.window?.redraw(); box.window?.reread(); return; }
-  finalizeTurn(source, agent, box, turn, message, state.failed, state.cancelled);
+  if (!heard) { Object.assign(turn, { state: "unsent", bubbles: [], from: null }); box.window?.redraw(); box.window?.reread(); }
+  else finalizeTurn(source, agent, box, turn, message, state.failed, state.cancelled);
+  tellRows();
 }
 
 export function prepareTalkDraft(store: Store, agent: string, text: string) {
@@ -1126,7 +1144,7 @@ function WaitingBar({ agent, lines }: { agent: string; lines: readonly ThreadLin
 export function goalStatus(store: Store, agent: string, goal: string) {
   const list = store.get("items");
   if (!list || store.status("items") !== "ok") return "unknown";
-  return list.items.some(item => item.kind === "goal" && item.id === goal && item.agent === agent && itemOpen(item)) ? "open" : "gone";
+  return list.items.some(item => item.kind === "goal" && item.id === goal && item.agent === agent && itemOpen(displayGoal(store.listed(), item))) ? "open" : "gone";
 }
 
 /** Points the agent's next message at a goal, or back at the agent. A saved page is quoted only to the agent, so this drops it. */
@@ -1138,9 +1156,9 @@ export function pointAtGoal(store: Store, agent: string, goal: string | null): v
 
 function GoalPicker({ agent, choose }: { agent: string; choose: (id: string) => void }) {
   const { model } = useApp(), [open, setOpen] = useState(false), root = useRef<HTMLDivElement>(null);
-  const goals = model.agentGoals.find((entry) => entry.agent.id === agent)?.goals;
+  const goals = currentGoals(model.agentGoals, agent);
   useDismiss(open, () => setOpen(false), { ref: root, preventDefault: true });
-  if (!goals?.length) return null;
+  if (!goals.length) return null;
   return (
     <div ref={root} class="talk-goals">
       <button type="button" class="talk-attach" aria-label={W.chooseGoal} title={W.chooseGoal} aria-expanded={open} data-testid="choose-goal" onClick={() => setOpen(!open)}><TargetIcon /></button>
@@ -1260,7 +1278,7 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
       drop(confirmed);
       Object.assign(boxNow, { known: kept.length, last: kept.at(-1)?.id ?? null, applied: number });
       setFlight(nextFlight);
-      keepHistoryGoing(store.source, agent, nextFlight.streaming || nextFlight.queued);
+      keepHistoryGoing(store.source, agent, nextFlight);
       setLines(drawsOwnDraft(boxNow.turns) ? kept : withKeptDraft(kept, result.data, agent));
       if (!boxNow.turns.length) keepLastLine(store.source, agent, lastLineOf(result.data));
     });
@@ -1309,8 +1327,7 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
     if (sent.replacedId || goalStatus(store, owner, sent.goal) !== "open") return false;
     const goals = await store.source.freshGoals(owner);
     const goal = goals.find(item => item?.kind === "goal" && item.id === sent.goal && item.agent === owner);
-    return goalStatus(store, owner, sent.goal) === "open" && !!goal &&
-      (goal.state === "not_started" || goal.state === "running" || goal.state === "waiting" || goal.state === "stuck");
+    return goalStatus(store, owner, sent.goal) === "open" && !!goal && itemOpen(goal);
   };
   const deliverToGoal = async (sent: GoalSend) => {
     let result = await store.source.talk(sent.goal, sent.request);
