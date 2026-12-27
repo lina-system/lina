@@ -42,6 +42,28 @@ def run_ci_format(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 class CheckRustFmtTest(unittest.TestCase):
+    def test_replacement_workspace_and_reference_sources_are_both_checked(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = make_temp_workspace(Path(raw))
+            workspace = root / "crates"
+            (workspace / "src").mkdir(parents=True)
+            (workspace / "Cargo.toml").write_text(
+                '[workspace]\n[package]\nname="replacement"\nversion="0.1.0"\nedition="2024"\n'
+            )
+            library = workspace / "src/lib.rs"
+            library.write_text("fn bad(){let x=1;}\n")
+            self.assertNotEqual(run_ci_format(root).returncode, 0)
+
+            library.write_text("pub fn clean() {}\n")
+            (root / "core/src/lib.rs").write_text("mod moved_to_psyche;\n")
+            clean = run_ci_format(root)
+            self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+            reference = root / "core/src/retained.rs"
+            reference.write_text("fn bad(){let x=1;}\n")
+            bad = run_ci_format(root)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn(reference.name, bad.stdout + bad.stderr)
+
     def test_ci_format_command_rejects_unformatted_talk_files(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             root = make_temp_workspace(Path(raw))

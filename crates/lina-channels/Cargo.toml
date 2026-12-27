@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
+[package]
+name = "lina-channels"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true

@@ -4,6 +4,11 @@ LINA is keeping its conversations, goals, app API and device services for a new 
 [Psyche](https://github.com/thisisjun786/psyche). Until then, this checkout cannot build a working
 server. A green app check says nothing about a conversation with a real server.
 
+The [replacement workspace](../../crates/Cargo.toml) builds separately from the root workspace.
+From `crates/`, run `cargo check --locked` and `cargo test --locked`. These cover the ten libraries
+and the three entry points under `apps/lina-*`. Each executable exits with an error until it can
+start a real service. The table below describes the original sources and tests.
+
 This list follows the dependencies in `5075d9bb5`, before the split. When a check runs again,
 restore it in CI and remove its entry here in the same pull request.
 
@@ -20,7 +25,7 @@ Restore the nightly `release.yml` schedule with LINA 0.0.1. CI continues nightly
 
 | What | Why | When it comes back |
 | --- | --- | --- |
-| Root Cargo workspace on Linux and macOS, including format, Clippy, dependency checks and tests | The manifests and lockfile now describe three members. Their Rust source still uses modules moved to Psyche. | When the new core defines its dependencies and supplies those modules. `apps/native/` has its own workspace. |
+| Root Cargo workspace on Linux and macOS, including Clippy and tests | The three members still use modules moved to Psyche. CI checks the remaining files' formatting individually. | When the new core defines its dependencies and supplies those modules. `apps/native/` has its own workspace. |
 | `lina-core` | The source expects cognition, storage and masking crates that moved. `core/build.rs` reads workflows, scenarios and migrations from Psyche. `core/src/lib.rs` still declares `memory`, `store` and `world`. | When the new core connects LINA's code to Psyche and supplies the build inputs. |
 | `lina-node` and `lina-telegram` | Both depend on `lina-core`, which re-exports the HTTP client and large-file support from `lina-storage`. The node also uses Psyche's masking crate. | When both services build against the new core and the node can use Psyche's masking rules. |
 | Core tests, including goals and conversations | The mock gateway, runtime and MCP fixture moved. The remaining MCP tests still expect the `mcp-fixture` executable. | When the test server can start with these dependencies from Psyche. |
