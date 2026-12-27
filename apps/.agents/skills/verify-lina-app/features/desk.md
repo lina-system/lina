@@ -10,7 +10,7 @@ Find a file in the Desk and follow it to the work that produced it. A direct lin
 
 ## Intended behavior
 
-- An open tool reads its records and access again on the live stream, including after a full resync. Unsaved text keeps the version it started from until a conflict is shown.
+- An open tool reads its records and access again on the live stream, including after a full resync. Unsaved text keeps the version it started from until a conflict is shown. A refused app token hides the text until the same token is entered again. Sign-out, another token or lost access to the tool or its source clears it.
 - In a window an open tool has one bar: `도구` and the folder of the files it compares, its name, `보기` with how much it holds, `같이 쓰기` and Close. A tool that hides file names shows no folder. Escape closes the sharing panel before the tool.
 - A tool whose read was lost says `읽기 실패` with a retry, and one already open keeps its rows. `열 수 없음` stands alone, for a tool that is gone or that the core cannot read.
 

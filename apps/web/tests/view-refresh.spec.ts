@@ -91,3 +91,39 @@ test("a mounted chat tool follows Desk saves, rejects a stale draft and resyncs 
   await expect(field(page)).toBeDisabled();
   await page.screenshot({ path: `captures/view-refresh-${info.project.name}.png` });
 });
+
+test("text typed in an open tool is hidden while the core refuses the token, back for the same one and gone for another (lina#2825)", async ({ page }, info) => {
+  const core = new SyntheticViews().put(queue), words = "Unsent note", edits: string[] = [];
+  let taken = "token-a";
+  await serveCore(page, {
+    routes: [...LIST_ROUTES, ["desk"], ["item", "G2"]],
+    onApi: async (route, url) => {
+      const token = route.request().headers()["x-lina-token"], edit = url.pathname === VIEW_EDIT_PATH;
+      if (edit) edits.push(token);
+      if (edit || token !== taken) await route.fulfill({ status: 401, json: { error: { code: "unauthorized", message: "x" } } });
+      else if (`${url.pathname}${url.search}` === viewPath(queue.id)) {
+        const result = await core.open(queue.id);
+        if (!result.ok) throw new Error(result.code);
+        await route.fulfill({ json: result.view });
+      } else return false;
+      return true;
+    },
+  });
+  const token = page.getByTestId("token-entry").locator("input"), enter = async (text: string) => { await token.fill(text); await token.press("Enter"); };
+  const refuse = async () => { await field(page).press("Enter"); await expect(token).toBeVisible(); };
+  await page.goto(`/app/#/views/${queue.id}`);
+  await field(page).fill(words);
+  await refuse();
+  await expect(field(page)).toHaveCount(0);
+  await page.screenshot({ path: info.outputPath("refused.png") });
+  await enter("token-a");
+  await expect(field(page)).toHaveValue(words);
+  await page.screenshot({ path: info.outputPath("returned.png") });
+  await refuse();
+  taken = "token-b";
+  // Someone else starts on a new page, at Home.
+  await Promise.all([page.waitForEvent("load"), enter("token-b")]);
+  await page.goto(`/app/#/views/${queue.id}`);
+  await expect(field(page)).toHaveValue("");
+  expect(edits).toEqual(["token-a", "token-a"]);
+});

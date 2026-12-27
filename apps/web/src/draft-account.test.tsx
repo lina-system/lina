@@ -3,10 +3,12 @@ import { afterEach, expect, test, vi } from "vitest";
 import { HttpSource } from "../../client/src/data/http-source";
 import { storedCopy, storedKey } from "../../client/src/data/stored";
 import { forgetToken, SIGN_IN_KEY, TOKEN_KEY, writeToken } from "../../client/src/data/token";
-import { W } from "../../client/src/words";
+import { VIEW_WORD, W } from "../../client/src/words";
 import { Boot } from "./boot";
 import { SyntheticSource } from "./data/synthetic-source";
+import { VIEW_EXAMPLES } from "./data/synthetic-views";
 import { href, navigate } from "./router";
+import { viewTextUnsaved } from "./views/view";
 import { makeTodo, openApp, openLink, openGate, setWide, settle, signedIn, typeText } from "./test/helpers";
 
 afterEach(async () => {
@@ -129,7 +131,7 @@ test("a draft stays when the token is only refused and then entered again", asyn
 });
 
 test("a goal's draft is gone after signing out, also for the same token", async () => {
-  const thread = { name: "thread", id: "G1", agent: "ag-1" } as const, goalField = async () => within(await screen.findByTestId("goal-thread")).getByRole("textbox") as HTMLTextAreaElement;
+  const thread = { name: "thread", id: "G1", agent: "ag-1" } as const;
   await openApp("#/threads/ag-1/G1", { source: signedIn(new SyntheticSource()) });
   typeText(await goalField(), "goal draft of the first account");
   await act(async () => navigate({ name: "setting", page: "devices" }));
@@ -140,6 +142,93 @@ test("a goal's draft is gone after signing out, also for the same token", async 
   await openLink(href(thread));
   await enter("token-a");
   expect((await goalField()).value).toBe("");
+});
+
+const GOAL_THREAD = "#/threads/ag-1/G1", GOAL_DRAFT = "goal draft of the first account";
+const goalThread = async () => within(await screen.findByTestId("goal-thread"));
+const goalField = async () => (await goalThread()).getByRole("textbox") as HTMLTextAreaElement;
+
+test("a goal's draft stays when the core refuses the token to the open conversation and the same token is entered again", async () => {
+  const core = new SyntheticSource(), { store } = await openApp(GOAL_THREAD, { source: signedIn(core) });
+  typeText(await goalField(), GOAL_DRAFT);
+  vi.spyOn(core, "itemTalkHistory").mockResolvedValueOnce({ kind: "failed", offline: false, at: 0, denied: true });
+  await act(async () => store.talkTailed());
+  await screen.findByTestId("token-entry");
+  expect(document.body.textContent).not.toContain(GOAL_DRAFT);
+  await enter("token-a");
+  await waitFor(async () => expect((await goalField()).value).toBe(GOAL_DRAFT));
+});
+
+test("a message to a goal that a refused token stopped is there again, unsent, and goes out once under its own id", async () => {
+  const core = new SyntheticSource(), talk = vi.spyOn(core, "talk").mockResolvedValueOnce({ ok: false, status: 401, code: "unauthorized" });
+  await openApp(GOAL_THREAD, { source: signedIn(core) });
+  typeText(await goalField(), GOAL_DRAFT);
+  const button = (await goalThread()).getByRole("button", { name: W.send });
+  await waitFor(() => expect(button).toHaveProperty("disabled", false));
+  fireEvent.click(button);
+  await screen.findByTestId("token-entry");
+  await enter("token-a");
+  expect((await (await goalThread()).findByTestId("talk-unsent")).closest("[data-testid=talk-mine]")!.textContent).toContain(GOAL_DRAFT);
+  expect(talk).toHaveBeenCalledTimes(1);
+  await waitFor(() => { fireEvent.click(screen.getByTestId("talk-resend")); expect(talk).toHaveBeenCalledTimes(2); });
+  expect(talk.mock.calls[1]).toEqual(talk.mock.calls[0]);
+});
+
+const TOOL = VIEW_EXAMPLES.queue, TOOL_AT = `#/views/${TOOL.id}`, TYPED = "tool text of the first account";
+const toolField = async () => (await screen.findByLabelText("Note")) as HTMLInputElement;
+/** The app of someone who signed in with token-a, with unsaved text in a tool. `answers` go before the tool's own. */
+async function openTool() {
+  const core = new SyntheticSource(), source = signedIn(core), restart = vi.fn(), edit = vi.spyOn(core, "editView");
+  const { store } = await openApp(TOOL_AT, { source, restart });
+  typeText(await toolField(), TYPED);
+  return { core, store, restart, edit, refuse: () => act(async () => store.credentialRefused()) };
+}
+const add = () => fireEvent.click(screen.getByRole("button", { name: VIEW_WORD.add }));
+const toolHidden = async () => {
+  await screen.findByTestId("token-entry");
+  expect(screen.queryByTestId("view")).toBeNull();
+  expect(screen.queryByDisplayValue(TYPED)).toBeNull();
+};
+type Tool = Awaited<ReturnType<typeof openTool>>;
+
+test.each<[string, (tool: Tool) => Promise<unknown>, number]>([
+  ["another read", ({ refuse }) => refuse(), 0],
+  ["the open tool's own read", async ({ core, store }) => {
+    vi.spyOn(core, "openView").mockResolvedValueOnce({ ok: false, code: "token_refused" });
+    await act(async () => store.refreshViews(true));
+  }, 0],
+  ["the open tool's save", async ({ edit }) => { edit.mockResolvedValueOnce({ ok: false, code: "token_refused" }); add(); }, 1],
+])("unsaved tool text is hidden when the core refuses the token to %s, and the same token brings it back", async (_, refuse, sent) => {
+  const tool = await openTool();
+  await refuse(tool);
+  await toolHidden();
+  await enter("token-a");
+  expect((await toolField()).value).toBe(TYPED);
+  expect(tool.edit).toHaveBeenCalledTimes(sent);
+  expect(tool.restart).not.toHaveBeenCalled();
+});
+
+const signOutTool = async () => { await forget(); await openLink(TOOL_AT); };
+test.each<[string, (tool: Tool) => Promise<unknown>, "token-a" | "token-b"]>([
+  ["signing out", signOutTool, "token-a"],
+  ["another token in another window", () => otherWindow("token-b"), "token-b"],
+  ["a refusal and another token here", ({ refuse }) => refuse(), "token-b"],
+  ["a refusal and another token in another window", async ({ refuse }) => { await refuse(); await otherWindow("token-b"); expect(viewTextUnsaved()).toBe(false); }, "token-a"],
+])("unsaved tool text is gone after %s, also when a save is answered late", async (_, leave, token) => {
+  const tool = await openTool(), gate = openGate();
+  tool.edit.mockImplementationOnce(async () => { await gate.promise; return { ok: false, code: "failed" }; });
+  add();
+  await waitFor(() => expect(tool.edit).toHaveBeenCalledOnce());
+  await leave(tool);
+  await toolHidden();
+  await enter(token);
+  await waitFor(() => expect(viewTextUnsaved()).toBe(false));
+  await act(async () => { gate.open(); await settle(); });
+  expect(viewTextUnsaved()).toBe(false);
+  // Another token starts a new page; the first one goes on in this page.
+  expect(tool.restart).toHaveBeenCalledTimes(token === "token-b" ? 1 : 0);
+  if (token === "token-a") { await openLink(TOOL_AT); expect((await toolField()).value).toBe(""); }
+  expect(tool.edit).toHaveBeenCalledOnce();
 });
 
 test("a settings change still queued is not sent after signing out, also for the same token", async () => {

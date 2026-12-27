@@ -194,7 +194,7 @@ function Conversation({ goal }: { goal: GoalItem }) {
       if (current !== generation) return;
       setAway(result.kind === "failed" && result.offline);
       if (result.kind !== "data" || result.data.agent !== agent || result.data.session_id !== conversation_id) {
-        if (result.kind === "failed" && result.denied) { boxes.delete(store); store.credentialRefused(); }
+        if (result.kind === "failed" && result.denied) store.credentialRefused();
         setFailed(true); setHistory(null); return;
       }
       const data = result.data;
@@ -221,15 +221,17 @@ function Conversation({ goal }: { goal: GoalItem }) {
     sent.state = "sending"; update({ error: undefined });
     const result = await store.source.talk(id, sent.request);
     if (!result.ok) {
-      if (result.status === 401) { boxes.delete(store); store.credentialRefused(); return; }
       if (!box.sends.includes(sent)) return;
-      if (!result.status || result.status >= 500 || box.text || box.reading || hasAttached(box.attached)) {
+      // An earlier try of a message sent again may have reached the core, so a refused token leaves it its id.
+      const refused = result.status === 401;
+      if (refused || !result.status || result.status >= 500 || box.text || box.reading || hasAttached(box.attached)) {
         sent.state = "unsent";
       } else {
         box.sends = box.sends.filter(s => s !== sent);
         box.text = sent.message; box.attached = sent.attached;
       }
-      update({ error: talkError(result) });
+      update({ error: refused ? undefined : talkError(result) });
+      if (refused) return store.credentialRefused();
       if (result.status === 409 || !result.status) box.view?.refresh();
       return;
     }

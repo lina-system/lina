@@ -30,7 +30,7 @@ const PENDING = new Map<string, ViewEdit>();
 export const clearViewDrafts = () => { DRAFTS.clear(); PENDING.clear(); };
 const newRequest = () => globalThis.crypto?.randomUUID?.() ?? `r${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
 
-type Notice = EditRefusal;
+type Notice = Exclude<EditRefusal, "token_refused">;
 const NOTICE_WORD: Readonly<Record<Notice, string>> = { // invalid_edit answers a value a field does not take and a file of the view that is broken alike, so it says neither.
   invalid_edit: VIEW_WORD.cannotSave, conflict: VIEW_WORD.conflict, failed: VIEW_WORD.saveFailed, not_allowed: VIEW_WORD.noAccess, unsupported: VIEW_WORD.unsupported, source_missing: VIEW_WORD.gone, unknown_view: VIEW_WORD.gone };
 const STATE_WORD: Readonly<Record<"loading" | "no-access" | "missing" | "unsupported", string>> = { loading: W.loading, "no-access": VIEW_WORD.noAccess, missing: VIEW_WORD.gone, unsupported: VIEW_WORD.unsupported };
@@ -42,6 +42,8 @@ export interface ViewHost extends ViewIO {
   /** Who last changed a file and when, as the Desk's tree says; null while the tree is not read. */
   about?(ref: DeskRef): string | null;
   watch?(listener: (urgent: boolean) => void): () => void;
+  /** The core refused the token of a read or a save. */
+  refused?(): void;
   readonly access?: AccessIO;
   readonly agents?: readonly Agent[];
 }
@@ -68,7 +70,7 @@ export function ViewScreen({ id, io, frame }: { id: string; io: ViewHost; frame?
   const [notices, setNotices] = useState<Readonly<Record<string, Notice | null>>>({});
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [, redraw] = useState(0);
-  const sequence = useRef(0), reading = useRef(false), title = useRef<HTMLHeadingElement>(null);
+  const sequence = useRef(0), reading = useRef(false), here = useRef(false), title = useRef<HTMLHeadingElement>(null);
   // A background refresh must not silently rebase a form the person is still editing.
   const bases = useRef(new Map<string, string>());
   /** What was typed goes once the core no longer lets this person read the view, or the sources of one of its parts. */
@@ -78,14 +80,17 @@ export function ViewScreen({ id, io, frame }: { id: string; io: ViewHost; frame?
     for (const slot of bases.current.keys()) if (under(slot)) bases.current.delete(slot);
   };
   async function refresh(): Promise<ViewRead | null> {
+    // An edit answered after its screen closed asks for nothing: a sign-in may have ended since.
+    if (!here.current) return null;
     const ticket = ++sequence.current;
     reading.current = true;
     const result = await io.open(id).catch(() => null);
     if (ticket !== sequence.current) return null;
     reading.current = false;
     if (!result?.ok) {
-      const code = result?.code ?? "failed", retry = code === "failed" || (code === "unreadable" && shownOnce.current);
+      const code = result?.code ?? "failed", retry = code === "failed" || code === "token_refused" || (code === "unreadable" && shownOnce.current);
       setUnread(retry);
+      if (code === "token_refused") io.refused?.();
       // The core does not tell a refused view from a removed one.
       if (code === "not_allowed" || code === "unknown_view") forget();
       if (!retry) setGone(code === "not_allowed" ? VIEW_WORD.noAccess : VIEW_WORD.gone);
@@ -104,6 +109,7 @@ export function ViewScreen({ id, io, frame }: { id: string; io: ViewHost; frame?
     if (await refresh() && held && document.activeElement === document.body) title.current?.focus();
   }
   useEffect(() => {
+    here.current = true;
     void refresh();
     let next = 0;
     const stop = io.watch?.(urgent => {
@@ -111,7 +117,7 @@ export function ViewScreen({ id, io, frame }: { id: string; io: ViewHost; frame?
       next = Date.now() + 3000;
       void refresh();
     });
-    return () => { sequence.current++; stop?.(); };
+    return () => { here.current = false; sequence.current++; stop?.(); };
   }, [id, io]);
   if (gone || !view) {
     const state = !gone && !unread ? <p class="empty">{W.loading}</p> : (
@@ -157,13 +163,19 @@ export function ViewScreen({ id, io, frame }: { id: string; io: ViewHost; frame?
       if (again || overlapped) return (await refresh())?.sources[source] ?? { state: "ok", version: r.version, records: [] };
       const next = confirmed(base, change, r); setData(source, next); return next;
     }
+    // Nothing is known of the view, and an earlier try of the same edit may have reached the core: the text and the request stay.
+    if (r.code === "token_refused") {
+      if (here.current) io.refused?.();
+      return null;
+    }
     if (r.code !== "failed") PENDING.delete(pending);
     if (r.code === "conflict" && overlapped) void refresh();
     else if (r.code === "conflict" && r.current) setData(source, { state: "ok", version: r.current.version, records: [...r.current.records] });
     if (r.code === "source_missing") setData(source, { state: "missing" });
     // Access taken back, a source gone: what the screen may still do comes from the core again, the typed values stay.
     if (r.code === "not_allowed" || r.code === "source_missing" || r.code === "unknown_view") void refresh();
-    setNotices((n) => ({ ...n, [part.id]: r.code }));
+    const notice = r.code;
+    setNotices((n) => ({ ...n, [part.id]: notice }));
     return null;
   }
 

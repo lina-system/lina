@@ -15,6 +15,7 @@ import { ViewScreen, type ViewHost } from "./view";
 
 export const viewHost = (store: Store, agents?: readonly Agent[]): ViewHost => ({
   open: (id) => store.source.openView(id), edit: (e) => store.whileWriting(() => store.source.editView(e)), file: (f) => store.source.deskFile(f.repo, f.path),
+  refused: () => store.credentialRefused(),
   access: {
     access: (f) => store.source.deskAccess(f),
     allow: (f, shown, agent, can) => store.whileWriting(() => store.source.allowAccess(f, shown, agent, can)),
