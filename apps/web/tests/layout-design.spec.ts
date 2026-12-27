@@ -119,7 +119,7 @@ test.describe("drawn design", () => {
         for (const el of document.querySelectorAll<HTMLElement>("#app *:not(svg *)")) { const s = getComputedStyle(el); seen += 1; for (const c of corners) if (!allowed.has(s[c])) bad.add(`${el.tagName.toLowerCase()}.${el.className}: ${s[c]}`); }
         return { allowed: allowed.size, seen, bad: [...bad] };
       });
-      expect(report.allowed).toBe(13);
+      expect(report.allowed).toBe(8);
       expect(report.seen).toBeGreaterThan(20);
       expect(report.bad).toEqual([]);
     });

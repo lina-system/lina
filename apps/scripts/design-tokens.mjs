@@ -15,6 +15,8 @@ export const ROLES = [
   ["soft", "light.accent-soft"],
   ["hover", "light.hover-bg"],
   ["font-sans", "type.font"],
+  ["font-display", "type.display-font"],
+  ["font-mono", "type.mono-font"],
   ...["meta", "sub", "label", "body", "title"].flatMap((role) => [
     [`t-${role}`, `type.desktop.${role}.size`],
     [`lh-${role}`, `type.desktop.${role}.line`],
@@ -26,6 +28,10 @@ export const ROLES = [
   ["w-strong", "type.heading-weight"],
   ["w-title", "type.title-weight"],
   ["t-large-title", "type.large-title"],
+  ...["sm", "lg"].flatMap((step) => [
+    [`t-display-${step}`, `type.display.${step}.size`],
+    [`lh-display-${step}`, `type.display.${step}.line`],
+  ]),
   ["ls-small", "type.small-tracking"],
   ["ls-label", "type.tracking"],
   ["ls-body", "type.tracking"],
@@ -59,6 +65,15 @@ export const ROLES = [
   ["done-fill", "light.done-fill"],
   ["error-text", "light.error-text"],
   ...["online", "away", "busy", "offline", "warn-soft", "warn-text", "info-soft", "info-text", "danger-soft"].map((role) => [role, `light.${role}`]),
+  // State colours keep their hue. As words they take the -text shade, which reaches 4.5:1 on the page, the sidebar and a
+  // chip fill in both schemes. --red-fill goes behind white words. --on-fill is those words and an agent mark's letter:
+  // white in both schemes, where --on-accent turns dark on the dark scheme's light accent.
+  ...["label-3", "fill", "sidebar", "bar", "chat-field", "red", "red-text", "red-fill", "on-fill", "orange", "orange-text", "green", "grey"].map((role) => [role, `light.${role}`]),
+  ...["danger", "warning", "done-soft", "done-text", "off", "bubble-mine", "scrim", "toast-bg", "on-toast", "toast-action", "tab-track", "tab-current"].map((role) => [role, `light.${role}`]),
+  ...["kind-purple", "kind-purple-soft", "kind-teal"].map((role) => [role, `light.${role}`]),
+  // Agent marks: a white letter on each, at least 4.5:1, the same in dark; none reads as the accent, red, orange or the
+  // nodes' green: 30 or more CIE76 units and 30 or more degrees of OKLCH hue from each.
+  ...[0, 1, 2, 3, 4, 5].map((n) => [`agent-${n}`, `light.agent-${n}`]),
   ["rail-width", "panes.rail"],
   ["list", "panes.list"],
   ["list-narrow", "panes.list-narrow"],
@@ -69,6 +84,8 @@ export const ROLES = [
   ["tab-underline", "shape.tab-underline"],
   ["icon-stroke", "shape.icon-stroke"],
   ["group-inset", "shape.group-inset"],
+  ...["row", "ctl", "block", "box", "bubble", "item", "frame", "menu", "card", "pill"].map((role) => [`r-${role}`, `shape.radius.${role}`]),
+  ...["row", "row-dense", "row-tall", "control", "inset", "gap"].map((role) => [role, `size.${role}`]),
   ["ring-width", "interaction.ring-width"],
   ["ring-offset", "interaction.ring-offset"],
   ["focus-inner", "interaction.focus-inner"],
@@ -123,7 +140,13 @@ export function render(tokens, css) {
   const json = region(css);
   const light = css.slice(0, json.start) + block(tokens) + css.slice(json.end);
   const dark = region(light, DARK_BEGIN, DARK_END);
-  const values = Object.entries(tokens.dark).map(([name, value]) => `    --${name}: ${value};`);
+  // A dark value has the key of the light value it replaces, so both schemes set the same custom property.
+  const property = new Map(ROLES.map(([name, at]) => [at, name]));
+  const values = Object.entries(tokens.dark).map(([key, value]) => {
+    const name = property.get(`light.${key}`) ?? property.get(`interaction.${key}`);
+    if (!name) throw new Error(`dark.${key} replaces no light value the stylesheet takes`);
+    return `    --${name}: ${value};`;
+  });
   const system = light.slice(0, dark.start) + [DARK_BEGIN, ...values, DARK_END].join("\n") + light.slice(dark.end);
   const chosen = region(system, CHOSEN_BEGIN, CHOSEN_END);
   return system.slice(0, chosen.start) + chosenDark(system) + system.slice(chosen.end);

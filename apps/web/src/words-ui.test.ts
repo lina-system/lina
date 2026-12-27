@@ -127,7 +127,7 @@ describe("words vocabulary, markup safety and contrast tokens", () => {
       const accentFill = parseCol(scheme(block, "accent-fill"));
       expect(cr(parseCol(scheme(block, "on-accent")), accentFill)).toBeGreaterThanOrEqual(4.5);
       expect(hueGap(accentFill, parseCol(scheme(block, "accent")))).toBeLessThanOrEqual(5);
-      const states = [scheme(block, "accent"), scheme(block, "red"), scheme(block, "orange"), "#34c759"].map(parseCol);
+      const states = [scheme(block, "accent"), scheme(block, "red"), scheme(block, "orange"), scheme(block, "green")].map(parseCol);
       for (let i = 0; i < 6; i++) {
         const col = parseCol(scheme(block, `agent-${i}`));
         expect(cr(onFill, col)).toBeGreaterThanOrEqual(4.5);

@@ -414,7 +414,7 @@ test.describe("the agent's face, the gutter and the controls (docs/design/chat.m
   test("1280: the docked approval card is a flat panel with its words at the left and its two buttons at the right", async ({ page }) => {
     await page.setViewportSize(SIZES[1].viewport);
     await openLayout(page, false);
-    expect(await readApproval(page)).toEqual({ beside: true, under: false, split: false, radius: "16px", shadow: "none", tall: 36 });
+    expect(await readApproval(page)).toEqual({ beside: true, under: false, split: false, radius: "14px", shadow: "none", tall: 36 });
   });
 
   test("390: the docked approval card's buttons split its width", async ({ page }) => {
@@ -712,7 +712,7 @@ test.describe("conversation surfaces", () => {
           return { backgroundColor, boxShadow, borderRadius };
         });
         expect(backgrounds, selector).not.toContain(style.backgroundColor);
-        expect(style.borderRadius, selector).toBe(selector === ".code-block" ? "12px" : "16px");
+        expect(style.borderRadius, selector).toBe("14px");
         if (selector === ".code-block") expect(style.boxShadow).toContain("inset");
         expect(style.boxShadow, selector).not.toBe("none");
         if (colorScheme === "dark") expect(style.boxShadow, selector).toContain("inset");

@@ -61,7 +61,7 @@
   },
   {
     "file": "web/src/screens/appearance.css",
-    "value": "#f4f4f5",
+    "value": "#f4f6fb",
     "count": 1,
     "reason": "The scheme picker's picture: its light ground, the same whichever scheme the page is in."
   },
@@ -73,49 +73,49 @@
   },
   {
     "file": "web/src/screens/appearance.css",
-    "value": "#dfdfe1",
+    "value": "#dde2ee",
     "count": 1,
     "reason": "The scheme picker's picture: its light lines, the same whichever scheme the page is in."
   },
   {
     "file": "web/src/screens/appearance.css",
-    "value": "#202124",
+    "value": "#1f212b",
     "count": 1,
     "reason": "The scheme picker's picture: its light heading, the same whichever scheme the page is in."
   },
   {
     "file": "web/src/screens/appearance.css",
-    "value": "#ededee",
+    "value": "#eef1fa",
     "count": 1,
     "reason": "The scheme picker's picture: its light rail, the same whichever scheme the page is in."
   },
   {
     "file": "web/src/screens/appearance.css",
-    "value": "#19191b",
+    "value": "#17181f",
     "count": 1,
     "reason": "The scheme picker's picture: its dark ground, the same whichever scheme the page is in."
   },
   {
     "file": "web/src/screens/appearance.css",
-    "value": "#272729",
+    "value": "#232530",
     "count": 1,
     "reason": "The scheme picker's picture: its dark panel, the same whichever scheme the page is in."
   },
   {
     "file": "web/src/screens/appearance.css",
-    "value": "#3b3b3f",
+    "value": "#343848",
     "count": 1,
     "reason": "The scheme picker's picture: its dark lines, the same whichever scheme the page is in."
   },
   {
     "file": "web/src/screens/appearance.css",
-    "value": "#eeeef0",
+    "value": "#f0f2fa",
     "count": 1,
     "reason": "The scheme picker's picture: its dark heading, the same whichever scheme the page is in."
   },
   {
     "file": "web/src/screens/appearance.css",
-    "value": "#0e0e0f",
+    "value": "#111218",
     "count": 1,
     "reason": "The scheme picker's picture: its dark rail, the same whichever scheme the page is in."
   },
