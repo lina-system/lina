@@ -63,7 +63,7 @@ Surfaces, lines and text carry the brand's slight blue and stay quiet enough tha
 
 - Accent never means done. Done is green, and a progress bar turns green only at the end.
 - Colour never carries a meaning alone. Add a word, a shape or an icon.
-- An agent keeps one colour everywhere. Agents are rounded squares and people are circles.
+- An agent keeps one colour everywhere, also when agents are added. It comes from the agent's id. Agents are rounded squares and people are circles.
 - A new colour gets a light value, a dark value and a row in the contrast test in the same change.
 
 ## Type

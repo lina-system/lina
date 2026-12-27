@@ -1,6 +1,6 @@
 import { goalCounts } from "../../../client/src/model/card";
 import { currentGoals, shownGoal } from "../../../client/src/model/items";
-import { useApp } from "../ui/parts";
+import { agentColor, useApp } from "../ui/parts";
 import { useOpen, useSideNav } from "../ui/side-nav";
 import { W } from "../../../client/src/words";
 
@@ -33,7 +33,7 @@ export function DoingLine({ agent, turn }: { agent: string; turn: string | null 
       ) : goal ? (
         <>
           {planned ? (
-            <svg class="doing-ring" viewBox="0 0 20 20" aria-hidden="true" style={keeper ? { "--dot": keeper.color ?? `var(--agent-${keeper.index % 6})` } : undefined}>
+            <svg class="doing-ring" viewBox="0 0 20 20" aria-hidden="true" style={keeper ? { "--dot": agentColor(keeper) } : undefined}>
               <circle cx="10" cy="10" r="8" />
               {planned.part ? <circle cx="10" cy="10" r="8" pathLength={1} stroke-dasharray={`${planned.part} 1`} transform="rotate(-90 10 10)" /> : null}
             </svg>

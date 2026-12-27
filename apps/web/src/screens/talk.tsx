@@ -1,7 +1,7 @@
 import type { ComponentChildren, RefObject } from "preact";
 import { createPortal } from "preact/compat";
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { type AgentTalkEvent, type AgentTalkHistory, type Item, newMessageId, sentMessageId, type TalkRequest, type ToolStep } from "../../../client/src/api/client";
+import { type AgentTalkEvent, type AgentTalkHistory, type Item, newMessageId, sentMessageId, type TalkRequest } from "../../../client/src/api/client";
 import { HttpSource } from "../../../client/src/data/http-source";
 import type { Source, TalkResult } from "../../../client/src/data/source";
 import type { Store } from "../../../client/src/data/store";
@@ -24,14 +24,14 @@ import { useOpen, useSideNav } from "../ui/side-nav";
 import { MonitorCard } from "./agent-work";
 import { GoalSourcePicker } from "./goal-sources";
 import { clearTalkTargets, setTalkTarget, talkTarget, type TalkTarget, useTalkTarget } from "../ui/talk-target";
-import { SEP, STATE_WORD, STEP_WORD, W } from "../../../client/src/words";
+import { SEP, STATE_WORD, W } from "../../../client/src/words";
 import { DoingLine } from "./doing-line";
 import { type Attached, hasAttached, NO_ATTACHED, partsOf, SentAttachments, type Shown, shownOfHistory, shownOfSent } from "./talk-attach";
 import { TalkField, TalkSvg } from "./talk-field";
 import { afterRefusal, type Draft, EMPTY_DRAFT, type Quoted, type QuoteControl, type ReplyTo, restore, withQuote } from "./talk-quote";
 import { useStickToBottom } from "../kit/stick-to-bottom";
 import { Glass } from "../kit/glass";
-import { keptStep, type StepView, ToolSteps, withStep } from "../kit/steps";
+import { doingStep, keptStep, NOTE_TOOL, type StepView, ToolSteps, turnSteps, withStep } from "../kit/steps";
 
 export interface TalkBubble { readonly id: string | null; readonly text: string; readonly open: boolean; readonly ref?: MessageRef; readonly draft?: DraftReport; readonly call?: string; readonly steps?: readonly StepView[]; readonly label?: string; }
 export interface DraftReport { readonly call: string; readonly title: string; readonly line: string; }
@@ -39,7 +39,7 @@ const OPEN_BUBBLE: TalkBubble = { id: null, text: "", open: true };
 const GROUP_GAP_S = 5 * 60, END_PX = 48, PREVIEW_READS = 2, RUNNING_KEY = "r-running", RUNNING_READ_MS = 300;
 export const APP_FIRST_LINE = "[LINA app]";
 
-interface Asked { readonly approval: boolean; readonly question: string; readonly content: string; readonly state: "open" | "answered" | "unanswered"; readonly answer: string | null; /** The item whose card this entry stands for, when the history has one. */ readonly item?: string; }
+interface Asked { readonly approval: boolean; readonly question: string; readonly content: string; readonly state: "open" | "answered" | "unanswered"; readonly answer: string | null; readonly answeredAt: number | null; /** The item whose card this entry stands for, when the history has one. */ readonly item?: string; }
 const answerWord = (asked: Asked) => (asked.approval && asked.answer === "approve" ? W.approvalApprove : asked.approval && asked.answer === "reject" ? W.approvalReject : asked.answer);
 
 function AskedCard({ asked }: { asked: Asked }) {
@@ -166,6 +166,25 @@ export function lapsedInPlace(lines: readonly ThreadLine[], itemOf: (id: string)
   });
 }
 
+/**
+ * An answered card stands after what its agent said in that turn before the answer: "a card for it is waiting" is
+ * stored after the call that opened the card. What the agent said once it had the answer stays below.
+ */
+export function afterAnnouncement(lines: readonly ThreadLine[]): readonly ThreadLine[] {
+  const out = [...lines];
+  for (let at = out.length - 1; at >= 0; at -= 1) {
+    const { asked } = out[at];
+    if (asked?.state !== "answered" || asked.answeredAt === null) continue;
+    let to = at;
+    for (let next = at + 1; next < out.length && (!out[next].mine || out[next].toGoal); next += 1) {
+      const said = out[next];
+      if (!said.mine && said.text && !said.asked && !said.ref && said.at !== null && said.at < asked.answeredAt) to = next;
+    }
+    if (to > at) out.splice(to, 0, ...out.splice(at, 1));
+  }
+  return out;
+}
+
 export function threadOf(lines: readonly ThreadLine[], now: number): ThreadPart[] {
   const parts: ThreadPart[] = [];
   let day: string | null = null, group: { kind: "group"; key: string; mine: boolean; agent: string | undefined; lines: ThreadLine[]; at: number | null } | null = null;
@@ -240,7 +259,7 @@ export function TalkControls({ jumpSlot, children }: { jumpSlot: RefObject<HTMLD
 
 export function threadLayout(lines: readonly ThreadLine[], store: Store, now: number) {
   const listed = store.listed(), itemOf = (id: string) => listed.find((row) => row.id === id) ?? store.get("item", id);
-  const parts = threadOf(lapsedInPlace(lines, itemOf), now);
+  const parts = threadOf(afterAnnouncement(lapsedInPlace(lines, itemOf)), now);
   const waiting = parts.flatMap((part) => {
     if (part.kind !== "card" || part.line.ref.kind !== "item") return [];
     const item = itemOf(part.line.ref.id);
@@ -664,7 +683,7 @@ export function keptLines(history: AgentTalkHistory, skipped = 0): ThreadLine[] 
     const id = typeof m.id === "string" ? { id: m.id } : {};
     if (m.answers) return { key: `h${index + skipped}`, mine: true, text: "", at: m.timestamp, state: "kept", ...id, ref: { kind: "item", id: m.answers } };
     const words = m.role === "approval" ? m.words?.text ?? (m.target || W.approvalAsked) : m.content;
-    const asked: Asked | null = m.question && (m.role === "clarify" || m.role === "approval") ? { approval: m.role === "approval", question: words, content: m.content, state: m.question.state, answer: m.question.answer } : null;
+    const asked: Asked | null = m.question && (m.role === "clarify" || m.role === "approval") ? { approval: m.role === "approval", question: words, content: m.content, state: m.question.state, answer: m.question.answer, answeredAt: m.question.answered_at } : null;
     const steps = m.role === "assistant" && m.tools?.length ? { steps: m.tools.map(keptStep) } : {};
     const label = m.role !== "user" && m.kind_label ? { label: m.kind_label } : {};
     const shown = m.role === "user" ? shownOfHistory(m) : [], attached = shown.length ? { attached: shown } : {};
@@ -677,7 +696,25 @@ export function keptLines(history: AgentTalkHistory, skipped = 0): ThreadLine[] 
     const { ref: _shown, ...answer } = line;
     return answer;
   });
-  return withRunningReply(kept, history);
+  return withRunningReply(withTurnSteps(kept), history);
+}
+
+/** Draws each turn's steps and kind labels as `turnSteps` reads them. A turn's replies lie between two messages of the person. */
+function withTurnSteps(lines: readonly ThreadLine[]): ThreadLine[] {
+  const out = [...lines];
+  for (let from = 0; from < out.length;) {
+    let to = from + 1;
+    while (to < out.length && (!out[to].mine || out[to].toGoal)) to += 1;
+    const turn = out.slice(from, to), { shown, idle } = turnSteps(turn.map((line) => line.steps ?? []));
+    turn.forEach((line, index) => { out[from + index] = seenLine(line, shown[index], idle); });
+    from = to;
+  }
+  return out;
+}
+
+function seenLine({ steps: _steps, label, ...line }: ThreadLine, shown: readonly StepView[], idle: boolean): ThreadLine {
+  // A goal's card and an approval's are commitments of their own and keep their label.
+  return { ...line, ...(shown.length ? { steps: shown } : {}), ...(label && !(idle && !line.ref && !line.asked) ? { label } : {}) };
 }
 
 function insertAtRunning(lines: ThreadLine[], history: AgentTalkHistory, extra: readonly ThreadLine[]): ThreadLine[] {
@@ -717,7 +754,7 @@ export interface Sent {
   id: string | null;
   readonly after: string | null; readonly prior: string | null; readonly base: number | null; from: number | null; readonly quote?: Quoted; readonly overPrior?: true;
   readonly at: number; replyAt: number; told: boolean; replyTaken?: boolean; routed?: boolean;
-  tools?: readonly { readonly call: string; readonly step: string }[]; restored?: boolean;
+  tools?: readonly { readonly call: string; readonly step: string; readonly tool: string }[]; restored?: boolean;
   /** The body this message posts, with the id made once for it. A send again posts it unchanged; only a refused id is replaced. */
   request?: TalkRequest;
 }
@@ -785,7 +822,9 @@ const mineKey = (turn: Sent) => `${turn.key}-mine`;
 function sentLines(turn: Sent): ThreadLine[] {
   const shown = turn.attached ? shownOfSent(turn.attached) : [];
   const mine: ThreadLine = { key: mineKey(turn), id: turn.id ?? undefined, mine: true, text: turn.message, at: turn.at, state: turn.state === "sending" || turn.state === "unsent" || turn.state === "stopped" ? turn.state : "done", ...(shown.length ? { attached: shown } : {}) };
-  return turn.state === "sending" ? [mine] : [mine, ...turn.bubbles.map((b, i) => bubbleLine(turn, b, i))];
+  if (turn.state === "sending") return [mine];
+  const { shown: steps, idle } = turnSteps(turn.bubbles.map((b) => b.steps ?? []));
+  return [mine, ...turn.bubbles.map((b, i) => seenLine(bubbleLine(turn, b, i), steps[i], idle))];
 }
 
 // The person's message to a goal (lina#793) is stored by its time, so it can fall between a chat message and that
@@ -869,8 +908,8 @@ function pacedLines(lines: readonly ThreadLine[], queue: readonly Arrival[], sho
   return typing || queue.every((a) => shown.has(a.key)) ? drawn : [...drawn, { key: "pace-typing", mine: false, text: "", at: lines.at(-1)?.at ?? null, state: "streaming" }];
 }
 function doingWord(turns: readonly Sent[]): string {
-  const running = turns.flatMap((t) => t.tools ?? []).at(-1)?.step;
-  return running === undefined ? W.replying : Object.hasOwn(STEP_WORD, running) ? STEP_WORD[running as ToolStep] : STEP_WORD.other;
+  const running = turns.flatMap((t) => t.tools ?? []).at(-1);
+  return running === undefined ? W.replying : doingStep(running.step, running.tool);
 }
 function settle(box: Outbox, turn: Sent) { if (box.window) { turn.told = true; if (turn.state === "failed") box.window.failed(turn.error); } box.window?.redraw(); }
 const closeBubbles = (bubbles: readonly TalkBubble[]) => bubbles.map((b) => (b.open ? { ...b, open: false } : b));
@@ -927,9 +966,9 @@ function applyStreamEvent(
         fed.bubbles = closed.some((b) => b.open) ? closed : [...closed, OPEN_BUBBLE];
       }
       if ("step" in event.data) fed.bubbles = withStep(fed.bubbles, event);
-      if ("step" in event.data) {
+      if ("step" in event.data && event.data.tool_name !== NOTE_TOOL) {
         const call = event.data.call_id, others = (turn.tools ?? []).filter((t) => t.call !== call);
-        turn.tools = event.event === "tool.started" ? [...others, { call, step: event.data.step }] : others;
+        turn.tools = event.event === "tool.started" ? [...others, { call, step: event.data.step, tool: event.data.tool_name }] : others;
         tellRows();
       }
       box.window?.redraw(); break;

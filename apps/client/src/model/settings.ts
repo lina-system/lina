@@ -85,6 +85,9 @@ export function devicesOf(settings: Settings, machines: NodesView | undefined): 
   return [...work, ...rest];
 }
 
+/** The rows of the nodes page: the work nodes that reported, then those that have not joined yet. */
+export const listedNodes = (settings: Settings, machines: NodesView) => ({ rows: devicesOf(settings, machines).filter((row) => row.role === "work"), waiting: machines.nodes.filter((node) => !hasReport(node)) });
+
 export const connectionWord = (row: DeviceRow) => (row.connected === null ? "" : row.connected ? W.connected : W.offline);
 const toolProof = (tool: MachineTool) => W.toolFailed(tool.name, tool.failure ? W.failureWord[tool.failure.kind] : W.toolState[tool.state]);
 export const failureWords = (row: DeviceRow) => row.tools.filter((tool) => tool.state === "failing").map(toolProof);

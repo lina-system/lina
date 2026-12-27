@@ -37,7 +37,7 @@ The agent's own model sorts the request inside its turn with the `kind` tool (`c
 
 The core picks the language with `crate::voice::checks::language` from the person's message (a goal card or approval-floor card reads the person's newest message of the turn; a reply reads the turn's message). The table holds `en` and `ko` pieces, and any language missing from the table reads as English (`en`).
 
-The core stores the composed string as `native.kind_label` on the reply or card row and sends it as `kind_label` on the live `message.started` frame and in conversation history. Because the composed string is stored, a reload shows the same words. Clients render the label as received, with no picker and no way to edit the pair from it.
+The core stores the composed string as `native.kind_label` on the reply or card row and sends it as `kind_label` on the live `message.started` frame and in conversation history. Because the composed string is stored, a reload shows the same words. Clients render the label as received, except on a reply whose turn made no call but `kind` ([cards.md](../design/cards.md#kind-label)), with no picker and no way to edit the pair from it.
 
 | Commitment | What carries the label | Rule in the core |
 | --- | --- | --- |

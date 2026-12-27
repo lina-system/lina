@@ -833,8 +833,25 @@ button.set-row:hover {
   margin: 0 auto;
   padding: 24px 16px;
 }
+.brand-name {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--t-title);
+  font-weight: 700;
+}
+.brand-name svg {
+  width: 26px;
+  height: 26px;
+}
 .pair-enter h1 {
   font-size: var(--t-title);
+}
+.pair-enter .pair-place {
+  margin: 0;
+  color: var(--label-2);
+  font-size: var(--t-sub);
+  overflow-wrap: anywhere;
 }
 .pair-enter ul {
   display: grid;

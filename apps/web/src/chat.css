@@ -231,6 +231,8 @@
 .agent-talk-form > :is(.sub, .write-error) { padding: 0 8px; }
 .agent-talk-form > :is(.doing-line, .talk-target) { display: flex; gap: 8px; align-items: center; min-height: 32px; padding: 0 8px; border-bottom: var(--line) solid var(--separator); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); text-align: left; white-space: nowrap; }
 .agent-talk-form > .doing-line { color: var(--label-2); }
+/* A line of words alone keeps them all: beside a side panel they take a second row inside the composer. */
+.agent-talk-form > p.doing-line { padding-block: 6px; white-space: normal; }
 .doing-ring { flex: none; width: 14px; height: 14px; }
 .doing-ring circle { fill: none; stroke: var(--separator); stroke-width: 2.6; }
 .doing-ring circle + circle { stroke: var(--dot, var(--label-2)); }

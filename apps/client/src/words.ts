@@ -71,7 +71,7 @@ export const W = say("W", {
   cancelUnconfirmed: "로그인 취소 여부 미확인", retryCancel: "취소 다시 시도",
   loginRequested: "로그인 요청됨", loginCancelled: "로그인 취소됨", loginExpired: "로그인 시간 만료", loginFailed: "로그인 실패",
   mcpLogin: "외부 서비스 로그인", mcpDefault: "기본 계정", mcpRoute: "서버 이름", mcpAccount: "계정", callback: "콜백 URL", openLogin: "브라우저에서 로그인", badCallback: "잘못된 콜백 URL", nextLogin: "다른 방식으로 로그인", loggedIn: "로그인됨", signOutMcp: "로그아웃", finishLogin: "로그인 완료",
-  appToken: "앱 토큰", appTokenUnkept: "이 브라우저에는 보관할 수 없음", appTokenRefused: "거절된 토큰",
+  appToken: "앱 토큰", appTokenUnkept: "이 브라우저에는 보관할 수 없음", appTokenRefused: "거절된 토큰", appTokenPlace: "서버의 ~/lina-server/env 파일에 있는 LINA_APP_TOKEN 값",
   lensNoToken: "앱 토큰 없음", lensTokenRefused: "앱 토큰 거절됨", lensNoAgent: "에이전트 없음", enter: "들어가기",
   thisDevice: "이 기기", versionGroup: "버전", appVersion: "앱", coreVersion: "코어", updateNeeded: { app: "앱 업데이트 필요", core: "코어 업데이트 필요" }, forgetDevice: "이 기기에서 잊기",
   due: "마감일", done: "완료", notDone: "완료 안 됨", agents: "에이전트", goals: "목표", sidebar: "메뉴", wordmark: "LINA", workOnlyName: WORK_ONLY_NAME,
@@ -312,6 +312,8 @@ export const STEP_WORD: Readonly<Record<ToolStep, string>> = say("STEP_WORD", {
   goal: "목표로 넘기는 중", memory: "기억 찾는 중", report: "보고서 쓰는 중", asking_the_person: "물어보는 중", other: "작업 중",
   making_a_view: "도구 만드는 중", opening_a_view: "도구 여는 중", changing_a_view: "도구 고치는 중", removing_a_view: "도구 지우는 중",
 });
+/** The memory step that keeps a line. The contract gives it the same step as a search. */
+export const REMEMBER_WORD = say("REMEMBER_WORD", { done: "기억함", running: "기억하는 중" });
 export const NOW_WORD = say("NOW_WORD", { item: "다른 일을 기다리는 중", agent: "다른 에이전트를 기다리는 중", review: "검증 중", gate: "검사를 기다리는 중", time: "정한 시각을 기다리는 중" });
 export const DETAIL_WORD = say("DETAIL_WORD", { more: "더 보기", close: "접기", openQuestion: "질문 보기", openDecision: "결정 보기" });
 export const STOP_WORD = say("STOP_WORD", {

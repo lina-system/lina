@@ -227,7 +227,7 @@ const settingPages = {
   ],
   usage: [
     '사용량',
-    () => '오늘 180 · 이번 달 3,250',
+    () => '오늘 180 토큰 · 이번 달 3,250 토큰',
     () =>
       (mobile.matches ? usagePeriods() : '') +
       (mobile.matches
@@ -252,7 +252,8 @@ const settingPages = {
   ],
   devices: [
     '기기',
-    () => machines.map((m) => m.name).join(', '),
+    // The person's own devices. The computers that work are nodes, with a row of their own.
+    () => '거실 태블릿',
     () =>
       (mobile.matches ? `<div class="node-bar">${pairButton()}</div>` : '') +
       setGroup(
@@ -411,7 +412,7 @@ function enterView(id) {
     return `${screen(parse('home'))}<div class="device-limits" role="status"><span>${enterPages.limits}</span>${btn('go:home', '확인')}</div>`
   if (Object.hasOwn(enterFields, id)) {
     const [title, other, to] = enterFields[id]
-    return `<section class="workspace"><main><div class="pair-enter"><h1>${title}</h1><input ${id === 'token' ? 'type="password" ' : ''}placeholder="${title}" aria-label="${title}"><div class="pair-acts">${btn('go:home', '들어가기', 'set-save')}${btn('go:pair/' + to, other, 'set-plain')}</div></div></main></section>`
+    return `<section class="workspace"><main><div class="pair-enter">${brandName()}<h1>${title}</h1><input ${id === 'token' ? 'type="password" ' : ''}placeholder="${title}" aria-label="${title}">${id === 'token' ? '<p class="pair-place">서버의 ~/lina-server/env 파일에 있는 LINA_APP_TOKEN 값</p>' : ''}<div class="pair-acts">${btn('go:home', '들어가기', 'set-save')}${btn('go:pair/' + to, other, 'set-plain')}</div></div></main></section>`
   }
   const failed = ['address', 'core', 'code'].indexOf(id)
   const checks = enterChecks.map((name, i) => {

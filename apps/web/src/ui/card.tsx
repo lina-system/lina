@@ -9,7 +9,7 @@ import { dayLabel, dueLabel } from "../../../client/src/time";
 import { DETAIL_WORD, PUSH_RECOMMEND, SEP, W } from "../../../client/src/words";
 import { useActions } from "./actions";
 import { ResultFace } from "../screens/desk-revision";
-import { AgentMark, agentName, ErrorLine, Refused, refusedProps, useApp } from "./parts";
+import { agentColor, AgentMark, agentName, ErrorLine, Refused, refusedProps, useApp } from "./parts";
 import { PreparedLines } from "./prepared";
 import { useOpen } from "./side-nav";
 
@@ -51,7 +51,7 @@ export function CardMark({ card, target = false }: { card: Card; target?: boolea
       return <svg class="item-card-ring is-unknown" viewBox="0 0 20 20" role="img" aria-label={W.progressUnknown}><line x1="6" y1="10" x2="14" y2="10" class="item-card-ring-dash" /></svg>;
     }
     return (
-      <svg class="item-card-ring" viewBox="0 0 20 20" role="img" aria-label={W.progressPercent(mark.part)} style={agent ? { "--dot": `var(--agent-${agent.index % 6})` } : undefined}>
+      <svg class="item-card-ring" viewBox="0 0 20 20" role="img" aria-label={W.progressPercent(mark.part)} style={agent ? { "--dot": agentColor(agent) } : undefined}>
         <circle cx="10" cy="10" r="8" class="item-card-ring-track" />
         {mark.part ? <circle cx="10" cy="10" r="8" class="item-card-ring-fill" pathLength={1} stroke-dasharray={`${mark.part} 1`} transform="rotate(-90 10 10)" /> : null}
       </svg>

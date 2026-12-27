@@ -28,7 +28,8 @@ drawn page.
 
 - An agent's chat or a goal's conversation opens with the copy this device keeps. The line above the field says
   `최신 내용을 가져오는 중` until the core has answered. Without the core the copy stays, and the line says that the latest
-  content could not be read. When the core answers with a failure, the copy goes.
+  content could not be read. In a narrow chat the line wraps inside the message box. When the core answers with a
+  failure, the copy goes.
 - The device keeps the newest 200 messages of each conversation, within one limit for all of them. A reply under way is
   not kept.
 - Every kept conversation is dropped and read again each time the core is reached, and when a message changes it. So a
@@ -132,7 +133,8 @@ Code and tables keep their own spacing.
   Another agent's approval never takes this chat's dock.
 - On a wide window it is a flat panel with its words at the left and its two buttons at the right. In a pane that leaves
   it under 520 px, and on a phone, the two buttons split the card's width under the words.
-- Once answered, the approval is drawn settled in the turn where it was asked.
+- Once answered, the approval is drawn settled in the turn where it was asked, and so is a question. Both stand after
+  the words with which the agent announced them, and before the person's next message.
 
 ## Sending
 
@@ -266,6 +268,9 @@ The code of these parts is in `apps/web/src/kit/`; where it comes from is record
   no colour of their own, so a failed step says `실패` before its time. Several make a summary row (the first step's
   name, how many more, total time) that opens to one row per step. While a step runs, the row says what is going on,
   how many steps are done, and opens by itself.
+- **What is not a step.** The agent's own note on the kind of task (`kind`) is no work and draws no row, live or later.
+  A `remember` says `기억함`, and `기억하는 중` while it runs or when it failed. The core refuses a line close to one it
+  keeps and asks for the call again, so a refused try is not drawn once a later call of the turn kept the same line.
 - **What a search found.** A web search keeps up to three pages it found with its step, and a page read keeps the address
   a redirect took it to (lina#686). They stay with the step in the history, so they are there after a reload. Opened,
   the step shows one line per page under its input: the site and the title (`forum.restic.net · Retry a failed backup`), or the

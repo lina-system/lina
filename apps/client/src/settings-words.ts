@@ -38,6 +38,7 @@ export const SETTINGS_WORD = say("SETTINGS_WORD", {
   running: "실행 중인 작업",
   limit: "동시 작업 한도",
   offlineNodes: "연결 끊긴 노드",
+  nodeCount: (count: number) => `${count}대`,
   unit: { work: (_count: number) => "개", node: (_count: number) => "대", token: (_count: number) => "토큰" },
   services: "연결된 서비스",
   lastSeen: (time: string) => `마지막 확인 ${time}`,

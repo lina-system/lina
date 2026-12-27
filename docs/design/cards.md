@@ -72,7 +72,7 @@ In the [proposed opportunity workflow](../core/goals.md#preparing-an-opportunity
 
 ## Kind label
 
-The core attaches the composed kind label only where the agent commits ([ARCHITECTURE.md](../ARCHITECTURE.md#apps)). The client shows it as received.
+The core attaches the composed kind label only where the agent commits ([ARCHITECTURE.md](../ARCHITECTURE.md#apps)). The client shows it as received, except on a reply whose turn made no call but the agent's note of the kind: nothing was done, so it draws no label.
 
 - **Place.** At the agent's left edge, directly above the reply, goal card or approval-floor card it belongs to. A docked approval keeps the label inside its surface, aligned with the text.
 - **Shape.** A small flat pill on one line: the action phrase in short secondary text on a tint, with no border. It looks the same for every label, with no icon or color of its own.
