@@ -1,8 +1,38 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! Worker node using the shared core protocol.
 
-use lina_contract as _;
+use lina_contract::{
+    NodeId, RunId,
+    node::{Claim, ExecutionSlot, NodeRuns, SlotKind},
+};
+use lina_node::WorkerNode;
+
+fn self_check() -> Result<(), &'static str> {
+    let mut core = NodeRuns::default();
+    let claim = Claim {
+        node: NodeId::new("offline").unwrap(),
+        run: RunId::new("check").unwrap(),
+        claim_hash: [0; 32],
+    };
+    let slot = ExecutionSlot::new(SlotKind::General, 64, 1).unwrap();
+    let mut node = WorkerNode::new(claim.node.clone(), vec![slot]);
+    node.claim(&mut core, claim.clone(), 0, slot)
+        .map_err(|_| "claim failed")?;
+    node.finish(&claim, b"ok")
+        .map_err(|_| "could not queue result")?;
+    if node.reconnect(&mut core) != Ok(1)
+        || node.reconnect(&mut core) != Ok(0)
+        || core.result(&claim.run) != Some(b"ok".as_slice())
+    {
+        return Err("node report check failed");
+    }
+    println!("lina-node self-check passed (offline)");
+    Ok(())
+}
 
 fn main() -> Result<(), &'static str> {
+    if std::env::args_os().skip(1).eq(["--self-check"]) {
+        return self_check();
+    }
     Err("lina-node is not connected yet")
 }
