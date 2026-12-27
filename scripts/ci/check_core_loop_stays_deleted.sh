@@ -11,6 +11,8 @@ modules=(
     tools/checklist tools/checkpoint tools/fuzzy tools/guard tools/patch tools/probe tools/read_file
     tools/search_files tools/terminal tools/v4a tools/write_file
 )
+# Keep the original paths and their counterparts after serve and tools moved under adapters.
+modules+=("${modules[@]/#/adapters/}")
 
 if [[ ! -f "$src/lib.rs" ]]; then
     echo "core/src/lib.rs is not there: this check reads the core's sources" >&2

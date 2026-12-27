@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from scripts.ci import check_module_graph as mod
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -41,18 +43,25 @@ def test_local_module_cannot_be_made_external(tmp_path: Path) -> None:
     assert any("module 'core'" in error for error in mod.check_repo(tmp_path))
 
 
-def test_forbidden_edges_to_absent_external_modules_fail(tmp_path: Path) -> None:
+@pytest.mark.parametrize("module", ["storage", "agent-runtime", "cognition-engine", "toolbox", "world-engine"])
+def test_forbidden_edges_to_absent_external_modules_fail(tmp_path: Path, module: str) -> None:
     _make_valid_repo(tmp_path)
     assert mod.check_repo(tmp_path) == []
     (tmp_path / "apps/native").mkdir()
     (tmp_path / "apps/native/Cargo.toml").write_text(
-        '[dependencies]\nfoo = { path = "../../storage" }\n', encoding="utf-8"
+        f'[dependencies]\nfoo = {{ path = "../../{module}" }}\n', encoding="utf-8"
     )
     (tmp_path / "apps/scripts").mkdir()
-    (tmp_path / "apps/scripts/bad.ts").write_text('import "../../agent-runtime/lina";\n', encoding="utf-8")
+    (tmp_path / "apps/scripts/bad.ts").write_text(
+        f'import "../../{module}/lina";\n', encoding="utf-8"
+    )
     errors = mod.check_repo(tmp_path)
-    assert any("apps/native/Cargo.toml" in err and "apps -> storage" in err for err in errors), errors
-    assert any("apps/scripts/bad.ts" in err and "apps -> agent-runtime" in err for err in errors), errors
+    assert any(
+        "apps/native/Cargo.toml" in err and f"apps -> {module}" in err for err in errors
+    ), errors
+    assert any(
+        "apps/scripts/bad.ts" in err and f"apps -> {module}" in err for err in errors
+    ), errors
 
 
 def test_seeded_cycle_fails_and_names_cycle(tmp_path: Path) -> None:
