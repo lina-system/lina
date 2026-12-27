@@ -36,6 +36,33 @@ def _started(detect: str = "success", *, event: str = "pull_request",
     return {key for key, job in _JOBS.items() if gha.condition(job.get("if", "true"), ctx)}
 
 
+def test_replacement_workspace_checks_block_ci_on_failure(tmp_path: Path) -> None:
+    job = _JOBS["ci-scripts"]
+    [step] = [s for s in job["steps"] if "cargo test" in s.get("run", "")]
+    assert not job.get("continue-on-error")
+    assert not step.get("continue-on-error") and not step.get("if")
+    stubs = """
+        python3() { :; }
+        cargo() { echo "$*"; test "$*" != "$FAIL"; }
+    """
+    workspace = "--manifest-path crates/Cargo.toml --workspace --locked"
+    expected = {
+        f"test {workspace}",
+        f"clippy {workspace} --all-targets -- -D warnings",
+        "run --manifest-path crates/Cargo.toml --locked -p lina-core -- --self-check",
+        "run --manifest-path crates/Cargo.toml --locked -p lina-node -- --self-check",
+        "run --manifest-path crates/Cargo.toml --locked -p lina-telegram -- --self-check",
+    }
+    for fail in ("", *expected):
+        run = subprocess.run(["bash", "-e", "-c", stubs + step["run"]], cwd=tmp_path,
+                             env={"FAIL": fail}, text=True, capture_output=True, check=False)
+        assert run.returncode == int(bool(fail)), fail
+        if not fail:
+            calls = run.stdout.splitlines()
+            assert expected <= set(calls)
+            assert all("--manifest-path crates/Cargo.toml" in call for call in calls)
+
+
 def test_required_app_check_requires_every_partition() -> None:
     gate = _JOBS["app"]
     assert gate["name"] in GATES
