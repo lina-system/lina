@@ -32,7 +32,7 @@ _FULL_TEXT = {
 _PROSE = (".md", ".mdx", ".rst", ".txt")
 _CI_SCRIPT_PATHS = (
     "tests/ci/", "tests/design-eval/", "scripts/ci/", ".github/", "deploy/server/install.sh", "scripts/release/",
-    "scripts/dev/", "scripts/trunk.py",
+    "scripts/dev/", "scripts/trunk.py", "agents/product/", "agents/prompts/base/",
 )
 _MODULE_READMES = {
     "apps/README.md", "apps/native/README.md",

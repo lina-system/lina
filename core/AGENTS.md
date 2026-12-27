@@ -30,7 +30,7 @@
 - **Agent scope.** Queries for one agent run inside `Store::scoped`. Goal and dispatch queries across agents run inside `Store::shared`, where row security hides private rows. An empty result can be this rule at work and not a bug.
 - **Model calls are one question and one answer.** The core calls a chat model without tools or a loop. Work that needs either runs on the agent runtime. `scripts/ci/check_core_calls.py` holds this.
 - **Pure memory logic** (ranking, recall budgets, relation rules) belongs to the cognition engine.
-- **Worker prompts** live in `agents/prompts/workers/`. The judge owns its own prompts.
+- **Prompts.** The base texts live in `agents/prompts/base/` and the worker prompts in `agents/prompts/workers/`. The judge owns its own prompts.
 - **HTTP clients** come from `crate::http_client`. `clippy.toml` refuses the `reqwest` constructors, which panic without a TLS provider.
 
 ## Changes that need a skill

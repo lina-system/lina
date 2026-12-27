@@ -2,7 +2,7 @@
 
 > Architecture: [Apps](../ARCHITECTURE.md#apps)
 
-Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECTURE.md](../ARCHITECTURE.md#apps)). [Psyche's card instructions](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/agents/prompts/base/cards-and-questions.md) define what agents write into each card slot.
+Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECTURE.md](../ARCHITECTURE.md#apps)). The [card instructions](../../agents/prompts/base/cards-and-questions.md) define what agents write into each card slot.
 
 ## Card layout
 
