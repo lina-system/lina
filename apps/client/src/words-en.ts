@@ -239,7 +239,8 @@ export const en: WordFile = {
     mine: "My draft", changed: "New version available", current: "Latest version", readAgain: "Read the latest version", download: "Download the latest file",
     restoreFailed: "Not restored because there is a new version", downloadOf: (n) => `Download v${n}`, restoreVersion: (n) => `Restore v${n}`, closeCompare: "Close comparison",
     added: (n) => `${count(n, "line")} added`, removed: (n) => `${count(n, "line")} removed`, signs: { "+": "Added", "-": "Removed" },
-    saveOver: "Save over the latest version", reopen: "New version available · Open it again", denied: "This device cannot make changes",
+    saveOver: "Save over the latest version", reopen: "New version available · Open it again", outdated: (compared, now) => `Compared with ${compared} · ${now} is newer`, draftFrom: (version) => `My draft started from ${version}`,
+    discardAsk: "The file is not uploaded and cannot be brought back", discard: "Discard the file", discardKeep: "Keep editing", denied: "This device cannot make changes",
   },
   REPORT_WORD: {
     report: "Report", readingTime: (n) => `${n} min read`, workResult: "work result", updated: "Updated", updatedNow: "Updated",

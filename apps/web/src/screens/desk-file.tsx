@@ -14,7 +14,7 @@ import { CopyIcon, DownloadIcon, EyeIcon, FileCodeIcon, OpenOutIcon, SourceIcon 
 import { AudioPreview, download, fetchContent, mediaFailure, PreviewStatus, readFailure, RetryPreview, useAddress, VideoPreview, type Content } from "./desk-media";
 import { OfficePreview } from "./desk-office";
 import { PdfPages } from "./desk-pdf";
-import { DeskVersions, FailedLine, failureOf, fileState, openCurrent } from "./desk-versions";
+import { DeskVersions, FailedLine, failureOf, fileRefused, fileState, openCurrent } from "./desk-versions";
 import { FrameClose, Header } from "./details";
 import { RevisionPanel, useHistory } from "./desk-revision";
 import { FileContext, useResultSource } from "./file-context";
@@ -41,7 +41,7 @@ function NewestPreview({ repo, path, name }: { repo: string; path: string; name:
     setFile(null);
     void store.source.deskFile(repo, path).then((result) => {
       if (!live) return;
-      if (!result.ok && (result.status === 401 || result.status === 403)) store.credentialRefused();
+      if (!result.ok) fileRefused(store, repo, path, result.status);
       setFile(result);
     });
     return () => { live = false; };
@@ -60,7 +60,10 @@ function FileView({ repo, run, path, commit, read, head = true, reload, notice }
     let live = true;
     void read(store.source).then((result) => {
       if (!live) return;
-      if (!result.ok && (result.status === 401 || result.status === 403)) store.credentialRefused();
+      if (!result.ok) {
+        if (repo !== undefined) fileRefused(store, repo, path, result.status);
+        else if (result.status === 401 || result.status === 403) store.credentialRefused();
+      }
       setFile(result);
     });
     return () => { live = false; };

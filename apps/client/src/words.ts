@@ -260,7 +260,8 @@ export const FILE_VERSION_WORD = say("FILE_VERSION_WORD", {
   restoreFailed: "새 버전이 있어 복원하지 못함", downloadOf: (n: number) => `v${n} 받기`, restoreVersion: (n: number) => `v${n} 복원`, closeCompare: "비교 닫기", compareCurrent: "현재 버전과 비교", openVersion: (n: number) => `v${n} 열기`,
   shown: "이 버전", downloadShown: "이 버전 받기",
   added: (n: number) => `추가 ${n}줄`, removed: (n: number) => `삭제 ${n}줄`, signs: { "+": "추가", "-": "삭제" } as const,
-  saveOver: "최신 버전 위에 저장", reopen: "새 버전 있음 · 다시 열기 필요", denied: "이 기기에 변경 권한 없음",
+  saveOver: "최신 버전 위에 저장", reopen: "새 버전 있음 · 다시 열기 필요", outdated: (compared: string, now: string) => `${compared} 기준 비교 · 새 버전 ${now} 있음`, draftFrom: (version: string) => `내 초안은 ${version} 기준`,
+  discardAsk: "올리지 않은 파일은 되돌릴 수 없음", discard: "파일 버리기", discardKeep: "계속 편집", denied: "이 기기에 변경 권한 없음",
 });
 
 export const REPORT_WORD = say("REPORT_WORD", {

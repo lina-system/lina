@@ -21,7 +21,10 @@ type FileProps = Address & { file: DeskFile | null; lookup?: Lookup; onChanged: 
 type Loaded = Extract<DeskFile, { ok: true }>;
 type Draft = { kind: "text"; value: string; original: string } | { kind: "upload"; value: File };
 type Conflict = { kind: "unread" } | { kind: "latest"; etag: string; content: string | Blob };
-type Panel = { kind: "closed" } | { kind: "compare"; etag: string; commit: string } | { kind: "editing"; etag: string; draft: Draft; conflict?: Conflict };
+/** The version a file was opened at; without a commit while its history was not read, or could not be. */
+type Opened = { commit?: string };
+/** `head` is the newest version when the compare was made, which its lines and its restore are about. */
+type Panel = { kind: "closed" } | { kind: "compare"; etag: string; commit: string; head: string } | { kind: "editing"; etag: string; from: Opened; draft: Draft; conflict?: Conflict };
 
 /** What was left open on each file, an unsaved edit or a compare, for as long as this sign-in lasts. */
 const LEFT = new WeakMap<Source, Map<string, Panel>>();
@@ -32,6 +35,12 @@ function leftOpen(source: Source) {
 }
 /** An answer still under way keeps the old map, so it cannot bring an edit back for the next person. */
 export const clearFileEdits = (source: Source) => { LEFT.delete(source); };
+/** The core refused a read of this file: the app token (401), which hides what was typed until the same one is entered, or this person's access to the file (403), which ends the edit too. */
+export function fileRefused(store: Store, repo: string, path: string, status: number | undefined) {
+  if (status !== 401 && status !== 403) return;
+  if (status === 403) LEFT.get(store.source)?.delete(JSON.stringify([repo, path]));
+  store.credentialRefused();
+}
 /** A save or a restore under way, by what was open when it was sent, so that a panel opened again meanwhile waits for the same answer. */
 const SENT = new WeakMap<Panel, Promise<WriteResult<unknown>>>();
 /** Who asks for the current file wants to see it, not a compare left open on it. An edit stays, and so does a compare whose restore has no answer yet. */
@@ -152,14 +161,21 @@ export function VersionPanel({ repo, path, file, etag, api, store, lookup, onCha
     else left.set(key, next);
     drawPanel(next);
   }
-  const [versions, setVersions] = useState<readonly Version[] | ReadFailure | null>(null), [reads, setReads] = useState(0), [again, setAgain] = useState(false);
+  const [opened] = useState<Opened>({}), [versions, setVersions] = useState<readonly Version[] | ReadFailure | null>(null), [reads, setReads] = useState(0), [again, setAgain] = useState(false);
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [changes, setChanges] = useState<ReadonlyMap<string, readonly [number, number]>>(new Map());
   const address = { repo, path }, preview = previewOf(path), text = preview === "text" || preview === "markdown";
   const draft = fileState(lookup, repo, path) === "draft";
   useEffect(() => {
     let live = true;
-    void api.history({ repo, path }).then((result) => { if (!live) return; setAgain(false); setVersions(result.kind === "data" && result.data.versions.length ? result.data.versions : failureOf(result)); });
+    void api.history({ repo, path }).then((result) => {
+      const read = result.kind === "data" && result.data.versions.length ? result.data.versions : failureOf(result);
+      // Only the read that goes with the file's own names its version, also for an edit that was left since: a later one may hold a newer version.
+      if (!reads && typeof read !== "string") opened.commit = read[0].commit;
+      if (!live) return;
+      setAgain(false);
+      setVersions(read);
+    });
     return () => { live = false; };
   }, [api, repo, path, reads]);
   const listed = Array.isArray(versions) ? versions : [], count = listed.length;
@@ -182,16 +198,19 @@ export function VersionPanel({ repo, path, file, etag, api, store, lookup, onCha
     if (!here.current) return;
     setBusy(false);
     if (typeof value !== "string") setError(W.readFailed());
-    else show({ kind: "editing", etag, draft: { kind: "text", value, original: value } });
+    else show({ kind: "editing", etag, from: opened, draft: { kind: "text", value, original: value } });
   }
   async function compare(editing: Extract<Panel, { kind: "editing" }>, read?: Loaded) {
     setBusy(true);
     const latest = read ?? await store.source.deskFile(repo, path);
+    if (!latest.ok && left.get(key) === editing) fileRefused(store, repo, path, latest.status);
     const content = latest.ok ? await readContent(latest, text) : null;
     setBusy(false);
     const now = left.get(key);
     // The panel that was left, or this one, has already put a newer state here.
     if (now !== editing) { if (now) drawPanel(now); return; }
+    // The versions listed so far lack the one this read found.
+    if (latest.ok && !read) setReads((n) => n + 1);
     if (latest.ok && latest.etag && content !== null) show({ ...editing, conflict: { kind: "latest", etag: latest.etag, content } });
     else show({ ...editing, conflict: { kind: "unread" } });
   }
@@ -240,16 +259,19 @@ export function VersionPanel({ repo, path, file, etag, api, store, lookup, onCha
   // The API lists the newest first; a version's number counts from the oldest.
   const chosen = panel.kind === "compare" ? listed.findIndex((v) => v.commit === panel.commit) : -1, compared = panel.kind === "compare" && chosen >= 0 ? panel : null;
   const at = Math.max(chosen, 0), shown = listed[at], number = count - at;
+  // What was compared stays what it was: a version saved since makes it out of date until the person compares again.
+  const head = compared ? listed.findIndex((v) => v.commit === compared.head) : 0, stale = head !== 0, headName = head < 0 ? V.shown : REPORT_WORD.version(count - head);
+  const began = panel.kind === "editing" ? listed.findIndex((v) => v.commit === panel.from.commit) : -1;
   const name = path.slice(path.lastIndexOf("/") + 1), editing = panel.kind === "editing", restore = (commit: string, tag: string) => write(() => api.restore({ repo, path, commit }, tag), V.restoreFailed);
   const actions = !editing && <div class="file-actions" data-compare={compared ? true : undefined}>
     {compared ? <>
-      <button type="button" class="is-main" disabled={busy} onClick={() => restore(compared.commit, compared.etag)}>{frame && <RestoreIcon />}{V.restoreVersion(number)}</button>
+      <button type="button" class="is-main" disabled={busy || stale} onClick={() => restore(compared.commit, compared.etag)}>{frame && <RestoreIcon />}{V.restoreVersion(number)}</button>
       <button type="button" disabled={busy} onClick={close}>{V.closeCompare}</button>
     </> : <>
       {text ? <button type="button" class="is-main" disabled={busy} onClick={edit}>{frame && <PencilIcon />}{W.edit}</button> : (
         <label class="version-upload">{V.upload}<input type="file" disabled={busy} onChange={(event) => {
           const value = event.currentTarget.files?.[0];
-          if (value) show({ kind: "editing", etag, draft: { kind: "upload", value } });
+          if (value) show({ kind: "editing", etag, from: opened, draft: { kind: "upload", value } });
         }} /></label>
       )}
       {draft && <button type="button" disabled={busy} onClick={() => write(() => api.accept(address))}>{V.accept}</button>}
@@ -261,13 +283,17 @@ export function VersionPanel({ repo, path, file, etag, api, store, lookup, onCha
   const section = (
     <section class="desk-versions" aria-label={V.label} aria-busy={busy}>
       <div class="version-head">
-        <VersionRow versions={listed} shown={shown} disabled={busy || editing} pick={(v) => v === listed[0] ? close() : show({ kind: "compare", etag, commit: v.commit })} />
+        <VersionRow versions={listed} shown={shown} disabled={busy || editing} pick={(v) => v === listed[0] ? close() : show({ kind: "compare", etag, commit: v.commit, head: listed[0].commit })} />
         {frame && editing && <span class="version-editing">{DESK_WORD.editing}</span>}
         {shown ? <><VersionLine version={shown} number={number} />{compared && <a class="version-open" href={href({ name: "file", repo, path, commit: compared.commit })} onClick={linkClick}>{V.openVersion(number)}</a>}</>
           : typeof versions === "string" ? <FailedLine failure={versions} what={REPORT_WORD.history} busy={again} retry={() => { setAgain(true); setReads(reads + 1); }} /> : null}
       </div>
-      {compared && text && <Diff key={`${compared.commit} ${listed[0].commit}`} api={api} file={address} from={compared.commit} to={listed[0].commit} label={`${REPORT_WORD.version(number)} → ${REPORT_WORD.version(count)}`} head={frame && name} />}
-      {editing && <Editor name={name} panel={panel} busy={busy} focused={Boolean(frame)} setPanel={setPanel} cancel={close} retry={() => compare(panel)} save={(content, tag) => write(() => api.save(address, content, { kind: "edit", etag: tag }))} />}
+      {compared && stale && <div role="status" class="version-conflict" data-testid="compare-stale">
+        <strong>{V.outdated(headName, REPORT_WORD.version(count))}</strong>
+        <div class="file-actions"><button type="button" disabled={busy} onClick={() => show({ ...compared, etag, head: listed[0].commit })}>{V.compareCurrent}</button></div>
+      </div>}
+      {compared && text && <Diff key={`${compared.commit} ${compared.head}`} api={api} file={address} from={compared.commit} to={compared.head} label={`${REPORT_WORD.version(number)} → ${headName}`} head={frame && name} />}
+      {editing && <Editor name={name} panel={panel} began={began < 0 ? null : count - began} busy={busy} focused={Boolean(frame)} setPanel={setPanel} cancel={close} retry={() => compare(panel)} save={(content, tag) => write(() => api.save(address, content, { kind: "edit", etag: tag }))} />}
       {!barred && actions}
       {error && <p role="alert">{error}</p>}
     </section>
@@ -296,11 +322,18 @@ export function VersionPanel({ repo, path, file, etag, api, store, lookup, onCha
 /** The draft as a save writes it, in the line ends the file came with. */
 const textBlob = ({ original, value }: Extract<Draft, { kind: "text" }>) => new Blob([original.includes("\r\n") ? value.replace(/\r?\n/g, "\r\n") : value]);
 
-function Editor({ name, panel, busy, focused, setPanel, cancel, retry, save }: {
-  name: string; panel: Extract<Panel, { kind: "editing" }>; busy: boolean; focused: boolean; setPanel: (next: Panel) => void;
+function Editor({ name, panel, began, busy, focused, setPanel, cancel, retry, save }: {
+  name: string; panel: Extract<Panel, { kind: "editing" }>; began: number | null; busy: boolean; focused: boolean; setPanel: (next: Panel) => void;
   cancel: () => void; retry: () => void; save: (content: Blob, tag: string) => void;
 }) {
   const { draft, conflict } = panel, field = useRef<HTMLTextAreaElement>(null), id = useId();
+  const [leaving, setLeaving] = useState(false), keep = useRef<HTMLButtonElement>(null), cancelled = useRef<HTMLButtonElement>(null), asked = useRef(false);
+  // The question takes the place of the buttons, so the focus goes to its safe answer and back.
+  useLayoutEffect(() => {
+    if (leaving) keep.current?.focus();
+    else if (asked.current) cancelled.current?.focus();
+    asked.current = leaving;
+  }, [leaving]);
   const rows = draft.kind === "text" ? lines(draft.value).split("\n") : [];
   // The bar's Edit button leaves with the bar's actions, so the field takes the focus from it.
   useLayoutEffect(() => { if (focused) field.current?.focus({ preventScroll: true }); }, []);
@@ -312,6 +345,7 @@ function Editor({ name, panel, busy, focused, setPanel, cancel, retry, save }: {
   return <div class="version-editor">
     {conflict && <div role="alert" class="version-conflict">
       <strong>{V.changed}</strong>
+      {began !== null && <p data-testid="draft-from">{V.draftFrom(REPORT_WORD.version(began))}</p>}
       {conflict.kind === "unread" ? <button disabled={busy} onClick={retry}>{V.readAgain}</button>
         : typeof conflict.content === "string" ? <><p>{V.current}</p><pre class="desk-text">{conflict.content}</pre></>
         : <LatestFile name={name} blob={conflict.content} />}
@@ -322,10 +356,17 @@ function Editor({ name, panel, busy, focused, setPanel, cancel, retry, save }: {
       <div class="version-field"><ol aria-hidden="true">{rows.map((line, index) => <li key={index}>{line}</li>)}</ol>
         <textarea id={id} ref={field} disabled={busy} spellcheck={false} value={draft.value} data-saved={lines(draft.original)} onInput={(event) => setPanel({ ...panel, draft: { ...draft, value: event.currentTarget.value } })} /></div>
     </div> : <p data-unsaved>{draft.value.name}{SEP}{sizeLabel(draft.value.size)}</p>}
-    <div class="file-actions">
+    {leaving ? <div role="alertdialog" aria-label={V.discardAsk} class="version-conflict">
+      <strong>{V.discardAsk}</strong>
+      <div class="file-actions">
+        <button type="button" ref={keep} disabled={busy} onClick={() => setLeaving(false)}>{V.discardKeep}</button>
+        <button type="button" disabled={busy} onClick={cancel}>{V.discard}</button>
+      </div>
+    </div> : <div class="file-actions">
       <button type="button" class="is-main" disabled={busy || unchanged || conflict?.kind === "unread"} onClick={submit}>{focused && <CheckIcon />}{conflict ? V.saveOver : W.save}</button>
-      <button type="button" disabled={busy} onClick={cancel}>{W.cancel}</button>
-    </div>
+      {/* A chosen file has no copy here once it is let go. */}
+      <button type="button" ref={cancelled} disabled={busy} onClick={() => { if (draft.kind === "upload") setLeaving(true); else cancel(); }}>{W.cancel}</button>
+    </div>}
   </div>;
 }
 
