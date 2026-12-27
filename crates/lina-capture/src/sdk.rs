@@ -128,12 +128,13 @@ impl Source {
             .switches
             .partition_point(|&(at, _)| at <= observed.start);
         let on_at_start = self.switches[index.saturating_sub(1)].1;
-        if !on_at_start
-            || self.switches[index..]
-                .iter()
-                .take_while(|&&(at, _)| at < observed.end)
-                .any(|&(_, on)| !on)
-        {
+        // Keep every change in the log, but only the final state at a given
+        // second lasts long enough to overlap an observation.
+        let mut changes = self.switches[index..]
+            .chunk_by(|a, b| a.0 == b.0)
+            .map(|group| group.last().unwrap())
+            .take_while(|&&(at, _)| at < observed.end);
+        if !on_at_start || changes.any(|&(_, on)| !on) {
             return Err(CaptureError::Off);
         }
         Ok(())

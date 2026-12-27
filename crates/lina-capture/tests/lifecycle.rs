@@ -196,3 +196,26 @@ fn a_marker_can_precede_the_first_upload_and_is_idempotent() {
     assert_eq!(registry.receive(&id, 1..3, 4), Err(CaptureError::Forgotten));
     assert_eq!(registry.raw_state(&id), None);
 }
+
+#[test]
+fn points_and_spans_use_the_last_switch_in_each_second() {
+    for kind in [
+        SourceKind::Periodic(Background::Screen),
+        SourceKind::Stream(Background::Speech),
+    ] {
+        let mut registry = SourceRegistry::default();
+        let mut id = original("owner", "desk");
+        let source = &id.event.source;
+        registry.register(source.clone(), kind, 0, true).unwrap();
+        for (at, enabled) in [(5, false), (5, true), (8, true), (8, false), (9, true)] {
+            registry.switch(source, at, enabled).unwrap();
+        }
+        assert_eq!(registry.receive(&id, 5..5, 10), Ok(Intake::Kept));
+        id.revision = "span".into();
+        assert_eq!(registry.receive(&id, 3..8, 10), Ok(Intake::Kept));
+        id.revision = "off".into();
+        assert_eq!(registry.receive(&id, 8..8, 10), Err(CaptureError::Off));
+        assert_eq!(registry.receive(&id, 3..10, 10), Err(CaptureError::Off));
+        assert_eq!(registry.source(source).unwrap().switches().len(), 6);
+    }
+}
