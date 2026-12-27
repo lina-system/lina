@@ -1,8 +1,9 @@
-import { useRef, useState } from "preact/hooks";
+import { useId, useRef, useState } from "preact/hooks";
 import type { Store } from "../../client/src/data/store";
 import { readStorage, storageOf, writeStorage } from "../../client/src/data/storage";
 import { forgetToken, headerToken, readToken, TOKEN_KEY, writeToken } from "../../client/src/data/token";
 import { PAIR_WORD, W } from "../../client/src/words";
+import { WORK_ONLY } from "./mode";
 import { clearKeptDrafts } from "./kept-drafts";
 import { setPairCode } from "./pair-link";
 import { forgetPins } from "./screens/desk";
@@ -41,7 +42,7 @@ export async function keepToken(store: Store, token: string, before: string | nu
 export function TokenEntry({ store, onKept }: { store: Store; onKept: (token: string) => void }) {
   const [typing, setTyping] = useState<"token" | "code">("token"), field = useRef<HTMLInputElement>(null), code = typing === "code", word = code ? PAIR_WORD.code : W.appToken;
   const [value, setValue] = useState(""), [problem, setProblem] = useState<"refused" | "unkept" | null>(store.denied ? "refused" : null), trimmed = value.trim();
-  const [before] = useState(() => readToken()), entering = useRef(false);
+  const [before] = useState(() => readToken()), entering = useRef(false), place = useId();
   const submit = async (event: Event) => {
     event.preventDefault();
     if (!trimmed || entering.current) return;
@@ -53,11 +54,13 @@ export function TokenEntry({ store, onKept }: { store: Store; onKept: (token: st
   const swap = () => { setTyping(code ? "token" : "code"); setValue(""); setProblem(null); field.current?.focus(); };
   return (
     <form class="token-entry" data-testid="token-entry" onSubmit={submit}>
+      <p class="wordmark"><span class="brand-symbol" aria-hidden="true" />{WORK_ONLY ? W.workOnlyName : W.wordmark}</p>
       <h1 class="large-title">{word}</h1>
       <label class="note is-inline">
         <span class="visually-hidden">{word}</span>
-        <input ref={field} {...(code ? { type: "text" as const } : { type: "password" as const })} value={value} placeholder={word} autoComplete="off" autoCapitalize={code ? "characters" : "none"} spellcheck={false} onInput={(e) => { setValue(e.currentTarget.value); setProblem(null); }} />
+        <input ref={field} {...(code ? { type: "text" as const } : { type: "password" as const })} aria-describedby={code ? undefined : place} value={value} placeholder={word} autoComplete="off" autoCapitalize={code ? "characters" : "none"} spellcheck={false} onInput={(e) => { setValue(e.currentTarget.value); setProblem(null); }} />
       </label>
+      {code ? null : <p id={place} class="sub wrap-line">{W.appTokenPlace}</p>}
       <div class="pair-actions">
         <button type="submit" class="settings-save" disabled={!trimmed}>{W.enter}</button>
         <button type="button" class="settings-plain" onClick={swap} data-testid="entry-swap">{code ? PAIR_WORD.typeToken : PAIR_WORD.typeCode}</button>

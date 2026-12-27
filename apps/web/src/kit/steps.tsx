@@ -7,7 +7,7 @@ import type { AgentTalkEvent, CallDecision, ToolStep, UsedTool } from "../../../
 import type { ReadResult } from "../../../client/src/data/source";
 import type { TalkBubble } from "../screens/talk";
 import { useApp } from "../ui/parts";
-import { REASON_WORD, SEP, STEP_DONE_WORD, STEP_WORD, stepTook, W } from "../../../client/src/words";
+import { REASON_WORD, REMEMBER_WORD, SEP, STEP_DONE_WORD, STEP_WORD, stepTook, W } from "../../../client/src/words";
 
 type FoundPage = NonNullable<UsedTool["found"]>["pages"][number];
 
@@ -44,8 +44,43 @@ const site = (url: string) => { try { return new URL(url).hostname.replace(/^www
 /** A found page's address without its scheme, for a page with no title. */
 const address = (url: string) => url.replace(/^https?:\/\//, "");
 
+/** The agent's own note of how it sorted the request (docs/core/kinds.md). It is no work, so no row shows it. */
+export const NOTE_TOOL = "kind";
+const REMEMBER = "remember";
+// What the core counts as a lookup when it labels a reply, and the memory tools that only read.
+const LOOKUP_STEPS: ReadonlySet<string> = new Set<ToolStep>(["searching_the_web", "reading_a_page", "reading_a_file", "asking_the_person"]);
+const LOOKUP_TOOLS: ReadonlySet<string> = new Set([NOTE_TOOL, "calculate", "search", "open", "expand", "report_guide", "skills_list", "work_list"]);
+
+// The core refuses a line close to one it keeps and asks for the same call again, often in slightly other words.
+const wordsOf = (text: string) => new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu));
+function sameLine(a: string, b: string): boolean {
+  const [one, other] = [wordsOf(a), wordsOf(b)];
+  return a === b || [...one].filter((word) => other.has(word)).length * 2 > Math.max(one.size, other.size);
+}
+
+/**
+ * The steps of one turn, reply by reply, as the person sees them: without the agent's note on the kind of task, and
+ * without a refused try to remember a line that a later call kept. `idle` says that the turn named a kind and then
+ * started nothing: a kind label on its reply would announce work that was not done.
+ */
+export function turnSteps(replies: readonly (readonly StepView[])[]): { readonly shown: readonly (readonly StepView[])[]; readonly idle: boolean } {
+  const all = replies.flat(), settled = new Set<StepView>();
+  all.forEach((step, at) => {
+    if (step.name !== REMEMBER || step.state !== "done") return;
+    const tried = all.slice(0, at).filter((s) => s.name === REMEMBER && s.state === "failed" && !settled.has(s) && sameLine(s.preview, step.preview));
+    for (const s of tried) settled.add(s);
+  });
+  return {
+    shown: replies.map((steps) => steps.filter((s) => s.name !== NOTE_TOOL && !settled.has(s))),
+    idle: all.some((s) => s.name === NOTE_TOOL) && !all.some((s) => s.state !== "failed" && !LOOKUP_STEPS.has(s.step) && !LOOKUP_TOOLS.has(s.name)),
+  };
+}
+
 // A step a newer core names that this app does not know reads as "other".
 const known = (step: string): ToolStep => (Object.hasOwn(STEP_DONE_WORD, step) ? (step as ToolStep) : "other");
+export const doingStep = (step: string, tool: string) => (tool === REMEMBER ? REMEMBER_WORD.running : STEP_WORD[known(step)]);
+// A try that kept nothing never reads as done.
+const doneStep = (s: StepView) => (s.name !== REMEMBER ? STEP_DONE_WORD[known(s.step)] : s.state === "done" ? REMEMBER_WORD.done : REMEMBER_WORD.running);
 const svg = (cls: string, body: ComponentChildren) => <svg class={`step-icon ${cls}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{body}</svg>;
 const Done = () => svg("is-done", <path d="m5 12.5 4.5 4.5L19 7.5" />);
 const Failed = () => svg("is-failed", <path d="m6.5 6.5 11 11M17.5 6.5l-11 11" />);
@@ -114,13 +149,12 @@ export function ToolSteps({ steps }: { steps: readonly StepView[] }) {
   const running = [...steps].reverse().find((s) => s.state === "running"), [opened, setOpened] = useState<boolean | null>(null);
   const open = opened ?? running !== undefined, failed = steps.some((s) => s.state === "failed");
   const took = steps.reduce((sum, s) => sum + (s.ms ?? 0), 0), done = steps.filter((s) => s.state !== "running").length;
-  const name = (s: StepView) => STEP_DONE_WORD[known(s.step)];
   // A step that found pages or has a decision opens to it, so even one step alone is a row that opens.
   if (steps.length === 1 && !running && !steps[0].found && steps[0].decision === undefined) {
     const [one] = steps;
     return (
       <div class="steps is-one" data-testid="tool-steps">
-        <div class="steps-row"><Mark state={one.state} /><StepLine step={one} name={name(one)} /></div>
+        <div class="steps-row"><Mark state={one.state} /><StepLine step={one} name={doneStep(one)} /></div>
       </div>
     );
   }
@@ -128,13 +162,13 @@ export function ToolSteps({ steps }: { steps: readonly StepView[] }) {
     <div class={`steps${open ? " is-open" : ""}`} data-testid="tool-steps">
       <button type="button" class="steps-row" aria-expanded={open} onClick={() => setOpened(!open)}>
         {running ? <Running /> : failed ? <Failed /> : <Done />}
-        {running ? <Shimmer>{STEP_WORD[known(running.step)]}</Shimmer> : <span class="steps-title">{name(steps[0])}{steps.length > 1 ? ` ${W.more(steps.length - 1)}` : ""}</span>}
+        {running ? <Shimmer>{doingStep(running.step, running.name)}</Shimmer> : <span class="steps-title">{doneStep(steps[0])}{steps.length > 1 ? ` ${W.more(steps.length - 1)}` : ""}</span>}
         <span class="steps-time">{running ? `${done}/${steps.length}` : ended(failed, took)}</span>
         <Chevron open={open} />
       </button>
       {open ? (
         <ol class="steps-list">
-          {steps.map((s) => <Step key={s.call} step={s} name={name(s)} alone={steps.length === 1} />)}
+          {steps.map((s) => <Step key={s.call} step={s} name={doneStep(s)} alone={steps.length === 1} />)}
         </ol>
       ) : null}
     </div>

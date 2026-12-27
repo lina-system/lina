@@ -5,7 +5,7 @@ import type { NodeInvite, RecordNode } from "../../../client/src/api/client";
 import type { Source, WriteResult } from "../../../client/src/data/source";
 import type { Store } from "../../../client/src/data/store";
 import { KoreanInput } from "../korean-input";
-import { capOf, connectionWord, devicesOf, failureWords, gib, hasReport, joinCommand, lacksSpace, nodeMeasure, reportOf, reportsNow, type DeviceRow } from "../../../client/src/model/settings";
+import { capOf, connectionWord, failureWords, gib, hasReport, joinCommand, lacksSpace, listedNodes, nodeMeasure, reportOf, reportsNow, type DeviceRow } from "../../../client/src/model/settings";
 import { back, currentPath, href, navigate, openPage } from "../router";
 import { span } from "../../../client/src/time";
 import { ErrorLine, useApp, useDismiss } from "../ui/parts";
@@ -135,7 +135,7 @@ function NodesPage() {
   const { store, wide, page } = useApp(), edits = useSettingsEdits(), [joining, setJoining] = useState(false), devices = store.get("devices");
   useFreshNodes(store);
   if (!devices) return <div class="list settings nodes"><p class="empty">{store.status("devices") === "pending" ? W.loading : W.readFailed()}</p></div>;
-  const rows = devicesOf(edits.settings(), devices).filter((r) => r.role === "work"), waiting = devices.nodes.filter((n) => !hasReport(n));
+  const { rows, waiting } = listedNodes(edits.settings(), devices);
   const nodeOf = (row: DeviceRow) => devices.nodes.find((node) => node.name === row.name), liveOf = (row: DeviceRow) => reportOf(row, nodeOf(row));
   const join = (look: string) => <button type="button" class={look} disabled={edits.view?.writable === false} onClick={() => wide ? setJoining(true) : openPage("join")} data-testid="node-join">{W.nodeJoin}</button>;
   const list = (

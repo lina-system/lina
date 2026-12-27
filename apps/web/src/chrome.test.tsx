@@ -418,7 +418,7 @@ describe("KoreanInput, cardTime & AgentMark", () => {
       return { read, released, source: { picture } };
     };
     const marks = (source: ReturnType<typeof core>["source"], agent: string, count: number) => {
-      const app = { model: { agents: [{ id: agent, avatar: true, index: 0, letter: "L" }] }, store: { source } } as unknown as AppContext;
+      const app = { model: { agents: [{ id: agent, avatar: true, index: 0, face: 0, letter: "L" }] }, store: { source } } as unknown as AppContext;
       const view = render(<Ctx.Provider value={app}>{Array.from({ length: count }, (_, i) => <AgentMark key={i} id={agent} />)}</Ctx.Provider>);
       return { view, drawn: () => [...view.container.querySelectorAll("img")].map((img) => img.getAttribute("src")) };
     };

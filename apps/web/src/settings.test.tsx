@@ -49,9 +49,10 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     expect([...scr.querySelectorAll("section")].map((group) => [group.querySelector("h2")?.textContent, ...Array.from(group.querySelectorAll("a"), (link) => link.getAttribute("href"))])).toEqual([
       [W.settingsUse, "#/settings/alerts", "#/settings/agents", "#/settings/language"],
       [W.settingsData, "#/settings/accounts", "#/settings/usage", "#/settings/connections"],
-      [W.settingsManage, "#/settings/devices", "#/settings/history", "#/settings/advanced"],
+      [W.settingsManage, "#/settings/devices", "#/nodes", "#/settings/history", "#/settings/advanced"],
     ]);
-    expect(["accounts", "devices", "history", "advanced"].map((page) => nowOn(view, page))).toEqual(["ChatGPT, Claude", "모래톱, 솔방울, 물레방아 외 2개", "모래톱 동시 작업 2 외 1개", "배정 규칙 2개"]);
+    // The computers that work are nodes, counted on their own row. Devices names what the person carries.
+    expect(["accounts", "devices", "nodes", "history", "advanced"].map((page) => nowOn(view, page))).toEqual(["ChatGPT, Claude", "나침반", "3대", "모래톱 동시 작업 2 외 1개", "배정 규칙 2개"]);
     expect([scr.dataset.revision, view.queryByTestId("read-only"), view.container.querySelector(".settings-foot")]).toEqual(["r3", null, null]);
     await go(view, "advanced");
     expect(within(view.getByTestId("settings-defaults")).getAllByTestId("row").map((r) => r.textContent)).toEqual([`${W.defaultRunner}Claude Code`]);

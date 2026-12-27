@@ -11,11 +11,10 @@ import { DriveIcon, LaptopIcon, NodeIcon, SearchIcon } from "../../ui/icons";
 import { Link } from "../../ui/parts";
 import { pageHref } from "../settings-parts";
 import { useFind } from "./find";
-import { INDEX, PAGE_ICON, PAGES, settingAncestors, type MenuPage } from "./pages";
+import { INDEX, menuHref, menuTitle, PAGE_ICON, settingAncestors } from "./pages";
 import { useSettings } from "./state";
 
 const READS: readonly (readonly [RouteName, string])[] = [["agents", W.agents], ["connections", U.connections], ["devices", W.machine]];
-const MENU: readonly { title: string; pages: readonly MenuPage[] }[] = INDEX.map(({ title, pages }) => ({ title, pages: pages.flatMap((page): MenuPage[] => (page === "devices" ? [page, "nodes"] : [page])) }));
 const ROLE_ICON = { work: LaptopIcon, files: DriveIcon, person: NodeIcon } as const;
 
 const rowOf = (place: SettingPlace) => [...place.path, place.title].join("/");
@@ -71,13 +70,13 @@ function Categories({ page, device }: { page: string; device: string | null }) {
   // A device's own row takes the mark; one that is not in the list leaves it on the list.
   const listed = devicesOf(settings, store.get("devices")).some((row) => row.name === device);
   const open = device === null ? [page, ...settingAncestors(page)] : listed ? [] : ["devices"];
-  return <>{MENU.map(({ title, pages }) => (
+  return <>{INDEX.map(({ title, pages }) => (
     <section key={title} aria-label={title}>
       <h2 class="settings-menu-head">{title}</h2>
       <ul>{pages.map((each) => {
         const Icon = PAGE_ICON[each];
         return <li key={each} data-testid={`menu-${each}`}>
-          <Link href={each === "nodes" ? href({ name: "nodes" }) : pageHref(each)} class="settings-item" current={open.includes(each)}><Icon /><span class="one-line">{each === "nodes" ? W.nodes : PAGES[each]}</span></Link>
+          <Link href={menuHref(each)} class="settings-item" current={open.includes(each)}><Icon /><span class="one-line">{menuTitle(each)}</span></Link>
           {each === "devices" && device !== null && <DeviceList device={device} />}
         </li>;
       })}</ul>

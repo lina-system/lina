@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { AgentCard, AgentChange, AgentSettings } from "../../../client/src/api/client";
 import type { ReadResult } from "../../../client/src/data/source";
 import { ChatIcon, PlusIcon } from "../ui/icons";
+import { FACES, faceOf } from "../../../client/src/model";
 import { EFFORTS, effortWord } from "../../../client/src/model/settings";
 import { navigate } from "../router";
 import { AgentMark, useApp } from "../ui/parts";
@@ -32,11 +33,11 @@ export function AgentSettingsScreen({ agent, page = false }: { agent: string; pa
 // The service side fixes the models, so an agent's saved one is neither shown nor sent.
 type Fields = Omit<AgentChange, "model">;
 const FIELDS = { display_name: W.agentName, color: W.faceColor, specialty: W.specialty, reasoning_effort: W.effort, timezone: W.timezone } as const satisfies Record<keyof Fields, string>;
-const FIELD_KEYS = Object.keys(FIELDS) as (keyof Fields)[], FACES = 6;
-const faceOf = (index: number) => getComputedStyle(document.documentElement).getPropertyValue(`--agent-${index % FACES}`).trim();
+const FIELD_KEYS = Object.keys(FIELDS) as (keyof Fields)[];
+const colourOf = (face: number) => getComputedStyle(document.documentElement).getPropertyValue(`--agent-${face}`).trim();
 
 function FaceColour({ shown, onPick }: { shown: string; onPick: (color: string) => void }) {
-  const faces = Array.from({ length: FACES }, (_, index) => faceOf(index)), own = !faces.includes(shown.toLowerCase());
+  const faces = Array.from({ length: FACES }, (_, face) => colourOf(face)), own = !faces.includes(shown.toLowerCase());
   return (
     <fieldset class="agent-faces">
       <legend>{W.faceColor}</legend>
@@ -103,7 +104,7 @@ function Editor({ card, settings, page }: { card: AgentCard; settings: AgentSett
     <fieldset class="settings-form" disabled={save.kind === "saving"}>
       {field("display_name")}
       {across ? zone : role}
-      <FaceColour shown={draft.color || faceOf(model.agents.find((each) => each.id === card.id)?.index ?? 0)} onPick={(color) => edit({ color })} />
+      <FaceColour shown={draft.color || colourOf(faceOf(card.id))} onPick={(color) => edit({ color })} />
       {across ? role : null}
       {across ? null : zone}
       <label>{FIELDS.reasoning_effort}<select name="reasoning_effort" value={draft.reasoning_effort} onChange={(event) => edit({ reasoning_effort: event.currentTarget.value })}>

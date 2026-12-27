@@ -4,7 +4,7 @@ import { agentPath, BOARD_BASE, type WorkState } from "../../../client/src/api/c
 import type { AppLabel } from "../../../client/src/data/http-source";
 import type { ReportImage } from "../../../client/src/data/source";
 import type { Store } from "../../../client/src/data/store";
-import { restatesReason, type CardRow, type ItemLine, type Model } from "../../../client/src/model";
+import { restatesReason, type Agent, type CardRow, type ItemLine, type Model } from "../../../client/src/model";
 import type { CardKind } from "../../../client/src/model/kind";
 import { ago, duration } from "../../../client/src/time";
 import { SEP, STATE_WORD, stateLabel, W } from "../../../client/src/words";
@@ -136,11 +136,14 @@ function initialInk(color: string): string {
   return luminance > 0.179 ? "black" : "white";
 }
 
+/** The agent's one colour, wherever it is drawn. */
+export const agentColor = (agent: Pick<Agent, "color" | "face">) => agent.color ?? `var(--agent-${agent.face})`;
+
 export function AgentMark({ id }: { id: string | null | undefined }) {
   const agent = useApp().model.agents.find((c) => c.id === id);
   const url = usePicture(agent ? `${agentPath(agent.id)}/avatar` : null);
   if (!agent) return <span class="mark mark-none" aria-hidden="true" />;
-  const style: Record<string, string> = { "--dot": agent.color ?? `var(--agent-${agent.index % 6})` };
+  const style: Record<string, string> = { "--dot": agentColor(agent) };
   if (agent.color) style.color = initialInk(agent.color);
   return <AvatarMark className="mark" style={style} letter={agent.letter} url={url} />;
 }
