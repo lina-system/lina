@@ -44,9 +44,18 @@ test("goal threads keep history and drafts separate from one-shot chat targets",
   await expect(target).toHaveCount(0);
   await main.getByRole("button", { name: "겨울호 원고 교정", exact: true }).click();
   await expect(input(page, "겨울호 원고 교정")).toHaveValue("마지막 문단");
+  // The goal's page comes first, with its conversation folded into one line.
+  await expect(main.locator(".gt-evidence")).toBeVisible();
+  await expect(main).not.toContainText("첫차는 몇 시야?");
+  await button(page, "대화 펼치기").click();
   await expect(main).toContainText("첫차는 몇 시야?");
+  await button(page, "대화 접기").click();
+  // Sending from the page opens the conversation at the new message.
   await button(page, "겨울호 원고 교정에 보내기").click();
   await expect(input(page, "겨울호 원고 교정")).toHaveValue("");
+  await expect(input(page, "겨울호 원고 교정")).toBeFocused();
+  await expect(main).toContainText("마지막 문단");
+  await button(page, "대화 접기").click();
   await button(page, "겨울 바다 특집.md").click();
   await expect(page).toHaveURL(origin + "#desk/0");
   await button(page, "뒤로").click();
@@ -55,6 +64,7 @@ test("goal threads keep history and drafts separate from one-shot chat targets",
   await expect(main).not.toContainText("첫차는 몇 시야?");
   await button(page, "하위 목표 겨울호 원고 교정").click();
   await page.reload();
+  await button(page, "대화 펼치기").click();
   await expect(main).toContainText("첫차는 몇 시야?");
   await expect(page.locator("#app .gt-new .mine")).toHaveText(["첫차는 몇 시야?", "마지막 문단"]);
 });
@@ -246,6 +256,7 @@ test("desktop keeps the goal list through agent switches; its own button folds i
   await button(page, "목표 목록 펼치기").click();
   await button(page, proof).click();
   await expect(input(page, "겨울호 원고 교정")).toHaveValue("교정 초안");
+  await button(page, "대화 펼치기").click();
   const reply = page.locator("#app .turn .reply-mark").first();
   await page.mouse.move(0, 0);
   const rest = await reply.evaluate((e) => getComputedStyle(e).color);

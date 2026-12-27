@@ -229,7 +229,7 @@ const chatClearance = (page: Page) => page.evaluate(() => {
   return document.querySelector(".update-offer")!.getBoundingClientRect().top - said.getBoundingClientRect().bottom;
 });
 
-for (const [chat, hash, tall] of [["an agent's chat with an approval", "#/talk/ag-1", 844], ["a goal's chat", "#/threads/ag-1/G1", 560]] as const) {
+for (const [chat, hash, tall] of [["an agent's chat with an approval", "#/talk/ag-1", 844], ["a goal's chat", "#/threads/ag-1/G1/talk", 400]] as const) {
   test(`on a phone the end of ${chat} stays clear of the offer`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: tall });
     const { deploy } = await serveBuilds(page);
@@ -247,7 +247,7 @@ for (const [chat, hash, tall] of [["an agent's chat with an approval", "#/talk/a
   });
 }
 
-for (const [chat, hash, tall] of [["an agent's chat with an approval", "#/talk/ag-1", 844], ["a goal's chat", "#/threads/ag-1/G1", 560]] as const) {
+for (const [chat, hash, tall] of [["an agent's chat with an approval", "#/talk/ag-1", 844], ["a goal's chat", "#/threads/ag-1/G1/talk", 400]] as const) {
   test(`on a phone ${chat} stays at its end when the offer arrives as the chat gets shorter`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: tall });
     await page.goto(`${APP}&chats=demo&cards=demo&chat=long${hash}`);

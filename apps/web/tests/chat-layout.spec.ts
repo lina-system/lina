@@ -572,7 +572,7 @@ test.describe("conversation surfaces", () => {
     function surface(card: Element) {
       const style = getComputedStyle(card), row = card.firstElementChild!;
       return {
-        ground: getComputedStyle(card.closest(".agent-talk-turns")!).backgroundColor,
+        ground: getComputedStyle(card.closest(".agent-talk-turns, .goal-page")!).backgroundColor,
         background: style.backgroundColor, radius: style.borderRadius, shadow: style.boxShadow,
         left: card.getBoundingClientRect().left, inset: getComputedStyle(row).paddingLeft,
         text: row.querySelector(".item-card-title, strong")!.getBoundingClientRect().left,
@@ -585,7 +585,8 @@ test.describe("conversation surfaces", () => {
         await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo&todos=prepared");
         const reference = await page.locator(`[data-layout="${layout}"] .talk-card .item-card.is-todo.is-row:has(.prepared)`).first().evaluate(surface);
         await gotoSynthetic(page, "#/threads/ag-1/G1", "&chats=demo&todos=prepared");
-        const card = page.locator(`[data-layout="${layout}"] .thread-context > ul:first-child`), rows = card.locator(":scope > li");
+        const card = page.locator(`[data-layout="${layout}"] .thread-context > ul:first-child`), rows = card.locator(":scope > li").filter({ has: page.locator(".flat-row") });
+        await expect(card.locator(":scope > li")).toHaveCount(3);
         await expect(rows).toHaveCount(2);
         await expect(rows.nth(1)).toContainText("할 일");
         // One card holds every row: the same surface and column as the agent conversation's card, its rows ruled apart.
@@ -997,7 +998,7 @@ test.describe("a thread that shrinks and grows again before the scroll event (li
   }
 
   for (const size of [SIZES[2], SIZES[1]]) {
-    test(`${size.name}: report cards that arrive under a goal's thread leave the latest answer in view`, async ({ page }) => {
+    test(`${size.name}: reports that arrive on a goal's page leave the latest answer of its open conversation in view`, async ({ page }) => {
       await page.setViewportSize(size.viewport);
       const now = Math.floor(Date.now() / 1000), talk = longTalk("ag-1", now);
       const reports = Array.from({ length: 6 }, (_, i): CoreReportSummary => ({ id: `rep_${i}`, agent: "ag-1", item_id: "G1", private: false, title: `보고서 ${i + 1}`, summary: "변경 목록", version: 1, createdAt: now, updatedAt: now }));
@@ -1012,7 +1013,7 @@ test.describe("a thread that shrinks and grows again before the scroll event (li
           return true;
         },
       });
-      await page.goto("/app/#/threads/ag-1/G1");
+      await page.goto("/app/#/threads/ag-1/G1/talk");
       const thread = page.getByTestId("goal-thread"), scroller = page.locator(size.viewport.width < 900 ? ".phone-main" : ".agent-talk-turns");
       await expect(thread.getByTestId("talk-reply")).toHaveCount(talk.messages.length / 2);
       await settledAnimations(page);
@@ -1022,8 +1023,13 @@ test.describe("a thread that shrinks and grows again before the scroll event (li
       });
       const before = await top();
       expect(before).toBeGreaterThan(2000);
+      const read = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/lina/reports");
       release();
-      await expect(thread.getByTestId("goal-outputs").getByRole("listitem")).toHaveCount(reports.length);
+      await read;
+      // Beside the conversation the page shows the newest report and folds the rest; a phone shows the conversation alone.
+      const wide = size.viewport.width >= 900;
+      await expect(thread.getByTestId("goal-outputs").getByRole("listitem")).toHaveCount(wide ? 1 : 0);
+      await expect(thread.getByTestId("goal-earlier").locator("li")).toHaveCount(wide ? reports.length - 1 : 0);
       await settledAnimations(page);
       expect(await top()).toBeCloseTo(before, 0);
       await expect(thread.getByTestId("talk-reply").last()).toBeInViewport();
@@ -1118,7 +1124,7 @@ test.describe("a thread that shrinks and grows again before the scroll event (li
     await expect(jump).toHaveCount(0);
   });
 
-  test("390: after report cards arrive, a new reply and composer growth keep the latest answer in view and scrolling to the cards is not pulled back by a resize", async ({ page }) => {
+  test("390: after a goal's reports arrive, a new reply and composer growth keep the latest answer in view, and its page read at its end is not pulled back by a resize", async ({ page }) => {
     await page.setViewportSize(SIZES[2].viewport);
     const now = Math.floor(Date.now() / 1000), base = longTalk("ag-1", now);
     const messages: AgentTalkHistory["messages"] = base.messages.map((m, i) => ({ ...m, id: `m${i}` }));
@@ -1136,7 +1142,7 @@ test.describe("a thread that shrinks and grows again before the scroll event (li
         return true;
       },
     });
-    await page.goto("/app/#/threads/ag-1/G1");
+    await page.goto("/app/#/threads/ag-1/G1/talk");
     const thread = page.getByTestId("goal-thread"), scroller = page.locator(".phone-main"), jump = page.getByTestId("talk-jump");
     await expect(thread.getByTestId("talk-reply")).toHaveCount(base.messages.length / 2);
     await settledAnimations(page);
@@ -1148,8 +1154,9 @@ test.describe("a thread that shrinks and grows again before the scroll event (li
     const below = () => scroller.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight));
     const before = await top();
     expect(before).toBeGreaterThan(2000);
+    const read = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/lina/reports");
     release();
-    await expect(thread.getByTestId("goal-outputs").getByRole("listitem")).toHaveCount(reports.length);
+    await read;
     await settledAnimations(page);
     expect(await top()).toBeCloseTo(before, 0);
     await expect(thread.getByTestId("talk-reply").last()).toBeInViewport();
@@ -1159,7 +1166,7 @@ test.describe("a thread that shrinks and grows again before the scroll event (li
     await expect(thread.getByTestId("talk-reply").last()).toContainText("후속 답변이 도착했어요.");
     await settledAnimations(page);
     await expect(thread.getByTestId("talk-reply").last()).toBeInViewport();
-    expect(await below(), "cards stay below after new reply").toBeGreaterThan(300);
+    expect(await below(), "at the end after a new reply").toBeLessThanOrEqual(1);
     await expect(jump).toHaveCount(0);
     const field = thread.getByRole("textbox", { name: "메시지" });
     const formHeightBefore = (await thread.locator(".agent-talk-form").boundingBox())!.height;
@@ -1167,25 +1174,29 @@ test.describe("a thread that shrinks and grows again before the scroll event (li
     await expect.poll(async () => (await thread.locator(".agent-talk-form").boundingBox())!.height).toBeGreaterThan(formHeightBefore);
     await settledAnimations(page);
     await expect(thread.getByTestId("talk-reply").last()).toBeInViewport();
-    expect(await below(), "cards stay below after composer growth").toBeGreaterThan(300);
+    expect(await below(), "at the end after composer growth").toBeLessThanOrEqual(1);
     await expect(jump).toHaveCount(0);
+    // The page is over the conversation's place. Its newest report shows, and the earlier ones open to the end of the page.
+    await page.getByTestId("back").click();
+    await expect(thread.getByTestId("goal-outputs").getByRole("listitem")).toHaveCount(1);
+    await thread.getByTestId("goal-earlier").locator("summary").click();
+    const last = thread.getByTestId("goal-page").locator(":scope > :last-child");
     await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight - el.clientHeight; });
     await expect.poll(below).toBeLessThanOrEqual(1);
-    await expect(thread.getByTestId("goal-outputs").getByRole("listitem").last()).toBeInViewport();
-    await expect(jump).toHaveCount(0);
+    await expect(last).toBeInViewport();
     await page.setViewportSize({ width: 390, height: 780 });
-    const formHeightResized = (await thread.locator(".agent-talk-form").boundingBox())!.height;
     await field.fill(["첫째 줄", "둘째 줄", "셋째 줄", "넷째 줄", "다섯째 줄", "여섯째 줄"].join("\n"));
-    await expect.poll(async () => (await thread.locator(".agent-talk-form").boundingBox())!.height).toBeGreaterThanOrEqual(formHeightResized);
     await settledAnimations(page);
-    await expect(thread.getByTestId("goal-outputs").getByRole("listitem").last()).toBeInViewport();
+    await expect(last).toBeInViewport();
+    await page.getByTestId("goal-talk-open").click();
+    await expect(thread.getByTestId("talk-reply").last()).toBeInViewport();
     await page.setViewportSize(SIZES[2].viewport);
     await scroller.evaluate((el) => { el.scrollTo({ top: Math.round(el.scrollHeight / 2), behavior: "instant" }); });
     await expect(jump).toBeVisible();
     await jump.click();
     await settledAnimations(page);
     await expect(thread.getByTestId("talk-reply").last()).toBeInViewport();
-    expect(await below(), "jump button lands above the cards").toBeGreaterThan(300);
+    expect(await below(), "the jump button lands at the end").toBeLessThanOrEqual(1);
     await expect(jump).toHaveCount(0);
   });
 });

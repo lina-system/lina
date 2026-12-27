@@ -11,7 +11,7 @@ export type Route =
   | { readonly name: "feed"; readonly view?: "timeline" | "articles" } | { readonly name: "article"; readonly id: string } | { readonly name: "scenarios" } | { readonly name: "scenario"; readonly id: string }
   | { readonly name: "home" } | { readonly name: Exclude<ListName, "todos" | "talks"> } | { readonly name: "todos"; readonly panel?: TodoPanel; readonly first?: true }
   | { readonly name: "talks"; readonly card?: string }
-  | { readonly name: "thread"; readonly agent: string; readonly id: string }
+  | { readonly name: "thread"; readonly agent: string; readonly id: string; /** The goal's conversation stands open. */ readonly talk?: true }
   | { readonly name: "goal" | "item"; readonly id: string } | { readonly name: "talk"; readonly id: string; readonly side?: SideItem; readonly card?: string; readonly message?: MessageTarget }
   | { readonly name: "setting"; readonly page: string } | { readonly name: "report"; readonly id: string; readonly version?: number }
   | { readonly name: "file"; readonly repo: string; readonly path: string; readonly commit?: string } | { readonly name: "result"; readonly run: string; readonly path: string }
@@ -58,7 +58,7 @@ export function parse(hash: string, workOnly: boolean = WORK_ONLY): Route {
   } else if (parts.length === 1 && parts[0] === "talk") { const card = q.get("card"); route = card ? { name: "talks", card } : { name: "talks" }; }
   else if (parts.length >= 2 && parts[0] === "talk") route = talkRoute(parts[1], parts.slice(2), q);
   else if (parts.length === 1 && (LISTS as readonly string[]).includes(parts[0]) && parts[0] !== "talks") route = { name: parts[0] as ListName };
-  else if (parts.length === 3 && parts[0] === "threads") route = { name: "thread", agent: parts[1], id: parts[2] };
+  else if (parts[0] === "threads" && (parts.length === 3 || (parts.length === 4 && parts[3] === "talk"))) route = { name: "thread", agent: parts[1], id: parts[2], ...(parts[3] ? { talk: true as const } : {}) };
   else if (parts[0] === "settings" && isModelPage(parts.slice(1))) route = { name: "settings" };
   else if (parts[0] === "settings") route = { name: "setting", page: parts.slice(1).join("/") };
   else if (parts[0] === "desk" && parts.length >= 3) {
@@ -110,7 +110,7 @@ export function href(route: Route): string {
     case "feed": return route.view ? `#/feed?view=${route.view}` : "#/feed";
     case "scenario": return `#/scenarios/${encodeURIComponent(route.id)}`;
     case "home": return "#/";
-    case "thread": return `#/threads/${segs(route.agent, route.id)}`;
+    case "thread": return `#/threads/${segs(route.agent, route.id)}${route.talk ? "/talk" : ""}`;
     case "setting": return route.page === "me" ? "#/me" : `#/settings/${segs(...pageParts(route.page))}`;
     case "talk": { const side = route.side ? sidePath(route.side) : { path: "", query: {} }, query = new URLSearchParams({ ...side.query, ...(route.card ? { card: route.card } : {}), ...(route.message ? { session: route.message.session, message: route.message.id } : {}) }).toString(); return `#/talk/${encodeURIComponent(route.id)}${side.path}${query ? `?${query}` : ""}`; }
     case "file": return `#/desk/${segs(route.repo, ...route.path.split("/"))}${route.commit === undefined ? "" : `?${new URLSearchParams({ commit: route.commit })}`}`;
@@ -210,7 +210,7 @@ function remember(tab: Destination, stack: readonly string[]) {
   const route = parse(stack[stack.length - 1]);
   const last = stack[stack.length - 1];
   if (!pageOf(last) && (route.name === "talk" || route.name === "thread" || route.name === "file" || route.name === "article" || route.name === "setting")) {
-    const address = route.name === "talk" ? href({ name: "talk", id: route.id }) : last;
+    const address = route.name === "talk" ? href({ name: "talk", id: route.id }) : route.name === "thread" ? href({ name: "thread", agent: route.agent, id: route.id }) : last;
     recent[tab] = [address, ...recentFor(tab).filter(hash => hash !== address)].slice(0, 5);
   }
   active = tab;

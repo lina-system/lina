@@ -132,7 +132,7 @@ function Screen({ route }: { route: Route }) {
   switch (route.name) {
     case "home": case "todos": return <TodoListScreen />;
     case "talks": case "threads": return <GoalList route={route} />;
-    case "thread": return <GoalThread key={href(route)} route={route} />;
+    case "thread": return <GoalThread key={href({ ...route, talk: undefined })} route={route} />;
     case "feed": return <FeedScreen view={route.view} />;
     case "article": return <FeedArticle id={route.id} />;
     case "scenarios": return <ScenarioCatalog />;
@@ -247,6 +247,7 @@ function lastListIn(stack: readonly string[], tab: Tab): Route | null {
 function parentOf(route: Route, stack: readonly string[]): Route {
   if (stack.length > 1) return parse(stack[stack.length - 2]);
   if (route.name === "settings" || route.name === "nodes" || route.name === "scenarios" || (route.name === "setting" && route.page === "device")) return { name: "setting", page: "me" };
+  if (route.name === "thread" && route.talk) return { ...route, talk: undefined };
   if (route.name === "article") return { name: "feed" };
   if (route.name === "scenario") return { name: "scenarios" };
   if (route.name === "todos") return route.panel || WORK_ONLY ? { name: "todos" } : { name: "talks" };

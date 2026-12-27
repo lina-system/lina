@@ -24,6 +24,12 @@ const related = async (page: Page, id: string) => {
 };
 /** A wide window keeps the ways out of a goal thread in its header's menu; a phone shows them in the header. */
 const openThreadMenu = async (page: Page) => { if (!phoneViewport(page)) await page.getByRole("button", { name: "목표 메뉴" }).click(); };
+/** Leaves G1's open conversation for another screen: a linked goal beside it, or on a phone, which shows no rows there, the goal's detail. */
+const leaveTalk = async (page: Page) => {
+  if (phoneViewport(page)) { await page.getByTestId("thread-detail").click(); await expect(page.getByTestId("screen-goal")).toBeVisible(); return; }
+  await page.getByTestId("thread-linked").first().dispatchEvent("click");
+  await expect(page.locator('[data-testid="goal-thread"][aria-label^="온보딩 문서 갱신"]')).toBeVisible();
+};
 const backToList = async (page: Page) => {
   if (phoneViewport(page)) await page.getByTestId("back").click();
   await expect(list(page)).toBeVisible();
@@ -318,11 +324,11 @@ test("goal filter, independent menu, solo, private drafts and return", async ({ 
   await expect(field).toHaveValue("ordinary");
 });
 
-test("a goal thread's header names who talks, the goal's state and its start under its title, renames the goal in place and leads to its detail; what the goal is doing follows the latest answer", async ({ page }) => {
+test("a goal thread's header names who talks, the goal's state and its start under its title, renames the goal in place and leads to its detail; what the goal is doing stands over its folded conversation", async ({ page }) => {
   const phone = phoneViewport(page);
   await page.goto(`${APP}#/threads/ag-1/G1`);
   const thread = page.getByTestId("goal-thread"), head = page.locator(".thread-head");
-  await expect(thread.getByTestId("talk-reply")).toBeVisible();
+  await expect(thread.getByTestId("goal-page")).toBeVisible();
   // Under the title stand the goal's state and start, after its agent's face on a wide window.
   const title = head.getByRole("button", { name: "릴리스 노트 정리 이름 바꾸기" });
   await expect(head.locator("small .one-line")).toHaveText("진행 중 · 2일 전 시작");
@@ -348,10 +354,10 @@ test("a goal thread's header names who talks, the goal's state and its start und
     await page.keyboard.press("Tab");
     await expect(menu).toHaveAttribute("aria-expanded", "false");
   }
-  // What the goal is doing stands after the latest answer, above the composer, which names where the message goes.
+  // What the goal is doing fills the page, over the folded conversation and the composer, which names where the message goes.
   const context = thread.locator(".thread-context");
   await expect(context).toContainText("릴리스마다 바뀐 점을 한곳에 모으는 중");
-  expect(await thread.evaluate((el) => { const [last, ctx, form] = [[...el.querySelectorAll("ol.talk > li")].at(-1)!, el.querySelector(".thread-context")!, el.querySelector(".agent-talk-form")!].map((e) => e.getBoundingClientRect()); return last.bottom <= ctx.top && ctx.bottom <= form.top; })).toBe(true);
+  expect(await thread.evaluate((el) => { const [ctx, bar, form] = [".thread-rows", ".goal-talk-bar", ".agent-talk-form"].map((each) => el.querySelector(each)!.getBoundingClientRect()); return ctx.bottom <= bar.top && bar.bottom <= form.top; })).toBe(true);
   await expect(thread.getByTestId("talk-target")).toHaveText("보낼 곳릴리스 노트 정리");
   await expect(thread.getByRole("textbox", { name: "메시지" })).toHaveAttribute("placeholder", "릴리스 노트 정리에 메시지");
   // A press on the title gives the name field with 저장 and 취소; Escape and 취소 leave the name as it was.
@@ -384,7 +390,7 @@ test("a goal thread's header names who talks, the goal's state and its start und
   // The header stays beside the detail on a wide window, with its menu closed by the press on the link.
   if (!phone) await expect(menu).toHaveAttribute("aria-expanded", "false");
   await page.goBack();
-  await expect(thread.getByTestId("talk-reply")).toBeVisible();
+  await expect(thread.getByTestId("goal-page")).toBeVisible();
   await expect(ordinary).toHaveCount(phone ? 1 : 0);
 });
 
@@ -452,13 +458,13 @@ test("a goal's progress and its linked goals are rows of one card that follow th
   await expect(progress).toHaveAttribute("href", "#/goals/G1");
   await expect(linked.locator("strong")).toHaveText(["온보딩 문서 갱신", "검색 속도 개선"]);
   await expect(linked.locator("small")).toHaveText([/^이전 목표/, /^후속 목표/]);
-  // The progress, the one open question and the two readable goals fill the card: no row, count or gap stands for the third.
+  // The progress, the steps, the one open question and the two readable goals fill the card: no row, count or gap stands for the third.
   const shape = await card.evaluate((el) => {
     const rows = [...el.children].map((row) => row.getBoundingClientRect()), box = el.getBoundingClientRect(), style = getComputedStyle(el);
     return { rows: rows.length, gaps: rows.slice(1).map((row, i) => Math.round(row.top - rows[i].bottom)), end: Math.round(box.bottom - rows.at(-1)!.bottom - parseFloat(style.paddingBottom) - parseFloat(style.borderBottomWidth)),
       rules: [...el.children].map((row) => getComputedStyle(row).borderTopWidth), chevrons: el.querySelectorAll("li > a > .icon:last-child").length };
   });
-  expect(shape).toEqual({ rows: 4, gaps: [0, 0, 0], end: 0, rules: ["0px", "1px", "1px", "1px"], chevrons: 4 });
+  expect(shape).toEqual({ rows: 5, gaps: [0, 0, 0, 0], end: 0, rules: ["0px", "1px", "1px", "1px", "1px"], chevrons: 4 });
   await expect(page.getByTestId("goal-thread")).not.toContainText(UNREADABLE);
 
   await page.evaluate(() => { document.documentElement.dataset.opened = "once"; });
@@ -518,7 +524,7 @@ test("a goal's own follow-ups tell a delay from an outcome out of reach, follow 
   await expect(rows).toHaveText(["인쇄 주문달성 불가 · 인쇄소가 주문을 취소함"]);
 });
 
-for (const [kind, address] of [["an agent's chat", "#/talk/ag-1"], ["a goal thread", "#/threads/ag-1/G1"]] as const) test(`${kind} read just above its end follows replies again once a taller window reaches the end`, async ({ page }) => {
+for (const [kind, address] of [["an agent's chat", "#/talk/ag-1"], ["a goal thread", "#/threads/ag-1/G1/talk"]] as const) test(`${kind} read just above its end follows replies again once a taller window reaches the end`, async ({ page }) => {
   const now = Math.floor(Date.now() / 1000), messages: AgentTalkHistory["messages"] = longTalk("ag-1", now).messages.map((message, i) => ({ ...message, id: `m${i}` }));
   const { socket, onSocket } = eventSocket();
   await serveCore(page, {
@@ -546,49 +552,110 @@ for (const [kind, address] of [["an agent's chat", "#/talk/ag-1"], ["a goal thre
   await expect(jump).toHaveCount(0);
 });
 
-test("Back from a goal opened in the thread's rows returns to the same thread and reading position", async ({ page }) => {
-  await servePlannedGoal(page, longTalk("ag-1", Math.floor(Date.now() / 1000)).messages.map((message, i) => ({ ...message, id: `m${i}` })));
+test("Back from a goal opened in the page's rows returns to the same page and reading position", async ({ page }) => {
+  await servePlannedGoal(page);
+  // Low enough that the page scrolls with the rows still in view.
+  await page.setViewportSize({ ...page.viewportSize()!, height: 560 });
   await page.goto("/app/#/threads/ag-1/G1");
-  const scroller = page.locator(phoneViewport(page) ? ".phone-main" : ".agent-talk-turns");
-  const top = () => scroller.evaluate((el) => el.scrollTop);
+  const scroller = page.locator(phoneViewport(page) ? ".phone-main" : ".goal-page"), top = () => scroller.evaluate((el) => el.scrollTop);
   await expect(page.getByTestId("thread-linked")).toHaveCount(2);
-  await expect.poll(top).toBeGreaterThan(2000);
-  // Read up far enough that the thread no longer follows its end, with the rows still in view.
-  const settled = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
-  await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight - el.clientHeight - 90; });
-  await expect(page.getByTestId("talk-jump")).toBeVisible();
-  await settled();
-  // The button back to the latest takes room from the window. Bring the first linked row whole into view, or the press
-  // on it would scroll the thread to its end first.
-  await page.getByTestId("thread-linked").first().evaluate((row) => {
-    const el = row.closest<HTMLElement>(".phone-main") ?? row.closest<HTMLElement>(".agent-talk-turns")!;
-    el.scrollTop += Math.max(0, Math.ceil(row.getBoundingClientRect().bottom - el.getBoundingClientRect().bottom));
-  });
-  await settled();
-  const read = await top();
-  await expect(page.getByTestId("talk-jump")).toBeVisible();
+  await expect(page.getByTestId("goal-checks")).toBeVisible();
   const opened = { "thread-progress": page.getByTestId("screen-goal"), "thread-linked": page.locator('[data-testid="goal-thread"][aria-label^="온보딩 문서 갱신"]') };
   for (const [row, address] of [["thread-progress", /#\/goals\/G1$/], ["thread-linked", /#\/threads\/ag-1\/G4$/]] as const) {
-    await page.getByTestId(row).first().click();
+    await scroller.evaluate((el) => { el.scrollTop = 90; });
+    await expect.poll(top).toBe(90);
+    await page.getByTestId(row).first().dispatchEvent("click");
     await expect(page).toHaveURL(address);
     await expect(opened[row]).toBeVisible();
     await page.goBack();
     await expect(page).toHaveURL(/#\/threads\/ag-1\/G1$/);
     await expect(page.getByTestId("thread-linked")).toHaveCount(2);
-    await expect.poll(async () => Math.abs((await top()) - read), row).toBeLessThanOrEqual(1);
-    // The place must also hold once the controls under the thread have taken their size.
-    await settled();
-    expect(Math.abs((await top()) - read), `${row}, settled`).toBeLessThanOrEqual(1);
-    await expect(page.getByTestId("talk-jump")).toBeVisible();
+    await expect.poll(top, row).toBe(90);
   }
+});
+
+test("a goal's page shows its steps, question, latest output, checks and sources, follows the event stream and folds its conversation beside it", async ({ page }) => {
+  const phone = phoneViewport(page);
+  const { change } = await servePlannedGoal(page);
+  await page.route((url) => url.pathname === routePath("item", "G1") + "/sources", (route) => route.fulfill({ json: { goal: "G1", sources: [{ instruction: "i1", origin: { file: { repo: "inbox", path: "changes.txt" }, version: "abcdef0123", commit: "c1" }, files: [] }] } }));
+  const run = (source: SyntheticSource, id: string, state: TaskItem["task"]["runs"][number]["state"], file: string, at: number) => {
+    const { task } = rowOf(source, "task", "k-201");
+    task.runs = [...task.runs, { ...task.runs[0], run: id, attempt: task.runs.length + 1, state, artifacts: [file], at }];
+  };
+  await page.goto("/app/#/threads/ag-1/G1");
+  const steps = page.getByTestId("goal-steps").getByRole("listitem"), latest = page.getByTestId("goal-latest"), checks = page.getByTestId("goal-checks");
+  await expect(steps).toHaveText([/완료$/, new RegExp(`^${NEXT}.*검증 중$`), new RegExp(`^${LAST}.*예정$`)]);
+  await expect(page.locator(".thread-rows").getByText("답을 기다리는 질문")).toBeVisible();
+  await expect(checks.getByRole("heading")).toHaveText("완료 조건 · 자동 검증 1/3");
+  await expect(checks.getByRole("listitem")).toHaveText([/자동 검증$/, /검증 중$/, /예정$/]);
+  await expect(page.getByTestId("goal-sources")).toContainText("abcdef01");
+  // Each part stands under the one before, and the folded conversation over the field.
+  const tops = (ids: string[]) => page.evaluate((all) => all.map((id) => document.querySelector(`[data-testid="${id}"]`)!.getBoundingClientRect().top), ids);
+  for (const ids of [["goal-steps", "goal-checks", "goal-sources"], ["goal-talk-open", "talk-target"]]) { const all = await tops(ids); expect(all).toEqual([...all].sort((a, b) => a - b)); }
+
+  // A refused newer draft never takes the one that passed away.
+  await page.evaluate(() => { document.documentElement.dataset.opened = "once"; });
+  await change((source) => { run(source, "r-old", "accepted", "draft-1.txt", 1_900_000_001); run(source, "r-new", "rejected", "draft-2.txt", 1_900_000_002); }, { source: "goals", kind: "run", id: "r-new" });
+  await expect(page.getByTestId("goal-outputs")).toContainText("draft-2.txt");
+  await expect(latest).toContainText(`${NEXT} · 검증 실패`);
+  await expect(page.getByTestId("goal-usable")).toContainText("draft-1.txt");
+  await expect(checks.getByRole("listitem").nth(1)).toHaveText(/검증 실패$/);
+  await change((source) => {
+    run(source, "r-last", "proven", "draft-3.txt", 1_900_000_003);
+    rowOf(source, "task", "k-201").state = "done";
+    rowOf(source, "goal", "G1").goal.tasks_verified = 2;
+  }, { source: "goals", kind: "run", id: "r-last" });
+  await expect(page.getByTestId("goal-outputs")).toContainText("draft-3.txt");
+  await expect(page.getByTestId("goal-usable")).toHaveCount(0);
+  await expect(checks.getByRole("heading")).toHaveText("완료 조건 · 자동 검증 2/3");
+  await expect(steps.nth(1)).toHaveText(/완료$/);
+  await expect(page.locator("html")).toHaveAttribute("data-opened", "once");
+  expect(await findClippedText(page.getByTestId("goal-page"), ".one-line")).toEqual([]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+
+  // The conversation opens beside the page on a wide window and over it on a phone; the draft stays in the one field.
+  const field = page.getByRole("textbox", { name: "메시지" }), bar = page.getByTestId("goal-talk-open");
+  await field.fill("쓰던 글");
+  await expect(bar).toContainText("변경 목록은 모았어요.");
+  await expect(page.getByTestId("talk-reply")).toHaveCount(0);
+  await bar.click();
+  await expect(page.getByTestId("talk-reply")).toBeVisible();
+  await expect(field).toHaveValue("쓰던 글");
+  if (phone) {
+    await expect(page.getByTestId("goal-page")).toHaveCount(0);
+    await page.getByTestId("back").click();
+  } else {
+    const [left, right] = await Promise.all([page.getByTestId("goal-page"), page.getByTestId("talk-reply")].map(async (el) => (await el.boundingBox())!));
+    expect(left.x + left.width).toBeLessThanOrEqual(right.x);
+    await expect(page.getByTestId("goal-talk-fold")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(bar).toBeFocused();
+  }
+  await expect(page.getByTestId("goal-page")).toBeVisible();
+  await expect(page.getByTestId("talk-reply")).toHaveCount(0);
+  await expect(field).toHaveValue("쓰던 글");
+});
+
+test("the goal's card in the chat leads to the goal's page, and a pane too narrow for both shows the open conversation alone", async ({ page }) => {
+  await page.goto(`${APP}#/talk/ag-1/items/G1`);
+  await page.getByRole("link", { name: "목표 열기" }).click();
+  await expect(page).toHaveURL(/#\/threads\/ag-1\/G1$/);
+  await expect(page.getByTestId("goal-page")).toBeVisible();
+  if (phoneViewport(page)) return;
+  await page.setViewportSize({ width: 960, height: 800 });
+  await page.getByTestId("goal-talk-open").click();
+  await expect(page.getByTestId("talk-reply")).toBeVisible();
+  await expect(page.getByTestId("goal-page")).toBeHidden();
+  await page.getByTestId("goal-talk-fold").click();
+  await expect(page.getByTestId("goal-page")).toBeVisible();
 });
 
 test("Back from a goal's detail keeps a long reply read in the middle of the thread where it was", async ({ page }) => {
   await servePlannedGoal(page, longTalk("ag-1", Math.floor(Date.now() / 1000)).messages.map((message, i) => ({ ...message, id: `m${i}` })));
-  await page.goto("/app/#/threads/ag-1/G1");
+  await page.goto("/app/#/threads/ag-1/G1/talk");
   const scroller = page.locator(phoneViewport(page) ? ".phone-main" : ".agent-talk-turns"), detail = page.getByTestId("screen-goal");
   const settled = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
-  await expect(page.getByTestId("thread-linked")).toHaveCount(2);
+  if (!phoneViewport(page)) await expect(page.getByTestId("thread-linked")).toHaveCount(2);
   await expect.poll(() => scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(2000);
   // Deep inside the reply, which wraps to another height beside the opened detail. This stands apart from the case above:
   // opening another thread first hides the browser's own scroll anchoring, which moved the reply.
@@ -596,13 +663,13 @@ test("Back from a goal's detail keeps a long reply read in the middle of the thr
   await scroller.evaluate((el) => { el.scrollTop += el.querySelector('[data-thread-key="m25"]')!.getBoundingClientRect().top - el.getBoundingClientRect().top + 240; });
   await settled();
   const place = await offset();
-  await page.getByTestId("thread-progress").dispatchEvent("click");
+  await page.getByTestId(phoneViewport(page) ? "thread-detail" : "thread-progress").dispatchEvent("click");
   await expect(detail).toBeVisible();
   await settled();
   await page.goBack();
   // A wide window keeps the thread beside the detail, so only the detail's leaving says the thread has its width back.
   await expect(detail).toHaveCount(0);
-  await expect(page.getByTestId("thread-linked")).toHaveCount(2);
+  if (!phoneViewport(page)) await expect(page.getByTestId("thread-linked")).toHaveCount(2);
   await settled();
   await expect.poll(async () => Math.abs((await offset()) - place)).toBeLessThanOrEqual(1);
 });
@@ -612,7 +679,7 @@ test("Back keeps the message being read when the full history puts older ones ab
   // The device keeps the newest 200 messages, so the first ones come only with the full history.
   const older = Array.from({ length: 220 }, (_, i) => ({ role: i % 2 ? "assistant" as const : "user" as const, content: `이전 이야기 ${i}`, id: `p${i}`, timestamp: now - 9 * 86_400 + i * 60 }));
   await servePlannedGoal(page, [...older, ...longTalk("ag-1", now).messages.map((message, i) => ({ ...message, id: `m${i}` }))]);
-  await page.goto("/app/#/threads/ag-1/G1");
+  await page.goto("/app/#/threads/ag-1/G1/talk");
   const scroller = page.locator(phoneViewport(page) ? ".phone-main" : ".agent-talk-turns"), reply = page.locator('[data-thread-key="m25"]');
   const settled = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
   await expect(page.locator('[data-thread-key="p0"]')).toHaveCount(1);
@@ -620,8 +687,7 @@ test("Back keeps the message being read when the full history puts older ones ab
   await scroller.evaluate((el) => { el.scrollTop += el.querySelector('[data-thread-key="m25"]')!.getBoundingClientRect().top - el.getBoundingClientRect().top + 240; });
   await settled();
   const offset = () => reply.evaluate((el) => el.getBoundingClientRect().top), place = await offset();
-  await page.getByTestId("thread-linked").first().dispatchEvent("click");
-  await expect(page.locator('[data-testid="goal-thread"][aria-label^="온보딩 문서 갱신"]')).toBeVisible();
+  await leaveTalk(page);
   await page.goBack();
   await expect(page.locator('[data-thread-key="p0"]')).toHaveCount(1);
   await settled();
@@ -630,8 +696,7 @@ test("Back keeps the message being read when the full history puts older ones ab
   // The same holds for somebody who scrolls up in the copy, before the full history is there.
   await page.getByTestId("talk-jump").click();
   await expect(page.getByTestId("talk-jump")).toHaveCount(0);
-  await page.getByTestId("thread-linked").first().dispatchEvent("click");
-  await expect(page.locator('[data-testid="goal-thread"][aria-label^="온보딩 문서 갱신"]')).toBeVisible();
+  await leaveTalk(page);
   let give = () => {};
   const held = new Promise<void>((resolve) => (give = resolve));
   await page.route((url) => url.pathname === talkPath("G1"), async (route) => { await held; await route.fallback(); });
@@ -654,10 +719,10 @@ test("a reply that arrives while a scroll down is not told yet leaves the window
   // Holds the browser's scroll events back from the app, as when a reply is drawn before the event of the same frame.
   await page.addInitScript(() => window.addEventListener("scroll", (event) => { if ((window as unknown as { holdScroll?: boolean }).holdScroll) event.stopImmediatePropagation(); }, true));
   const { change, socket } = await servePlannedGoal(page, messages);
-  await page.goto("/app/#/threads/ag-1/G1");
+  await page.goto("/app/#/threads/ag-1/G1/talk");
   const scroller = page.locator(phoneViewport(page) ? ".phone-main" : ".agent-talk-turns"), top = () => scroller.evaluate((el) => el.scrollTop);
   const settled = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
-  await expect(page.getByTestId("thread-linked")).toHaveCount(2);
+  if (!phoneViewport(page)) await expect(page.getByTestId("thread-linked")).toHaveCount(2);
   await socket();
   await expect.poll(top).toBeGreaterThan(2000);
   await scroller.evaluate((el) => { el.scrollTop = Math.round(el.scrollHeight / 2); });
@@ -674,16 +739,15 @@ test("a reply that arrives while a scroll down is not told yet leaves the window
 
 test("going to the latest while this device's copy is shown lets the thread follow its end again later", async ({ page }) => {
   await servePlannedGoal(page, longTalk("ag-1", Math.floor(Date.now() / 1000)).messages.map((message, i) => ({ ...message, id: `m${i}` })));
-  await page.goto("/app/#/threads/ag-1/G1");
+  await page.goto("/app/#/threads/ag-1/G1/talk");
   const scroller = page.locator(phoneViewport(page) ? ".phone-main" : ".agent-talk-turns"), jump = page.getByTestId("talk-jump"), copy = page.getByTestId("talk-copy");
   const settled = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
-  await expect(page.getByTestId("thread-linked")).toHaveCount(2);
+  if (!phoneViewport(page)) await expect(page.getByTestId("thread-linked")).toHaveCount(2);
   await expect.poll(() => scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(2000);
   await scroller.evaluate((el) => { el.scrollTop = Math.round(el.scrollHeight / 2); });
   await expect(jump).toBeVisible();
   await settled();
-  await page.getByTestId("thread-linked").first().dispatchEvent("click");
-  await expect(page.locator('[data-testid="goal-thread"][aria-label^="온보딩 문서 갱신"]')).toBeVisible();
+  await leaveTalk(page);
   let give = () => {};
   const held = new Promise<void>((resolve) => (give = resolve));
   await page.route((url) => url.pathname === talkPath("G1"), async (route) => { await held; await route.fallback(); });
@@ -862,6 +926,7 @@ test("reading a goal preserves the ordinary chat's message position", async ({ p
   await expect(page.locator(".talk-jump").first()).toBeVisible();
   await openList(page);
   await goal(page, "G1").click();
+  await page.getByTestId("goal-talk-open").click();
   await expect(page.getByTestId("goal-thread").getByTestId("talk-reply")).toBeVisible();
   await openThreadMenu(page);
   await page.getByRole("link", { name: "Pesk 일반 대화" }).click();

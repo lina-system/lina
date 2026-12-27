@@ -3,7 +3,7 @@ import type { Address, Lookup } from "../../../client/src/data/desk-versions";
 import type { GoalSources } from "../../../client/src/data/source";
 import type { Store } from "../../../client/src/data/store";
 import { href, linkClick } from "../router";
-import { useApp } from "../ui/parts";
+import { Box, useApp } from "../ui/parts";
 import { type GoalSourceResult, setTalkTarget, talkTarget, type TalkTarget } from "../ui/talk-target";
 import { SEP, W } from "../../../client/src/words";
 
@@ -110,7 +110,8 @@ function Preview({ goal, link }: { goal: string; link: Link }) {
   </>;
 }
 
-export function GoalSourceLinks({ goal, lookup, results }: { goal: string; lookup?: Lookup; results?: string }) {
+/** `title` heads the sources where they stand on their own; a goal without any shows neither. */
+export function GoalSourceLinks({ goal, lookup, results, title }: { goal: string; lookup?: Lookup; results?: string; title?: string }) {
   const { store } = useApp(), [links, setLinks] = useState<Link[]>([]);
   const desk = store.get("desk");
   useEffect(() => {
@@ -122,7 +123,7 @@ export function GoalSourceLinks({ goal, lookup, results }: { goal: string; looku
     return () => abort.abort();
   }, [store, goal, lookup, results, desk]);
   if (store.denied) return null;
-  return <>{links.map((link) => {
+  const rows = links.map((link) => {
     const files = link.files.filter((file) => file.path.startsWith(`${goal}/`) && (!lookup || (file.repo === lookup.repo && file.path === lookup.path &&
       lookup.artifacts.some((a) => a.goal === goal && a.run === file.run && a.task === file.task && a.commit === file.commit && a.repo === file.repo && a.path === file.path))));
     if (lookup && !files.length) return null;
@@ -133,5 +134,6 @@ export function GoalSourceLinks({ goal, lookup, results }: { goal: string; looku
         <a href={href({ name: "result", run: file.run, path: file.path.slice(goal.length + 1) })} onClick={linkClick}>{file.path.slice(goal.length + 1)}{SEP}{file.commit.slice(0, 8)}{SEP}{file.version.slice(0, 8)}</a>
       </div>)}
     </div>;
-  })}</>;
+  });
+  return title && links.length ? <Box title={title} testid="goal-sources">{rows}</Box> : <>{rows}</>;
 }

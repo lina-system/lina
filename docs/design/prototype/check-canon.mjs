@@ -247,7 +247,7 @@ for (const phone of [false, true]) {
   assert.match(run(`toolActions.toolSort('at');screen(current)`), /aria-sort="ascending"[^]*0:48[^]*1:12[^]*2:05/)
   // Reply is a small word directly after the time.
   assert.match(run(`current=parse('talk/0');screen(current)`), /<small>16:20<\/small><button type="button" data-do="replyTo" class="reply-mark" >답장<\/button>/)
-  assert.match(run(`current=parse('goal/1');screen(current)`), /<\/small><button type="button" data-do="replyTo" class="reply-mark" >답장<\/button>/)
+  assert.match(run('goalTalk.conversation(1,true)'), /<\/small><button type="button" data-do="replyTo" class="reply-mark" >답장<\/button>/)
   // The right panel holds one agent's state: beside the chat on a desktop, a page of its own on a phone.
   const state = (a, sub = 'state') => run(`current=parse('talk/${a}/${sub}');screen(current)`)
   const sections = (html) =>

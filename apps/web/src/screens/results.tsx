@@ -8,7 +8,6 @@ import { resultTasks, runLink } from "../../../client/src/model/card";
 import { kindLabel, previewOf, sizeLabel } from "../../../client/src/model/desk";
 import { back, currentPath, defaultListFor, href, navigate } from "../router";
 import { PictureStage, usePictureKeys, type StepControl } from "../report/pictures";
-import { ReportCard } from "../report/viewer";
 import { CloseIcon, FileIcon, FolderIcon } from "../ui/icons";
 import { agentName, Box, ErrorLine, Link, useApp } from "../ui/parts";
 import { useOpen, useSideNav } from "../ui/side-nav";
@@ -62,7 +61,7 @@ function ImageResult({ run, name, address }: { run: string; name: string; addres
   </li>;
 }
 
-const FileResult = ({ run, path }: { run: string; path: string }) => {
+export const FileResult = ({ run, path }: { run: string; path: string }) => {
   const address = href({ name: "result", run, path });
   return previewOf(path) === "image" ? <ImageResult run={run} name={path} address={address} /> : <li><Link class="output-card" href={address}><ResultFace run={run} name={path} /></Link></li>;
 };
@@ -78,7 +77,7 @@ function RunRows({ run }: { run: Run }) {
 }
 
 /** The tasks whose runs are an item's results, read from the list and, for a goal, from its own conversation. */
-function useResultTasks(item: GoalItem | TaskItem | TodoItem): TaskItem[] | null {
+export function useResultTasks(item: GoalItem | TaskItem | TodoItem): TaskItem[] | null {
   const { store } = useApp();
   if (store.denied) return null;
   const rows = new Map(store.listed().map((row) => [row.id, row]));
@@ -93,17 +92,6 @@ function useResultTasks(item: GoalItem | TaskItem | TodoItem): TaskItem[] | null
     rows.set(task.id, task);
   }
   return resultTasks(item, [...rows.values()]);
-}
-
-/** A goal's outputs in its own thread: its reports, then each file its runs left, as cards. */
-export function GoalOutputs({ item }: { item: GoalItem }) {
-  const reports = useApp().store.get("reports", item.id)?.reports ?? [], tasks = useResultTasks(item) ?? [];
-  const files = tasks.flatMap(({ task }) => task.runs.flatMap((run) => run.artifacts.map((path) => ({ run: run.run, path }))));
-  if (!reports.length && !files.length) return null;
-  return <ul class="output-cards" aria-label={W.results} data-testid="goal-outputs">
-    {reports.map((report) => <li key={report.id}><ReportCard id={report.id} known={report} /></li>)}
-    {files.map(({ run, path }) => <FileResult key={`${run}/${path}`} run={run} path={path} />)}
-  </ul>;
 }
 
 export function CardResults({ item }: { item: GoalItem | TaskItem | TodoItem }) {

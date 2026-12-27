@@ -19,7 +19,7 @@ import { CardMark, ItemCard, useCards } from "../ui/card";
 import { CheckIcon, CloseIcon } from "../ui/icons";
 import { agentName, Box, CloseButton, ErrorLine, itemTime, Link, Refused, refusedProps, useApp, useDismiss } from "../ui/parts";
 import { PreparedLines } from "../ui/prepared";
-import { CRUMB, DETAIL_WORD, SEP, W } from "../../../client/src/words";
+import { CRUMB, DETAIL_WORD, SEP, THREAD_WORD as T, W } from "../../../client/src/words";
 import { SendButton } from "./comments";
 import { GoalTabs } from "./goal-tabs";
 import { StoryBoxes } from "./item-detail";
@@ -171,10 +171,12 @@ function TodoKeeper({ item }: { item: Item }) {
 
 function GoalBody({ item }: { item: GoalItem }) {
   const { model } = useApp(), actions = useActions();
+  // Opened from the goal's own page, the way back is enough.
+  const opened = currentPath().some((hash) => { const at = parse(hash); return at.name === "thread" && at.id === item.id; });
   return (
     <article class="detail" data-testid="screen-goal">
       <Header title={<GoalTitle key={item.id} item={item} shown={itemHead(model, item)} />}><ErrorLine line={actions.error(titleKey(item.id))?.line} /><DoneHead item={item} /></Header>
-      <GoalTabs key={item.id} item={item}><DueLine item={item} />{WORK_ONLY ? null : <TodoKeeper item={item} />}</GoalTabs>
+      <GoalTabs key={item.id} item={item}><DueLine item={item} />{WORK_ONLY ? null : <><TodoKeeper item={item} />{opened ? null : <div><Link href={href({ name: "thread", agent: item.agent, id: item.id })} class="text-button">{T.open}</Link></div>}</>}</GoalTabs>
     </article>
   );
 }

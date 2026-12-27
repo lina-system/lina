@@ -304,7 +304,9 @@ export const en: WordFile = {
     related: "Show connections", relatedWork: "Related work", linked: "Linked goals", unanswered: "Unanswered", quoteInChat: "Quote in chat", renameRow: "Rename", hidden: (names, n) => `${count(n, "goal")} of ${names.join(", ")} hidden`, solo: "Show related work", unsolo: "Close related work", results: "Progress and results", earlier: "Earlier goal", later: "Later goal", fold: "Collapse", unfold: "Expand", ordinary: "Regular chat",
     noGoal: "No goals in progress", unavailable: "Messages cannot be sent to this goal",
     rename: "Rename goal", menu: "Goal menu", asked: "Question waiting for an answer",
-    child: "Subgoal", unattainable: "Out of reach", alternatives: (all) => `Alternatives: ${all.join(", ")}`, until: (at) => `until ${at}`,
+    open: "Open goal", talk: "Conversation", foldTalk: "Collapse conversation", latest: "Latest result", usable: "Last result that passed", before: (n) => count(n, "earlier result"),
+    checks: "Completion checks", verified: (done, planned) => `Verified ${done}/${planned}`, sources: "Sources",
+    parent: "Parent goal", child: "Subgoal", unattainable: "Out of reach", alternatives: (all) => `Alternatives: ${all.join(", ")}`, until: (at) => `until ${at}`,
   },
   usageWords: {
     page: "Usage", title: "Token usage", connections: "Connections", total: "Total", today: "Today", week: "This week", month: "This month", period: "Period", byUse: "Usage by type",
