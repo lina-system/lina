@@ -38,6 +38,8 @@ A [restored backup](https://github.com/thisisjun786/psyche/blob/995242520892a07d
 
 ## Metered core judgments
 
+> **Not decided.** Where LINA calls a model, which model answers and how are settled in Psyche once it is complete, or discussed separately (owner decision, 2026-12-27). The spending rules below apply to any judgment that is billed directly.
+
 Before a directly billed [core judgment](goals.md#proposed-use-of-judgment-candidates), `goals::spend::JudgmentGate` checks via `Judge::with_spend` that the owner approved a standing allowance for that exact point (`core.judge.<point>`), that the price is known, and that the call fits the remaining allowance and shared day/month caps. Worker-tool allowances (such as `rental` or `judges`) and generic goal budgets cannot fund a core judgment, and worker tools cannot reserve or recover a `core.judge.<point>` service.
 
 - If the price, approval, or remaining cap is missing, revoked (`monthly: 0`), or exhausted, the core sends zero requests, opens no spending card, and applies the point's default to current inputs.
