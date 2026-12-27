@@ -73,7 +73,7 @@ The two browser jobs run independently. The service imports task fixtures and th
 `Lint` runs independently of detection on every CI run. It checks the following even on a prose-only change.
 
 - Web design tokens and prototype canon, documentation viewer tests and build check, `check_agent_text.sh` and `check_arch_doc_links.py`.
-- The pinned [design map check](../../.design-map/POLICY.md#regenerate-and-check) validates cards, live paths, Cargo members, proof fields and the generated [summary](../DESIGN-MAP.md). Map-only changes need no product jobs.
+- The pinned [design map check](../../.design-map/POLICY.md#regenerate-and-check) validates cards, release milestones, live paths, Cargo members, proof fields and the generated [summary](../DESIGN-MAP.md). Map-only changes need no product jobs.
 - [Domain boundaries](#domain-boundaries), `check_module_graph.py`, `check_role_baselines.py` ([machine baselines](../core/machines.md#baseline-per-role)), `check_core_loop_stays_deleted.sh` and `check_core_calls.py`.
 - `check_ported_notices.py`, `check_old_names.py` (including [the word `channel`](#the-word-channel)), [anti-slop rules](#anti-slop-lint-rules) and `check_changelog.py`. Edits to `CHANGELOG.md` require a workspace version change in `Cargo.toml`. Fragments must follow the [release format](../../changelog.d/README.md).
 - `check_action_pins.sh`, `check_blob_size.py` (500 KiB cap with exceptions in `.github/blob-size-allowlist.txt`), `check_rust_toolchain_pin.sh`, the supply-chain diff audit, pinned `ruff check .` and the blocking `check-clean-worktree` action.

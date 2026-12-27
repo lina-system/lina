@@ -10,8 +10,8 @@ details on cards instead of adding long specifications.
 
 1. Check `dialogue: aligned` and make sure no open `gate` names the card. Agreement on the design
    says nothing about whether the code runs.
-2. Open or reuse a [tracking issue](../docs/development/delivery.md). With the pinned CLI,
-   record its number in `issues` by hand. Newer versions support `design-map issue open <id>`.
+2. Open or reuse a [tracking issue](../docs/development/delivery.md). `design-map issue open <id>`
+   opens one in English under the card's GitHub milestone and records its number in `issues`.
    Check the issue's state, completion criteria, labels and milestone before starting.
 3. Run `design-map brief <id> --agent` or read the card, linked decisions and [evidence](evidence/)
    directly. Match each mechanism to the code and tests under `live_paths`. Exclude `ignore_paths`.
@@ -26,6 +26,10 @@ Keep the scene within 140 characters, each bullet within 110 and each gap or dec
 within 160. Every live path must exist. Cover all root Cargo workspace members in the module
 paths. Cite external sources in `evidence/` and state what each comparison leaves untested.
 
+Every card names one of the `milestones` in the map, each tied to the open GitHub milestone of
+the same title. Choose the one in which the last `done_when` criterion can pass. Single issues
+on the card may belong to an earlier or later one.
+
 Close the issue with `Closes #<n>` in the pull request. Keep the card. Set `verified` only
 when `proof` names the tested `commit`, the date in `checked_at` and passing results in `evidence`.
 Until then, describe the remaining work in `current_gap`.
@@ -38,7 +42,7 @@ repository root. The following commands use the same revision as Lint and Verify
 ```sh
 kit=$(mktemp -d)
 git init "$kit"
-git -C "$kit" fetch --depth 1 https://github.com/thisisjun786/design-map.git 031ea62d0aa07b44edec1a5a3ffb9ccbab3987a3
+git -C "$kit" fetch --depth 1 https://github.com/thisisjun786/design-map.git 2a935767973ed2a197b73e2ef9b2da1b78d09f30
 git -C "$kit" checkout --detach FETCH_HEAD
 node "$kit/bin/design-map.mjs" build --write-doc
 node "$kit/bin/design-map.mjs" check --dir . --check-doc

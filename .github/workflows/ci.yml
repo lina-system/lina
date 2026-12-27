@@ -89,7 +89,7 @@ jobs:
       - name: Design map integrity and generated doc sync
         run: |
           git init "$RUNNER_TEMP/design-map"
-          git -C "$RUNNER_TEMP/design-map" fetch --depth 1 https://github.com/thisisjun786/design-map.git 031ea62d0aa07b44edec1a5a3ffb9ccbab3987a3
+          git -C "$RUNNER_TEMP/design-map" fetch --depth 1 https://github.com/thisisjun786/design-map.git 2a935767973ed2a197b73e2ef9b2da1b78d09f30
           git -C "$RUNNER_TEMP/design-map" checkout --detach FETCH_HEAD
           node "$RUNNER_TEMP/design-map/bin/design-map.mjs" check --dir . --check-doc
 

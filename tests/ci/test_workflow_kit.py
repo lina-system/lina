@@ -8,10 +8,8 @@ from ruamel.yaml import YAML
 
 _WORKFLOWS = Path(__file__).resolve().parents[2] / ".github/workflows"
 _KIT = "thisisjun786/design-map"
-# The shared kit has no release tags. Review the three pins as a set on upgrades.
-_CARDS = "031ea62d0aa07b44edec1a5a3ffb9ccbab3987a3"
-_LINT_AND_CANARY = "a5b4d6192d34bc99f97092aaf49ed9e5d6405fce"
-_REVIEW = "d3f623f5050fbd187c9dcfc6569576a75c6e8a15"
+# The shared kit has no release tags. Every caller moves to a reviewed revision together.
+_PIN = "2a935767973ed2a197b73e2ef9b2da1b78d09f30"
 
 
 def test_ci_fetches_the_same_toolkit_as_verify_card(tmp_path):
@@ -33,21 +31,21 @@ def test_ci_fetches_the_same_toolkit_as_verify_card(tmp_path):
                             capture_output=True, text=True, check=True)
     kit = tmp_path / "design-map"
     assert result.stdout.splitlines() == [
-        f"fetch {kit} https://github.com/{_KIT}.git {_CARDS}",
+        f"fetch {kit} https://github.com/{_KIT}.git {_PIN}",
         f"checkout {kit} FETCH_HEAD",
         f"node {kit}/bin/design-map.mjs check --dir . --check-doc",
     ]
 
 
-@pytest.mark.parametrize("workflow,job,pin", [
-    ("verify-card", "verify-card", _CARDS),
-    ("lint-workflows", "lint-workflows", _LINT_AND_CANARY),
-    ("review-gate", "review", _REVIEW),
-    ("scope-canary", "canary", _LINT_AND_CANARY),
+@pytest.mark.parametrize("workflow,job", [
+    ("verify-card", "verify-card"),
+    ("lint-workflows", "lint-workflows"),
+    ("review-gate", "review"),
+    ("scope-canary", "canary"),
 ])
-def test_design_map_caller_and_toolkit_use_the_reviewed_revision(workflow, job, pin):
+def test_design_map_caller_and_toolkit_use_the_reviewed_revision(workflow, job):
     caller = YAML(typ="safe").load(_WORKFLOWS / f"{workflow}.yml")["jobs"][job]
-    assert caller["uses"] == f"{_KIT}/.github/workflows/reusable-{workflow}.yml@{pin}"
+    assert caller["uses"] == f"{_KIT}/.github/workflows/reusable-{workflow}.yml@{_PIN}"
     # The workflow linter downloads its tools directly and has no design_map_ref input.
     if workflow != "lint-workflows":
-        assert caller["with"]["design_map_ref"] == pin
+        assert caller["with"]["design_map_ref"] == _PIN
