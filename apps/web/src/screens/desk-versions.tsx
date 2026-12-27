@@ -17,7 +17,7 @@ import "./desk-versions.css";
 /** A file in a window's own pane: its bar holds the actions, and its history follows the preview. */
 export type Frame = { bar: (actions: ComponentChildren) => ComponentChildren; body: (children: ComponentChildren) => ComponentChildren; preview: ComponentChildren };
 /** `download` draws the control that gives the file as it is now, under the label it is handed. */
-type FileProps = Address & { file: DeskFile | null; lookup?: Lookup; onChanged: (notice?: string) => void; download?: (label: ComponentChildren) => ComponentChildren; frame?: Frame };
+type FileProps = Address & { file: DeskFile | null; lookup?: Lookup; onChanged: (notice?: string) => void; onFound?: (file: DeskFile) => void; download?: (label: ComponentChildren) => ComponentChildren; frame?: Frame };
 type Loaded = Extract<DeskFile, { ok: true }>;
 type Draft = { kind: "text"; value: string; original: string } | { kind: "upload"; value: File };
 type Conflict = { kind: "unread" } | { kind: "latest"; etag: string; content: string | Blob };
@@ -150,7 +150,7 @@ export function VersionRow({ versions, shown, disabled, pick }: { versions: read
 export const VersionLine = ({ version, number }: { version: Version; number: number }) =>
   <p class="version-line" data-testid="version-line">{REPORT_WORD.version(number)}{SEP}{version.author.kind === "person" ? V.person : W.agents}{SEP}{version.author.name}{SEP}<time dateTime={new Date(version.at * 1000).toISOString()}>{dateClock(version.at)}</time></p>;
 
-export function VersionPanel({ repo, path, file, etag, api, store, lookup, onChanged, download: current, frame }: VersionProps) {
+export function VersionPanel({ repo, path, file, etag, api, store, lookup, onChanged, onFound, download: current, frame }: VersionProps) {
   const [left] = useState(() => leftOpen(store.source)), key = JSON.stringify([repo, path]);
   const [panel, drawPanel] = useState<Panel>(() => {
     const was = left.get(key);
@@ -161,17 +161,19 @@ export function VersionPanel({ repo, path, file, etag, api, store, lookup, onCha
     else left.set(key, next);
     drawPanel(next);
   }
-  const [opened] = useState<Opened>({}), [versions, setVersions] = useState<readonly Version[] | ReadFailure | null>(null), [reads, setReads] = useState(0), [again, setAgain] = useState(false);
+  const opened = useRef<Opened>({}), unnamed = useRef<Opened | null>(opened.current), [versions, setVersions] = useState<readonly Version[] | ReadFailure | null>(null), [reads, setReads] = useState(0), [again, setAgain] = useState(false);
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [changes, setChanges] = useState<ReadonlyMap<string, readonly [number, number]>>(new Map());
   const address = { repo, path }, preview = previewOf(path), text = preview === "text" || preview === "markdown";
   const draft = fileState(lookup, repo, path) === "draft";
   useEffect(() => {
     let live = true;
+    // Only the first history read after the file's own names its version, also for an edit that was left since: a later one may hold a newer version.
+    const file = unnamed.current;
+    unnamed.current = null;
     void api.history({ repo, path }).then((result) => {
       const read = result.kind === "data" && result.data.versions.length ? result.data.versions : failureOf(result);
-      // Only the read that goes with the file's own names its version, also for an edit that was left since: a later one may hold a newer version.
-      if (!reads && typeof read !== "string") opened.commit = read[0].commit;
+      if (file && typeof read !== "string") file.commit = read[0].commit;
       if (!live) return;
       setAgain(false);
       setVersions(read);
@@ -198,7 +200,7 @@ export function VersionPanel({ repo, path, file, etag, api, store, lookup, onCha
     if (!here.current) return;
     setBusy(false);
     if (typeof value !== "string") setError(W.readFailed());
-    else show({ kind: "editing", etag, from: opened, draft: { kind: "text", value, original: value } });
+    else show({ kind: "editing", etag, from: opened.current, draft: { kind: "text", value, original: value } });
   }
   async function compare(editing: Extract<Panel, { kind: "editing" }>, read?: Loaded) {
     setBusy(true);
@@ -209,10 +211,15 @@ export function VersionPanel({ repo, path, file, etag, api, store, lookup, onCha
     const now = left.get(key);
     // The panel that was left, or this one, has already put a newer state here.
     if (now !== editing) { if (now) drawPanel(now); return; }
-    // The versions listed so far lack the one this read found.
-    if (latest.ok && !read) setReads((n) => n + 1);
-    if (latest.ok && latest.etag && content !== null) show({ ...editing, conflict: { kind: "latest", etag: latest.etag, content } });
-    else show({ ...editing, conflict: { kind: "unread" } });
+    if (latest.ok && latest.etag && content !== null) {
+      show({ ...editing, conflict: { kind: "latest", etag: latest.etag, content } });
+      // What stands around the editor is still of the file as it was: it moves on with the text this read found, and the editor stays as it is.
+      if (here.current && latest.etag !== etag) {
+        opened.current = unnamed.current = {};
+        setReads((n) => n + 1);
+        onFound?.(latest);
+      }
+    } else show({ ...editing, conflict: { kind: "unread" } });
   }
   async function write(request: () => Promise<WriteResult<unknown>>, stale: string = V.reopen) {
     const sent = left.get(key), answer = store.write(request, { refresh: false });
@@ -271,7 +278,7 @@ export function VersionPanel({ repo, path, file, etag, api, store, lookup, onCha
       {text ? <button type="button" class="is-main" disabled={busy} onClick={edit}>{frame && <PencilIcon />}{W.edit}</button> : (
         <label class="version-upload">{V.upload}<input type="file" disabled={busy} onChange={(event) => {
           const value = event.currentTarget.files?.[0];
-          if (value) show({ kind: "editing", etag, from: opened, draft: { kind: "upload", value } });
+          if (value) show({ kind: "editing", etag, from: opened.current, draft: { kind: "upload", value } });
         }} /></label>
       )}
       {draft && <button type="button" disabled={busy} onClick={() => write(() => api.accept(address))}>{V.accept}</button>}

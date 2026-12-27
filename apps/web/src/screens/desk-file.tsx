@@ -78,7 +78,7 @@ function FileView({ repo, run, path, commit, read, head = true, reload, notice }
   const about = [name, entry?.changed_by?.name, entry && DESK_WORD.changedAt(dateClock(entry.changed_at))].filter(Boolean).join(SEP);
   const download = content ? (label: ComponentChildren) => <RetryPreview.Provider value={() => reload()}><FileDownload content={content} name={name} label={label} /></RetryPreview.Provider> : undefined;
   const preview = <div class="desk-preview"><RetryPreview.Provider value={() => reload()}><FilePreview file={file} name={name} about={framed ? about : undefined} /></RetryPreview.Provider></div>;
-  const versions = repo && !named ? { repo, path, file, lookup: data, onChanged: reload, download } : null;
+  const versions = repo && !named ? { repo, path, file, lookup: data, onChanged: reload, onFound: setFile, download } : null;
   const links = <>
     {data && file?.ok && <FileContext lookup={data} />}
     {lookup?.kind === "failed" && !lookup.denied && <FailedLine failure={failureOf(lookup)} what={W.cards} busy={again} retry={retry} />}

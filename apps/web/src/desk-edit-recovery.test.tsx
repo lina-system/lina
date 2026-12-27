@@ -499,3 +499,27 @@ test.each([[403, false], [401, true]])("an edit of a file whose read is answered
   expect(hasUnsavedEdit(source)).toBe(kept);
   expect(save).not.toHaveBeenCalled();
 });
+
+test.each([["desktop", true], ["phone", false]] as const)("a conflict met on save brings the whole file up to date around the draft, at %s width (lina#1579)", async (_, wide) => {
+  const { source, app, file } = await editing(wide), restore = vi.spyOn(source.deskVersions!, "restore");
+  await theirSave(source);
+  fireEvent.click((await file()).getByRole("button", button("저장")));
+  await app.findByRole("button", button("v4 현재"));
+  expect((await app.findByLabelText("내 초안") as HTMLTextAreaElement).value).toBe("my own line");
+  fireEvent.click((await file()).getByRole("button", button("취소")));
+  await waitFor(async () => expect((await file()).getByText("their line")).toBeTruthy());
+  // An edit begun now starts from the version that was found.
+  fireEvent.click((await file()).getByRole("button", button("편집")));
+  fireEvent.input(await app.findByLabelText("텍스트 편집"), { target: { value: "my second line" } });
+  await theirSave(source, "their second line");
+  fireEvent.click((await file()).getByRole("button", button("저장")));
+  await waitFor(() => expect(app.getByTestId("draft-from").textContent).toBe("내 초안은 v4 기준"));
+  await app.findByRole("button", button("v5 현재"));
+  fireEvent.click((await file()).getByRole("button", button("취소")));
+  expect(app.queryByText("drums +1 dB", { exact: false })).toBeNull();
+  fireEvent.click((await file()).getByRole("button", button("v1")));
+  await app.findByTestId("version-diff");
+  fireEvent.click(app.container.querySelector(".file-actions[data-compare] .is-main")!);
+  await app.findByRole("button", button("v6 현재"));
+  expect(await restore.mock.results[0].value).toMatchObject({ ok: true });
+});
