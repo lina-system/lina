@@ -26,6 +26,22 @@ describe("tokens.css follows docs/design/tokens.json (lina#888)", () => {
   });
 });
 
+describe("the interface carries the brand colours (lina#3185)", () => {
+  test("each role that a brand colour stands for holds that colour", () => {
+    const { brand, light, dark } = tokens;
+    expect({ text: light.text, muted: light.muted, divider: light.divider, surface: light.surface, sidebar: light.sidebar, accent: light.accent, action: light["accent-fill"], darkPage: dark.surface })
+      .toEqual({ text: brand.ink, muted: brand.muted, divider: brand.line, surface: brand.paper, sidebar: brand.mist, accent: brand.cobalt, action: brand.cobalt, darkPage: brand.night });
+  });
+
+  test("a dark value reaches the custom property of its light value, and one with no light value fails", () => {
+    const changed = structuredClone(tokens);
+    changed.dark.text = "#fafafa";
+    expect(render(changed, css).match(/--label: #fafafa;/g)).toHaveLength(2);
+    changed.dark.txet = "#fafafa";
+    expect(() => render(changed, css)).toThrow("dark.txet");
+  });
+});
+
 describe("colour and font literals stay in tokens.css", () => {
   test("the app writes none outside the named exceptions, and every var() is defined", () => {
     expect(findings(readApp(), readExceptions())).toEqual([]);
@@ -109,6 +125,12 @@ const PAIRS: [string, string[], number][] = [
   ["orange-text", ["bg", "bg-2", "sidebar", "fill"], 4.5],
   ["on-toast", ["toast-bg"], 4.5],
   ["toast-action", ["toast-bg"], 4.5],
+  ["danger", ["bg", "bg-2", "danger-soft"], 4.5],
+  ["warning", ["bg", "bg-2", "warn-soft"], 4.5],
+  ["done-text", ["bg", "bg-2", "done-soft"], 4.5],
+  ["kind-purple", ["bg", "bg-2", "kind-purple-soft"], 4.5],
+  ["kind-teal", ["bg", "raised"], 4.5],
+  ["placeholder", ["chat-field"], 4.5],
   ["field-line", ["bg", "bg-2"], 3],
   ["ring", ["bg", "bg-2"], 3],
   ["focus-inner", ["accent-fill"], 3],
@@ -139,8 +161,9 @@ describe("contrast of the token pairs in light and dark", () => {
     expect(failing(lighter)).toEqual([
       "light --placeholder on --bg: 3.53:1, needs 4.5:1",
       "light --placeholder on --raised: 3.53:1, needs 4.5:1",
+      "light --placeholder on --chat-field: 3.53:1, needs 4.5:1",
       "light --field-line on --bg: 1.43:1, needs 3:1",
-      "light --field-line on --bg-2: 1.30:1, needs 3:1",
+      "light --field-line on --bg-2: 1.32:1, needs 3:1",
     ]);
   });
 });

@@ -143,7 +143,14 @@ For the independent [exit review](#m4-exit-review), record the first choice, ste
 
 ### App adoption
 
-Edit [tokens.json](tokens.json) for shared values. Run `npm run tokens` in `apps/`. The [generator](../../apps/scripts/design-tokens.mjs) maps JSON roles into the [app stylesheet](../../apps/web/src/design/tokens.css) and writes an identical [prototype stylesheet](prototype/tokens.css). The prototype uses `layoutTrial.nav-width` through `--nav-width`. Existing app screens retain their current widths until each screen moves. The app stylesheet owns dark colors. The shared type tokens define the Korean and Latin font stack.
+Edit [tokens.json](tokens.json) for shared values. Run `npm run tokens` in `apps/`. The [generator](../../apps/scripts/design-tokens.mjs) maps JSON roles into the [app stylesheet](../../apps/web/src/design/tokens.css) and writes an identical [prototype stylesheet](prototype/tokens.css). The prototype uses `layoutTrial.nav-width` through `--nav-width`. Existing app screens retain their current widths until each screen moves. `light` and `dark` use the same keys. A key missing from `dark` keeps its light value. The shared type tokens define the Korean and Latin font stack.
+
+The official values come from two Paper files, `LINA · 브랜드 가이드` and `LINA · 데스크톱 조립 예시`. When Paper changes, update `tokens.json` first. A component alias that repeats a value here, such as `--lib-ink` or `--success`, gets no second key. Four things in Paper are not taken ([#3185](https://github.com/lina-system/lina/issues/3185)):
+
+- **Dark agent colours.** A white letter on them reaches 1.9:1 to 2.7:1, and a mark needs 4.5:1. LINA keeps one colour per agent in both schemes.
+- **Light colours of agents 0 and 1.** They stand less than 30 degrees of hue from the accent and from the nodes' green.
+- **Light green of a connected node.** Paper's green stands 27 degrees of hue from agent 1, so `--green` stays the same in both schemes.
+- **Font files.** The app serves Pretendard only. `--font-display` and `--font-mono` name Outfit and JetBrains Mono first and fall back to installed fonts.
 
 The app serves Pretendard Variable 1.3.9 from its own origin. It loads only the subsets used on the page and caches them for offline use. Use 400 for regular text, 500 for the rows of the goal list and the unselected choices of a Desk tool, 600 for emphasis and headings, and 700 for the title in a pane's header and a Desk tool's headings. Numbers use tabular figures. At 900 CSS px or less the phone scale applies.
 

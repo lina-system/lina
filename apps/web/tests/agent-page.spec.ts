@@ -16,8 +16,11 @@ async function checkCorners(root: Locator, drawn: string) {
     node.style.setProperty("--r-ctl", "4px");
     node.style.setProperty("--r-row", "2px");
   });
-  const resized: Record<string, string> = { "16px": "7px", "12px": "6px", "10px": "5px", "8px": "4px", "6px": "2px", "0px": "0px" };
-  expect(await corners()).toEqual(before.map((radius) => resized[radius]));
+  // Two roles can share a size, so a corner may move to the new value of either.
+  const resized: Record<string, string[]> = { "14px": ["7px", "6px"], "10px": ["5px", "4px"], "6px": ["2px"], "0px": ["0px"] };
+  const after = await corners();
+  expect(after).toHaveLength(before.length);
+  before.forEach((radius, index) => expect(resized[radius] ?? []).toContain(after[index]));
 }
 
 test("the agent page keeps running goals ahead of recent completions and opens the shared item", async ({ page }) => {
