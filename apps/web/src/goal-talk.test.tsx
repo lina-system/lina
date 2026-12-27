@@ -156,8 +156,8 @@ describe("a message to one goal, by quoting its card in the chat", () => {
   });
 
   class ClosingGoal extends SyntheticSource {
-    closeGoal(id: string) {
-      this.scene.rows.find(row => row.id === id)!.state = "done";
+    closeGoal(id: string, state: "done" | "stopped" = "done") {
+      this.scene.rows.find(row => row.id === id)!.state = state;
       this.changed({ source: "goals", kind: "goal", id });
     }
   }
@@ -273,7 +273,7 @@ describe("a message to one goal, by quoting its card in the chat", () => {
     expect(item).toHaveBeenCalledTimes(1);
   });
 
-  test("closing a goal blocks both retry and the next draft until another goal is chosen", async () => {
+  test.each(["done", "stopped"] as const)("a %s goal blocks both retry and the next draft until another goal is chosen", async state => {
     const source = new ClosingGoal({ todoList: true });
     source.scene.rows.find(row => row.id === "G4")!.state = "running";
     const item = vi.spyOn(source, "talk").mockResolvedValueOnce({ ok: false, status: 0, code: null });
@@ -284,8 +284,9 @@ describe("a message to one goal, by quoting its card in the chat", () => {
     await talk.findByTestId("talk-resend");
     fireEvent.click(await quote(talk, "릴리스 노트 정리"));
     typeText(field(talk), "일정도 확인해 주세요");
-    source.closeGoal("G1");
+    source.closeGoal("G1", state);
     await act(async () => { await view.store.refresh(); });
+    expect(talk.queryByRole("button", { name: quoteOf("릴리스 노트 정리") })).toBeNull();
     fireEvent.click(talk.getByTestId("talk-resend"));
     fireEvent.keyDown(field(talk), { key: "Enter" });
     expect(item).toHaveBeenCalledTimes(1);
