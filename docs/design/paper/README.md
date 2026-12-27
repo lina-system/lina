@@ -4,7 +4,7 @@
 
 LINA's early screen drafts live in three local Paper files. These pages record what the files held on 2026-12-28, so nobody has to open Paper to learn what was drawn. They hold no exported images or Paper links.
 
-**A draft settles nothing.** The [canonical prototype](../prototype/README.md) decides how a screen looks, the [design guide](../../../DESIGN.md) and [UX laws](../ux-laws.md) decide what it must keep, and the [design cards](../../../.design-map/map.json) own acceptance criteria and open questions. Where a draft disagrees with them, they win. Names, dates and amounts in the drafts are invented.
+**A draft settles nothing.** The [canonical prototype](../prototype/README.md) decides how a screen looks, the [design guide](../../../DESIGN.md) and [UX laws](../ux-laws.md) decide what it must keep, and the [design cards](../../../.design-map/map.json) own acceptance criteria and open questions. The `paper-*` files in `.design-map/evidence/` record which drafts each card uses. Where a draft disagrees with them, they win. Names, dates and amounts in the drafts are invented.
 
 ## The three files
 

@@ -18,7 +18,7 @@ A verdict describes client code. The [replacement core cannot serve requests yet
 ## Main gaps
 
 1. **The goal screen starts with the conversation, not the result.** The drafts and decision [0025](../../decisions/0025-results-first-goal-screen.md) put the output first (D06, M01.06). [#1668](https://github.com/lina-system/lina/issues/1668), then [#3008](https://github.com/lina-system/lina/issues/3008).
-2. **Three drawn areas have no app screen:** dialogue, memory search and the V01 correction canvas (D16, [later drafts](v01-future-ux.md)). Only dialogue has a screen issue, [#2611](https://github.com/lina-system/lina/issues/2611).
+2. **Three drawn areas have no app screen:** dialogue, memory search and the V01 correction canvas (D16, [later drafts](v01-future-ux.md)). Dialogue has [#2611](https://github.com/lina-system/lina/issues/2611), memory has a [card](../../DESIGN-MAP.md) and no issue, and the canvas has neither.
 3. **Notifications have one switch.** By kind and by agent are missing. [#177](https://github.com/lina-system/lina/issues/177).
 4. **Feed and Scenarios wait for a service.** [#807](https://github.com/lina-system/lina/issues/807), [#852](https://github.com/lina-system/lina/issues/852).
 5. **Model screens and do-not-disturb are replaced.** Decisions [0021](../../decisions/0021-service-chooses-models.md) and [0024](../../decisions/0024-promised-reports-outlive-notifications.md) removed them after they were drawn.
@@ -220,7 +220,7 @@ Drawn apart from the original 106 desktop screens.
 | Draft | Drawn | Verdict | App today |
 | --- | --- | --- | --- |
 | 제안 1 대담 | Topics, digest of missed messages, evidence per choice, the person decides, decision record | Missing | [#2611](https://github.com/lina-system/lina/issues/2611). [V01.04](v01-future-ux.md#v0104-대담-스튜디오) is the later draft |
-| 제안 2 지식 탐색 | Memory search, origin of a memory, graph, table of facts | Missing | No issue asks for this screen. Shared knowledge in the Desk is [#1674](https://github.com/lina-system/lina/issues/1674), and [V01.05](v01-future-ux.md#v0105-모이라이-기억-서재) draws memory with forgetting |
+| 제안 2 지식 탐색 | Memory search, origin of a memory, graph, table of facts | Missing | The card `apps/memory-library` covers the memory screen and has no issue. Shared knowledge in the Desk is [#1674](https://github.com/lina-system/lina/issues/1674), and [V01.05](v01-future-ux.md#v0105-모이라이-기억-서재) draws memory with forgetting |
 | 정렬 기준판 | 1728 × 1200 board: rail 64, list 340 (296 at 1024), conversation 760, settings 520 + 480, work-only 728 + 380, 4 px steps | Partial | Rail and list widths agree. [tokens.json](../tokens.json) and the stylesheets decide every size |
 
 ## M01: Phone

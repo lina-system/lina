@@ -9,9 +9,9 @@ V01 draws seven desktop screens (1440 × 900) for behavior the app does not have
 | [V01.01](#v0101-리나의-아침) morning | `core/routine-stop`, `core/conversation-turns` | First release for the list of waiting decisions, Next for the morning report | Missing |
 | [V01.02](#v0102-파급-정정-캔버스) correction canvas | `core/correction-and-forget` | First release | Missing |
 | [V01.03](#v0103-안경-음성-데스크톱-연속-작업) glasses, voice, desktop | `apps/glasses-listening`, `core/approval-recovery` | First release for joined messages, Later for listening | Approval card only |
-| [V01.04](#v0104-대담-스튜디오) dialogue studio | [#2611](https://github.com/lina-system/lina/issues/2611) | Later | Missing |
-| [V01.05](#v0105-모이라이-기억-서재) memory library | `core/correction-and-forget` | First release for the rules | Missing |
-| [V01.06](#v0106-나만의-리나-세계-시작하기) onboarding | `agents/team-and-voice` | Next | Missing |
+| [V01.04](#v0104-대담-스튜디오) dialogue studio | `core/decision-dialogue` | Later | Missing |
+| [V01.05](#v0105-모이라이-기억-서재) memory library | `apps/memory-library`, `core/correction-and-forget` | First release for the rules, Later for the screen | Missing |
+| [V01.06](#v0106-나만의-리나-세계-시작하기) onboarding | `apps/first-setup` | Next | Missing |
 | [V01.07](#v0107-조용한-기기-오케스트레이션) quiet devices | `services/node-runs`, `core/connections-settings` | First release for notification switches, Next for the recording Mac | Partial, in Settings |
 
 ## V01.01 리나의 아침
@@ -54,8 +54,8 @@ V01 draws seven desktop screens (1440 × 900) for behavior the app does not have
   - Views stand side by side with their evidence. Two rooms quoting one notice count as one source. A dissent stays visible and a guess is labelled as a guess.
   - No majority decides. The person chooses and writes the reason, and an older decision is kept as withdrawn.
   - A decision can become a shared principle. Names and dates of the case are masked first, and private conversation is not shared.
-- **Owners:** [#2611](https://github.com/lina-system/lina/issues/2611) (Later) and shared knowledge in the Desk [#1674](https://github.com/lina-system/lina/issues/1674) (Next). D16 draws an [earlier version](screens-and-gap.md#d16-proposals-and-grid).
-- **Open:** Where a dialogue sits in the menu and how a phone reaches it.
+- **Owners:** [`core/decision-dialogue`](../../DESIGN-MAP.md), [#2611](https://github.com/lina-system/lina/issues/2611) (Later) and shared knowledge in the Desk [#1674](https://github.com/lina-system/lina/issues/1674) (Next). D16 draws an [earlier version](screens-and-gap.md#d16-proposals-and-grid).
+- **Open:** Where a dialogue sits in the menu, how a phone reaches it, what happens to one left unanswered, and whether a decision becomes shared knowledge.
 
 ## V01.05 모이라이 기억 서재
 
@@ -64,8 +64,8 @@ V01 draws seven desktop screens (1440 × 900) for behavior the app does not have
   - A corrected fact keeps both times: when it was true and when LINA learned it. The current answer stays short, and history opens on request.
   - Hearsay, interpretation, guess and unknown look different. A guess may order choices but never remove one. Two equal sources that conflict stay open.
   - **잊어줘** removes the original and its direct copies and blocks their return from a backup. **앞으로 기억하지 마** adds a rule for the future and leaves the past alone.
-- **Owners:** [`core/correction-and-forget`](../../DESIGN-MAP.md), decisions [0003](../../decisions/0003-forget-originals-keep-later-understanding.md), [0004](../../decisions/0004-corrections-keep-both-times.md), [0005](../../decisions/0005-sources-before-summaries.md) and [0006](../../decisions/0006-three-time-perspectives.md). Sources of an answer [#153](https://github.com/lina-system/lina/issues/153), [#162](https://github.com/lina-system/lina/issues/162) and leftovers after forgetting [#2892](https://github.com/lina-system/lina/issues/2892), [#2910](https://github.com/lina-system/lina/issues/2910), [#2935](https://github.com/lina-system/lina/issues/2935) (First release), forgetting that starts in an outside messenger [#1915](https://github.com/lina-system/lina/issues/1915) (Next). The cognition engine that keeps memory is [Psyche's](https://github.com/thisisjun786/psyche).
-- **Open:** No issue asks for a memory screen or for **기억 내보내기**.
+- **Owners:** [`apps/memory-library` and `core/correction-and-forget`](../../DESIGN-MAP.md), decisions [0003](../../decisions/0003-forget-originals-keep-later-understanding.md), [0004](../../decisions/0004-corrections-keep-both-times.md), [0005](../../decisions/0005-sources-before-summaries.md) and [0006](../../decisions/0006-three-time-perspectives.md). Sources of an answer [#153](https://github.com/lina-system/lina/issues/153), [#162](https://github.com/lina-system/lina/issues/162) and leftovers after forgetting [#2892](https://github.com/lina-system/lina/issues/2892), [#2910](https://github.com/lina-system/lina/issues/2910), [#2935](https://github.com/lina-system/lina/issues/2935) (First release), forgetting that starts in an outside messenger [#1915](https://github.com/lina-system/lina/issues/1915) (Next). The cognition engine that keeps memory is [Psyche's](https://github.com/thisisjun786/psyche).
+- **Open:** The memory screen has a card and no issue yet. **기억 내보내기** has neither.
 
 ## V01.06 나만의 리나 세계 시작하기
 
@@ -74,7 +74,7 @@ V01 draws seven desktop screens (1440 × 900) for behavior the app does not have
   - Start with one agent, two or three, or the preset of nine. Only the chosen people arrive, without anyone else's past.
   - A person can add an agent of their own. People and relationship background are separate choices.
   - Turning World off leaves work and memory as they are.
-- **Owners:** [`agents/team-and-voice`](../../DESIGN-MAP.md), decisions [0007](../../decisions/0007-world-and-work-independent.md) and [0012](../../decisions/0012-lead-agent-and-team-size.md). Starting choice [#1636](https://github.com/lina-system/lina/issues/1636) (Next), changing the lead [#1634](https://github.com/lina-system/lina/issues/1634) and World independence [#3140](https://github.com/lina-system/lina/issues/3140) (First release), vault setup [#2155](https://github.com/lina-system/lina/issues/2155) (Later).
+- **Owners:** [`apps/first-setup` and `agents/team-and-voice`](../../DESIGN-MAP.md), decisions [0007](../../decisions/0007-world-and-work-independent.md) and [0012](../../decisions/0012-lead-agent-and-team-size.md). Starting choice [#1636](https://github.com/lina-system/lina/issues/1636) (Next), changing the lead [#1634](https://github.com/lina-system/lina/issues/1634) and World independence [#3140](https://github.com/lina-system/lina/issues/3140) (First release), vault setup [#2155](https://github.com/lina-system/lina/issues/2155) (Later).
 - **Open:** Step 2 is not drawn.
 
 ## V01.07 조용한 기기 오케스트레이션
