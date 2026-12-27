@@ -53,7 +53,7 @@ export function readingOf(item: Item, tasks: readonly TaskItem[] = []): { state:
 /** A stopped step stops the goal only when no sibling run is still live. */
 export function stoppedSteps(goal: string, rows: readonly Item[]) {
   const steps = rows.filter((row): row is TaskItem => row.kind === "task" && row.goal_id === goal && row.state !== "dropped");
-  if (steps.some(step => step.state === "running" && latestRun(step)?.state === "running")) return [];
+  if (steps.some(step => (step.state === "running" || step.state === "waiting") && latestRun(step)?.state === "running")) return [];
   return steps.filter(step => readingOf(step).state === "stopped");
 }
 
