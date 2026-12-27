@@ -8,11 +8,12 @@ import { Boot } from "./boot";
 import { SyntheticSource } from "./data/synthetic-source";
 import { VIEW_EXAMPLES } from "./data/synthetic-views";
 import { href, navigate } from "./router";
-import { viewTextUnsaved } from "./views/view";
+import { clearViewDrafts, viewTextUnsaved } from "./views/view";
 import { makeTodo, openApp, openLink, openGate, setWide, settle, signedIn, typeText } from "./test/helpers";
 
 afterEach(async () => {
   await act(async () => cleanup());
+  clearViewDrafts();
   localStorage.clear();
   sessionStorage.clear();
 });
@@ -206,6 +207,21 @@ test.each<[string, (tool: Tool) => Promise<unknown>, number]>([
   expect((await toolField()).value).toBe(TYPED);
   expect(tool.edit).toHaveBeenCalledTimes(sent);
   expect(tool.restart).not.toHaveBeenCalled();
+});
+
+test("tool text that a refused token hid is still saved over the version it was typed on, so a change made meanwhile is a conflict", async () => {
+  const { core, edit, refuse } = await openTool(), version = () => core.viewCore.data(TOOL.id, "items")!.version, typedOn = version();
+  await refuse();
+  core.viewCore.other(TOOL.id, "items", { add: { values: { title: "theirs" } } });
+  const changed = version();
+  await enter("token-a");
+  await toolField();
+  add();
+  expect((await screen.findByTestId("view-notice")).textContent).toBe(VIEW_WORD.conflict);
+  expect((await toolField()).value).toBe(TYPED);
+  add();
+  await waitFor(async () => expect((await toolField()).value).toBe(""));
+  expect(edit.mock.calls.map(([sent]) => sent.base)).toEqual([typedOn, changed]);
 });
 
 const signOutTool = async () => { await forget(); await openLink(TOOL_AT); };

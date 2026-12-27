@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, describe, expect, test } from "vitest";
 import { SyntheticViews, VIEW_EXAMPLE_DATA, VIEW_EXAMPLES } from "../data/synthetic-views";
 import { VIEW_WORD } from "../../../client/src/words";
-import type { ViewDefinition, ViewRecord } from "../../../client/src/views/view-model";
+import type { ViewDefinition, ViewEditResult, ViewRecord } from "../../../client/src/views/view-model";
 import { clearViewDrafts, ViewScreen, type ViewHost } from "./view";
 
 afterEach(async () => { await act(async () => cleanup()); });
@@ -247,6 +247,28 @@ describe("views from the #26 examples", () => {
     clearViewDrafts();
     await add(3);
     expect(sent[2]).not.toBe(sent[0]);
+  });
+
+  test("a save of an ended sign-in, answered late, leaves the next one's text over the version it was typed on", async () => {
+    clearViewDrafts();
+    const core = queueCore(), bases: string[] = [], answers: ((result: ViewEditResult) => void)[] = [];
+    const io: ViewHost = { ...host(core), edit: (e) => { bases.push(e.base); return new Promise((resolve) => answers.push(resolve)); } };
+    const typeNote = async (value: string) => { render(<ViewScreen id={QUEUE.id} io={io} />); await screen.findByRole("heading", { name: QUEUE.title }); fireEvent.input(noteField(), { target: { value } }); };
+    const send = async (count: number) => { fireEvent.click(within(part("new_item")).getByRole("button", { name: VIEW_WORD.add })); await waitFor(() => expect(answers).toHaveLength(count)); };
+    await typeNote("before");
+    await send(1);
+    cleanup();
+    clearViewDrafts();
+    await typeNote("after");
+    cleanup();
+    await act(async () => answers[0]({ ok: false, code: "conflict" }));
+    core.other(QUEUE.id, "items", { add: { values: { title: "theirs" } } });
+    render(<ViewScreen id={QUEUE.id} io={io} />);
+    await screen.findByRole("heading", { name: QUEUE.title });
+    expect(noteField().value).toBe("after");
+    await send(2);
+    expect(bases[1]).toBe(bases[0]);
+    clearViewDrafts();
   });
 
   test("typed input is gone for good once the view may no longer be opened, and stays when a read only failed", async () => {
