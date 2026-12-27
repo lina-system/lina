@@ -30,9 +30,10 @@ _FULL_TEXT = {
     "services/helper/macos/app/Sources/HelperCore/excluded-apps.txt",
 }
 _PROSE = (".md", ".mdx", ".rst", ".txt")
+_RUST_WORKSPACE_PATHS = ("crates/", "apps/lina-")
 _CI_SCRIPT_PATHS = (
     "tests/ci/", "tests/design-eval/", "scripts/ci/", ".github/", "deploy/server/install.sh", "scripts/release/",
-    "scripts/dev/", "scripts/trunk.py", "crates/", "apps/lina-", "contracts/module-graph.json",
+    "scripts/dev/", "scripts/trunk.py", *_RUST_WORKSPACE_PATHS, "contracts/module-graph.json",
     "agents/product/", "agents/prompts/base/",
 )
 _MODULE_READMES = {
@@ -59,7 +60,7 @@ def classify(files: list[str]) -> dict[str, bool]:
         "helper": every or any(f.startswith(_HELPER_PATHS) and f not in _MODULE_READMES for f in files),
         "ci_scripts": scripts,
         "app": every or schema or any(
-            (f.startswith("apps/") and not f.startswith("apps/lina-") and f not in _MODULE_READMES)
+            (f.startswith("apps/") and not f.startswith(_RUST_WORKSPACE_PATHS) and f not in _MODULE_READMES)
             or f in _APP_FILES for f in files
         ),
         "glasses": every or schema or any(f.startswith(_GLASSES_PATHS) or f in _GLASSES_FILES for f in files),

@@ -59,7 +59,7 @@ Changing a label can cancel and restart `Review / Automated review` on the same 
 
 | Job and flag | Inputs | What must pass |
 | --- | --- | --- |
-| **CI script tests** (`ci_scripts`) | `crates/`, `apps/lina-*`, `contracts/module-graph.json`, `tests/ci/`, `tests/design-eval/`, `.github/`, `scripts/ci/`, `scripts/dev/`, `scripts/release/`, `scripts/trunk.py`, `agents/product/`, `agents/prompts/base/` and the server installer | `pytest tests/ci`, Rust formatting, the replacement workspace build and tests, `node --test "tests/design-eval/**/*.test.mjs"` and the clean checkout check |
+| **CI script tests** (`ci_scripts`) | `crates/`, `apps/lina-*`, `contracts/module-graph.json`, `tests/ci/`, `tests/design-eval/`, `.github/`, `scripts/ci/`, `scripts/dev/`, `scripts/release/`, `scripts/trunk.py`, `agents/product/`, `agents/prompts/base/` and the server installer | `pytest tests/ci`, Rust formatting, [replacement workspace checks](#workspace-and-goal-partitions), `node --test "tests/design-eval/**/*.test.mjs"` and the clean checkout check |
 | **App (build, test and capture)** (`app`) | Client app sources, OpenAPI YAML, root `Cargo.toml`, `contracts/models/efforts.json`, design tokens and browser setup | All three [app parts](#app-parts) |
 | **App glasses lens (simulator)** (`glasses`) | Lens sources, shared words, talk text, models, data, fixtures, API and schema inputs, build configuration, version and browser setup (`_GLASSES_PATHS` and `_GLASSES_FILES`) | `build:glasses`, `test:glasses` under Xvfb and the `glasses-lens` capture |
 | **LINA Helper (macOS)** (`helper`) | `services/helper/` and `contracts/masking/` | Python tool tests, Swift tests, `unlock` native checks and the ad-hoc signed app build |
@@ -100,9 +100,21 @@ These workflows run outside `PR OK`.
 ### Workspace and goal partitions
 
 The root Rust workspace and goal partitions await the new core. The native app has its own Cargo workspace and workflow.
-The [replacement workspace](../../crates/Cargo.toml) has a separate lockfile. Run `cargo check --locked`
-and `cargo test --locked` in `crates/`. The formatter checks this workspace and checks each remaining
-Rust file of the original core, node and Telegram bridge independently.
+The [replacement workspace](../../crates/Cargo.toml) has a separate lockfile. Changes under `crates/`
+or `apps/lina-*/` select **CI script tests**. On those PRs and full runs, the job checks and tests
+the workspace, denies Clippy warnings on all targets and runs the node and Telegram self-checks
+offline. To repeat the checks from `crates/`:
+
+```sh
+cargo check --workspace --locked
+cargo test --workspace --locked
+cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo run --locked -p lina-node -- --self-check
+cargo run --locked -p lina-telegram -- --self-check
+```
+
+The formatter checks this workspace and checks each remaining Rust file of the original core,
+node and Telegram bridge independently.
 
 ### Engine-only tests
 

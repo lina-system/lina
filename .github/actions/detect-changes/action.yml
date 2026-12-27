@@ -21,7 +21,7 @@ outputs:
     description: Pull request carries the dev-red-fix or main-red-fix label.
     value: ${{ steps.classify.outputs.dev_red_fix }}
   ci_scripts:
-    description: Run CI script tests and design evaluation checks.
+    description: Run CI script tests, replacement Rust workspace checks and design evaluation checks.
     value: ${{ steps.classify.outputs.ci_scripts }}
   app:
     description: Run the app's jobs (apps/ or contracts/openapi/ schema changes).
