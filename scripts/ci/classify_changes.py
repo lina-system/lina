@@ -33,6 +33,7 @@ _PROSE = (".md", ".mdx", ".rst", ".txt")
 _CI_SCRIPT_PATHS = (
     "tests/ci/", "tests/design-eval/", "scripts/ci/", ".github/", "deploy/server/install.sh", "scripts/release/",
     "scripts/dev/", "scripts/trunk.py", "crates/", "apps/lina-", "contracts/module-graph.json",
+    "agents/product/", "agents/prompts/base/",
 )
 _MODULE_READMES = {
     "apps/README.md", "apps/native/README.md",

@@ -47,7 +47,7 @@ The [documentation map](docs/README.md) connects the product design to implement
 | Path | What lives here |
 | --- | --- |
 | `core/` | [LINA server code](core/README.md) for conversations, goals, outside messengers, devices and the app API |
-| `agents/` | [LINA worker prompts](agents/prompts/workers/) |
+| `agents/` | [LINA's product definition, base texts and worker prompts](agents/README.md) |
 | `apps/` | [Owner clients](apps/README.md): shared client (`client/`), web app (`web/`), Even Realities G2 glasses client (`glasses/`), and [native skeleton](apps/native/README.md) (`native/`) |
 | `services/` | [Runtime services and device hosts](services/README.md): `node/` (`lina-node`), `telegram/` (`lina-telegram`), [`helper/macos/`](services/helper/macos/README.md) (`lina-helper`), and `browser/` (`lina-browser-host`) |
 | `contracts/` | [Shared contracts](contracts/README.md): OpenAPI HTTP/WebSocket schemas (`openapi/`), `module-graph.json` DAG, and model effort constants (`models/`) |

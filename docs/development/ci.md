@@ -59,7 +59,7 @@ Changing a label can cancel and restart `Review / Automated review` on the same 
 
 | Job and flag | Inputs | What must pass |
 | --- | --- | --- |
-| **CI script tests** (`ci_scripts`) | `crates/`, `apps/lina-*`, `contracts/module-graph.json`, `tests/ci/`, `tests/design-eval/`, `.github/`, `scripts/ci/`, `scripts/dev/`, `scripts/release/`, `scripts/trunk.py` and the server installer | `pytest tests/ci`, Rust formatting, the replacement workspace build and tests, `node --test "tests/design-eval/**/*.test.mjs"` and the clean checkout check |
+| **CI script tests** (`ci_scripts`) | `crates/`, `apps/lina-*`, `contracts/module-graph.json`, `tests/ci/`, `tests/design-eval/`, `.github/`, `scripts/ci/`, `scripts/dev/`, `scripts/release/`, `scripts/trunk.py`, `agents/product/`, `agents/prompts/base/` and the server installer | `pytest tests/ci`, Rust formatting, the replacement workspace build and tests, `node --test "tests/design-eval/**/*.test.mjs"` and the clean checkout check |
 | **App (build, test and capture)** (`app`) | Client app sources, OpenAPI YAML, root `Cargo.toml`, `contracts/models/efforts.json`, design tokens and browser setup | All three [app parts](#app-parts) |
 | **App glasses lens (simulator)** (`glasses`) | Lens sources, shared words, talk text, models, data, fixtures, API and schema inputs, build configuration, version and browser setup (`_GLASSES_PATHS` and `_GLASSES_FILES`) | `build:glasses`, `test:glasses` under Xvfb and the `glasses-lens` capture |
 | **LINA Helper (macOS)** (`helper`) | `services/helper/` and `contracts/masking/` | Python tool tests, Swift tests, `unlock` native checks and the ad-hoc signed app build |

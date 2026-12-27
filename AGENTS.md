@@ -34,7 +34,7 @@ After editing the map, run `design-map build --write-doc` and `design-map check 
 ```text
 crates/            replacement Rust workspace and domain libraries
 core/              reference server
-agents/            LINA worker prompts
+agents/            LINA's product definition, base texts and worker prompts
 apps/              clients and the replacement core, node and Telegram binaries
 services/          worker node, Telegram bridge, browser host, macOS helper
 contracts/         API schemas and the module graph
@@ -55,6 +55,7 @@ The [module map](docs/development/modules.md) links each moved component to its 
 | Change an HTTP route or a field a client reads | `contracts/openapi/`, `core/src/adapters/` |
 | Change an engine frame or storage schema | [Psyche](https://github.com/thisisjun786/psyche) |
 | Change a LINA worker role | `agents/prompts/workers/` |
+| Change LINA's product definition or base texts | `agents/product/`, `agents/prompts/base/` ([guide](agents/README.md)) |
 | Change how a screen looks or behaves | [DESIGN.md](DESIGN.md), [UX laws](docs/design/ux-laws.md) |
 | Change a colour, size or font | `docs/design/tokens.json` |
 | Change which module may depend on which | `contracts/module-graph.json` |
