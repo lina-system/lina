@@ -4,7 +4,7 @@ import { href } from "../../../web/src/router";
 import { clockAt } from "../time";
 import { CRUMB, KIND_TITLE, NOW_WORD, SEP, SOURCE_WORD, STOP_WAIT, STOP_WORD, W, reasonWord, stateLabel } from "../words";
 import { holdsRefsOnly, nowMayShow, sentenceMayShow, unitMayShow, unitOf, withoutRefs } from "./fold";
-import { buildRecordLists, latestRun, readingOf, runningAgents, stopResult, todoList, type AgentGoals, type TodoList } from "./items";
+import { buildRecordLists, stoppedSteps, readingOf, runningAgents, stopResult, todoList, type AgentGoals, type TodoList } from "./items";
 import { cardKind, type CardKind } from "./kind";
 import { choices, goalAsk, todoTitle } from "./todos";
 
@@ -120,26 +120,15 @@ export const unseenAgents = (agents: readonly Pick<Agent, "id" | "lastMessageAt"
   new Set(agents.filter((a) => a.lastMessageAt !== null && a.lastMessageAt > (seen.get(a.id) ?? Number.NEGATIVE_INFINITY)).map((a) => a.id));
 
 type GoalFacts = { readonly id: string; readonly title?: string; readonly state: WorkState; readonly reason: string | null; readonly stateSince: number | null };
-function foldState(goal: GoalFacts, cards: readonly CardRow[], items: ReadonlyMap<string, Item>): GoalFacts {
+function foldState(goal: GoalFacts, cards: readonly CardRow[], tasks: readonly TaskItem[]): GoalFacts {
   if (goal.state === "done" || goal.state === "stopped") return goal;
-  const stopped = cards.filter((c) => c.state === "stopped");
-  const live = (card: CardRow) => {
-    const item = items.get(card.id);
-    return item?.kind === "task" && item.state === "running" && latestRun(item)?.state === "running";
-  };
-  if (stopped.length && !cards.some(live)) return { ...goal, state: "stopped", reason: null, stateSince: maxOf(stopped.map((c) => c.stateAt)) };
+  const stopped = stoppedSteps(goal.id, tasks);
+  if (stopped.length) return { ...goal, state: "stopped", reason: null, stateSince: maxOf(stopped.map(task => task.since)) };
   const running = cards.filter((c) => c.state === "in_progress");
   if (!running.length) return goal;
   const started = running.map((c) => c.startedAt).filter((at): at is number => at !== null);
   const stateSince = goal.state === "in_progress" && goal.stateSince !== null ? goal.stateSince : started.length ? Math.min(...started) : goal.stateSince;
   return { ...goal, state: "in_progress", reason: null, stateSince };
-}
-
-/** Lists use the same stop as the detail, including a stopped step with no live sibling.
- * Keep stuck goals distinct: they have their own reason and still accept a decision. */
-export function displayGoal(goals: readonly GoalRow[], item: GoalItem): GoalItem {
-  if (item.state !== "running" && item.state !== "waiting" && item.state !== "not_started") return item;
-  return goals.find(g => g.id === item.id)?.state === "stopped" ? { ...item, state: "stopped" } : item;
 }
 
 export function buildModel(input: ModelInput, now: number): Model {
@@ -160,16 +149,13 @@ export function buildModel(input: ModelInput, now: number): Model {
   }
   const goals: GoalRow[] = lists.goals.map((g) => {
     const { state, reason } = readingOf(g, tasks);
-    return foldState({ id: g.id, state, reason, stateSince: g.since }, [...cards.values()].filter((c) => itemMap.get(c.id)?.goal_id === g.id && !unlisted.has(c.id)), itemMap);
+    return foldState({ id: g.id, state, reason, stateSince: g.since }, [...cards.values()].filter((c) => itemMap.get(c.id)?.goal_id === g.id && !unlisted.has(c.id)), tasks);
   });
-  const agentGoals = lists.agentGoals.map(({ agent, goals: rows }) => ({
-    agent, goals: rows.map(row => ({ ...row, item: displayGoal(goals, row.item) })),
-  }));
   const errors = [...new Set(input.failed)].map((s) => SOURCE_WORD[s] ?? SOURCE_WORD.detail).filter((w, i, all) => all.indexOf(w) === i);
   return {
     agents, names, todos: { open: lists.todos.length, waitingSince, rows: lists.todos },
-    todoList: todoList(lists.todos, lists.goalTitles, agentGoals, lists.finished, today, input.finalMore ?? false),
-    agentGoals, running: runningAgents(agentGoals), unseen: unseenAgents(agents, input.seen ?? new Map()),
+    todoList: todoList(lists.todos, lists.goalTitles, lists.agentGoals, lists.finished, today, input.finalMore ?? false),
+    agentGoals: lists.agentGoals, running: runningAgents(lists.agentGoals), unseen: unseenAgents(agents, input.seen ?? new Map()),
     keepers: lists.keepers, goals, cards, unlisted, items: itemMap, errors, today, now,
   };
 }
@@ -195,8 +181,8 @@ export function todoState(model: Pick<Model, "cards" | "unlisted" | "items">, to
   return { state, reason, stateSince: todo.since };
 }
 export function goalState(model: Pick<Model, "cards" | "unlisted" | "items">, goal: Item) {
-  const { state, reason } = readingOf(goal, tasksOf(model.items));
-  const fold = foldState({ id: goal.id, state, reason, stateSince: goal.since }, [...model.cards.values()].filter((c) => !model.unlisted.has(c.id) && model.items.get(c.id)?.goal_id === goal.id), model.items);
+  const tasks = tasksOf(model.items), { state, reason } = readingOf(goal, tasks);
+  const fold = foldState({ id: goal.id, state, reason, stateSince: goal.since }, [...model.cards.values()].filter((c) => !model.unlisted.has(c.id) && model.items.get(c.id)?.goal_id === goal.id), tasks);
   return { state: fold.state, reason: fold.reason, stateSince: fold.stateSince };
 }
 export const itemChoices = (item: Item) => choices(item);

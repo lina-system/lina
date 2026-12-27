@@ -9,7 +9,7 @@ import { readJson, readStorage, storageOf, writeJson, writeStorage } from "../..
 import { SIGN_IN_KEY } from "../../../client/src/data/token";
 import { Markdown, plainLine } from "../markdown";
 import { storedTitle } from "../../../client/src/model";
-import { currentGoals, itemOpen } from "../../../client/src/model/items";
+import { currentGoals, displayGoal, itemOpen } from "../../../client/src/model/items";
 import { type Arrival, flush, type Paced, pace } from "../../../client/src/model/pace";
 import { answerLabel, openTodos } from "../../../client/src/model/todos";
 import { messageParts, referencesAsSummaries } from "../report/reference";
@@ -1144,7 +1144,7 @@ function WaitingBar({ agent, lines }: { agent: string; lines: readonly ThreadLin
 export function goalStatus(store: Store, agent: string, goal: string) {
   const list = store.get("items");
   if (!list || store.status("items") !== "ok") return "unknown";
-  return list.items.some(item => item.kind === "goal" && item.id === goal && item.agent === agent && itemOpen(item)) ? "open" : "gone";
+  return list.items.some(item => item.kind === "goal" && item.id === goal && item.agent === agent && itemOpen(displayGoal(store.listed(), item))) ? "open" : "gone";
 }
 
 /** Points the agent's next message at a goal, or back at the agent. A saved page is quoted only to the agent, so this drops it. */

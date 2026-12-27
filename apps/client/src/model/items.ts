@@ -50,9 +50,23 @@ export function readingOf(item: Item, tasks: readonly TaskItem[] = []): { state:
   return { state: workState(item.state), reason: null };
 }
 
+/** A stopped step stops the goal only when no sibling run is still live. */
+export function stoppedSteps(goal: string, rows: readonly Item[]) {
+  const steps = rows.filter((row): row is TaskItem => row.kind === "task" && row.goal_id === goal && row.state !== "dropped");
+  if (steps.some(step => step.state === "running" && latestRun(step)?.state === "running")) return [];
+  return steps.filter(step => readingOf(step).state === "stopped");
+}
+
+export function displayGoal(rows: readonly Item[], item: GoalItem): GoalItem {
+  if (item.state !== "running" && item.state !== "waiting" && item.state !== "not_started") return item;
+  return stoppedSteps(item.id, rows).length ? { ...item, state: "stopped" } : item;
+}
+
 // Stopped goals remain available for reading, but cannot take a directed message.
 const listed = (item: Item) => item.state !== "done" && item.state !== "dropped";
-export const itemOpen = (item: Item) => listed(item) && !(item.kind === "goal" && item.state === "stopped");
+export const itemOpen = (item: Item) => item.kind === "goal"
+  ? item.state === "not_started" || item.state === "running" || item.state === "waiting" || item.state === "stuck"
+  : listed(item);
 export const currentGoals = (groups: AgentGoals, agent: string) =>
   groups.find(each => each.agent.id === agent)?.goals.filter(({ item }) => itemOpen(item)) ?? [];
 export const itemAgent = (item: Item) => item.doer ?? item.agent;
@@ -92,7 +106,7 @@ export function buildRecordLists(rows: readonly Item[], agents: readonly AgentCa
   const goalTitles = new Map(goals.map((g) => [g.id, g.title]));
   const keepers = new Map<string, string>([...items.map((i) => [i.id, itemAgent(i)] as const), ...todos.map((w) => [w.id, w.agent] as const)]);
   const agentGoals: AgentGoals = agents
-    .map((a) => ({ agent: { id: a.id, name: a.name }, goals: goals.filter((g) => listed(g) && g.agent === a.id).map((g): GoalLine => ({ id: g.id, title: g.title, agent: g.agent, item: g })) }))
+    .map((a) => ({ agent: { id: a.id, name: a.name }, goals: goals.filter((g) => listed(g) && g.agent === a.id).map((g): GoalLine => ({ id: g.id, title: g.title, agent: g.agent, item: displayGoal(items, g) })) }))
     .filter((e) => e.goals.length > 0);
   const finished: FinishedRow[] = every.filter(finishedTodo).filter((item) => !heldQuestion(item)).sort((a, b) => b.since - a.since)
     .map((item) => ({ id: item.id, item, title: todoTitle(item, item.goal_id ? goalTitles.get(item.goal_id) : undefined), keeper: item.agent, done: true, at: item.since }));

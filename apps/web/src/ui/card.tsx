@@ -3,8 +3,7 @@ import { useEffect, useId, useState } from "preact/hooks";
 import type { Item } from "../../../client/src/api/client";
 import { Glass } from "../kit/glass";
 import { cardOf, optionAnswer, type Card } from "../../../client/src/model/card";
-import { displayGoal } from "../../../client/src/model";
-import { assignedOther, itemOpen, ownTodo } from "../../../client/src/model/items";
+import { assignedOther, displayGoal, itemOpen, ownTodo } from "../../../client/src/model/items";
 import { heldQuestion } from "../../../client/src/model/todos";
 import { dayLabel, dueLabel } from "../../../client/src/time";
 import { DETAIL_WORD, PUSH_RECOMMEND, SEP, W } from "../../../client/src/words";
@@ -16,7 +15,7 @@ import { useOpen } from "./side-nav";
 
 export function useCards(): (item: Item) => Card {
   const { model, store } = useApp(), actions = useActions(), rows = store.listed();
-  return (item) => cardOf(item.kind === "goal" ? displayGoal(model.goals, item) : item, { rows, names: model.names, today: model.today, ticked: actions.ticked(item.id) });
+  return (item) => cardOf(item, { rows, names: model.names, today: model.today, ticked: actions.ticked(item.id) });
 }
 
 const HelpMark = () => <svg class="item-card-help" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" /><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01" /></svg>;
@@ -118,7 +117,7 @@ export function ItemCard({ id, docked = false, dockLabel, selected = false, reas
         </span>
         {goal ? <span class="item-card-goal one-line" title={goal}>{goal}</span> : null}
         {line ? <span class="item-card-due">{day ? <span class={`due-date${tone}`}>{day}</span> : null}<span role="img" aria-label={agentName(model, face)}><AgentMark id={face} /></span></span> : null}
-        {quote && !docked && item.kind === "goal" && itemOpen(item) ? (
+        {quote && !docked && item.kind === "goal" && itemOpen(displayGoal(store.listed(), item)) ? (
           <button type="button" class="item-card-quote" aria-pressed={quote.quoted} aria-label={W.quoteGoal(card.title)} data-testid="goal-quote" onClick={quote.toggle}>{W.quote}</button>
         ) : null}
       </div>
