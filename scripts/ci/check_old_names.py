@@ -3,7 +3,7 @@
 
     python3 scripts/ci/check_old_names.py [--root <checkout>]
 
-The old names are the store names of storage/postgres/renames.tsv and the rules below: the work machine program, the
+The old names are the store names of scripts/ci/store_renames.tsv and the rules below: the work machine program, the
 header, the routes and API fields, the settings key, the module paths, engines other than lina-agent-runtime, and the
 engine program's names before lina-agent-runtime. The engine's stored tool name stays lina-engine and is no old name.
 Migrations that already ran, the changelog, release notes, the frozen ARCHITECTURE and MANIFESTO and the map itself
@@ -26,7 +26,8 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
-MAP = "storage/postgres/renames.tsv"
+STORE_MAP = "scripts/ci/store_renames.tsv"
+LOCAL_MAP = "storage/postgres/renames.tsv"
 MIGRATIONS = "storage/postgres/migrations/"
 # The last migration written with the old names. A later one is checked.
 LAST_OLD_MIGRATION = 208
@@ -154,8 +155,6 @@ LEADER = re.compile(r"(?m)^[ \t]*(?://[/!]?|/\*+!?|\*+(?!/)|#+|--|>)")
 FENCE = re.compile(r"^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(?P<marks>`{3,}(?=[^`\n]*$)|~{3,})[^\n]*(?:\n.*?^[ \t]*(?P=marks)[`~]*[ \t]*$|.*\Z)", re.M | re.S)
 SPAN = re.compile(r"(?<!`)(?P<marks>`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)(?P=marks)(?!`)|(?<=\])\([^()\s]*\)", re.S)
 
-STORE_USE = "the store name is the one in the third column of " + MAP
-
 # Paths no rule reads.
 SKIPPED = re.compile(
     r"^(CHANGELOG\.md|.*/CHANGELOG\.md|changelog\.d/.*|docs/releases/.*|LICENSES/.*"
@@ -166,32 +165,15 @@ SKIPPED = re.compile(
 
 # A file that names an old name on purpose: the kinds it may hold, and why.
 ALLOWED = {
-    # The rename script matches the old strings. Upgrades and their tests need the old path.
+    # The rename script matches the old strings.
     "scripts/rename-engine.mjs": {
         "engine package", "engine variable", "engine state", "runtime package", "runtime variable", "runtime program",
     },
-    "agent-runtime/lina/state.ts": {"engine state"},
-    "agent-runtime/lina/test/state.test.ts": {"engine state", "runtime variable"},
-    "agent-runtime/lina/test/legacy-natives.test.ts": {"engine variable", "runtime variable"},
-    # Launchers also pass the runtime's variables under their names before the rename, and the runtime reads them.
-    "core/src/adapters/wire/pump.rs": {"runtime variable"},
-    "core/src/permissions/policy.rs": {"runtime variable"},
-    "core/src/platform/assets/skills.rs": {"runtime variable"},
-    "core/tests/engine_local/wire.rs": {"runtime variable"},
+    # Browser launchers also pass the runtime's variables under their names before the rename.
     "services/browser/src/agent.ts": {"runtime variable"},
     "services/browser/test/agent.test.ts": {"runtime variable"},
-    "agent-runtime/packages/utils/src/env.ts": {"runtime variable"},
-    "agent-runtime/packages/utils/src/dirs.ts": {"runtime variable"},
-    "agent-runtime/packages/natives/native/loader-state.js": {"runtime variable"},
-    # The module map says which names from before the rename stay, and names the document aliases of the modules.
+    # The module map says which names from before the rename stay.
     "docs/development/modules.md": {"engine state", "runtime variable"},
-    # These notices and recorded token and session inputs retain the original text.
-    "agent-runtime/packages/coding-agent/THIRD-PARTY-NOTICES.txt": {"engine package"},
-    "agent-runtime/packages/natives/THIRD-PARTY-NOTICES.txt": {"engine package"},
-    "agent-runtime/crates/natives/src/utok/claude/testdata/fixtures.json": {"engine package"},
-    "agent-runtime/packages/ai/test/fixtures/harmony-leak-corpus.json": {"engine package"},
-    "agent-runtime/packages/coding-agent/test/fixtures/before-compaction.jsonl": {"engine package"},
-    "agent-runtime/packages/coding-agent/test/fixtures/large-session.jsonl": {"engine package"},
     # The node program moves the folder and the marker the earlier program wrote.
     "services/node/src/main.rs": {"program"},
     "services/node/src/skills.rs": {"program"},
@@ -199,61 +181,16 @@ ALLOWED = {
     "docs/core/nodes.md": {"program"},
     # The core refuses the earlier header.
     "core/tests/goals_suite/cors.rs": {"header"},
-    # `migrate` moves its ledger from the old schema, and the tests write stores and reports of before the move.
+    # The rename map and the domain boundary inventory deliberately include historical SQL names.
+    STORE_MAP: {"store"},
+    "scripts/ci/domain_sql_names.txt": {"store"},
+    # `migrate` moves its ledger from the old schema.
     "core/src/main.rs": {"store"},
     # Before it goes back to an older release, the restore script reads that release's store.
     "deploy/server/install.sh": {"store"},
     "scripts/release/check_upgrade.sh": {"store"},
-    "core/tests/memory_suite/migrate.rs": {"store", "settings key", "events source"},
-    "core/tests/memory_suite/data_report.rs": {"store", "events source"},
-    # The core moves each agent's folder once, and the notes say where it was.
-    "core/src/world/folders.rs": {"agent folder"},
+    # The core moves each agent's folder once.
     "core/src/adapters/serve.rs": {"agent folder"},
-    # The migration renames the events' source, and its test seeds the old one.
-    "storage/postgres/migrations/0212_events_source_goals.sql": {"events source"},
-    # An applied migration names the node table where it was, and 0220 moves the platform tables to public.
-    "storage/postgres/migrations/0213_todo_default.sql": {"store"},
-    "storage/postgres/migrations/0220_platform_tables.sql": {"store"},
-    # These migrations and the upgrade fixture use the summary tree before its move to memory.
-    "storage/postgres/migrations/0248_search_forgotten_lines.sql": {"store"},
-    "storage/postgres/migrations/0311_embeddings_2048.sql": {"store"},
-    "storage/postgres/migrations/0312_search_width_cast.sql": {"store"},
-    "storage/postgres/migrations/0321_forget_source.sql": {"store"},
-    "storage/postgres/migrations/0336_summary_tree.sql": {"store"},
-    "core/tests/memory_suite/summaries.rs": {"store"},
-    # These applied migrations name the channel tables and functions in memory, and 0384 moves them to channels.
-    "storage/postgres/migrations/0254_channel_confirmation.sql": {"store"},
-    "storage/postgres/migrations/0281_withdrawn_decisions.sql": {"store"},
-    "storage/postgres/migrations/0282_todo_evidence.sql": {"store"},
-    "storage/postgres/migrations/0283_intake.sql": {"store"},
-    "storage/postgres/migrations/0285_channel_search.sql": {"store"},
-    "storage/postgres/migrations/0292_contested_facts.sql": {"store"},
-    "storage/postgres/migrations/0305_routine_outputs.sql": {"store"},
-    "storage/postgres/migrations/0308_owner_report.sql": {"store"},
-    "storage/postgres/migrations/0347_memory_holder_isolation.sql": {"store"},
-    "storage/postgres/migrations/0351_forget_quoted_results.sql": {"store"},
-    "storage/postgres/migrations/0380_channel_messages_long.sql": {"store"},
-    "storage/postgres/migrations/0384_channel_records.sql": {"store"},
-    # These applied migrations name affection, friendships and tastes in world, and 0461 moves them to memory.
-    "storage/postgres/migrations/0345_world_friendships.sql": {"store"},
-    "storage/postgres/migrations/0346_world_tastes.sql": {"store"},
-    "storage/postgres/migrations/0358_world_bonds.sql": {"store"},
-    "storage/postgres/migrations/0359_style_lines.sql": {"store"},
-    "storage/postgres/migrations/0370_memory_inner_notes.sql": {"store"},
-    "storage/postgres/migrations/0376_memory_inner_deriver.sql": {"store"},
-    "storage/postgres/migrations/0418_world_held_moods.sql": {"store"},
-    "storage/postgres/migrations/0419_world_unanswered_first_message.sql": {"store"},
-    "storage/postgres/migrations/0420_world_bonds_outlive_their_source.sql": {"store"},
-    "storage/postgres/migrations/0423_visit_reasons.sql": {"store"},
-    "storage/postgres/migrations/0424_keep_settled_tastes.sql": {"store"},
-    "storage/postgres/migrations/0425_taste_turns.sql": {"store"},
-    "storage/postgres/migrations/0427_world_switch.sql": {"store"},
-    "storage/postgres/migrations/0449_memory_inner_notes_outlive_their_source.sql": {"store"},
-    "storage/postgres/migrations/0451_world_misreading_and_counted_silence.sql": {"store"},
-    "storage/postgres/migrations/0453_memory_exclusions.sql": {"store"},
-    "storage/postgres/migrations/0461_cognition_owns_affection.sql": {"store"},
-    "core/tests/fixtures/affection_before_0461.sql": {"store"},
-    "core/tests/memory_suite/affection_moves.rs": {"store"},
     # Dated research records say where these tables were when they were read.
     "docs/research/2166-long-term-behaviour.md": {"store"},
     "docs/research/2166-seed-and-rubric.md": {"store"},
@@ -265,16 +202,27 @@ ALLOWED = {
 }
 
 
-def store_rule(root: Path) -> Rule | None:
-    """The old store names of the map, as one pattern."""
+def store_names(path: Path) -> set[str]:
     names = set()
-    for line in (root / MAP).read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8").splitlines():
         fields = line.split("\t")
         if len(fields) >= 3 and fields[0] in STORE_KINDS and fields[1] != fields[2]:
-            names.add(re.escape(fields[1].split("(")[0]))
-    if not names:
-        return None
-    return Rule("store", re.compile(r"(?<![\w.])(" + "|".join(sorted(names)) + r")\b"), STORE_USE)
+            names.add(fields[1].split("(")[0])
+    return names
+
+
+def store_rule(root: Path) -> Rule:
+    # STORE_KINDS rows with different old/new names from 5075d9bb5:storage/postgres/renames.tsv,
+    # the last LINA revision before storage moved to Psyche. A checkout can add to this history.
+    names = store_names(Path(__file__).resolve().parents[2] / STORE_MAP)
+    if len(names) != 173:
+        raise SystemExit(f"{STORE_MAP}: restore the 173 historical store names from 5075d9bb5")
+    source = STORE_MAP
+    if (root / LOCAL_MAP).is_file():
+        names.update(store_names(root / LOCAL_MAP))
+        source += " or " + LOCAL_MAP
+    pattern = re.compile(r"(?<![\w.])(" + "|".join(map(re.escape, sorted(names))) + r")\b")
+    return Rule("store", pattern, "use the name in the third column of " + source)
 
 
 def skipped(path: str) -> bool:
@@ -341,11 +289,7 @@ def check(root: Path) -> list[str]:
     tracked = [p for p in subprocess.run(
         ["git", "ls-files", "-z"], cwd=root, capture_output=True, text=True, encoding="utf-8", check=True
     ).stdout.split("\0") if p]
-    rules = list(RULES)
-    if (root / MAP).is_file():
-        store = store_rule(root)
-        if store:
-            rules.append(store)
+    rules = [*RULES, store_rule(root)]
     errors = []
     for path in tracked:
         if skipped(path):

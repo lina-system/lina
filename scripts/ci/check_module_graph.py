@@ -14,7 +14,7 @@ import tomllib
 from pathlib import Path
 
 GRAPH_PATH = "contracts/module-graph.json"
-EXTERNAL_MODULES = frozenset({"agent-runtime", "cognition-engine", "storage", "toolbox"})
+EXTERNAL_MODULES = frozenset({"agent-runtime", "cognition-engine", "storage", "toolbox", "world-engine"})
 EXPECTED_MODULES = frozenset({
     "core",
     "agents",
@@ -147,7 +147,7 @@ def check_repo(repo: Path) -> list[str]:
             path_map[name] = name
             if mod_path is not None:
                 errors.append(f"{GRAPH_PATH}: external module '{name}' must have a null path")
-        elif name != "world-engine" or mod_path is not None:
+        else:
             if mod_path != name:
                 errors.append(f"{GRAPH_PATH}: module '{name}' must have path '{name}'")
             elif not (repo / mod_path).is_dir():

@@ -52,6 +52,7 @@
     },
     "world-engine": {
       "path": null,
+      "external": true,
       "allowed_dependencies": [
         "contracts",
         "agent-runtime"
