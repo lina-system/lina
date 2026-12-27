@@ -8,7 +8,7 @@ V01 draws seven desktop screens (1440 × 900) for behavior the app does not have
 | --- | --- | --- | --- |
 | [V01.01](#v0101-리나의-아침) morning | `core/routine-stop`, `core/conversation-turns` | First release for the list of waiting decisions, Next for the morning report | Missing |
 | [V01.02](#v0102-파급-정정-캔버스) correction canvas | `core/correction-and-forget` | First release | Missing |
-| [V01.03](#v0103-안경음성데스크톱-연속-작업) glasses, voice, desktop | `apps/glasses-listening`, `core/approval-recovery` | First release for joined messages, Later for listening | Approval card only |
+| [V01.03](#v0103-안경-음성-데스크톱-연속-작업) glasses, voice, desktop | `apps/glasses-listening`, `core/approval-recovery` | First release for joined messages, Later for listening | Approval card only |
 | [V01.04](#v0104-대담-스튜디오) dialogue studio | [#2611](https://github.com/lina-system/lina/issues/2611) | Later | Missing |
 | [V01.05](#v0105-모이라이-기억-서재) memory library | `core/correction-and-forget` | First release for the rules | Missing |
 | [V01.06](#v0106-나만의-리나-세계-시작하기) onboarding | `agents/team-and-voice` | Next | Missing |
@@ -36,7 +36,7 @@ V01 draws seven desktop screens (1440 × 900) for behavior the app does not have
 - **Owners:** [`core/correction-and-forget`](../../DESIGN-MAP.md), decisions [0004](../../decisions/0004-corrections-keep-both-times.md) and [0017](../../decisions/0017-postgres-facts-neo4j-impact.md). All First release: [#1544](https://github.com/lina-system/lina/issues/1544), [#1583](https://github.com/lina-system/lina/issues/1583), [#1752](https://github.com/lina-system/lina/issues/1752), [#1755](https://github.com/lina-system/lina/issues/1755), [#1536](https://github.com/lina-system/lina/issues/1536), [#1757](https://github.com/lina-system/lina/issues/1757).
 - **Open:** These issues cover the core's behavior. None asks for a separate canvas.
 
-## V01.03 안경·음성·데스크톱 연속 작업
+## V01.03 안경, 음성, 데스크톱 연속 작업
 
 - **Layout:** A dark screen with three columns: what the glasses heard, the full draft waiting for approval, and work whose outcome is not known yet.
 - **Behavior:**
