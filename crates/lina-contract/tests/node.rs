@@ -122,3 +122,24 @@ fn old_results_survive_for_comparison_only_after_reassignment() {
     assert_eq!(runs.late_report(&old), Some(b"old".as_slice()));
     assert_eq!(runs.result(&new.run), Some(b"new".as_slice()));
 }
+
+#[test]
+fn reconnect_can_resume_the_pending_body_without_trusting_an_old_generation() {
+    let mut runs = NodeRuns::default();
+    let old = claim("build", "a", 1);
+    let new = claim("build", "a", 2);
+    runs.claim(old.clone(), 0, gpu(), gpu()).unwrap();
+    assert!(runs.lose(&old));
+    assert!(runs.exited(&old));
+    runs.claim(new.clone(), 0, gpu(), gpu()).unwrap();
+    runs.register(&new, b"new").unwrap();
+    assert_eq!(runs.pending_report(&new), Some(b"new".as_slice()));
+    assert_eq!(runs.pending_report(&old), None);
+    assert!(!runs.exited(&old));
+    assert!(!runs.cancel(&old));
+    assert_eq!(runs.report(&old, b"late"), Err(ReportError::StaleClaim));
+    assert_eq!(runs.late_report(&old), Some(b"late".as_slice()));
+    assert_eq!(runs.report(&new, b"new"), Ok(Receipt::Recorded));
+    assert_eq!(runs.pending_report(&new), None);
+    assert_eq!(runs.result(&new.run), Some(b"new".as_slice()));
+}

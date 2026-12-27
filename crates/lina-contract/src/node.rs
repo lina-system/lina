@@ -203,6 +203,14 @@ impl NodeRuns {
         Ok(receipt)
     }
 
+    /// Resume delivery with the original bytes after a lost response.
+    pub fn pending_report(&self, claim: &Claim) -> Option<&[u8]> {
+        match &self.attempts.get(claim)?.state {
+            State::Pending(body) => Some(body),
+            _ => None,
+        }
+    }
+
     pub fn result(&self, run: &RunId) -> Option<&[u8]> {
         match &self.attempts.get(self.owners.get(run)?)?.state {
             State::Recorded(body) => Some(body),
