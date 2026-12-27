@@ -30,6 +30,26 @@ Personal agents that carry conversation, experience, and work through to verifie
 - **Approval only where it counts.** Routine steps run without nagging. Spending, external delivery, and irreversible acts ask first. Silence is never taken for consent.
 - **Outlives any device or model.** Decisions, deliverables, and knowledge stay in your own core. Swap devices or upgrade models and keep your memory.
 
+## Psyche System
+
+**Psyche proposes. Core commits.**
+
+LINA is a product built on [Psyche](https://github.com/thisisjun786/psyche), a shared base for running agents. Psyche's engines think and act. LINA's core decides who the agents are and what they may use, checks what comes back and makes it a record. When an engine stops, identity, permissions and records are still there.
+
+| Engine | What it does |
+| --- | --- |
+| **Icarus** | Runs agents, model calls and tools |
+| **Pieria** | Shapes how an agent speaks and behaves |
+| **Moirai** | Remembers and understands |
+| **Cradle** | Moves the world the agents live in |
+| **Mnemosyne** | Keeps and recovers what the core commits |
+| **Larnax** | Finds the right method for a job and pins its version |
+| **RIYA** (planned) | Will carry each model call to the model and account the core chose |
+
+Conversations, goals, workers, apps and the use of several devices belong to LINA. The new core that will connect them to Psyche is being built in `crates/` and cannot serve requests yet.
+
+Psyche's README introduces the engines and says [what exists today](https://github.com/thisisjun786/psyche#what-exists-today). Two decisions explain the design: [what the core commits](docs/decisions/0034-psyche-proposes-core-commits.md) and [where LINA begins](docs/decisions/0035-lina-is-built-on-psyche.md).
+
 ## Install
 
 The [install guide](docs/operations/install.md) describes releases from before the split.
@@ -46,6 +66,7 @@ The [documentation map](docs/README.md) connects the product design to implement
 
 | Path | What lives here |
 | --- | --- |
+| `crates/` | [Replacement Rust workspace](crates/Cargo.toml) for the new core. Its programs are in `apps/lina-*` and [cannot serve requests yet](docs/development/not-running-yet.md) |
 | `core/` | [LINA server code](core/README.md) for conversations, goals, outside messengers, devices and the app API |
 | `agents/` | [LINA's product definition, base texts and worker prompts](agents/README.md) |
 | `apps/` | [Owner clients](apps/README.md): shared client (`client/`), web app (`web/`), Even Realities G2 glasses client (`glasses/`), and [native skeleton](apps/native/README.md) (`native/`) |
@@ -72,3 +93,5 @@ Moirai (cognition) and Cradle (world) moved to Psyche. The [LINA Module License 
 The [licence guide](docs/licenses.md) records inherited sources and notices. Psyche keeps the [tool library notices](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/NOTICES.md).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Report a problem or an idea in this repository's Issues.
+
+<p align="center"><a href="https://github.com/thisisjun786/psyche"><img src="docs/assets/psyche/powered-by.svg" alt="Powered by Psyche System" width="360"></a></p>
