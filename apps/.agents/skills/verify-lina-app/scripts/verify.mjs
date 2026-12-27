@@ -1394,6 +1394,12 @@ const drivers = {
   },
 
   async settings(page, step) {
+    await step("show current goals on the agents page in Settings", async () => {
+      await openApp(page, "#/settings/agents");
+      const doing = await text(page.getByTestId("settings-doing"));
+      check(doing.includes("릴리스 노트 정리") && !doing.includes("중단됨"), "current work reads " + doing);
+      return doing;
+    });
     const header = page.getByRole("banner");
     await step("open the profile menu from the owner's card; it starts on its notices row", async () => {
       await openApp(page, "#/talk");

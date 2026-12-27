@@ -1,5 +1,5 @@
 import type { AgentCard } from "../../../../client/src/api/client";
-import { workState } from "../../../../client/src/model/items";
+import { currentGoals, workState } from "../../../../client/src/model/items";
 import { effortWord, findModel, parseModel } from "../../../../client/src/model/settings";
 import { SETTINGS_WORD as S } from "../../../../client/src/settings-words";
 import { SEP, STATE_WORD, W } from "../../../../client/src/words";
@@ -11,7 +11,7 @@ import { useSettings } from "./state";
 function Doing({ agents }: { agents: readonly AgentCard[] }) {
   const { model } = useSettings();
   const rows = agents.flatMap((agent) => {
-    const goals = model.agentGoals.find((each) => each.agent.id === agent.id)?.goals ?? [];
+    const goals = currentGoals(model.agentGoals, agent.id);
     const goal = goals.find(({ item }) => item.state === "running") ?? goals[0];
     return goal ? [{ agent, goal }] : [];
   });
