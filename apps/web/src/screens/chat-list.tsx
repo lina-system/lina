@@ -240,7 +240,13 @@ export function AppSidebar({ rail: wide = true, action = <SearchButton /> }: { r
     if (route.name === "thread") return model.items.get(route.id)?.title ?? W.goal;
     return route.name === "file" ? route.path : route.name === "setting" ? W.settings : W.feed;
   };
-  return <nav ref={bar} class="app-sidebar" data-mode={wide ? "rail" : "bar"} aria-label={W.sidebar} data-testid="sidebar" data-version={APP_VERSION}>
+  return <nav ref={bar} class="app-sidebar" data-mode={wide ? "rail" : "bar"} aria-label={W.sidebar} data-testid="sidebar" data-version={APP_VERSION}
+    onFocusOut={event => {
+      if (!wide || !recent) return;
+      // Tab crosses the rail before entering the list. Shift+Tab back to the rail leaves the list.
+      const boundary = (event.target as Element).closest(".recent-tabs") ?? event.currentTarget;
+      if (!boundary.contains(event.relatedTarget as Node | null)) setRecent(null);
+    }}>
     {wide && <button type="button" class="brand-home" title={`${W.wordmark} ${W.home}`} aria-label={`${W.wordmark} ${W.home}`} data-testid="brand-home" onClick={() => selectTab("home")}><span class="brand-symbol" /></button>}
     {wide && !split && <div class="rail-head"><button type="button" title={toggleName} aria-label={toggleName} aria-expanded={listOpen} data-testid="toggle-goals" onClick={toggleList}><DockIcon /></button></div>}
     <div class="destinations" data-testid={wide ? "rail" : "tab-bar"}>

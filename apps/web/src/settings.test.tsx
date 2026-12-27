@@ -42,6 +42,17 @@ afterEach(async () => {
 });
 
 describe("settings screen, controls, concurrency, readonly and history summary", () => {
+  test.each(["waiting", "done"] as const)("current work skips a stopped goal when the other goal is %s", async state => {
+    const source = makeSrc();
+    source.scene.rows.find(row => row.id === "k-101")!.state = "stopped";
+    source.scene.rows.find(row => row.id === "G4")!.state = state;
+    const { view } = await openSet("#/settings/agents", { source });
+    const doing = view.getByTestId("settings-doing").textContent;
+    expect(doing).not.toContain("릴리스 노트 정리");
+    expect(doing?.includes("온보딩 문서 갱신")).toBe(state === "waiting");
+    expect(doing?.includes("Pesk")).toBe(state === "waiting");
+  });
+
   test("groups order, counts, history lines, toggles, steppers, readonly device and runner pages", async () => {
     const { view } = await openSet("#/settings");
     const scr = view.getByTestId("screen-settings");

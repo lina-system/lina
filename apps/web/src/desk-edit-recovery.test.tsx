@@ -418,3 +418,141 @@ test.each(["save", "read"] as const)("an old %s answered after the sign-out does
   expect(hasUnsavedEdit(source)).toBe(false);
   expect(save).toHaveBeenCalledOnce();
 });
+
+/** Someone else saves the file, from the version that is current now. */
+const theirSave = async (source: SyntheticSource, text = "their line") => {
+  const [{ commit }] = await head(source);
+  expect((await SyntheticVersions.prototype.save.call(source.deskVersions, take, new Blob([text]), { kind: "edit", etag: commit })).ok).toBe(true);
+};
+
+test.each([["desktop", true], ["phone", false]] as const)("a compare left open names what it compared and is out of date once the file changed, at %s width (lina#1579)", async (_, wide) => {
+  const source = new SyntheticSource({ deskVersions: true }), restore = vi.spyOn(source.deskVersions!, "restore");
+  const app = await openApp(address, { source, wide }), file = async () => within(await app.findByTestId("screen-file"));
+  fireEvent.click(await (await file()).findByRole("button", button("v1")));
+  const before = (await (await file()).findByTestId("version-diff")).textContent;
+  await go("#/goals/G1");
+  await waitFor(() => expect(app.queryByTestId("screen-file")).toBeNull());
+  await theirSave(source);
+  await go(address);
+  const back = await file();
+  expect((await back.findByTestId("compare-stale")).textContent).toContain("v3 기준 비교 · 새 버전 v4 있음");
+  expect((await back.findByTestId("version-diff")).textContent).toBe(before);
+  expect(back.getByTestId("version-diff-sum").textContent).toContain("v1 → v3");
+  // The restore asked for beside the old lines waits for a new compare; the newest version is as valid as ever.
+  const restoring = () => app.container.querySelector<HTMLButtonElement>(".file-actions[data-compare] .is-main")!;
+  expect(restoring().disabled).toBe(true);
+  back.getByRole("button", button("v4 현재"));
+  fireEvent.click(back.getByRole("button", button("현재 버전과 비교")));
+  await waitFor(() => expect(back.getByTestId("version-diff-sum").textContent).toContain("v1 → v4"));
+  expect(back.queryByTestId("compare-stale")).toBeNull();
+  expect(back.getByTestId("version-diff").textContent).toContain("their line");
+  expect(restore).not.toHaveBeenCalled();
+  fireEvent.click(restoring());
+  await app.findByRole("button", button("v5 현재"));
+});
+
+test.each([["while the reader was away", true], ["while the editor was open", false]])("a draft names the version it started from when the file changed %s (lina#1579)", async (_, away) => {
+  const { source, app, file, visitGoal } = await editing(true);
+  if (away) await visitGoal();
+  await theirSave(source);
+  if (away) await go(address);
+  else fireEvent.click((await file()).getByRole("button", button("저장")));
+  const back = await file();
+  await back.findByText("their line");
+  expect((await back.findByTestId("draft-from")).textContent).toBe("내 초안은 v3 기준");
+  await app.findByRole("button", button("v4 현재"));
+  expect(back.getByLabelText<HTMLTextAreaElement>("내 초안").value).toBe("my own line");
+});
+
+test("a chosen replacement is let go only after a warning (lina#1579)", async () => {
+  const source = new SyntheticSource({ deskVersions: true }), opened = await source.deskFile(take.repo, take.path);
+  if (!opened.ok || !opened.etag) throw new Error("no file");
+  const save = vi.spyOn(source.deskVersions!, "save");
+  const panel = render(<VersionPanel repo="studio" path="notes/mix/take-1.wav" file={opened} etag={opened.etag} store={new Store(source)} api={source.deskVersions!} onChanged={vi.fn()} />);
+  fireEvent.change(panel.getByLabelText("새 버전 올리기"), { target: { files: [new File(["new take"], "take-2.wav")] } });
+  fireEvent.click(panel.getByRole("button", button("취소")));
+  panel.getByRole("alertdialog", { name: "올리지 않은 파일은 되돌릴 수 없음" });
+  expect(document.activeElement).toBe(panel.getByRole("button", button("계속 편집")));
+  expect(hasUnsavedEdit(source)).toBe(true);
+  fireEvent.click(panel.getByRole("button", button("계속 편집")));
+  panel.getByText("take-2.wav", { exact: false });
+  expect(document.activeElement).toBe(panel.getByRole("button", button("취소")));
+  fireEvent.click(panel.getByRole("button", button("취소")));
+  fireEvent.click(panel.getByRole("button", button("파일 버리기")));
+  expect(hasUnsavedEdit(source)).toBe(false);
+  panel.getByLabelText("새 버전 올리기");
+  expect(save).not.toHaveBeenCalled();
+});
+
+test.each([[403, false], [401, true]])("an edit of a file whose read is answered with %i comes back with the same token: %s (lina#1579)", async (status, kept) => {
+  const { source, save } = await signedInEdit(), read = vi.spyOn(source, "deskFile");
+  await go("#/goals/G1");
+  await waitFor(() => expect(screen.queryByTestId("screen-file")).toBeNull());
+  read.mockResolvedValueOnce({ ok: false, status });
+  await go(address);
+  await screen.findByTestId("token-entry");
+  onlyTokenScreen();
+  await enter("token-a");
+  await openLink(address);
+  if (kept) expect((await screen.findByLabelText<HTMLTextAreaElement>("텍스트 편집")).value).toBe("my own line");
+  else await fileWithoutEdit();
+  expect(hasUnsavedEdit(source)).toBe(kept);
+  expect(save).not.toHaveBeenCalled();
+});
+
+test.each([["desktop", true], ["phone", false]] as const)("a conflict met on save brings the whole file up to date around the draft, at %s width (lina#1579)", async (_, wide) => {
+  const { source, app, file } = await editing(wide), restore = vi.spyOn(source.deskVersions!, "restore");
+  await theirSave(source);
+  fireEvent.click((await file()).getByRole("button", button("저장")));
+  await app.findByRole("button", button("v4 현재"));
+  expect((await app.findByLabelText("내 초안") as HTMLTextAreaElement).value).toBe("my own line");
+  fireEvent.click((await file()).getByRole("button", button("취소")));
+  await waitFor(async () => expect((await file()).getByText("their line")).toBeTruthy());
+  // An edit begun now starts from the version that was found.
+  fireEvent.click((await file()).getByRole("button", button("편집")));
+  fireEvent.input(await app.findByLabelText("텍스트 편집"), { target: { value: "my second line" } });
+  await theirSave(source, "their second line");
+  fireEvent.click((await file()).getByRole("button", button("저장")));
+  await waitFor(() => expect(app.getByTestId("draft-from").textContent).toBe("내 초안은 v4 기준"));
+  await app.findByRole("button", button("v5 현재"));
+  fireEvent.click((await file()).getByRole("button", button("취소")));
+  expect(app.queryByText("drums +1 dB", { exact: false })).toBeNull();
+  fireEvent.click((await file()).getByRole("button", button("v1")));
+  await app.findByTestId("version-diff");
+  fireEvent.click(app.container.querySelector(".file-actions[data-compare] .is-main")!);
+  await app.findByRole("button", button("v6 현재"));
+  expect(await restore.mock.results[0].value).toMatchObject({ ok: true });
+});
+
+test.each([401, 403])("a conflict read refused with %i after the sign-out says nothing about the next sign-in (lina#1579)", async (status) => {
+  const { source, store, save } = await signedInEdit(), gate = openGate();
+  save.mockResolvedValueOnce({ ok: false, status: 412, detail: null });
+  const read = vi.spyOn(source, "deskFile").mockImplementationOnce(async () => { await gate.promise; return { ok: false, status }; });
+  fireEvent.click(screen.getByRole("button", button("저장")));
+  await waitFor(() => expect(read).toHaveBeenCalledOnce());
+  await otherWindow("token-b");
+  await enter("token-a");
+  await openLink(address);
+  fireEvent.click(await screen.findByRole("button", button("편집")));
+  fireEvent.input(await screen.findByLabelText("텍스트 편집"), { target: { value: "the next line" } });
+  await act(async () => { gate.open(); await settle(); });
+  expect(store.denied).toBe(false);
+  expect(screen.getByLabelText<HTMLTextAreaElement>("텍스트 편집").value).toBe("the next line");
+  expect(hasUnsavedEdit(source)).toBe(true);
+});
+
+test("a draft left before its version had a name shows the name once it is known (lina#1579)", async () => {
+  const source = new SyntheticSource({ deskVersions: true }), first = await source.deskVersions!.history(take), gate = openGate();
+  vi.spyOn(source.deskVersions!, "history").mockImplementationOnce(async () => { await gate.promise; return first; });
+  const { props } = await edited(source, "my own line");
+  await act(async () => cleanup());
+  await theirSave(source);
+  const now = await source.deskFile(take.repo, take.path);
+  if (!now.ok || !now.etag) throw new Error("no file");
+  const back = render(<VersionPanel {...props} file={now} etag={now.etag} />);
+  await back.findByText("their line");
+  await back.findByRole("button", button("v4 현재"));
+  expect(back.queryByTestId("draft-from")).toBeNull();
+  await act(async () => { gate.open(); await settle(); });
+  expect(back.getByTestId("draft-from").textContent).toBe("내 초안은 v3 기준");
+});

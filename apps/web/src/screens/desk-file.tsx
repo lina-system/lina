@@ -14,7 +14,7 @@ import { CopyIcon, DownloadIcon, EyeIcon, FileCodeIcon, OpenOutIcon, SourceIcon 
 import { AudioPreview, download, fetchContent, mediaFailure, PreviewStatus, readFailure, RetryPreview, useAddress, VideoPreview, type Content } from "./desk-media";
 import { OfficePreview } from "./desk-office";
 import { PdfPages } from "./desk-pdf";
-import { DeskVersions, FailedLine, failureOf, fileState, openCurrent } from "./desk-versions";
+import { DeskVersions, FailedLine, failureOf, fileRefused, fileState, openCurrent } from "./desk-versions";
 import { FrameClose, Header } from "./details";
 import { RevisionPanel, useHistory } from "./desk-revision";
 import { FileContext, useResultSource } from "./file-context";
@@ -41,7 +41,7 @@ function NewestPreview({ repo, path, name }: { repo: string; path: string; name:
     setFile(null);
     void store.source.deskFile(repo, path).then((result) => {
       if (!live) return;
-      if (!result.ok && (result.status === 401 || result.status === 403)) store.credentialRefused();
+      if (!result.ok) fileRefused(store, repo, path, result.status);
       setFile(result);
     });
     return () => { live = false; };
@@ -60,7 +60,10 @@ function FileView({ repo, run, path, commit, read, head = true, reload, notice }
     let live = true;
     void read(store.source).then((result) => {
       if (!live) return;
-      if (!result.ok && (result.status === 401 || result.status === 403)) store.credentialRefused();
+      if (!result.ok) {
+        if (repo !== undefined) fileRefused(store, repo, path, result.status);
+        else if (result.status === 401 || result.status === 403) store.credentialRefused();
+      }
       setFile(result);
     });
     return () => { live = false; };
@@ -75,7 +78,7 @@ function FileView({ repo, run, path, commit, read, head = true, reload, notice }
   const about = [name, entry?.changed_by?.name, entry && DESK_WORD.changedAt(dateClock(entry.changed_at))].filter(Boolean).join(SEP);
   const download = content ? (label: ComponentChildren) => <RetryPreview.Provider value={() => reload()}><FileDownload content={content} name={name} label={label} /></RetryPreview.Provider> : undefined;
   const preview = <div class="desk-preview"><RetryPreview.Provider value={() => reload()}><FilePreview file={file} name={name} about={framed ? about : undefined} /></RetryPreview.Provider></div>;
-  const versions = repo && !named ? { repo, path, file, lookup: data, onChanged: reload, download } : null;
+  const versions = repo && !named ? { repo, path, file, lookup: data, onChanged: reload, onFound: setFile, download } : null;
   const links = <>
     {data && file?.ok && <FileContext lookup={data} />}
     {lookup?.kind === "failed" && !lookup.denied && <FailedLine failure={failureOf(lookup)} what={W.cards} busy={again} retry={retry} />}

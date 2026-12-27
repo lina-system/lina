@@ -47,9 +47,6 @@ const address = (url: string) => url.replace(/^https?:\/\//, "");
 /** The agent's own note of how it sorted the request (docs/core/kinds.md). It is no work, so no row shows it. */
 export const NOTE_TOOL = "kind";
 const REMEMBER = "remember";
-// What the core counts as a lookup when it labels a reply, and the memory tools that only read.
-const LOOKUP_STEPS: ReadonlySet<string> = new Set<ToolStep>(["searching_the_web", "reading_a_page", "reading_a_file", "asking_the_person"]);
-const LOOKUP_TOOLS: ReadonlySet<string> = new Set([NOTE_TOOL, "calculate", "search", "open", "expand", "report_guide", "skills_list", "work_list"]);
 
 // The core refuses a line close to one it keeps and asks for the same call again, often in slightly other words.
 const wordsOf = (text: string) => new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu));
@@ -60,8 +57,9 @@ function sameLine(a: string, b: string): boolean {
 
 /**
  * The steps of one turn, reply by reply, as the person sees them: without the agent's note on the kind of task, and
- * without a refused try to remember a line that a later call kept. `idle` says that the turn named a kind and then
- * started nothing: a kind label on its reply would announce work that was not done.
+ * without a refused try to remember a line that a later call kept. `idle` says that the turn named a kind and made no
+ * other call: a kind label on its reply would announce work that was not done. After a lookup the label stays, since the
+ * core then tells by it how the agent read an unclear request.
  */
 export function turnSteps(replies: readonly (readonly StepView[])[]): { readonly shown: readonly (readonly StepView[])[]; readonly idle: boolean } {
   const all = replies.flat(), settled = new Set<StepView>();
@@ -72,7 +70,7 @@ export function turnSteps(replies: readonly (readonly StepView[])[]): { readonly
   });
   return {
     shown: replies.map((steps) => steps.filter((s) => s.name !== NOTE_TOOL && !settled.has(s))),
-    idle: all.some((s) => s.name === NOTE_TOOL) && !all.some((s) => s.state !== "failed" && !LOOKUP_STEPS.has(s.step) && !LOOKUP_TOOLS.has(s.name)),
+    idle: all.length > 0 && all.every((s) => s.name === NOTE_TOOL),
   };
 }
 

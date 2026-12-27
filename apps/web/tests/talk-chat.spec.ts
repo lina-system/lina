@@ -301,6 +301,31 @@ test.describe("core-backed chat window", () => {
   });
 });
 
+for (const [locale, replying] of [["ko-KR", "답하는 중"], ["en-US", "Replying"]] as const) {
+  test.describe(locale, () => {
+    test.use({ locale });
+    test("the agent row follows the reply in the composer and returns to its previous state", async ({ page }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.clock.install();
+      await page.goto(`${APP}#/talk/ag-3`);
+      const talk = page.getByTestId("agent-talk"), row = page.getByTestId("goal-talk-2");
+      const status = row.locator(".goal-agent-state");
+      await expect(row.getByTestId("talk-wait")).toBeVisible();
+      const before = await status.innerText();
+      await page.clock.pauseAt(new Date(Date.now() + 60_000));
+      await talk.getByRole("textbox").fill("Hello");
+      await talk.getByRole("textbox").press("Enter");
+      await expect(talk.getByTestId("doing-line")).toHaveText(replying);
+      await expect(status).toHaveText(replying);
+      await expect(row.getByRole("img", { name: replying })).toBeVisible();
+      await page.clock.runFor(TALK_FRAME_MS * 10);
+      await expect(talk.getByTestId("talk-live")).toHaveCount(0);
+      await expect(status).toHaveText(before);
+      await expect(row.getByTestId("talk-wait")).toBeVisible();
+    });
+  });
+}
+
 test.describe("turn controls, approvals and secret writes", () => {
   test("a message sent just before opening another agent stays in its window, and the reply joins it there", async ({ page }) => {
     const phone = phoneViewport(page);

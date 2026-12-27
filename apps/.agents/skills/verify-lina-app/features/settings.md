@@ -10,6 +10,8 @@ The `나` tab and the owner's profile menu both offer the notices, the light, da
 
 ## Intended behavior
 
+On the agents page, `지금 하는 일` shows one current goal per agent, preferring a running goal. Stopped goals never take a row, even when the agent has no other work.
+
 On a wide window the profile menu opens with keyboard focus on `알림`. On a phone the profile opens as a page. `홈` has no notification switch. The `모든 기기 알림` switch stands after the notices, on `나` and in the menu. It is the person's one setting for every device, so both show the same `켜짐` or `꺼짐`, and using it opens no other dialog. A refused save shows its reason in red under the row and the confirmed state, in both places. A change made elsewhere clears that reason. A setting that is loading or could not be read shows neither `켜짐` nor `꺼짐`: the switch is disabled, and after a failed read `읽기 실패` and `다시 시도` stand under it. The person's button in the rail or tab bar shows a green dot while the live connection is open and a dot in the accent colour for unread notices. `화면 모드` offers `밝게`, `어둡게` and `시스템` on `나` and in the menu, and both show the same choice. `밝게` and `어둡게` are kept on this device and applied before the first paint. `시스템` keeps no choice, so the app follows the system.
 
 `나` shows the owner's card, `빠른 설정`, `화면 모드` and `더 보기` in two columns, or one where two do not fit. The card names the number of agents and opens the profile menu over its lower edge. The `알림` row shows the unread count and `노드` the node names.
@@ -44,7 +46,8 @@ Choose `나` on the wide rail or the phone's floating tab bar, then `설정`. Th
 
 Preconditions: disposable synthetic instance, full app.
 
-- **Profile.** Run `drive settings`. Choose `나` and open the owner's profile. On wide screens the `알림` row has keyboard focus. Escape, or Back on a phone, returns the focus to the card.
+- **Current work.** Run `drive settings`. Open `#/settings/agents`. Check that `지금 하는 일` shows the running release notes goal and no stopped goals.
+- **Profile.** Choose `나` and open the owner's profile. On wide screens the `알림` row has keyboard focus. Escape, or Back on a phone, returns the focus to the card.
 - **Notifications.** Check that `홈` has no notification switch. In the profile menu, Tab from `알림` to the switch and turn it off with Space. Check that both switches say `꺼짐`, that no second dialog opens and that Tab goes on to `화면 모드`. Close the menu and do the same on `나`, back to `켜짐`. The menu then says `켜짐` too.
 - **Scheme.** In the same menu choose `어둡게`, `밝게`, then `시스템`. Check the page's scheme, the stored choice and the pressed option on `나` after each. Choose `밝게` and reload, then `어둡게` and reload: the page keeps each. Return to `시스템`.
 - **Notices.** Follow the profile's `설정` row and open `알림`. Check that the push switch is drawn. On a phone use Back before the title to return to `설정`.

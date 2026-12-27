@@ -433,6 +433,10 @@ async function turnControls(page, step, where) {
     check(await send().isDisabled(), "보내기 is enabled while the reply streams on an empty field");
     const doing = box.locator(".agent-talk-form > button[data-testid=doing-line]");
     check((await doing.innerText()).trim() === "답하는 중", "the line above the field reads " + (await doing.innerText()));
+    if (page.viewportSize().width >= 900) {
+      const row = page.getByTestId("goal-talk-0");
+      check(await text(row.locator(".goal-agent-state")) === "답하는 중", "the agent row missed the reply");
+    }
     check(await box.getByTestId("talk-stop").isVisible(), "중단 does not show while the reply streams");
     check((await page.getByTestId("pinned-bar").count()) === 0, "a to-do strip shows during a turn");
     check((await box.getByTestId("after-this").count()) === 0, "이 다음에 shows on an empty field");
@@ -1390,6 +1394,12 @@ const drivers = {
   },
 
   async settings(page, step) {
+    await step("show current goals on the agents page in Settings", async () => {
+      await openApp(page, "#/settings/agents");
+      const doing = await text(page.getByTestId("settings-doing"));
+      check(doing.includes("릴리스 노트 정리") && !doing.includes("중단됨"), "current work reads " + doing);
+      return doing;
+    });
     const header = page.getByRole("banner");
     await step("open the profile menu from the owner's card; it starts on its notices row", async () => {
       await openApp(page, "#/talk");
@@ -2111,7 +2121,7 @@ const drivers = {
       await page.getByTestId("screen-me").waitFor();
       return new URL(page.url()).hash;
     });
-    if (wide) await step("Tab from Home to the folded goal list past the open recent screens", async () => {
+    if (wide) await step("Tab through recent screens to the folded goal list", async () => {
       await openApp(page, "#/talk");
       await page.getByTestId("goal-talk-1").getByRole("link").click();
       await page.getByTestId("agent-talk").waitFor();
@@ -2122,12 +2132,11 @@ const drivers = {
       const list = page.getByRole("region", { name: "최근 항목" });
       try { await list.waitFor(); } finally { await page.mouse.up(); }
       const clear = await iconName(await tabTo("nav-settings"), true);
+      await page.keyboard.press("Tab");
+      check(await list.getByRole("link").first().evaluate(el => el.matches(":focus-visible")), "Tab missed the first recent screen");
       const todos = await tabTo("home-todos");
-      const beside = await iconName(todos, false);
-      check(await list.isVisible(), "Tab closed the recent screens");
-      await page.keyboard.press("Escape");
-      await list.waitFor({ state: "detached" });
-      return { hash: new URL(page.url()).hash, clear, beside, afterEscape: await iconName(todos, true) };
+      check(!await list.isVisible(), "recent screens still cover the folded to-dos");
+      return { hash: new URL(page.url()).hash, clear, todos: await iconName(todos, true) };
     });
   },
 
@@ -2653,7 +2662,7 @@ const drivers = {
     });
     await step("attach a picture through the picker: a preview with a named remove button shows inside the composer, above the field", async () => {
       const chooser = page.waitForEvent("filechooser");
-      await box().getByRole("button", { name: "사진 붙이기" }).click();
+      await box().getByRole("button", { name: "파일 추가" }).click();
       await (await chooser).setFiles({ name: "화면.png", mimeType: "image/png", buffer: Buffer.from(PICTURE_PNG, "base64") });
       const preview = box().getByTestId("attach-picture");
       await preview.waitFor({ timeout: 5_000 });
@@ -2665,6 +2674,24 @@ const drivers = {
       });
       check(at.inside && at.above, "the previews are not inside the composer above the field: " + JSON.stringify(at));
       return "one preview, inside the composer, above the field";
+    });
+    await step("attach a CSV through the picker: a chip with its name; a file above 8 MiB adds none and is refused with a line", async () => {
+      const choose = async (name, mimeType, buffer) => {
+        const chooser = page.waitForEvent("filechooser");
+        await box().getByRole("button", { name: "파일 추가" }).click();
+        await (await chooser).setFiles({ name, mimeType, buffer });
+      };
+      await choose("합계.csv", "text/csv", Buffer.from("day,sum\n1,3\n"));
+      await box().getByTestId("attach-file").waitFor({ timeout: 5_000 });
+      await choose("backup.zip", "application/zip", Buffer.alloc(8 * 1024 * 1024 + 1));
+      const refusal = box().getByTestId("write-error");
+      await refusal.waitFor({ timeout: 5_000 });
+      check((await refusal.innerText()).trim() === "backup.zip · 파일 하나는 8MB까지", "the refusal reads " + (await refusal.innerText()));
+      const chips = await box().getByTestId("attach-file").allInnerTexts();
+      check(chips.length === 1 && chips[0].trim() === "합계.csv", "the file chips read " + JSON.stringify(chips));
+      await box().getByRole("button", { name: "합계.csv 빼기" }).click();
+      check((await box().getByTestId("attach-file").count()) === 0, "the removed file stayed");
+      return "chip 합계.csv, backup.zip refused, chip removed";
     });
     await step("type @: the list opens above the field; choosing a file adds a chip beside the preview and takes the @word out", async () => {
       const field = box().getByRole("textbox", { name: "메시지" });

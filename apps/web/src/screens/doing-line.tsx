@@ -1,5 +1,5 @@
 import { goalCounts } from "../../../client/src/model/card";
-import { shownGoal } from "../../../client/src/model/items";
+import { currentGoals, shownGoal } from "../../../client/src/model/items";
 import { agentColor, useApp } from "../ui/parts";
 import { useOpen, useSideNav } from "../ui/side-nav";
 import { W } from "../../../client/src/words";
@@ -15,7 +15,7 @@ export function DoingLine({ agent, turn }: { agent: string; turn: string | null 
   const { model } = useApp();
   const open = useOpen();
   const inChat = useSideNav().agent !== null;
-  const goals = model.agentGoals.find((each) => each.agent.id === agent)?.goals ?? [];
+  const goals = currentGoals(model.agentGoals, agent);
   const goal = shownGoal(goals, model.todos.rows), planned = goal ? progress(goal.item) : null;
   const keeper = model.agents.find((each) => each.id === agent);
   if (turn && !inChat) {

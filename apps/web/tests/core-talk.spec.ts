@@ -121,7 +121,7 @@ test("a picture and a file named with @ reach the core, and the message shows bo
     await expect(talk.getByTestId("talk-loading")).toHaveCount(0);
 
     const chooser = page.waitForEvent("filechooser");
-    await talk.getByRole("button", { name: "사진 붙이기" }).click();
+    await talk.getByRole("button", { name: "파일 추가" }).click();
     await (await chooser).setFiles({ name: "plan.png", mimeType: "image/png", buffer: PNG });
     await expect(talk.getByTestId("attach-picture")).toHaveCount(1);
 

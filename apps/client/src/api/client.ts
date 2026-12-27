@@ -71,6 +71,7 @@ export type Routes = {
 export type RouteName = keyof Routes;
 
 export const BOARD_BASE = "/api/lina", NOTICE_PAGE = 100, FINAL_LIMIT = 50, ITEMS_PATH = `${BOARD_BASE}/goals/items`, ITEMS_CHECK_PATH = `${ITEMS_PATH}/check`;
+export const LARGE_FILES_PATH = `${BOARD_BASE}/large-files`; export type LargeFileThreshold = Platform["schemas"]["LargeFileThreshold"];
 export const SETTINGS_PATH = `${BOARD_BASE}/settings`, SETTINGS_ROLLBACK_PATH = `${SETTINGS_PATH}/rollback`;
 export const SETTINGS_HISTORY = { recent: "5", all: "500" } as const;
 /** Answers a device that has no token yet, so it stands beside the paths that need one. */

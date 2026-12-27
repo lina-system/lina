@@ -3,25 +3,28 @@ import type { AgentTalkHistory, TalkPart } from "../../../client/src/api/client"
 import { useApp } from "../ui/parts";
 import { W } from "../../../client/src/words";
 
-// What the owner attaches to a message besides its text: pictures and references (docs/design/chat.md, Composer).
+// What the owner attaches to a message besides its text: pictures, files and references (docs/design/chat.md, Composer).
 
-/** The core refuses more than 20 MiB of pictures as sent, which is the data URLs' length. */
-export const MAX_PICTURE_CHARS = 20 * 1024 * 1024;
+/** The core refuses more than 20 MiB of pictures and files together as sent: the data URLs' and the base64's length. */
+export const MAX_ATTACHED_CHARS = 20 * 1024 * 1024;
 const REFERENCE_DEBOUNCE_MS = 150;
 
 export interface Picture { readonly id: number; readonly url: string; }
+/** A file goes out as its name, its media type and its bytes in base64. */
+export interface AttachedFile { readonly id: number; readonly name: string; readonly media_type: string; readonly data: string; }
 export interface PastedText { readonly id: number; readonly text: string; readonly source?: string; }
 /** A view (lina#26) is sent by its id and shown by its title, which never goes to the core. */
 export type Reference = { readonly kind: "file" | "url"; readonly target: string } | { readonly kind: "view"; readonly target: string; readonly title: string };
 const nameOf = (reference: Reference) => (reference.kind === "view" ? reference.title : reference.target);
-export interface Attached { readonly pictures: readonly Picture[]; readonly references: readonly Reference[]; readonly pasted?: readonly PastedText[]; }
+export interface Attached { readonly pictures: readonly Picture[]; readonly references: readonly Reference[]; readonly pasted?: readonly PastedText[]; readonly files?: readonly AttachedFile[]; }
 export const NO_ATTACHED: Attached = { pictures: [], references: [], pasted: [] };
-export const hasAttached = (attached: Attached) => attached.pictures.length > 0 || attached.references.length > 0 || (attached.pasted?.length ?? 0) > 0;
+export const hasAttached = (attached: Attached) => attached.pictures.length > 0 || attached.references.length > 0 || (attached.pasted?.length ?? 0) > 0 || (attached.files?.length ?? 0) > 0;
 
-/** In the order the core reads them: the text, then the pictures, then the references, then pasted blocks. */
+/** In the order the core reads them: the text, then the pictures, the files, the references, then pasted blocks. */
 export const partsOf = (text: string, attached: Attached): TalkPart[] => [
   ...(text ? [{ type: "text" as const, text }] : []),
   ...attached.pictures.map((picture) => ({ type: "image" as const, url: picture.url })),
+  ...(attached.files ?? []).map(({ name, media_type, data }) => ({ type: "file" as const, name, media_type, data })),
   ...attached.references.map((reference) => ({ type: "reference" as const, kind: reference.kind, target: reference.target })),
   ...(attached.pasted ?? []).map((block) => ({ type: "pasted" as const, text: block.text, ...(block.source ? { source: block.source } : {}) })),
 ];
@@ -44,6 +47,7 @@ export type Shown =
 
 export const shownOfSent = (attached: Attached): Shown[] => [
   ...attached.pictures.map((picture): Shown => ({ kind: "sent-picture", url: picture.url })),
+  ...(attached.files ?? []).map((file): Shown => ({ kind: "file", name: file.name })),
   ...attached.references.map((reference): Shown => (reference.kind === "view" ? { kind: "view", id: reference.target } : { kind: "reference", reference: reference.kind, target: reference.target })),
   ...(attached.pasted ?? []).map((block): Shown => ({ kind: "pasted", preview: pastedPreview(block.text) })),
 ];
@@ -62,7 +66,7 @@ export function shownOfHistory(message: AgentTalkHistory["messages"][number]): S
 }
 
 // A reload brings pictures back with their ids, so each page counts on from the time it opened, above any earlier id.
-let pictureIds = Date.now();
+let attachedIds = Date.now();
 const readDataUrl = (file: File) => new Promise<string>((resolve, reject) => {
   const reader = new FileReader();
   reader.onload = () => resolve(String(reader.result));
@@ -70,21 +74,44 @@ const readDataUrl = (file: File) => new Promise<string>((resolve, reject) => {
   reader.readAsDataURL(file);
 });
 
-/** The pictures among these files, as data URLs; one that cannot be read is left out. */
-export async function readPictures(files: readonly File[]): Promise<string[]> {
-  const read = await Promise.allSettled(files.filter((file) => file.type.startsWith("image/")).map(readDataUrl));
-  return read.flatMap((each) => (each.status === "fulfilled" ? [each.value] : []));
+const isPicture = (file: File) => file.type.startsWith("image/");
+interface ReadFiles { readonly pictures: readonly string[]; readonly files: readonly Omit<AttachedFile, "id">[]; readonly refused: readonly string[]; }
+
+/** Reads what was chosen, pasted or dropped. `refused` has a line for each file above the core's limit for one file, which
+ *  is never read, for each that the browser cannot read, such as a folder, and for each file while that limit is unknown. */
+export async function readFiles(chosen: readonly File[], fileLimit: () => Promise<number | null>): Promise<ReadFiles> {
+  const limit = chosen.every(isPicture) ? Infinity : await fileLimit();
+  const pictures: string[] = [], files: Omit<AttachedFile, "id">[] = [], refused: string[] = [];
+  const read = await Promise.allSettled(chosen.map((file) => (isPicture(file) || (limit !== null && file.size <= limit) ? readDataUrl(file) : null)));
+  read.forEach((each, index) => {
+    const file = chosen[index];
+    if (each.status === "rejected" || (each.value === null && limit === null)) refused.push(W.readFailed(file.name));
+    else if (each.value === null) refused.push(W.talkFileTooLarge(file.name, Math.floor(limit! / 1024 / 1024)));
+    else if (isPicture(file)) pictures.push(each.value);
+    // An empty file reads as `data:` in some browsers, with no comma.
+    else files.push({ name: file.name, media_type: file.type || "application/octet-stream", data: each.value.split(",")[1] ?? "" });
+  });
+  return { pictures, files, refused };
 }
 
-/** Adds the pictures that fit under the core's limit; `refused` is true when one did not. */
-export function withPictures(attached: Attached, urls: readonly string[]): { readonly attached: Attached; readonly refused: boolean } {
-  let total = attached.pictures.reduce((sum, picture) => sum + picture.url.length, 0), refused = false;
-  const added: Picture[] = [];
-  for (const url of urls) {
-    if (total + url.length > MAX_PICTURE_CHARS) { refused = true; continue; }
-    total += url.length; added.push({ id: ++pictureIds, url });
+/** Adds the pictures and files that fit under the core's limit for a message; `refused` has the reasons for the rest. */
+export function withFiles(attached: Attached, read: ReadFiles): { readonly attached: Attached; readonly refused: readonly string[] } {
+  const pictures = [...attached.pictures], files = [...(attached.files ?? [])], refused = new Set(read.refused);
+  let total = pictures.reduce((sum, { url }) => sum + url.length, 0) + files.reduce((sum, { data }) => sum + data.length, 0);
+  const fits = (length: number) => {
+    if (total + length > MAX_ATTACHED_CHARS) return false;
+    total += length;
+    return true;
+  };
+  for (const url of read.pictures) {
+    if (fits(url.length)) pictures.push({ id: ++attachedIds, url });
+    else refused.add(files.length ? W.talkAttachedTooLarge : W.talkPicturesTooLarge);
   }
-  return { attached: added.length ? { ...attached, pictures: [...attached.pictures, ...added] } : attached, refused };
+  for (const file of read.files) {
+    if (fits(file.data.length)) files.push({ id: ++attachedIds, ...file });
+    else refused.add(W.talkAttachedTooLarge);
+  }
+  return { attached: { ...attached, pictures, files }, refused: [...refused] };
 }
 
 export const withReference = (attached: Attached, reference: Reference): Attached =>
@@ -93,7 +120,7 @@ export const withReference = (attached: Attached, reference: Reference): Attache
 export const withPasted = (attached: Attached, text: string, source = "clipboard"): Attached => {
   const trimmed = text.trim();
   if (!trimmed) return attached;
-  return { ...attached, pasted: [...(attached.pasted ?? []), { id: ++pictureIds, text: trimmed, source }] };
+  return { ...attached, pasted: [...(attached.pasted ?? []), { id: ++attachedIds, text: trimmed, source }] };
 };
 
 /** The word at the caret when it starts with `@`: where it stands in the text and what was typed after the `@`. */
@@ -147,7 +174,7 @@ export function useReferenceEntries(agent: string, query: string | null): readon
 }
 
 const Glyph = ({ d }: { d: string }) => <svg viewBox="0 0 24 24" aria-hidden="true"><path d={d} fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /></svg>;
-export const PictureGlyph = () => <Glyph d="M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M9 9.5h.01" />;
+export const AddGlyph = () => <Glyph d="M5 12h14M12 5v14" />;
 const FileGlyph = () => <Glyph d="M7 3h7l4 4v14H7zM14 3v4h4" />;
 const LinkGlyph = () => <Glyph d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" />;
 const CloseGlyph = () => <Glyph d="M6 6l12 12M18 6L6 18" />;
@@ -164,7 +191,7 @@ function Chip({ kind, label, remove, testid }: { kind: Reference["kind"] | null;
   );
 }
 
-/** Above the text row, inside the composer: a small preview of each picture and a chip of each reference, each with its remove button. */
+/** Above the text row, inside the composer: a small preview of each picture and a chip of each file and reference, each with its remove button. */
 export function AttachedRow({ attached, onChange }: { attached: Attached; onChange: (next: Attached) => void }) {
   if (!hasAttached(attached)) return null;
   return (
@@ -174,6 +201,10 @@ export function AttachedRow({ attached, onChange }: { attached: Attached; onChan
           <img src={picture.url} alt={W.talkPictureNo(index + 1)} />
           <button type="button" class="talk-thumb-remove" aria-label={W.talkRemovePicture(index + 1)} onClick={() => onChange({ ...attached, pictures: attached.pictures.filter((each) => each !== picture) })}><CloseGlyph /></button>
         </div>
+      ))}
+      {(attached.files ?? []).map((file) => (
+        <Chip key={`attached:${file.id}`} kind="file" label={file.name} testid="attach-file"
+          remove={{ label: W.talkRemoveReference(file.name), onClick: () => onChange({ ...attached, files: (attached.files ?? []).filter((each) => each !== file) }) }} />
       ))}
       {attached.references.map((reference) => (
         <Chip key={`${reference.kind}:${reference.target}`} kind={reference.kind} label={nameOf(reference)} testid="attach-chip"
@@ -227,7 +258,7 @@ function KeptPicture({ agent, message, position, version, number }: { agent: str
   return <img class="talk-picture" src={shown} alt={W.talkSentPicture(number)} decoding="async" data-testid="talk-picture" />;
 }
 
-/** The pictures and the references of a sent message, under its words. */
+/** The pictures, the files and the references of a sent message, under its words. */
 export function SentAttachments({ agent, shown }: { agent: string | null; shown: readonly Shown[] }) {
   const pictures = shown.filter((each) => each.kind === "sent-picture" || each.kind === "kept-picture"), chips = shown.filter((each) => each.kind === "reference" || each.kind === "file" || each.kind === "view" || each.kind === "pasted");
   return (
@@ -241,7 +272,7 @@ export function SentAttachments({ agent, shown }: { agent: string | null; shown:
       ) : null}
       {chips.length ? (
         <div class="talk-chips">
-          {chips.map((each, index) => each.kind === "file" ? <Chip key={index} kind={null} label={each.name} testid="talk-chip" /> : each.kind === "reference" ? <Chip key={index} kind={each.reference} label={each.target} testid="talk-chip" /> : each.kind === "view" ? <Chip key={index} kind={null} label={W.talkViewReference} testid="talk-chip" /> : each.kind === "pasted" ? <Chip key={index} kind={null} label={each.preview} testid="talk-chip" /> : null)}
+          {chips.map((each, index) => each.kind === "file" ? <Chip key={index} kind="file" label={each.name} testid="talk-chip" /> : each.kind === "reference" ? <Chip key={index} kind={each.reference} label={each.target} testid="talk-chip" /> : each.kind === "view" ? <Chip key={index} kind={null} label={W.talkViewReference} testid="talk-chip" /> : each.kind === "pasted" ? <Chip key={index} kind={null} label={each.preview} testid="talk-chip" /> : null)}
         </div>
       ) : null}
     </div>

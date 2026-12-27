@@ -12,7 +12,7 @@ const rectOf = (target: Locator) => target.evaluate((el) => { const { left, righ
 
 async function pick(page: Page, name = "화면.png") {
   const chooser = page.waitForEvent("filechooser");
-  await page.getByRole("button", { name: "사진 붙이기" }).click();
+  await page.getByRole("button", { name: "파일 추가" }).click();
   await (await chooser).setFiles({ name, mimeType: "image/png", buffer: PNG });
 }
 
@@ -110,6 +110,38 @@ test.describe("pictures and @ in the write field", () => {
     const sent = await rectOf(mine.getByTestId("talk-picture")), now2 = await rectOf(composer);
     expect(sent.bottom).toBeLessThanOrEqual(now2.top);
     await expect(talk.getByTestId("talk-reply").last()).toContainText("알려 드릴게요.", { timeout: 10_000 });
+  });
+
+  test("a chosen CSV and a dropped PDF show as chips above the field and go out with the message, and a file above the limit is refused with a line", async ({ page }) => {
+    await gotoSynthetic(page, "#/talk/ag-1");
+    const talk = page.getByTestId("agent-talk"), field = talk.getByRole("textbox", { name: "메시지" }), composer = talk.locator(".agent-talk-form");
+    const choose = async (name: string, mimeType: string, buffer: Buffer) => {
+      const chooser = page.waitForEvent("filechooser");
+      await talk.getByRole("button", { name: "파일 추가" }).click();
+      await (await chooser).setFiles({ name, mimeType, buffer });
+    };
+    await choose("합계.csv", "text/csv", Buffer.from("day,sum\n1,3\n"));
+    const dropped = await page.evaluateHandle(() => { const data = new DataTransfer(); data.items.add(new File(["%PDF-1.4"], "contract.pdf", { type: "application/pdf" })); return data; });
+    await composer.dispatchEvent("drop", { dataTransfer: dropped });
+    const chips = talk.getByTestId("attach-file");
+    await expect(chips).toHaveText(["합계.csv", "contract.pdf"]);
+    await expect(chips.first().getByRole("button", { name: "합계.csv 빼기" })).toBeVisible();
+    const row = await rectOf(talk.getByTestId("attach-row")), box = await rectOf(composer), input = await rectOf(field);
+    expect(row.left).toBeGreaterThanOrEqual(box.left);
+    expect(row.right).toBeLessThanOrEqual(box.right);
+    expect(row.bottom).toBeLessThanOrEqual(input.top + 1);
+
+    await choose("backup.zip", "application/zip", Buffer.alloc(8 * 1024 * 1024 + 1));
+    await expect(talk.getByTestId("write-error")).toHaveText("backup.zip · 파일 하나는 8MB까지");
+    await expect(chips).toHaveCount(2);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+    await field.fill("이 파일 봐 주세요");
+    await talk.getByRole("button", { name: "보내기" }).click();
+    const mine = talk.getByTestId("talk-mine").filter({ hasText: "이 파일 봐 주세요" });
+    await expect(mine.getByTestId("talk-chip")).toHaveText(["합계.csv", "contract.pdf"]);
+    await expect(talk.getByTestId("attach-row")).toHaveCount(0);
+    await expect(talk.getByTestId("write-error")).toHaveCount(0);
   });
 
   test("the arrow keys and Enter choose from the list, and a chip's remove button takes it away", async ({ page }) => {

@@ -172,15 +172,15 @@ const reopened = async (extra: readonly Kept[]) => {
 };
 const asks = { role: "user", content: "부탁해요", state: "complete" };
 
-test("the agent's note on the kind of task is no step, and its label shows only when the turn started something (lina#2954)", async () => {
+test("the agent's note on the kind of task is no step, and its label goes when the turn made no other call (lina#2954)", async () => {
   const note = usedTool("kind", "other", "write"), read = usedTool("read", "reading_a_file", "notes.md");
   const talk = await reopened([
     asks, { role: "assistant", content: "말로만 답했어요.", kind_label: "운영 처리하기", tools: [note] },
-    asks, { role: "assistant", content: "읽기만 했어요.", kind_label: "운영 처리하기", tools: [note, read, usedTool("bash", "running_a_command", "rm x", "failed")] },
+    asks, { role: "assistant", content: "읽기만 했어요.", kind_label: "운영 처리하기", tools: [note, read] },
     asks, { role: "assistant", content: "먼저 볼게요.", tools: [note] }, { role: "assistant", content: "명령을 돌렸어요.", kind_label: "운영 처리하기", tools: [usedTool("bash", "running_a_command", "ls")] },
   ]);
-  expect(talk.getAllByTestId("kind-label").map((l) => l.closest("[data-testid=talk-reply]")?.querySelector(".talk-bubble")?.textContent)).toEqual(["명령을 돌렸어요."]);
-  expect(talk.getAllByTestId("tool-steps").map((s) => s.querySelector(".steps-title, .step-name")?.textContent)).toEqual(["파일 보기 외 1개", "명령 실행"]);
+  expect(talk.getAllByTestId("kind-label").map((l) => l.closest("[data-testid=talk-reply]")?.querySelector(".talk-bubble")?.textContent)).toEqual(["읽기만 했어요.", "명령을 돌렸어요."]);
+  expect(talk.getAllByTestId("tool-steps").map((s) => s.querySelector(".steps-title, .step-name")?.textContent)).toEqual(["파일 보기", "명령 실행"]);
 });
 
 test("a live note on the kind of task shows no step while it runs or after (lina#2954)", async () => {
