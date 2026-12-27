@@ -234,6 +234,41 @@ def test_dev_green_status(run, red, labels, checks, expected):
     assert len(status.description) <= gate.DESCRIPTION_LIMIT
 
 
+@pytest.mark.parametrize("old,new,extra,expected", [
+    ({}, {}, [], "success"),
+    ({"conclusion": "failure"}, {}, [], "failure"),
+    ({"conclusion": "timed_out"}, {}, [], "failure"),
+    ({}, {"conclusion": "skipped"}, [], "failure"),
+    ({}, {"head_sha": OLD}, [], "failure"),
+    ({}, {"name": "Another review"}, [], "failure"),
+    ({}, {"app_id": 42}, [], "failure"),
+    ({}, {"completed_at": None}, [], "failure"),
+    ({"completed_at": None}, {}, [], "failure"),
+    ({"completed_at": "2026-12-27T17:33:20Z"}, {}, [], "failure"),
+    ({"completed_at": "2026-12-27T17:34:00Z"}, {}, [], "failure"),
+    ({}, {"started_at": "2026-12-27T17:20:00Z"}, [], "failure"),
+    ({}, {}, [_check("Build", "failure")], "failure"),
+    ({}, {}, [_check("Review / Automated review", None, "in_progress")], "pending"),
+])
+def test_repair_requires_a_later_success_for_the_cancelled_check(old, new, extra, expected):
+    review = dict(_check("Review / Automated review"), head_sha=HEAD, app_id=15368)
+    cancelled = dict(review, conclusion="cancelled", started_at="2026-12-27T17:30:43Z", completed_at="2026-12-27T17:30:44Z")
+    passed = dict(review, started_at="2026-12-27T17:31:00Z", completed_at="2026-12-27T17:33:20Z")
+    checks = [_check("Lint"), cancelled | old, passed | new, *extra]
+    for order in (checks, checks[::-1]):
+        status = gate.dev_green_status(DEV_RED, frozenset({"Lint"}), frozenset({"main-red-fix"}), order, trunk="main")
+        assert status.state == expected
+
+
+@pytest.mark.parametrize("result", ["failure", "cancelled"])
+def test_a_conflicting_result_cannot_prove_the_red_job_was_fixed(result):
+    lint = dict(_check("Lint"), head_sha=HEAD, app_id=15368)
+    passed = dict(lint, started_at="2026-12-27T17:30:00Z", completed_at="2026-12-27T17:31:00Z")
+    blocked = dict(lint, conclusion=result, started_at="2026-12-27T17:32:00Z", completed_at="2026-12-27T17:33:00Z")
+    status = gate.dev_green_status(DEV_RED, frozenset({"Lint"}), frozenset({"main-red-fix"}), [blocked, passed], trunk="main")
+    assert status.state == "failure"
+
+
 def _run(conclusion: str | None, status: str = "completed", sha: str = "a" * 40) -> dict[str, Any]:
     return {"id": 1, "status": status, "conclusion": conclusion, "head_sha": sha}
 
