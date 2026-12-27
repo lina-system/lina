@@ -22,7 +22,7 @@
       "group": "module",
       "name": "코어 기반과 프시케 연결",
       "alias": "Foundation",
-      "role": "코어를 시작하고 프시케에 연결한다. 새 크레이트는 `lina-psyche-bridge`와 `lina-api`, 실행 파일은 `lina-core`다. forge는 프시케로 옮긴다. 지금은 빌드할 수 없다.",
+      "role": "코어를 시작하고 프시케에 연결한다. 새 `lina-core`는 `lina-psyche-bridge`와 `lina-api`로 오프라인 점검만 한다. forge는 프시케로 옮긴다.",
       "live_paths": [
         "core/Cargo.toml",
         "core/build.rs",
@@ -38,7 +38,12 @@
         "core/src/cli/",
         "core/src/forge.rs",
         "core/src/forge/",
-        "core/tests/"
+        "core/tests/",
+        "crates/Cargo.toml",
+        "crates/Cargo.lock",
+        "crates/lina-psyche-bridge/",
+        "crates/lina-api/",
+        "apps/lina-core/"
       ],
       "ignore_paths": [
         "core/src/application/intake/",
@@ -56,7 +61,9 @@
         "core/src/talk/",
         "core/src/goals.rs",
         "core/src/goals/",
-        "core/src/artifacts.rs"
+        "core/src/artifacts.rs",
+        "crates/lina-talk/",
+        "crates/lina-goals/"
       ],
       "ignore_paths": []
     },
@@ -68,7 +75,10 @@
       "role": "누구의 요청인지 확인하고 승인과 비밀값을 지킨다. 새 크레이트는 `lina-identity`, `lina-permissions`, `lina-vault`다.",
       "live_paths": [
         "core/src/permissions.rs",
-        "core/src/permissions/"
+        "core/src/permissions/",
+        "crates/lina-identity/",
+        "crates/lina-permissions/",
+        "crates/lina-vault/"
       ],
       "ignore_paths": []
     },
@@ -82,7 +92,9 @@
         "core/src/channels/",
         "core/src/capture/",
         "core/src/application/intake.rs",
-        "core/src/application/intake/"
+        "core/src/application/intake/",
+        "crates/lina-channels/",
+        "crates/lina-capture/"
       ],
       "ignore_paths": []
     },
@@ -91,9 +103,11 @@
       "group": "module",
       "name": "제품 정의",
       "alias": "Agents",
-      "role": "지금은 워커 지시와 보고 형식만 있다. 에이전트 정의와 말투도 이곳에 모은다. 공통 지시와 실행 도구는 프시케가 관리한다.",
+      "role": "리나의 제품 정의, 기본 지시문과 워커 지시를 둔다. 제품 정의에는 아직 리나 한 명만 있다. 공통 지시와 실행 도구는 프시케가 관리한다.",
       "live_paths": [
-        "agents/"
+        "agents/",
+        "agents/product/",
+        "agents/prompts/base/"
       ],
       "ignore_paths": []
     },
@@ -102,13 +116,15 @@
       "group": "module",
       "name": "기기와 실행",
       "alias": "Services",
-      "role": "노드, 텔레그램, 브라우저와 macOS 도우미를 새 apps/로 모은다. 노드와 텔레그램은 코어 연결 전이라 실행할 수 없다.",
+      "role": "노드, 텔레그램, 브라우저와 macOS 도우미를 새 apps/로 모은다. 새 노드와 텔레그램은 오프라인 점검만 되고 코어에 연결되지 않았다.",
       "live_paths": [
         "services/node/",
         "services/telegram/",
         "services/browser/",
         "services/helper/macos/",
-        "core/src/platform/nodes/"
+        "core/src/platform/nodes/",
+        "apps/lina-node/",
+        "apps/lina-telegram/"
       ],
       "ignore_paths": []
     },
@@ -133,7 +149,8 @@
       "alias": "Contracts",
       "role": "앱의 요청과 응답 형식, 모듈의 의존 규칙을 정한다. 새 크레이트는 `lina-contract`다. 실행 통신 규격은 프시케가 관리한다.",
       "live_paths": [
-        "contracts/"
+        "contracts/",
+        "crates/lina-contract/"
       ],
       "ignore_paths": []
     },
@@ -195,7 +212,7 @@
         "0032",
         "0035"
       ],
-      "status": "planned",
+      "status": "in_progress",
       "dialogue": "aligned",
       "scene": "빈 저장소에서 서버를 시작하고 앱으로 보낸 첫 질문과 답을 다시 연 대화에서 확인한다.",
       "must_keep": [
@@ -209,7 +226,7 @@
         "다른 제품용 예시 코어를 띄워 리나의 대화가 동작한다고 판정한다.",
         "앱 예제 데이터만으로 실제 서버와의 대화 검사를 대신한다."
       ],
-      "current_gap": "코어가 프시케로 옮긴 모듈을 찾지 못해 시작할 수 없다. 새 crates/는 아직 없고 제품 전용 스키마 지원도 필요하다. 세계를 켜고 꺼도 목표와 알림이 같은지 확인해야 한다.",
+      "current_gap": "새 코어는 메모리 조립 시험까지, 일곱 도메인의 표는 PG18 시험까지 통과했다. 프시케 실행 환경 연결과 실제 서버 기동(#3110, #3115)이 남았다. 세계를 켜고 꺼도 목표와 알림이 같은지도 확인해야 한다.",
       "evidence": [
         "psyche-boundary"
       ],
@@ -219,7 +236,10 @@
         "Cargo.lock",
         "core/",
         "scripts/mock-core.sh",
-        "apps/web/tests/core-talk.spec.ts"
+        "apps/web/tests/core-talk.spec.ts",
+        "crates/",
+        "apps/lina-core/",
+        "agents/product/"
       ],
       "ignore_paths": [],
       "done_when": [
@@ -275,7 +295,7 @@
         "조회할 때마다 새 목표를 만든다.",
         "대화가 워커를 직접 실행하거나 예약이 끝날 때까지 다른 질문을 막는다."
       ],
-      "current_gap": "새 코어 연결 전이라 재현할 수 없다. 멈춘 목표의 카드 다섯 장이 다른 목표의 시작을 막는다. 이룰 수 없는 목표를 끝내거나 같은 일을 한 목표로 합치는 방법이 없다.",
+      "current_gap": "새 목표 규칙은 메모리에서만 시험했고 실제 대화로 재현할 수 없다. 기존 코드에서는 멈춘 목표의 카드 다섯 장이 다른 목표를 막는다. 이룰 수 없는 목표를 끝내거나 같은 일을 합치는 방법도 없다.",
       "evidence": [
         "paper-d06-goals"
       ],
@@ -285,7 +305,10 @@
         "core/src/goals/",
         "core/src/adapters/",
         "core/tests/conversations/",
-        "core/tests/goal_suite/"
+        "core/tests/goal_suite/",
+        "crates/lina-talk/",
+        "crates/lina-goals/",
+        "crates/lina-api/"
       ],
       "ignore_paths": [],
       "done_when": [
@@ -333,7 +356,7 @@
         "워커가 성공했다고 쓰면 파일이 없어도 자동으로 목표를 닫는다.",
         "열리지 않는 증거를 성공이나 실패로 단정한다."
       ],
-      "current_gap": "코어 테스트를 실행할 수 없다. 끝난 목표가 0/1로 보이고, 쓰인 값이 틀렸다고 밝혀져도 결과를 다시 보지 않는다. 판본별 전달, 확인, 검토, 승인 증거도 따로 남지 않는다.",
+      "current_gap": "새 규칙은 확인한 증거와 담당자 판단이 모두 있어야 완료하지만 메모리에서만 시험했다. 끝난 목표의 0/1 표시, 틀린 값이 밝혀진 뒤의 재검토와 판본별 전달·검토·승인 증거가 남았다.",
       "evidence": [
         "paper-v01-correction"
       ],
@@ -341,7 +364,9 @@
       "live_paths": [
         "core/src/goals/",
         "core/src/artifacts.rs",
-        "core/tests/goal_suite/"
+        "core/tests/goal_suite/",
+        "crates/lina-goals/",
+        "crates/lina-api/"
       ],
       "ignore_paths": [],
       "done_when": [
@@ -387,7 +412,7 @@
         "연결이 끊긴 요청을 실패로 처리하고 재시작할 때 다시 보낸다.",
         "인계하는 순간 이전 담당자의 승인까지 넘긴다."
       ],
-      "current_gap": "결과가 불분명한 메일을 보낸편지함에서 찾지 않고, 되돌리기가 외부 보관함에 닿지 않는다. 화면 이름이 섞인 \"네\"는 카드만 닫는다. 에이전트 계정의 반복 발송 위임과 철회도 없다.",
+      "current_gap": "승인, 결과 미확인, 반복 발송 위임과 철회 규칙은 메모리에서만 시험했다. 실제 발송과 보낸편지함 확인, 외부 보관함 되돌리기가 없다. 화면 이름이 섞인 \"네\"는 카드만 닫는다.",
       "evidence": [
         "paper-v01-glasses",
         "paper-m01-phone",
@@ -398,7 +423,10 @@
         "core/src/permissions/",
         "core/src/goals/",
         "core/tests/goal_suite/",
-        "core/tests/transfer_general.rs"
+        "core/tests/transfer_general.rs",
+        "crates/lina-permissions/",
+        "crates/lina-goals/",
+        "crates/lina-api/"
       ],
       "ignore_paths": [],
       "done_when": [
@@ -437,13 +465,14 @@
         "건너뛴 단계의 결과가 없는데도 뒤 단계를 실행한다.",
         "사람이 건너뛴 단계를 직접 지울 때까지 목표를 열어 둔다."
       ],
-      "current_gap": "기존 코드가 이 규칙대로 작성돼 있다. 코어 테스트를 실행할 수 없어 새 코어에서의 동작은 확인하지 못했다.",
+      "current_gap": "새 lina-goals가 건너뛰기와 정정 뒤 재평가를 메모리 시험으로 확인했다. 건너뛴 이유가 목표 카드에 보이는지는 실제 서버 연결 뒤 확인해야 한다.",
       "evidence": [],
       "target_repo": "lina-system/lina",
       "live_paths": [
         "core/src/goals/",
         "core/tests/goals_suite/multi_step.rs",
-        "core/tests/goal_suite/multi_step.rs"
+        "core/tests/goal_suite/multi_step.rs",
+        "crates/lina-goals/"
       ],
       "ignore_paths": [],
       "done_when": [
@@ -475,7 +504,7 @@
         "카드에 대기 중이라고만 적고 사용자에게 알리지 않는다.",
         "로그인 하나가 풀렸다고 목표 전체를 멈춘다."
       ],
-      "current_gap": "막힌 단계만 기다리는 코드는 있다. 해결을 요청하는 질문이나 알림을 만드는 코드는 찾지 못했다. 코어 연결 후 실제 알림과 재개를 확인해야 한다.",
+      "current_gap": "새 lina-goals가 해결 요청과 알림을 한 번씩 만들고 막힌 단계만 이어 가는 규칙을 메모리에서 시험했다. 실제 알림 발송과 로그인 뒤 재개는 서버 연결 뒤 확인해야 한다.",
       "evidence": [
         "paper-d06-goals"
       ],
@@ -483,7 +512,9 @@
       "live_paths": [
         "core/src/goals/",
         "core/tests/goals_suite/multi_step.rs",
-        "core/tests/goal_suite/multi_step.rs"
+        "core/tests/goal_suite/multi_step.rs",
+        "crates/lina-goals/",
+        "crates/lina-api/"
       ],
       "ignore_paths": [],
       "done_when": [
@@ -505,7 +536,7 @@
         "0011",
         "0014"
       ],
-      "status": "planned",
+      "status": "in_progress",
       "dialogue": "aligned",
       "scene": "다른 에이전트에게 견적 비교를 맡긴다. 돌아온 최저가가 예산 안이면 따로 확인하는 단계 없이 예약 단계를 시작한다.",
       "must_keep": [
@@ -517,13 +548,16 @@
         "맡긴 단계마다 결과를 옮겨 적는 확인 단계를 따로 둔다.",
         "상대 에이전트의 마지막 문장을 결과값으로 추측해 쓴다."
       ],
-      "current_gap": "구현 변경이 필요하다. 지금 코드는 맡긴 단계의 결과값 선언을 거절하고, 결과를 쓰려면 중간 확인 단계를 요구한다.",
+      "current_gap": "새 lina-contract와 lina-goals가 결과값을 확인해 다음 조건에 바로 쓰는 규칙을 메모리에서 시험했다. 실제 에이전트의 결과 전달과 카드의 실패 이유 표시는 남았다.",
       "evidence": [],
       "target_repo": "lina-system/lina",
       "live_paths": [
         "core/src/goals/",
         "core/tests/goals_suite/multi_step.rs",
-        "core/tests/goals_suite/handoff.rs"
+        "core/tests/goals_suite/handoff.rs",
+        "crates/lina-contract/",
+        "crates/lina-goals/",
+        "crates/lina-api/"
       ],
       "ignore_paths": [],
       "done_when": [
@@ -543,7 +577,7 @@
         "paper"
       ],
       "adrs": [],
-      "status": "planned",
+      "status": "in_progress",
       "dialogue": "needed",
       "scene": "매주 가격을 조사하는 정기 작업을 끈다. 다음 예약과 대기 중인 조사뿐 아니라 이 작업이 열어 둔 목표도 멈춘다.",
       "must_keep": [
@@ -557,7 +591,7 @@
         "다음 예약만 끄고 이미 줄 선 실행은 그대로 시작한다.",
         "같은 대화에 있다는 이유로 정기 작업과 상관없는 목표까지 멈춘다."
       ],
-      "current_gap": "멈춰도 줄 선 실행과 목표가 남는다. 맡은 일 목록, 밀린 확인 알림, 기간별 예산이 없다. 먼저 해 본 준비를 언제 정기 작업으로 올리고 멈출지도 정해야 한다.",
+      "current_gap": "멈추면 줄 선 실행과 연 목표도 멈추는 규칙은 메모리에서만 시험했다. 맡은 일 목록, 밀린 확인 알림과 기간별 예산이 없다. 먼저 해 본 준비를 언제 정기 작업으로 올릴지도 정해야 한다.",
       "evidence": [
         "paper-v01-morning",
         "paper-d01-home"
@@ -566,7 +600,9 @@
       "live_paths": [
         "core/src/platform/scheduler/",
         "core/src/adapters/tools/routine_set.rs",
-        "core/src/goals/"
+        "core/src/goals/",
+        "crates/lina-goals/",
+        "crates/lina-api/"
       ],
       "ignore_paths": [],
       "done_when": [
@@ -603,7 +639,7 @@
       "adrs": [
         "0003"
       ],
-      "status": "planned",
+      "status": "in_progress",
       "dialogue": "needed",
       "scene": "링크 하나를 직접 저장하고 화면 글자는 자동으로 수집했다. 한 달 뒤 화면 원문은 지워지고 저장한 링크는 남아 있다.",
       "must_keep": [
@@ -616,13 +652,14 @@
         "직접 넣은 글과 자동 수집한 글에 같은 보관 기간을 적용한다.",
         "원문이 만료될 때 요약과 기록까지 지운다."
       ],
-      "current_gap": "출처 등록과 읽은 구간 기록은 일부 있다. 파일 보관, 글 추출, 기간이 지난 원문 삭제와 잊기는 없다. 원문이 만료된 뒤 앱·사이트별로 잊는 방식을 먼저 정해야 한다.",
+      "current_gap": "30일 만료와 사건 하나를 잊는 규칙은 메모리에서만 시험했다. 실제 파일 보관과 삭제, 글 추출이 없다. 원문이 만료된 뒤 앱·사이트별로 잊는 방식을 먼저 정해야 한다.",
       "evidence": [],
       "target_repo": "lina-system/lina",
       "live_paths": [
         "core/src/capture/",
         "core/tests/capture.rs",
-        "contracts/openapi/capture.yaml"
+        "contracts/openapi/capture.yaml",
+        "crates/lina-capture/"
       ],
       "ignore_paths": [],
       "done_when": [
@@ -682,7 +719,8 @@
       "live_paths": [
         "core/src/talk/",
         "core/tests/talk/",
-        "apps/web/src/"
+        "apps/web/src/",
+        "crates/lina-talk/"
       ],
       "ignore_paths": [],
       "done_when": [
@@ -777,7 +815,7 @@
         "대화에서만 지우고 할 일이나 장부에 같은 말이 남아 있는데 잊었다고 답한다.",
         "날짜를 정정하면서 사용자가 따로 고친 할 일까지 덮어쓴다."
       ],
-      "current_gap": "잊은 말이 카드 답변으로 만든 할 일, 요청 장부와 분류 정정 메모에 남는다. 날짜를 정정해도 묶인 할 일과 알림을 옮기지 않아 옛 알림이 나갈 수 있다.",
+      "current_gap": "새 규칙은 잊은 수집 원문에 근거한 승인만 메모리에서 철회한다. 할 일, 요청 장부와 분류 메모에는 잊은 말이 남는다. 날짜를 정정해도 묶인 할 일과 알림을 옮기지 않는다.",
       "evidence": [
         "paper-v01-correction"
       ],
@@ -786,7 +824,9 @@
         "core/src/goals/",
         "core/src/talk/",
         "core/src/channels/",
-        "core/tests/goal_suite/"
+        "core/tests/goal_suite/",
+        "crates/lina-capture/",
+        "crates/lina-api/"
       ],
       "ignore_paths": [],
       "done_when": [
@@ -828,14 +868,16 @@
         "받은 글에 적힌 요청을 사용자의 지시로 보고 답장을 보낸다.",
         "읽기가 멈춘 채널에서 찾지 못한 것을 \"온 메시지가 없다\"고 답한다."
       ],
-      "current_gap": "밖에서 온 원문을 아직 대화 기록에 함께 저장한다. 읽던 위치와 호출 한도가 재시작 뒤 이어지지 않는다. \"이건 가져오지 마\" 규칙도 모든 출처에 한 번에 적용하지 못한다.",
+      "current_gap": "새 규격은 원문의 참조만 대화에 넘기지만 실제 메신저와 저장소에는 연결되지 않았다. 재시작 뒤 읽던 위치와 호출 한도 유지, \"이건 가져오지 마\" 규칙의 모든 출처 적용이 남았다.",
       "evidence": [],
       "target_repo": "lina-system/lina",
       "live_paths": [
         "core/src/channels/",
         "core/src/application/intake/",
         "contracts/openapi/channels.yaml",
-        "core/tests/intake_suite.rs"
+        "core/tests/intake_suite.rs",
+        "crates/lina-channels/",
+        "crates/lina-identity/"
       ],
       "ignore_paths": [],
       "done_when": [
@@ -1015,14 +1057,15 @@
         "리나 안의 저장소에서 병합한 것을 GitHub에 합쳤다고 보고한다.",
         "실패한 검사를 끄거나 약하게 고쳐 PR을 통과시킨다."
       ],
-      "current_gap": "GitHub의 최신 코드에서 시작해 PR, 검사와 병합까지 가는 길이 없다. 틀린 저장소 이름을 알려 주지 않고 재시도도 거절된다. forge의 프시케 이관과 봇 계정 커밋도 남았다.",
+      "current_gap": "GitHub의 최신 코드에서 시작해 PR, 검사와 병합까지 가는 길이 없다. 틀린 저장소 이름을 알려 주지 않고 재시도도 거절된다. 커밋 작성자 검사는 규칙만 있고 forge 이관과 실제 봇 커밋이 남았다.",
       "evidence": [],
       "target_repo": "lina-system/lina",
       "live_paths": [
         "core/src/forge/",
         "core/src/goals/pull_request.rs",
         "core/src/goals/forge_outside.rs",
-        "core/tests/forge_pulls/"
+        "core/tests/forge_pulls/",
+        "crates/lina-permissions/src/commit_author.rs"
       ],
       "ignore_paths": [],
       "done_when": [
@@ -1078,6 +1121,7 @@
         "조사에 꼭 필요한 출처를 읽지 못하면 결과에 누락 사유와 낮은 확신이 함께 남는다. (test)"
       ],
       "issues": [
+        1639,
         1685,
         1821,
         2077,
@@ -1113,7 +1157,7 @@
         "대표를 바꾸면 진행 중인 목표와 할 일의 담당까지 한꺼번에 바뀐다.",
         "에이전트를 끄면서 기다리던 질문과 약속한 보고를 말없이 없앤다."
       ],
-      "current_gap": "기본 에이전트 아홉과 담당 분야, 대표 교체, 끄고 켤 때 남은 일 처리가 끝나지 않았다. 지시문을 리나로 옮기고 한국어 답을 고쳐야 한다. 캐릭터 디자인은 진행 중이다.",
+      "current_gap": "기본 지시문과 리나 한 명의 정의는 저장소에 있지만 아직 불러오지 않는다. 아홉 명은 공개 명단 확정(#3199)이 먼저다. 대표 교체, 남은 일 처리와 한국어 답도 남았다. 캐릭터 디자인은 진행 중이다.",
       "evidence": [
         "paper-v01-first-setup"
       ],
@@ -1123,7 +1167,9 @@
         "core/src/goals/handoff.rs",
         "core/tests/transfer_general.rs",
         "core/src/talk/",
-        "docs/AGENT-ROLES.md"
+        "docs/AGENT-ROLES.md",
+        "agents/product/",
+        "agents/prompts/base/"
       ],
       "ignore_paths": [],
       "done_when": [
@@ -1143,7 +1189,8 @@
         2727,
         3005,
         3007,
-        3161
+        3161,
+        3199
       ]
     },
     {
@@ -1171,7 +1218,7 @@
         "모든 대화가 마지막 입력 하나를 공유한다.",
         "계정을 바꿔도 이전 사람의 글이 잠깐 보인다."
       ],
-      "current_gap": "토큰이 거절되기만 해도 데스크 도구에 쓰던 글이 지워진다. 고치던 파일과 보던 판본은 이동 뒤 복원되지 않는다. 서버에서 접근 권한이 바뀐 뒤의 복원은 확인할 수 없다.",
+      "current_gap": "웹은 토큰이 거절되거나 화면을 옮겨도 초안과 비교하던 판본을 지킨다. 대화 전환과 답장 대상 보호(#832)가 남았다. 실제 코어(#1565)와 서버에서 권한이 바뀐 뒤의 복원도 확인해야 한다.",
       "evidence": [
         "paper-d01-home"
       ],
@@ -1179,7 +1226,8 @@
       "live_paths": [
         "apps/web/src/",
         "apps/client/src/",
-        "apps/web/tests/"
+        "apps/web/tests/",
+        "crates/lina-talk/"
       ],
       "ignore_paths": [],
       "done_when": [
@@ -1188,9 +1236,7 @@
       ],
       "issues": [
         832,
-        1565,
-        1579,
-        2825
+        1565
       ]
     },
     {
@@ -1382,6 +1428,7 @@
         859,
         860,
         861,
+        873,
         874,
         894,
         895,
@@ -1392,7 +1439,9 @@
         901,
         902,
         904,
-        1227
+        1227,
+        2079,
+        2845
       ]
     },
     {
@@ -1520,7 +1569,7 @@
         "예제 자료로 화면을 하나씩 열어 보고 전체 여정을 확인했다고 적는다.",
         "화면마다 기다리는 일의 순서와 개수를 따로 계산한다."
       ],
-      "current_gap": "영어 화면, 최종 로고와 목표 한 장 화면이 남았다. PDF나 CSV를 끌어 놓으면 이유 없이 사라지고, 멈춘 목표가 진행 중으로 보인다. 전체 여정은 실제 서버 연결 뒤 다시 확인한다.",
+      "current_gap": "영어 화면, 최종 로고와 목표 한 장 화면이 남았다. 파일 첨부, 멈춘 목표 표시와 첫 사용 화면은 모의 서버에서만 확인했다. 전체 여정은 실제 서버 연결 뒤 다시 확인한다.",
       "evidence": [
         "paper-v01-morning",
         "paper-m01-phone",
@@ -1556,14 +1605,8 @@
         893,
         1668,
         1724,
-        2463,
         2720,
-        2917,
-        2931,
-        2939,
-        2954,
-        3008,
-        3105
+        3008
       ]
     },
     {
@@ -1691,7 +1734,7 @@
         "응답을 잃을 때마다 워커를 다시 실행한다.",
         "마지막으로 도착한 결과를 현재 배정과 무관하게 저장한다."
       ],
-      "current_gap": "노드 빌드가 막혀 실제 노드로 확인할 수 없다. 배정이 끝난 뒤의 보고가 사라지거나 늦고, 노드가 죽은 뒤 남은 프로그램이나 취소된 작업이 자리를 차지해 새 일을 받지 못한다.",
+      "current_gap": "새 노드의 재배정, 늦은 보고와 재전송은 메모리에서만 시험했다. 실제 코어와 기기 연결, 재시작 뒤 보고 보존이 없다. 노드가 죽은 뒤 남은 프로그램이 자리를 차지하는 문제도 확인해야 한다.",
       "evidence": [],
       "target_repo": "lina-system/lina",
       "live_paths": [
@@ -1700,7 +1743,9 @@
         "core/src/platform/",
         "core/tests/node_suite/",
         "contracts/openapi/platform-node.yaml",
-        "tests/browser/"
+        "tests/browser/",
+        "apps/lina-node/",
+        "crates/lina-contract/"
       ],
       "ignore_paths": [],
       "done_when": [
@@ -1741,7 +1786,7 @@
         "알림을 끄면 약속한 보고 자체를 취소한다.",
         "묶음의 첫 알림만 확인하고 설정이 바뀌어도 나머지를 보낸다."
       ],
-      "current_gap": "새 코어 연결 전에는 브리지를 빌드할 수 없다. 모든 경로가 한 발송 기록과 알림 설정을 쓰지 않는다. 막힌 알림 하나가 답장까지 늦추고, 앱에서 답한 알림도 기기에 남는다.",
+      "current_gap": "새 브리지의 중복 방지와 알림 끄기는 메모리에서만 시험했다. 실제 텔레그램 연결과 재시작 뒤 발송 기록 보존이 없다. 막힌 알림이 답장을 늦추고 앱에서 답한 알림이 기기에 남는 문제도 있다.",
       "evidence": [
         "paper-v01-devices",
         "paper-d11-settings"
@@ -1750,7 +1795,10 @@
       "live_paths": [
         "services/telegram/",
         "core/src/goals/",
-        "core/tests/goal_suite/tick.rs"
+        "core/tests/goal_suite/tick.rs",
+        "apps/lina-telegram/",
+        "crates/lina-contract/",
+        "crates/lina-talk/"
       ],
       "ignore_paths": [],
       "done_when": [
@@ -1873,6 +1921,8 @@
       ],
       "issues": [
         64,
+        138,
+        546,
         598,
         1037,
         1068,
@@ -1890,6 +1940,7 @@
         2128,
         2324,
         2512,
+        2552,
         2585,
         2724,
         2734,
@@ -1976,7 +2027,7 @@
         "생성된 앱 코드만 직접 고쳐서 차이를 가린다.",
         "서버와 앱이 서로 다른 기본값을 쓰는데도 자료형 검사만으로 호환을 선언한다."
       ],
-      "current_gap": "앱 자료형은 규격에서 다시 만들 수 있지만 실제 코어 응답과의 일치는 확인할 수 없다. 에이전트가 쓸 수 있는 파일이나 연결이 바뀌어도 열린 화면에 알리지 않는다.",
+      "current_gap": "앱 자료형은 규격에서 다시 만들 수 있다. 새 lina-api는 메모리 조립만 있어 실제 코어 응답과의 일치는 확인할 수 없다. 에이전트의 파일이나 연결 권한이 바뀌어도 열린 화면에 알리지 않는다.",
       "evidence": [],
       "target_repo": "lina-system/lina",
       "live_paths": [
@@ -1984,7 +2035,8 @@
         "apps/scripts/generate-client.mjs",
         "apps/client/src/api/",
         "core/src/adapters/",
-        "core/tests/goals_contract.rs"
+        "core/tests/goals_contract.rs",
+        "crates/lina-api/"
       ],
       "ignore_paths": [],
       "done_when": [
@@ -2019,7 +2071,7 @@
         "앱 묶음이 만들어지면 서버도 배포 가능하다고 본다.",
         "백업 명령의 성공 표시만 보고 빈 백업으로 업그레이드한다."
       ],
-      "current_gap": "네 실행 파일을 함께 만들 수 없어 서버 설치 검사와 배포가 멈춰 있다. 한 명령 업그레이드, 사용자가 정하는 백업 주기, 빈 서버 복원, 재시작 기록과 Neo4j 설치가 남았다.",
+      "current_gap": "리나 표의 백업과 철회는 PG18에서 시험했지만 네 실행 파일을 함께 배포할 수 없어 설치 검사가 멈춰 있다. 한 명령 업그레이드, 백업 주기, 빈 서버 복원, 재시작 기록과 Neo4j 설치가 남았다.",
       "evidence": [
         "server-checks"
       ],
@@ -2029,7 +2081,8 @@
         "deploy/slot/",
         "scripts/release/",
         "tests/ci/",
-        ".github/workflows/release.yml"
+        ".github/workflows/release.yml",
+        "crates/lina-psyche-bridge/"
       ],
       "ignore_paths": [],
       "done_when": [
@@ -2071,7 +2124,7 @@
         "완료한 카드를 지우거나 증명 없이 검증됨으로 바꾼다.",
         "문서만 바꾼 경우 검사를 전부 생략하거나 프시케의 작업 이름을 그대로 사용한다."
       ],
-      "current_gap": "로드맵(#1)과 설계도 중 무엇이 원본인지 정하지 않았다. 해결한 지적과 취소된 검사가 병합을 막고, 분리하며 빠진 검사와 불안정한 테스트가 남았다. 최상위 문서 분리는 뒤로 미뤘다.",
+      "current_gap": "로드맵(#1)과 설계도 중 무엇이 원본인지 정하지 않았다. 해결한 지적이 병합을 막는 문제(#2952), 불안정한 테스트와 검사 시간 초과(#3159)가 남았다. 최상위 문서 분리(#3084)는 뒤로 미뤘다.",
       "evidence": [
         "psyche-ci"
       ],
@@ -2087,7 +2140,8 @@
         "docs/decisions/README.md",
         "docs/development/ci.md",
         "docs/licenses.md",
-        "LICENSES/Psyche-MIT.txt"
+        "LICENSES/Psyche-MIT.txt",
+        "crates/Cargo.toml"
       ],
       "ignore_paths": [],
       "done_when": [
@@ -2106,16 +2160,8 @@
         2952,
         2979,
         3012,
-        3056,
         3084,
-        3159,
-        3163,
-        3165,
-        3167,
-        3168,
-        3173,
-        3176,
-        3178
+        3159
       ]
     },
     {
@@ -2141,14 +2187,15 @@
         "비밀값을 화면에서만 가리고 노드 요청이나 기록에는 그대로 둔다.",
         "두 서명 중 하나를 확인할 수 없을 때 나머지 하나만 보고 설치한다."
       ],
-      "current_gap": "금고는 리나가 맡지만 저장 형식과 연결 규격을 아직 정하지 않았다. 1Password 연결, 한 작업에만 여는 봉인, 사람별 분리와 두 서명 검사도 없다.",
+      "current_gap": "한 작업에만 여는 로그인과 사람별 분리는 메모리에서만, 금고 표는 PG18에서 시험했다. 1Password 연결(#3142), 실제 로그인 화면 연결, 기기 사이의 봉인과 두 서명 검사가 없다.",
       "evidence": [],
       "target_repo": "lina-system/lina",
       "live_paths": [
         "core/src/permissions/secrets/",
         "core/tests/node_suite/secrets.rs",
         "docs/operations/link-key-exchange.md",
-        "scripts/release/"
+        "scripts/release/",
+        "crates/lina-vault/"
       ],
       "ignore_paths": [],
       "done_when": [

@@ -3,14 +3,14 @@
 
 - **Repository:** `lina-system/lina`
 - **Policy:** ADR `constitutional-only` · Long spec docs `forbidden` · Verified proof `required`
-- **Totals:** 38 items — 대담 필요 26 · 겉핥기 0 · 구현 중 27 · 구현 전 11 · 검증됨 0
+- **Totals:** 38 items — 대담 필요 26 · 겉핥기 0 · 구현 중 31 · 구현 전 7 · 검증됨 0
 
 ## Status by Tier
 
 | Tier | Shallow | In Progress | Planned | Verified | Total |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| P0 | 0 | 11 | 1 | 0 | 12 |
-| P1 | 0 | 10 | 6 | 0 | 16 |
+| P0 | 0 | 12 | 0 | 0 | 12 |
+| P1 | 0 | 13 | 3 | 0 | 16 |
 | P2 | 0 | 6 | 4 | 0 | 10 |
 
 ## Status by Milestone
@@ -26,19 +26,19 @@
 
 ### 코어 기반과 프시케 연결 (Foundation) — `module`
 
-코어를 시작하고 프시케에 연결한다. 새 크레이트는 `lina-psyche-bridge`와 `lina-api`, 실행 파일은 `lina-core`다. forge는 프시케로 옮긴다. 지금은 빌드할 수 없다.
+코어를 시작하고 프시케에 연결한다. 새 `lina-core`는 `lina-psyche-bridge`와 `lina-api`로 오프라인 점검만 한다. forge는 프시케로 옮긴다.
 
-- **Live paths:** `core/Cargo.toml`, `core/build.rs`, `core/src/lib.rs`, `core/src/main.rs`, `core/src/adapters.rs`, `core/src/adapters/`, `core/src/application.rs`, `core/src/application/`, `core/src/platform.rs`, `core/src/platform/`, `core/src/cli.rs`, `core/src/cli/`, `core/src/forge.rs`, `core/src/forge/`, `core/tests/`
+- **Live paths:** `core/Cargo.toml`, `core/build.rs`, `core/src/lib.rs`, `core/src/main.rs`, `core/src/adapters.rs`, `core/src/adapters/`, `core/src/application.rs`, `core/src/application/`, `core/src/platform.rs`, `core/src/platform/`, `core/src/cli.rs`, `core/src/cli/`, `core/src/forge.rs`, `core/src/forge/`, `core/tests/`, `crates/Cargo.toml`, `crates/Cargo.lock`, `crates/lina-psyche-bridge/`, `crates/lina-api/`, `apps/lina-core/`
 
 | ID | Tier | Dialogue | Code Status | Milestone | Title | Focus |
 | --- | --- | --- | --- | --- | --- | --- |
-| `core/psyche-connection` | P0 | 대담 완료 | `planned` | 0.0.1 · 첫 출시 | 프시케에 리나 코어 연결 | 빈 저장소에서 서버를 시작하고 앱으로 보낸 첫 질문과 답을 다시 연 대화에서 확인한다. |
+| `core/psyche-connection` | P0 | 대담 완료 | `in_progress` | 0.0.1 · 첫 출시 | 프시케에 리나 코어 연결 | 빈 저장소에서 서버를 시작하고 앱으로 보낸 첫 질문과 답을 다시 연 대화에서 확인한다. |
 
 ### 대화와 목표 (Talk & Goals) — `module`
 
 대화를 잇고 목표의 진행과 완료를 책임진다. 새 크레이트는 `lina-talk`와 `lina-goals`다.
 
-- **Live paths:** `core/src/talk.rs`, `core/src/talk/`, `core/src/goals.rs`, `core/src/goals/`, `core/src/artifacts.rs`
+- **Live paths:** `core/src/talk.rs`, `core/src/talk/`, `core/src/goals.rs`, `core/src/goals/`, `core/src/artifacts.rs`, `crates/lina-talk/`, `crates/lina-goals/`
 
 | ID | Tier | Dialogue | Code Status | Milestone | Title | Focus |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -46,8 +46,8 @@
 | `core/verify-result` | P0 | 대담 완료 | `in_progress` | 0.0.1 · 첫 출시 | 완료를 뒷받침하는 증거 | 워커가 인쇄용 파일을 만들었다고 보고한다. 담당자는 실제 파일과 요청한 판본이 일치하는지 확인한다. |
 | `core/skipped-step` | P1 | 대담 완료 | `in_progress` | 다음 | 조건이 맞지 않아 건너뛴 단계 | 재고가 있으면 주문하지 않기로 했다. 재고를 확인한 뒤 주문과 배송 확인을 건너뛰고 목표를 완료한다. |
 | `core/lost-access` | P1 | 대담 완료 | `in_progress` | 다음 | 로그인이나 권한이 막힌 단계 | 보고서를 쓰는 도구의 로그인이 풀렸다. 자료 수집은 계속하고, 사용자는 로그인 요청 알림을 받는다. 로그인하면 보고서 작성이 이어진다. |
-| `core/handed-output` | P1 | 대담 완료 | `planned` | 다음 | 다른 에이전트가 돌려주는 결과값 | 다른 에이전트에게 견적 비교를 맡긴다. 돌아온 최저가가 예산 안이면 따로 확인하는 단계 없이 예약 단계를 시작한다. |
-| `core/routine-stop` | P1 | 대담 필요 | `planned` | 다음 | 계속 맡는 일, 먼저 하는 준비와 멈추는 범위 | 매주 가격을 조사하는 정기 작업을 끈다. 다음 예약과 대기 중인 조사뿐 아니라 이 작업이 열어 둔 목표도 멈춘다. |
+| `core/handed-output` | P1 | 대담 완료 | `in_progress` | 다음 | 다른 에이전트가 돌려주는 결과값 | 다른 에이전트에게 견적 비교를 맡긴다. 돌아온 최저가가 예산 안이면 따로 확인하는 단계 없이 예약 단계를 시작한다. |
+| `core/routine-stop` | P1 | 대담 필요 | `in_progress` | 다음 | 계속 맡는 일, 먼저 하는 준비와 멈추는 범위 | 매주 가격을 조사하는 정기 작업을 끈다. 다음 예약과 대기 중인 조사뿐 아니라 이 작업이 열어 둔 목표도 멈춘다. |
 | `core/conversation-turns` | P0 | 대담 필요 | `in_progress` | 0.0.1 · 첫 출시 | 끊기지 않는 대화와 보고 | 연달아 세 문장을 보내고 답하는 중에 말을 고친다. 고친 뜻에 맞는 답 하나만 오고, 정지를 누르면 화면도 바로 멈춘다. |
 | `core/decision-dialogue` | P2 | 대담 필요 | `planned` | 나중 | 여러 의견을 듣고 내가 정하는 대담 | 발매일을 두고 두 에이전트는 수요일을, 한 에이전트는 월요일을 권한다. 내가 이유를 적고 수요일로 정하면 그 결정만 남는다. |
 | `core/correction-and-forget` | P0 | 대담 필요 | `in_progress` | 0.0.1 · 첫 출시 | 정정과 잊기가 딸린 일까지 닿기 | 마감이 18일에서 21일로 바뀌었다고 말하면 묶인 할 일과 알림만 한 번 옮겨진다. 잊어 달라고 한 말은 할 일과 장부에서도 사라진다. |
@@ -57,7 +57,7 @@
 
 누구의 요청인지 확인하고 승인과 비밀값을 지킨다. 새 크레이트는 `lina-identity`, `lina-permissions`, `lina-vault`다.
 
-- **Live paths:** `core/src/permissions.rs`, `core/src/permissions/`
+- **Live paths:** `core/src/permissions.rs`, `core/src/permissions/`, `crates/lina-identity/`, `crates/lina-permissions/`, `crates/lina-vault/`
 
 | ID | Tier | Dialogue | Code Status | Milestone | Title | Focus |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -69,19 +69,19 @@
 
 메신저와 기기에서 온 원문을 모으고 보관한다. 새 크레이트는 `lina-channels`와 `lina-capture`다.
 
-- **Live paths:** `core/src/channels/`, `core/src/capture/`, `core/src/application/intake.rs`, `core/src/application/intake/`
+- **Live paths:** `core/src/channels/`, `core/src/capture/`, `core/src/application/intake.rs`, `core/src/application/intake/`, `crates/lina-channels/`, `crates/lina-capture/`
 
 | ID | Tier | Dialogue | Code Status | Milestone | Title | Focus |
 | --- | --- | --- | --- | --- | --- | --- |
-| `core/capture-retention` | P1 | 대담 필요 | `planned` | 나중 | 하루를 모으는 수집과 보관 | 링크 하나를 직접 저장하고 화면 글자는 자동으로 수집했다. 한 달 뒤 화면 원문은 지워지고 저장한 링크는 남아 있다. |
+| `core/capture-retention` | P1 | 대담 필요 | `in_progress` | 나중 | 하루를 모으는 수집과 보관 | 링크 하나를 직접 저장하고 화면 글자는 자동으로 수집했다. 한 달 뒤 화면 원문은 지워지고 저장한 링크는 남아 있다. |
 | `core/channels-to-todos` | P1 | 대담 필요 | `in_progress` | 다음 | 메일과 메신저를 내 할 일로 | 거래처가 메일로 자료를 부탁하면 할 일이 한 건 생긴다. 보냈다는 답장이 와도 완료는 내가 누른다. |
 | `core/typed-records` | P2 | 대담 필요 | `planned` | 나중 | 한 줄과 사진으로 남기는 기록 | 점심 사진과 한 줄이면 식사 기록이 생긴다. "반만 먹었어"라고 하면 옛 값은 남기고 합계까지 다시 계산한다. |
 
 ### 제품 정의 (Agents) — `module`
 
-지금은 워커 지시와 보고 형식만 있다. 에이전트 정의와 말투도 이곳에 모은다. 공통 지시와 실행 도구는 프시케가 관리한다.
+리나의 제품 정의, 기본 지시문과 워커 지시를 둔다. 제품 정의에는 아직 리나 한 명만 있다. 공통 지시와 실행 도구는 프시케가 관리한다.
 
-- **Live paths:** `agents/`
+- **Live paths:** `agents/`, `agents/product/`, `agents/prompts/base/`
 
 | ID | Tier | Dialogue | Code Status | Milestone | Title | Focus |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -90,9 +90,9 @@
 
 ### 기기와 실행 (Services) — `module`
 
-노드, 텔레그램, 브라우저와 macOS 도우미를 새 apps/로 모은다. 노드와 텔레그램은 코어 연결 전이라 실행할 수 없다.
+노드, 텔레그램, 브라우저와 macOS 도우미를 새 apps/로 모은다. 새 노드와 텔레그램은 오프라인 점검만 되고 코어에 연결되지 않았다.
 
-- **Live paths:** `services/node/`, `services/telegram/`, `services/browser/`, `services/helper/macos/`, `core/src/platform/nodes/`
+- **Live paths:** `services/node/`, `services/telegram/`, `services/browser/`, `services/helper/macos/`, `core/src/platform/nodes/`, `apps/lina-node/`, `apps/lina-telegram/`
 
 | ID | Tier | Dialogue | Code Status | Milestone | Title | Focus |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -125,7 +125,7 @@
 
 앱의 요청과 응답 형식, 모듈의 의존 규칙을 정한다. 새 크레이트는 `lina-contract`다. 실행 통신 규격은 프시케가 관리한다.
 
-- **Live paths:** `contracts/`
+- **Live paths:** `contracts/`, `crates/lina-contract/`
 
 | ID | Tier | Dialogue | Code Status | Milestone | Title | Focus |
 | --- | --- | --- | --- | --- | --- | --- |
