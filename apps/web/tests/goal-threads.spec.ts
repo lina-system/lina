@@ -29,6 +29,47 @@ const backToList = async (page: Page) => {
   await expect(list(page)).toBeVisible();
 };
 
+test("a stopped goal keeps its count but not its old activity or place in the composer", async ({ page }) => {
+  await serveCore(page, { prepare: ({ scene }) => {
+    const stopped = scene.rows.find(row => row.id === "G1");
+    if (stopped?.kind !== "goal") throw new Error("missing goal");
+    stopped.state = "stopped";
+    Object.assign(stopped.goal, { tasks_verified: 0, tasks_planned: 1 });
+    scene.rows.find(row => row.id === "G4")!.state = "running";
+  } });
+  await page.goto("/app/#/talk/ag-1");
+  const talk = page.getByTestId("agent-talk");
+  await expect.soft(talk.getByTestId("doing-line")).toHaveText("온보딩 문서 갱신");
+  await talk.getByTestId("choose-goal").click();
+  await expect.soft(talk.getByTestId("goal-options").getByRole("button")).toHaveText(["온보딩 문서 갱신"]);
+  await page.goto("/app/#/talk/ag-1/activity");
+  const activity = page.getByTestId("side-goal").filter({ hasText: "릴리스 노트 정리" });
+  await expect(activity).toContainText("중단됨");
+  await expect.soft(activity).not.toContainText("모으는 중");
+  if (!phoneViewport(page)) {
+    await page.goto("/app/#/todos");
+    const row = page.getByTestId("goal-row").filter({ hasText: "릴리스 노트 정리" });
+    await expect(row.locator(".goal-status")).toHaveText("중단됨");
+    await expect(row.getByRole("img", { name: "0%" })).toBeVisible();
+  }
+});
+
+test("when the last task stops, the agent has no current goal and its history stays reachable", async ({ page }) => {
+  await serveCore(page, { prepare: ({ scene }) => {
+    scene.rows.find(row => row.id === "k-101")!.state = "stopped";
+    scene.rows.find(row => row.id === "T2")!.state = "done";
+  } });
+  await page.goto("/app/#/talk/ag-1");
+  const talk = page.getByTestId("agent-talk");
+  await expect(talk.getByRole("textbox")).toBeVisible();
+  await expect.soft(talk.getByTestId("doing-line")).toHaveCount(0);
+  await expect.soft(talk.getByTestId("choose-goal")).toHaveCount(0);
+  await openList(page);
+  const group = page.getByTestId("goal-talk-0");
+  await expect.soft(group.getByTestId("talk-running")).toHaveCount(0);
+  await expect(goal(page, "G1")).toContainText("중단됨");
+});
+
 test("a goal correction has its own receipt and checked file in ordinary chat", async ({page}) => {
   const messages: AgentTalkHistory["messages"] = [], posts: {path: string; body: TalkRequest}[] = [];
   const goalPath = talkPath("G1"), chatPath = agentTalkPath("ag-1");
