@@ -2653,7 +2653,7 @@ const drivers = {
     });
     await step("attach a picture through the picker: a preview with a named remove button shows inside the composer, above the field", async () => {
       const chooser = page.waitForEvent("filechooser");
-      await box().getByRole("button", { name: "사진 붙이기" }).click();
+      await box().getByRole("button", { name: "파일 추가" }).click();
       await (await chooser).setFiles({ name: "화면.png", mimeType: "image/png", buffer: Buffer.from(PICTURE_PNG, "base64") });
       const preview = box().getByTestId("attach-picture");
       await preview.waitFor({ timeout: 5_000 });
@@ -2665,6 +2665,24 @@ const drivers = {
       });
       check(at.inside && at.above, "the previews are not inside the composer above the field: " + JSON.stringify(at));
       return "one preview, inside the composer, above the field";
+    });
+    await step("attach a CSV through the picker: a chip with its name; a file above 8 MiB adds none and is refused with a line", async () => {
+      const choose = async (name, mimeType, buffer) => {
+        const chooser = page.waitForEvent("filechooser");
+        await box().getByRole("button", { name: "파일 추가" }).click();
+        await (await chooser).setFiles({ name, mimeType, buffer });
+      };
+      await choose("합계.csv", "text/csv", Buffer.from("day,sum\n1,3\n"));
+      await box().getByTestId("attach-file").waitFor({ timeout: 5_000 });
+      await choose("backup.zip", "application/zip", Buffer.alloc(8 * 1024 * 1024 + 1));
+      const refusal = box().getByTestId("write-error");
+      await refusal.waitFor({ timeout: 5_000 });
+      check((await refusal.innerText()).trim() === "backup.zip · 파일 하나는 8MB까지", "the refusal reads " + (await refusal.innerText()));
+      const chips = await box().getByTestId("attach-file").allInnerTexts();
+      check(chips.length === 1 && chips[0].trim() === "합계.csv", "the file chips read " + JSON.stringify(chips));
+      await box().getByRole("button", { name: "합계.csv 빼기" }).click();
+      check((await box().getByTestId("attach-file").count()) === 0, "the removed file stayed");
+      return "chip 합계.csv, backup.zip refused, chip removed";
     });
     await step("type @: the list opens above the field; choosing a file adds a chip beside the preview and takes the @word out", async () => {
       const field = box().getByRole("textbox", { name: "메시지" });

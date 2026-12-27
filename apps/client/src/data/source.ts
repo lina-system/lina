@@ -74,6 +74,8 @@ export interface Source {
   agentTalkHistory(agent: string): Promise<ReadResult<AgentTalkHistory>>;
   talkImage(agent: string, message: string, position: number, signal?: AbortSignal, version?: number): Promise<ReportImage>;
   talkReferences(agent: string, q: string, signal?: AbortSignal): Promise<ReadResult<TalkReferences>>;
+  /** The largest file, in bytes, that a message carries in itself; `null` when it could not be read. */
+  talkFileLimit: () => Promise<number | null>;
   talkSources(agent: string, signal?: AbortSignal): Promise<ReadResult<TalkSources>>;
   changes(since: string | null, handlers: ChangeHandlers): ChangeSocket;
   pushKey(): Promise<ReadResult<PushKey>>;
