@@ -11,7 +11,6 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "scripts" / "ci" / "check_old_names.py"
-MAP = "table\twork.machines\tgoals.nodes\nfunction\twork.machine_has(uuid, text)\tgoals.node_has\nindex\twork.machines_pkey\tgoals.nodes_pkey\n"
 
 
 def _env() -> dict[str, str]:
@@ -32,7 +31,7 @@ def _check(tmp_path: Path, files: dict[str, str]) -> subprocess.CompletedProcess
     root = tmp_path / "repo"
     root.mkdir()
     _git(root, "init", "-q", "-b", "main")
-    for rel, text in {"storage/postgres/renames.tsv": MAP, **files}.items():
+    for rel, text in files.items():
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
@@ -57,7 +56,7 @@ def test_reintroduced_core_pages_have_no_legacy_exceptions(tmp_path: Path, page:
 
 def test_the_new_names_pass(tmp_path: Path):
     proc = _check(tmp_path, {
-        "src/a.rs": 'const Q: &str = "SELECT name FROM goals.nodes"; // lina-node polls /api/lina/node\n',
+        "src/a.rs": 'const Q: &str = "SELECT name FROM public.nodes"; // lina-node polls /api/lina/node\n',
         "docs/a.md": "A LINA worker is a run in one of a node's slots. A web search engine is not ours.\n",
         "apps/a.ts": 'headers["X-Lina-Token"] = token; settings.devices?.nodes;\n',
         "src/tool.rs": 'r.tool = \'lina-engine\'; // the stored tool name; its program is dist/lina-agent-runtime\n',
@@ -71,6 +70,8 @@ def test_the_new_names_pass(tmp_path: Path):
 
 @pytest.mark.parametrize(("line", "kind"), [
     ('const Q: &str = "SELECT name FROM work.machines";', "store"),
+    ("SELECT name FROM goals.nodes", "store"),
+    ("SELECT * FROM memory.channel_passes", "store"),
     ("SELECT work.machine_has(m, 'gpu')", "store"),
     ("Start lina-runner on the machine.", "program"),
     ("LINA Worker (`lina-node`) polls the core.", "worker"),
@@ -117,18 +118,44 @@ def test_engine_lockfile_is_checked_and_notices_are_preserved(tmp_path: Path):
     old = '"@oh-my-pi/pi-ai": "catalog:"'
     proc = _check(tmp_path, {
         "agent-runtime/bun.lock": old,
+        "LICENSES/ai-elements-NOTICE.txt": old,
         "agent-runtime/packages/natives/THIRD-PARTY-NOTICES.txt": old,
         "agent-runtime/package.json": '{"name":"lina-agent-runtime"}',
         "agent-runtime/src/run.ts": 'import "@lina-agent-runtime/ai";',
     })
     assert proc.returncode == 1
     assert "agent-runtime/bun.lock:1: old engine package name" in proc.stderr
-    assert "1 old name(s)" in proc.stderr
+    assert "agent-runtime/packages/natives/THIRD-PARTY-NOTICES.txt:1: old engine package name" in proc.stderr
+    assert "2 old name(s)" in proc.stderr
 
 
-def test_an_index_name_of_the_map_is_not_an_old_store_name(tmp_path: Path):
-    proc = _check(tmp_path, {"src/a.sql": "-- the index machines_pkey of goals.nodes, once work.machines_pkey_old\n"})
-    assert proc.returncode == 0, proc.stderr
+def test_a_local_map_adds_names_without_replacing_history_or_banning_indexes(tmp_path: Path):
+    proc = _check(tmp_path, {
+        "storage/postgres/renames.tsv": (
+            "function\twork.lookup(uuid, text)\tgoals.lookup\n"
+            "index\twork.machines_pkey\tgoals.nodes_pkey\n"
+        ),
+        "src/a.sql": "SELECT work.lookup(id, name) FROM public.nodes;\nSELECT * FROM work.machines;\n"
+                     "-- work.machines_pkey and work.machines_pkey_old\n",
+    })
+    assert proc.returncode == 1
+    assert "src/a.sql:1: old store name 'work.lookup'" in proc.stderr
+    assert "src/a.sql:2: old store name 'work.machines'" in proc.stderr
+    assert "2 old name(s)" in proc.stderr
+
+
+def test_only_the_sql_inventory_keeps_historical_store_names(tmp_path: Path):
+    proc = _check(tmp_path, {
+        "scripts/ci/domain_sql_names.txt": "world.tastes\nlina-runner\n",
+        "core/tests/memory_suite/migrate.rs": 'sql("SELECT * FROM world.tastes");\n',
+        "src/a.sql": "SELECT * FROM work.items;\nSELECT nextval('world.tastes_id_seq');\n",
+    })
+    assert proc.returncode == 1
+    assert "domain_sql_names.txt:2: old program name" in proc.stderr
+    assert "migrate.rs:1: old store name 'world.tastes'" in proc.stderr
+    assert "src/a.sql:1: old store name 'work.items'" in proc.stderr
+    assert "src/a.sql:2: old store name 'world.tastes_id_seq'" in proc.stderr
+    assert "4 old name(s)" in proc.stderr
 
 
 def test_what_already_ran_or_was_released_keeps_its_names(tmp_path: Path):
@@ -194,7 +221,7 @@ def test_channel_for_something_else_fails(tmp_path: Path, path: str, text: str, 
 
 def test_channel_for_an_outside_messenger_passes(tmp_path: Path):
     proc = _check(tmp_path, {
-        "docs/a.md": "A channel message from a Slack channel. The `channels` domain, `memory.channel_passes` and "
+        "docs/a.md": "A channel message from a Slack channel. The `channels` domain, `channels.passes` and "
                      "[it](core/channels.md) or [there](ci.md#the-word-channel). Delivery to public channels asks first.\n",
         "docs/core/channels.md": "Each channel has rooms.\n",
         "contracts/openapi/a.yaml": "  /channels/intake:\n    description: Intake of channel messages.\n    channel: {type: string}\n",
