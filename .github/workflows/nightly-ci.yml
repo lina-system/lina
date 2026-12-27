@@ -4,7 +4,7 @@ name: Nightly CI report
 # it when it passes (scripts/ci/nightly_issue.py, lina#2003, lina#2055). A workflow_run workflow runs the default branch's file and checks out only that script.
 
 on:
-  workflow_run:
+  workflow_run: # zizmor: ignore[dangerous-triggers]
     workflows: [CI, Release]
     types: [completed]
 

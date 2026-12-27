@@ -1,7 +1,8 @@
 name: Auto revert
 
 on:
-  workflow_run:
+  # Only default-branch pushes and schedules qualify. The jobs run default-branch code.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
     workflows: [CI, Quick]
     types: [completed]
     # Both names while dev is renamed to main; the job acts only on the default branch.

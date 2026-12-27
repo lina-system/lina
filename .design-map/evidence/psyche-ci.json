@@ -1,0 +1,8 @@
+{
+  "ref": "psyche",
+  "kind": "저장소 대조",
+  "date": "2026-12-28",
+  "finding": "프시케는 고정한 검사 도구로 설계도와 생성 문서를 대조한다. 별도 워크플로에서 카드, 자동 리뷰, 검사 범위 누락과 워크플로 자체를 확인한다.",
+  "limit": "프시케와 리나는 선택 검사와 병합 조건이 다르다. 리나의 작업 이름과 경로 분류를 사용한다.",
+  "url": "https://github.com/thisisjun786/psyche/blob/4c5946485addd2e798a9b3814ebc2d17b3305f5d/.github/workflows/ci.yml"
+}

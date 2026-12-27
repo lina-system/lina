@@ -24,9 +24,9 @@ name: Merge gates
 on:
   pull_request_review:
     types: [submitted]
-  issue_comment:
+  issue_comment: # zizmor: ignore[dangerous-triggers]
     types: [created, edited, deleted]
-  workflow_run:
+  workflow_run: # zizmor: ignore[dangerous-triggers]
     workflows: [CI, Quick, "Merge gate signal"]
     types: [completed]
 

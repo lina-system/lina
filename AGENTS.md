@@ -22,6 +22,13 @@ applies to `core/`, `apps/` and `services/`. Open the matching skill for your ch
 
 **Never give up on the right solution.**
 
+## DESIGN MAP
+
+Use the [generated map](docs/DESIGN-MAP.md) to find a [card](.design-map/map.json).
+Follow the [policy](.design-map/POLICY.md) before implementing it. Confirm agreement, link its issue,
+read `design-map brief <id> --agent` and write the failing tests first. Keep completed cards with proof.
+After editing the map, run `design-map build --write-doc` and `design-map check --check-doc`.
+
 ## STRUCTURE
 
 ```text

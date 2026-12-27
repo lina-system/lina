@@ -1,0 +1,8 @@
+{
+  "ref": "lina",
+  "kind": "저장소 대조",
+  "date": "2026-12-28",
+  "finding": "코어와 노드, 텔레그램, 실행 환경을 배포 대상마다 준비하고 저장소를 초기화하고 업그레이드할 수 있어야 서버 검사를 복구한다.",
+  "limit": "앱과 설치 스크립트의 독립 검사로 실제 서버의 설치나 복구를 확인할 수 없다.",
+  "url": "https://github.com/lina-system/lina/blob/18820711a92b9ab75b9fa2da07035854f7729ef3/docs/development/not-running-yet.md"
+}

@@ -57,6 +57,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
+          package-manager-cache: false
       # Only the first stable release needs a milestone. Closing it never triggers a release.
       - name: The release may be made
         if: github.ref_type == 'tag'
@@ -130,6 +131,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
+          package-manager-cache: false
       - name: Check README, changelog and release notes
         env:
           PERSONAL_DATA_NAMES: ${{ secrets.PERSONAL_DATA_NAMES }}
@@ -159,8 +161,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
-          cache: npm
-          cache-dependency-path: apps/package-lock.json
+          package-manager-cache: false
       - name: Install
         run: npm ci
       - name: Write NPM-NOTICES.txt

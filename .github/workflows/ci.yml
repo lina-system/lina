@@ -83,6 +83,16 @@ jobs:
           persist-credentials: false
           fetch-depth: 2 # a pull request checks out its merge commit; HEAD^1 is the base tip
 
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Design map integrity and generated doc sync
+        run: |
+          git init "$RUNNER_TEMP/design-map"
+          git -C "$RUNNER_TEMP/design-map" fetch --depth 1 https://github.com/thisisjun786/design-map.git 031ea62d0aa07b44edec1a5a3ffb9ccbab3987a3
+          git -C "$RUNNER_TEMP/design-map" checkout --detach FETCH_HEAD
+          node "$RUNNER_TEMP/design-map/bin/design-map.mjs" check --dir . --check-doc
+
       - name: Check the canonical web app design
         run: |
           node apps/scripts/design-tokens.mjs --check
