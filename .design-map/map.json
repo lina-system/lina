@@ -257,7 +257,9 @@
       "engine": "work",
       "title": "대화에서 목표로 이어지는 일",
       "milestone": "first-release",
-      "refs": [],
+      "refs": [
+        "paper"
+      ],
       "adrs": [
         "0010"
       ],
@@ -274,7 +276,9 @@
         "대화가 워커를 직접 실행하거나 예약이 끝날 때까지 다른 질문을 막는다."
       ],
       "current_gap": "새 코어 연결 전이라 재현할 수 없다. 멈춘 목표의 카드 다섯 장이 다른 목표의 시작을 막는다. 이룰 수 없는 목표를 끝내거나 같은 일을 한 목표로 합치는 방법이 없다.",
-      "evidence": [],
+      "evidence": [
+        "paper-d06-goals"
+      ],
       "target_repo": "lina-system/lina",
       "live_paths": [
         "core/src/talk/",
@@ -310,7 +314,9 @@
       "engine": "work",
       "title": "완료를 뒷받침하는 증거",
       "milestone": "first-release",
-      "refs": [],
+      "refs": [
+        "paper"
+      ],
       "adrs": [
         "0014"
       ],
@@ -320,14 +326,17 @@
       "must_keep": [
         "코어가 파일과 검사 결과를 직접 확인하고 담당 에이전트가 요청 충족 여부를 따로 판단한다.",
         "파일을 만든 사실과 상대가 받은 사실에는 각각의 증거가 필요하다.",
-        "전달, 확인, 검토, 승인은 판본마다 따로 남긴다. 옛 판본의 검토로 새 판본을 승인하지 않는다."
+        "전달, 확인, 검토, 승인은 판본마다 따로 남긴다. 옛 판본의 검토로 새 판본을 승인하지 않는다.",
+        "일부만 끝났으면 끝난 결과부터 열 수 있게 하고 전체를 완료로 표시하지 않는다."
       ],
       "not_enough": [
         "워커가 성공했다고 쓰면 파일이 없어도 자동으로 목표를 닫는다.",
         "열리지 않는 증거를 성공이나 실패로 단정한다."
       ],
       "current_gap": "코어 테스트를 실행할 수 없다. 끝난 목표가 0/1로 보이고, 쓰인 값이 틀렸다고 밝혀져도 결과를 다시 보지 않는다. 판본별 전달, 확인, 검토, 승인 증거도 따로 남지 않는다.",
-      "evidence": [],
+      "evidence": [
+        "paper-v01-correction"
+      ],
       "target_repo": "lina-system/lina",
       "live_paths": [
         "core/src/goals/",
@@ -356,7 +365,9 @@
       "engine": "access",
       "title": "승인한 내용과 중단된 전송",
       "milestone": "first-release",
-      "refs": [],
+      "refs": [
+        "paper"
+      ],
       "adrs": [
         "0011",
         "0013",
@@ -377,7 +388,11 @@
         "인계하는 순간 이전 담당자의 승인까지 넘긴다."
       ],
       "current_gap": "결과가 불분명한 메일을 보낸편지함에서 찾지 않고, 되돌리기가 외부 보관함에 닿지 않는다. 화면 이름이 섞인 \"네\"는 카드만 닫는다. 에이전트 계정의 반복 발송 위임과 철회도 없다.",
-      "evidence": [],
+      "evidence": [
+        "paper-v01-glasses",
+        "paper-m01-phone",
+        "paper-d06-goals"
+      ],
       "target_repo": "lina-system/lina",
       "live_paths": [
         "core/src/permissions/",
@@ -444,7 +459,9 @@
       "engine": "work",
       "title": "로그인이나 권한이 막힌 단계",
       "milestone": "next",
-      "refs": [],
+      "refs": [
+        "paper"
+      ],
       "adrs": [],
       "status": "in_progress",
       "dialogue": "aligned",
@@ -459,7 +476,9 @@
         "로그인 하나가 풀렸다고 목표 전체를 멈춘다."
       ],
       "current_gap": "막힌 단계만 기다리는 코드는 있다. 해결을 요청하는 질문이나 알림을 만드는 코드는 찾지 못했다. 코어 연결 후 실제 알림과 재개를 확인해야 한다.",
-      "evidence": [],
+      "evidence": [
+        "paper-d06-goals"
+      ],
       "target_repo": "lina-system/lina",
       "live_paths": [
         "core/src/goals/",
@@ -520,7 +539,9 @@
       "engine": "work",
       "title": "계속 맡는 일, 먼저 하는 준비와 멈추는 범위",
       "milestone": "next",
-      "refs": [],
+      "refs": [
+        "paper"
+      ],
       "adrs": [],
       "status": "planned",
       "dialogue": "needed",
@@ -529,14 +550,18 @@
         "정기 작업을 일시정지하거나 삭제하면 앞으로의 예약과 대기 중인 실행을 함께 멈춘다.",
         "그 정기 작업이 열어 아직 끝나지 않은 목표도 함께 멈춘다.",
         "조용한 일과 멈춘 일을 구분해 알리고 답이 없다고 몰래 끄지 않는다.",
-        "추측이나 침묵으로 목표를 시작하거나 밖으로 보내지 않는다."
+        "추측이나 침묵으로 목표를 시작하거나 밖으로 보내지 않는다.",
+        "먼저 해 본 조사에는 시작한 이유와 멈춘 지점을 함께 보인다. 예약이나 연락은 하지 않는다."
       ],
       "not_enough": [
         "다음 예약만 끄고 이미 줄 선 실행은 그대로 시작한다.",
         "같은 대화에 있다는 이유로 정기 작업과 상관없는 목표까지 멈춘다."
       ],
       "current_gap": "멈춰도 줄 선 실행과 목표가 남는다. 맡은 일 목록, 밀린 확인 알림, 기간별 예산이 없다. 먼저 해 본 준비를 언제 정기 작업으로 올리고 멈출지도 정해야 한다.",
-      "evidence": [],
+      "evidence": [
+        "paper-v01-morning",
+        "paper-d01-home"
+      ],
       "target_repo": "lina-system/lina",
       "live_paths": [
         "core/src/platform/scheduler/",
@@ -630,7 +655,9 @@
       "engine": "work",
       "title": "끊기지 않는 대화와 보고",
       "milestone": "first-release",
-      "refs": [],
+      "refs": [
+        "paper"
+      ],
       "adrs": [
         "0010",
         "0021"
@@ -640,14 +667,17 @@
       "scene": "연달아 세 문장을 보내고 답하는 중에 말을 고친다. 고친 뜻에 맞는 답 하나만 오고, 정지를 누르면 화면도 바로 멈춘다.",
       "must_keep": [
         "한 번에 한 대화 턴만 진행하고 고친 요청은 옛 답보다 앞선다.",
-        "설정한 모델이 멈추면 다른 모델로 몰래 바꾸지 않고 고정 문구로 알린다."
+        "설정한 모델이 멈추면 다른 모델로 몰래 바꾸지 않고 고정 문구로 알린다.",
+        "멈춤을 요청해도 밖으로 나간 일이 있는지 확인하기 전에는 멈췄다고 표시하지 않는다."
       ],
       "not_enough": [
         "정지를 누르면 버튼만 바뀌고 남은 답은 계속 그려진다.",
         "모델이 멈춘 이유를 숨기고 다른 모델의 답을 대신 보여 준다."
       ],
       "current_gap": "고친 뒤에도 옛 답이 남고 같은 답이 두 번 그려진다. 답이 끝나기 전에 정지 버튼이 사라지고, 코어가 꺼지면 화면이 끝없이 \"답하는 중\"이다. 휴대폰용 한 장 보고도 없다.",
-      "evidence": [],
+      "evidence": [
+        "paper-v01-glasses"
+      ],
       "target_repo": "lina-system/lina",
       "live_paths": [
         "core/src/talk/",
@@ -667,7 +697,6 @@
         1840,
         1922,
         2292,
-        2611,
         2774,
         2922,
         2929,
@@ -678,13 +707,60 @@
       ]
     },
     {
+      "id": "core/decision-dialogue",
+      "kind": "mechanism",
+      "tier": "P2",
+      "engine": "work",
+      "title": "여러 의견을 듣고 내가 정하는 대담",
+      "milestone": "later",
+      "refs": [
+        "paper"
+      ],
+      "adrs": [],
+      "status": "planned",
+      "dialogue": "needed",
+      "scene": "발매일을 두고 두 에이전트는 수요일을, 한 에이전트는 월요일을 권한다. 내가 이유를 적고 수요일로 정하면 그 결정만 남는다.",
+      "must_keep": [
+        "의견과 찬반 수는 참고로만 보인다. 결정은 사용자가 고른 답과 이유로만 남긴다.",
+        "의견마다 말한 에이전트와 근거를 남기고, 반대 의견과 짐작을 구분해 보여 준다.",
+        "평소 대화는 한 에이전트와 한다. 여러 에이전트가 함께 있는 자리는 대담뿐이다.",
+        "다른 참여자가 읽을 수 없는 비공개 대화는 대담에 꺼내지 않는다."
+      ],
+      "not_enough": [
+        "다수 의견이나 추천을 사용자의 결정으로 기록한다.",
+        "결정만 저장해 나중에 이유와 반대 의견을 볼 수 없다."
+      ],
+      "current_gap": "여러 에이전트에게 따로 답을 받는 코드는 있지만 대담과 결정 기록은 없다. 메뉴 자리, 휴대폰 입구와 오래 답하지 않은 대담의 처리, 결정을 공동 지식으로 올릴지도 정해야 한다.",
+      "evidence": [
+        "paper-v01-dialogue"
+      ],
+      "target_repo": "lina-system/lina",
+      "live_paths": [
+        "core/src/talk/routing/",
+        "docs/design/multi-agent-routing.md",
+        "contracts/openapi/talk.yaml",
+        "apps/web/src/"
+      ],
+      "ignore_paths": [],
+      "done_when": [
+        "모든 에이전트가 같은 의견이어도 사용자가 고르기 전에는 결정이 생기지 않는다. (test)",
+        "정한 대담을 다시 열면 결정, 이유와 에이전트별 의견이 그대로 보인다. (test)",
+        "한 참여자만 읽을 수 있는 대화 내용은 다른 참여자의 자료와 의견에 나타나지 않는다. (test)"
+      ],
+      "issues": [
+        2611
+      ]
+    },
+    {
       "id": "core/correction-and-forget",
       "kind": "mechanism",
       "tier": "P0",
       "engine": "work",
       "title": "정정과 잊기가 딸린 일까지 닿기",
       "milestone": "first-release",
-      "refs": [],
+      "refs": [
+        "paper"
+      ],
       "adrs": [
         "0003",
         "0004"
@@ -694,14 +770,17 @@
       "scene": "마감이 18일에서 21일로 바뀌었다고 말하면 묶인 할 일과 알림만 한 번 옮겨진다. 잊어 달라고 한 말은 할 일과 장부에서도 사라진다.",
       "must_keep": [
         "정정은 묶인 일만 옮기고 사용자가 따로 고친 값은 지킨다.",
-        "잊기는 원문이 있는 영역에서 시작해 리나의 할 일, 장부, 메모까지 한 번에 지운다."
+        "잊기는 원문이 있는 영역에서 시작해 리나의 할 일, 장부, 메모까지 한 번에 지운다.",
+        "정정이 여러 목표에 닿으면 목표마다 실제 상태를 보인다. 이미 보낸 보고는 덮어쓰지 않는다."
       ],
       "not_enough": [
         "대화에서만 지우고 할 일이나 장부에 같은 말이 남아 있는데 잊었다고 답한다.",
         "날짜를 정정하면서 사용자가 따로 고친 할 일까지 덮어쓴다."
       ],
       "current_gap": "잊은 말이 카드 답변으로 만든 할 일, 요청 장부와 분류 정정 메모에 남는다. 날짜를 정정해도 묶인 할 일과 알림을 옮기지 않아 옛 알림이 나갈 수 있다.",
-      "evidence": [],
+      "evidence": [
+        "paper-v01-correction"
+      ],
       "target_repo": "lina-system/lina",
       "live_paths": [
         "core/src/goals/",
@@ -793,21 +872,27 @@
       "engine": "access",
       "title": "설정과 외부 서비스 연결",
       "milestone": "next",
-      "refs": [],
+      "refs": [
+        "paper"
+      ],
       "adrs": [],
       "status": "in_progress",
       "dialogue": "needed",
       "scene": "대화에서 새 서비스를 연결하고 휴대폰으로 로그인한다. 며칠 뒤 읽기가 끊기면 어디가 끊겼는지와 고칠 링크가 한 줄로 온다.",
       "must_keep": [
         "실제로 한 번 읽어 본 연결만 살아 있다고 표시한다.",
-        "접근을 끊기 전에 영향받는 사람, 에이전트와 일을 보여 준다."
+        "접근을 끊기 전에 영향받는 사람, 에이전트와 일을 보여 준다.",
+        "사용량을 알 수 없으면 0으로 적지 않는다. 앱에 모델을 고르는 화면을 두지 않는다."
       ],
       "not_enough": [
         "로그인에 성공했다는 이유로 읽기를 확인하지 않고 연결됨으로 표시한다.",
         "접근을 끊은 뒤에야 멈춘 루틴과 목표를 알려 준다."
       ],
       "current_gap": "계정별 연결 이력과 영향받는 일을 볼 수 없다. 쉬는 동안 끊긴 로그인을 예약 전에 확인하지 않는다. 지금 적용되는 값 표시와, 연결한 뒤 하던 입력으로 돌아오는 과정도 남았다.",
-      "evidence": [],
+      "evidence": [
+        "paper-v01-devices",
+        "paper-d11-settings"
+      ],
       "target_repo": "lina-system/lina",
       "live_paths": [
         "core/src/permissions/",
@@ -1008,7 +1093,9 @@
       "engine": "agents",
       "title": "아홉 에이전트의 담당과 말투",
       "milestone": "first-release",
-      "refs": [],
+      "refs": [
+        "paper"
+      ],
       "adrs": [
         "0001",
         "0011",
@@ -1027,7 +1114,9 @@
         "에이전트를 끄면서 기다리던 질문과 약속한 보고를 말없이 없앤다."
       ],
       "current_gap": "기본 에이전트 아홉과 담당 분야, 대표 교체, 끄고 켤 때 남은 일 처리가 끝나지 않았다. 지시문을 리나로 옮기고 한국어 답을 고쳐야 한다. 캐릭터 디자인은 진행 중이다.",
-      "evidence": [],
+      "evidence": [
+        "paper-v01-first-setup"
+      ],
       "target_repo": "lina-system/lina",
       "live_paths": [
         "core/src/goals/transfer.rs",
@@ -1044,7 +1133,6 @@
       "issues": [
         29,
         1634,
-        1636,
         1637,
         1659,
         1696,
@@ -1065,7 +1153,9 @@
       "engine": "apps",
       "title": "다시 열어도 남는 내 초안",
       "milestone": "first-release",
-      "refs": [],
+      "refs": [
+        "paper"
+      ],
       "adrs": [
         "0026"
       ],
@@ -1082,7 +1172,9 @@
         "계정을 바꿔도 이전 사람의 글이 잠깐 보인다."
       ],
       "current_gap": "토큰이 거절되기만 해도 데스크 도구에 쓰던 글이 지워진다. 고치던 파일과 보던 판본은 이동 뒤 복원되지 않는다. 서버에서 접근 권한이 바뀐 뒤의 복원은 확인할 수 없다.",
-      "evidence": [],
+      "evidence": [
+        "paper-d01-home"
+      ],
       "target_repo": "lina-system/lina",
       "live_paths": [
         "apps/web/src/",
@@ -1108,7 +1200,9 @@
       "engine": "apps",
       "title": "안경으로 듣는 회의와 기록 보관",
       "milestone": "later",
-      "refs": [],
+      "refs": [
+        "paper"
+      ],
       "adrs": [
         "0023"
       ],
@@ -1126,7 +1220,9 @@
         "다른 사람이 에이전트 이름을 말하면 사용자 명령으로 처리한다."
       ],
       "current_gap": "안경 앱은 대화 표시와 버튼 입력만 지원한다. 듣기와 회의 기록 켜고 끄기, 상태 표시, 읽지 않을 목록, 말한 사람 구분과 기록 보관이 없다. 법률 검토(#1970)도 남았다.",
-      "evidence": [],
+      "evidence": [
+        "paper-v01-glasses"
+      ],
       "target_repo": "lina-system/lina",
       "live_paths": [
         "apps/glasses/",
@@ -1162,7 +1258,9 @@
       "engine": "apps",
       "title": "휴대폰에서 ‘나’와 ‘설정’의 자리",
       "milestone": "first-release",
-      "refs": [],
+      "refs": [
+        "paper"
+      ],
       "adrs": [
         "0026"
       ],
@@ -1177,8 +1275,10 @@
         "선호만 듣고 자리를 확정된 것으로 표시한다.",
         "같은 항목을 메뉴와 아래 막대에 따로 두어 서로 다르게 동작한다."
       ],
-      "current_gap": "자리가 정해지지 않았다. 오너는 왼쪽 메뉴 페이지에 두는 쪽을 선호하며, 휴대폰 화면을 만들 때 최종 확정한다.",
-      "evidence": [],
+      "current_gap": "자리가 정해지지 않았다. 오너는 왼쪽 메뉴 페이지를 선호하며 휴대폰 화면을 만들 때 최종 확정한다. 휴대폰 초안의 아래 막대에는 두 항목이 없지만 이를 결정으로 보지 않는다.",
+      "evidence": [
+        "paper-m01-phone"
+      ],
       "target_repo": "lina-system/lina",
       "live_paths": [
         "apps/web/src/",
@@ -1192,13 +1292,59 @@
       "issues": []
     },
     {
+      "id": "apps/first-setup",
+      "kind": "mechanism",
+      "tier": "P1",
+      "engine": "apps",
+      "title": "한 명부터 고르는 첫 시작",
+      "milestone": "next",
+      "refs": [
+        "paper"
+      ],
+      "adrs": [],
+      "status": "planned",
+      "dialogue": "needed",
+      "scene": "처음 열면 함께할 에이전트를 한 명만 만들어 시작한다. 고르지 않은 인물은 첫 인사에도, 며칠 뒤에도 나타나지 않는다.",
+      "must_keep": [
+        "직접 만든 한 명으로 시작해 계속 쓸 수 있다. 아홉 명 구성은 고를 수 있는 예시다.",
+        "설치, 점검이나 업그레이드가 고르지 않은 에이전트를 더하지 않는다.",
+        "세계를 꺼도 일과 기억은 그대로 작동한다.",
+        "다시 설치하거나 멈춘 설정을 이어도 고른 에이전트와 대표를 지킨다."
+      ],
+      "not_enough": [
+        "아홉 명을 모두 켜고 사용자가 하나씩 끄게 한다.",
+        "고르는 화면은 있지만 첫 부탁이 고르지 않은 에이전트에게 간다."
+      ],
+      "current_gap": "처음 시작하는 화면이 없다. 초안에는 규모와 인물을 고르는 첫 단계만 있다. 담당 분야를 정하는 단계, 고를 수 있는 성격 예시와 이미 쓰던 구성에 예시를 더하는 방법이 남았다.",
+      "evidence": [
+        "paper-v01-first-setup"
+      ],
+      "target_repo": "lina-system/lina",
+      "live_paths": [
+        "agents/product/",
+        "apps/web/src/",
+        "docs/AGENT-ROLES.md"
+      ],
+      "ignore_paths": [],
+      "done_when": [
+        "직접 만든 한 명만 고르면 목록, 대표, 첫 인사와 첫 부탁이 모두 그 에이전트로 간다. (test)",
+        "두 명을 더해도 나머지는 들어오지 않고, 같은 구성을 다시 적용해도 중복되지 않는다. (test)",
+        "설정 도중 멈췄다 이어도 고른 에이전트와 대표가 그대로다. (test)"
+      ],
+      "issues": [
+        1636
+      ]
+    },
+    {
       "id": "apps/scenarios",
       "kind": "mechanism",
       "tier": "P2",
       "engine": "apps",
       "title": "시나리오로 시작하고 내 것으로 만들기",
       "milestone": "later",
-      "refs": [],
+      "refs": [
+        "paper"
+      ],
       "adrs": [
         "0013",
         "0027"
@@ -1215,7 +1361,9 @@
         "저장한 시나리오를 예전 권한과 판본으로 다시 실행한다."
       ],
       "current_gap": "시나리오 목록 화면은 있지만 서버가 시나리오를 주지 않는다. 공용 형식과 동작 목록을 먼저 만들고 공식 시나리오를 한 번 쓰는 흐름부터 끝낸다. 개인 시나리오는 그다음이다.",
-      "evidence": [],
+      "evidence": [
+        "paper-d09-feed"
+      ],
       "target_repo": "lina-system/lina",
       "live_paths": [
         "apps/web/src/",
@@ -1254,7 +1402,9 @@
       "engine": "apps",
       "title": "모든 에이전트가 함께 만드는 내 피드",
       "milestone": "next",
-      "refs": [],
+      "refs": [
+        "paper"
+      ],
       "adrs": [
         "0007"
       ],
@@ -1270,7 +1420,9 @@
         "출처를 지워도 카드나 추천 이유에 원래 내용이 남는다."
       ],
       "current_gap": "글을 읽는 화면은 예제 자료로만 보이고 실제 서버는 피드를 주지 않는다. 관심사와 출처를 고르는 화면, 같은 소식 묶기, 출처를 지웠을 때의 회수도 남았다.",
-      "evidence": [],
+      "evidence": [
+        "paper-d09-feed"
+      ],
       "target_repo": "lina-system/lina",
       "live_paths": [
         "apps/web/src/",
@@ -1299,13 +1451,57 @@
       ]
     },
     {
+      "id": "apps/memory-library",
+      "kind": "mechanism",
+      "tier": "P2",
+      "engine": "apps",
+      "title": "리나가 기억하는 것을 보고 고치기",
+      "milestone": "later",
+      "refs": [
+        "paper"
+      ],
+      "adrs": [],
+      "status": "planned",
+      "dialogue": "needed",
+      "scene": "녹음 날짜를 물으면 지금 아는 날짜만 답한다. 바뀐 경위를 열면 전에 알던 날짜와 고친 이유를 원문까지 따라가 볼 수 있다.",
+      "must_keep": [
+        "기억을 저장하고 지우는 일은 프시케가 맡는다. 앱은 기록을 보여 주고 사용자의 요청을 전달한다.",
+        "직접 들은 말, 전해 들은 말, 해석과 짐작을 구분하고 근거가 된 원문을 연다.",
+        "지난 기록 지우기와 앞으로 기억하지 않기를 따로 고르게 하고 실제로 적용된 범위를 보여 준다.",
+        "서로 엇갈리는 사실은 하나로 정하지 않고 확인이 필요하다고 표시한다."
+      ],
+      "not_enough": [
+        "화면에서만 숨기고 지웠다고 알린다.",
+        "확신 점수만 보이고 어디서 알게 됐는지 열 수 없다."
+      ],
+      "current_gap": "기억을 보고 고치는 앱 화면과 규격이 없다. 프시케의 기억 기록과 철회 기능이 연결돼야 만들 수 있다. 메뉴 자리와 지식 연결 그림을 넣을지도 정하지 않았다.",
+      "evidence": [
+        "paper-v01-memory"
+      ],
+      "target_repo": "lina-system/lina",
+      "live_paths": [
+        "apps/web/src/",
+        "apps/client/src/",
+        "contracts/openapi/memory.yaml"
+      ],
+      "ignore_paths": [],
+      "done_when": [
+        "정정한 사실을 열면 현재 값, 이전 값과 각각의 원문이 보인다. (test)",
+        "지운 기록은 화면, 검색과 다음 답변에서 사라지고 앱을 다시 열어도 나타나지 않는다. (test)",
+        "앞으로 기억하지 않기로 한 내용은 다시 말해도 새 기억으로 보이지 않는다. (test)"
+      ],
+      "issues": []
+    },
+    {
       "id": "apps/workspace-journeys",
       "kind": "mechanism",
       "tier": "P1",
       "engine": "apps",
       "title": "기다리는 일과 화면 여정",
       "milestone": "first-release",
-      "refs": [],
+      "refs": [
+        "paper"
+      ],
       "adrs": [
         "0025",
         "0026"
@@ -1317,14 +1513,20 @@
         "고른 대상이 화면 가운데를 지키고 닫으면 보던 자리로 돌아온다.",
         "키보드만으로 모든 동작을 할 수 있고 초점이 가려지지 않는다.",
         "기다림, 진행, 끝남의 순서는 코어가 정하고 모든 화면이 같은 목록을 쓴다.",
-        "디자인 파일과 실제 앱을 나란히 놓고 오너가 확인한 뒤에 화면 작업을 끝낸다."
+        "디자인 파일과 실제 앱을 나란히 놓고 오너가 확인한 뒤에 화면 작업을 끝낸다.",
+        "연결이 끊기면 기기에 있던 내용을 먼저 보이고 최신인지 확인하는 중임을 알린다."
       ],
       "not_enough": [
         "예제 자료로 화면을 하나씩 열어 보고 전체 여정을 확인했다고 적는다.",
         "화면마다 기다리는 일의 순서와 개수를 따로 계산한다."
       ],
       "current_gap": "영어 화면, 최종 로고와 목표 한 장 화면이 남았다. PDF나 CSV를 끌어 놓으면 이유 없이 사라지고, 멈춘 목표가 진행 중으로 보인다. 전체 여정은 실제 서버 연결 뒤 다시 확인한다.",
-      "evidence": [],
+      "evidence": [
+        "paper-v01-morning",
+        "paper-m01-phone",
+        "paper-d01-home",
+        "paper-d06-goals"
+      ],
       "target_repo": "lina-system/lina",
       "live_paths": [
         "apps/web/src/",
@@ -1371,7 +1573,9 @@
       "engine": "apps",
       "title": "데스크의 도구와 함께 보는 자료",
       "milestone": "first-release",
-      "refs": [],
+      "refs": [
+        "paper"
+      ],
       "adrs": [
         "0026",
         "0027"
@@ -1381,14 +1585,17 @@
       "scene": "말로 부탁해 만든 예산 도구를 고정해 두고 검색에서 다시 연다. 날짜를 바꾸기 전에 같이 바뀔 값을 미리 본다.",
       "must_keep": [
         "바꾸기 전에 영향받는 값을 보여 주고 아직 그대로인 값만 되돌린다.",
-        "어디서 열어도 같은 도구와 자료이며 권한도 같다."
+        "어디서 열어도 같은 도구와 자료이며 권한도 같다.",
+        "파일이나 보고서 일부를 읽지 못하면 이유를 보이고 읽을 수 있는 부분은 남긴다."
       ],
       "not_enough": [
         "되돌리기를 누르면 그사이 다른 사람이 바꾼 값까지 예전으로 돌린다.",
         "대화에서 연 도구와 데스크에서 연 도구가 서로 다른 사본을 저장한다."
       ],
       "current_gap": "고정한 도구를 검색에서 다시 열거나 함께 바뀔 값을 미리 보는 화면이 없다. 항목 댓글, 공동 지식을 고치고 승인하는 화면도 없다. 앱을 만드는 기능은 격리 방식이 미정이다.",
-      "evidence": [],
+      "evidence": [
+        "paper-d08-desk"
+      ],
       "target_repo": "lina-system/lina",
       "live_paths": [
         "core/src/platform/views/",
@@ -1515,7 +1722,9 @@
       "engine": "services",
       "title": "보고와 알림 분리",
       "milestone": "first-release",
-      "refs": [],
+      "refs": [
+        "paper"
+      ],
       "adrs": [
         "0024"
       ],
@@ -1525,14 +1734,18 @@
       "must_keep": [
         "약속한 시각과 대화 기록은 코어가 관리한다.",
         "텔레그램은 알림마다 발송 가능 여부를 확인한다.",
-        "알림은 코어가 확인한 사실만 전하고 모든 화면과 메신저에서 같은 발송 기록을 쓴다."
+        "알림은 코어가 확인한 사실만 전하고 모든 화면과 메신저에서 같은 발송 기록을 쓴다.",
+        "알림은 전체, 종류별, 에이전트별로 끈다. 방해 금지 시간은 따로 두지 않는다."
       ],
       "not_enough": [
         "알림을 끄면 약속한 보고 자체를 취소한다.",
         "묶음의 첫 알림만 확인하고 설정이 바뀌어도 나머지를 보낸다."
       ],
       "current_gap": "새 코어 연결 전에는 브리지를 빌드할 수 없다. 모든 경로가 한 발송 기록과 알림 설정을 쓰지 않는다. 막힌 알림 하나가 답장까지 늦추고, 앱에서 답한 알림도 기기에 남는다.",
-      "evidence": [],
+      "evidence": [
+        "paper-v01-devices",
+        "paper-d11-settings"
+      ],
       "target_repo": "lina-system/lina",
       "live_paths": [
         "services/telegram/",
@@ -1623,7 +1836,9 @@
       "engine": "services",
       "title": "작업에 맞는 실행 공간과 격리",
       "milestone": "first-release",
-      "refs": [],
+      "refs": [
+        "paper"
+      ],
       "adrs": [
         "0018"
       ],
@@ -1640,7 +1855,9 @@
         "사람이 녹음하거나 쓰는 기기에 빈 자리가 있다고 무거운 빌드를 보낸다."
       ],
       "current_gap": "컨테이너가 없는 노드에서는 외부 도구가 다른 작업의 파일을 읽을 수 있고 주소 검사에도 빈틈이 있다. 노드 업그레이드와 컨테이너 병합 증명, 유료 GPU 대여와 반납이 남았다.",
-      "evidence": [],
+      "evidence": [
+        "paper-v01-devices"
+      ],
       "target_repo": "lina-system/lina",
       "live_paths": [
         "services/node/",
@@ -1687,7 +1904,9 @@
       "engine": "services",
       "title": "기기 등록부터 점검과 퇴역까지",
       "milestone": "later",
-      "refs": [],
+      "refs": [
+        "paper"
+      ],
       "adrs": [
         "0013"
       ],
@@ -1703,7 +1922,9 @@
         "설치 명령이 성공했다는 이유로 기기의 기능이 작동한다고 표시한다."
       ],
       "current_gap": "역할별 기준 목록과 명단은 코드에 있다. 그 목록으로 점검하고 고치는 과정, 준비부터 퇴역까지의 명령과 백업 확인이 없다. 서버 연결과 노드 업그레이드(#2075)가 먼저다.",
-      "evidence": [],
+      "evidence": [
+        "paper-d11-settings"
+      ],
       "target_repo": "lina-system/lina",
       "live_paths": [
         "services/node/",
