@@ -49,6 +49,8 @@ Renaming one of those four, or taking the `ci` label off the nightly or the push
 
 `merge-gate-signal.yml` signals pull request changes without checking out code. `codex-review-gate.yml` runs `scripts/ci/codex_review_gate.py` from the default branch to set the statuses on the pull request head.
 
+Changing a label can cancel and restart `Review / Automated review` on the same commit. For a `main-red-fix` PR, `main green` ignores a cancellation only if a successful run of the same check started and finished later. Both runs must match on commit, app and check name. A failure still counts even after a successful rerun. A job with a remaining failure or cancellation cannot prove the repair. Unfinished checks keep the PR waiting.
+
 ### How PR OK checks the results
 
 `PR OK` runs on pull requests even when an earlier job failed. `Detect affected areas` and `Lint` must both succeed. Each of the six flags below must be `true` or `false`. A selected job must succeed and an unselected one must be skipped. A missing flag, failure, cancellation or unexpected skip fails the verdict.

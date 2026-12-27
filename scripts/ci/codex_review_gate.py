@@ -136,6 +136,28 @@ def freeze_status(files: list[dict[str, Any]], labels: frozenset[str], owner_lab
         return Status("failure", _limit(f"Files are frozen: missing owner approval record for {' and '.join(absent)} on this revision"))
     return Status("success", _limit(f"Owner approval recorded for {' and '.join(needed)} on this revision"))
 
+def _check_times(check: dict[str, Any]) -> tuple[datetime, datetime] | None:
+    try:
+        started = datetime.strptime(check.get("started_at"), "%Y-%m-%dT%H:%M:%SZ")
+        completed = datetime.strptime(check.get("completed_at"), "%Y-%m-%dT%H:%M:%SZ")
+    except (TypeError, ValueError):
+        return None
+    return (started, completed) if started <= completed else None
+
+def _superseded_cancellation(check: dict[str, Any], passed: list[dict[str, Any]]) -> bool:
+    if check.get("conclusion") != "cancelled" or check.get("status") != "completed":
+        return False
+    # A label change can restart a check in a different suite on the same head.
+    identity = ("head_sha", "app_id", "name")
+    if not all(check.get(k) for k in identity) or not (old := _check_times(check)):
+        return False
+    for run in passed:
+        if any(run.get(k) != check[k] for k in identity):
+            continue
+        if (new := _check_times(run)) and new[0] > old[0] and new[1] > old[1]:
+            return True
+    return False
+
 def dev_green_status(dev_run: dict[str, Any] | None, dev_red: frozenset[str], labels: frozenset[str],
                      head_checks: list[dict[str, Any]], owner_approved: bool = False, *, trunk: str) -> Status:
     if dev_run is None:
@@ -150,11 +172,13 @@ def dev_green_status(dev_run: dict[str, Any] | None, dev_red: frozenset[str], la
         state = "failure" if trunk == "main" else "pending"
         return Status(state, _limit(f"{trunk} is red at {at} ({reds}); only a '{trunk}-red-fix' PR merges"))
     checks = [c for c in head_checks if c.get("name") != GATE_JOB]
-    if added := sorted({c["name"] for c in checks if c.get("conclusion") in RED} - dev_red):
+    passed = [c for c in checks if c.get("status") == "completed" and c.get("conclusion") == "success"]
+    head_red = {c["name"] for c in checks if c.get("conclusion") in RED and not _superseded_cancellation(c, passed)}
+    if added := sorted(head_red - dev_red):
         return Status("failure", _limit("Adds red: " + ", ".join(added)))
     if any(c.get("status") != "completed" for c in checks):
         return Status("pending", f"Waiting for this fix's checks; {trunk} is red at {at}")
-    if fixed := sorted(dev_red & {c["name"] for c in checks if c.get("conclusion") == "success"}):
+    if fixed := sorted((dev_red - head_red) & {c["name"] for c in passed}):
         return Status("success", _limit(f"Fixes {trunk}'s red: " + ", ".join(fixed)))
     return Status("failure", _limit(f"Fixes none of {trunk}'s red at {at}: {reds}"))
 
@@ -397,7 +421,8 @@ def _frozen_touched_from_trees(repo: str, base_sha: str, head_sha: str) -> list[
 
 
 def _head_check_runs(repo: str, sha: str) -> list[dict[str, Any]]:
-    return _gh_ndjson("--paginate", f"repos/{repo}/commits/{sha}/check-runs?per_page=100", "--jq", ".check_runs[] | {name, status, conclusion}")
+    return _gh_ndjson("--paginate", f"repos/{repo}/commits/{sha}/check-runs?per_page=100",
+                      "--jq", ".check_runs[] | {name, status, conclusion, head_sha, app_id: .app.id, started_at, completed_at}")
 
 def _emit_and_post(repo: str, number: int, sha: str, context: str, status: Status,
                    target_url: str, dry_run: bool, skip_post: bool = False) -> bool:
