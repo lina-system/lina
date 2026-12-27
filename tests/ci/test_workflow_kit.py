@@ -18,15 +18,25 @@ def test_ci_fetches_the_same_toolkit_as_verify_card(tmp_path):
     lint = YAML(typ="safe").load(_WORKFLOWS / "ci.yml")["jobs"]["lint"]
     [step] = [s for s in lint["steps"] if s.get("name") == "Design map integrity and generated doc sync"]
     assert "if" not in step and not step.get("continue-on-error")
-    # Record the fetch arguments without a network call or running the external CLI.
-    stubs = """
-    git() { if [[ "$3" == fetch ]]; then printf '%s\\n' "${@: -2}"; fi; }
-    node() { :; }
+    # Follow the revision from fetch to the CLI invocation without using the network.
+    stubs = r"""
+    git() {
+        case "$3" in
+            fetch) printf 'fetch %s %s %s\n' "$2" "${@: -2}" ;;
+            checkout) printf 'checkout %s %s\n' "$2" "${@: -1}" ;;
+        esac
+    }
+    node() { printf 'node %s\n' "$*"; }
     """
     result = subprocess.run(["bash", "-ec", stubs + step["run"]], cwd=tmp_path,
                             env={"RUNNER_TEMP": str(tmp_path), **step.get("env", {})},
                             capture_output=True, text=True, check=True)
-    assert result.stdout.splitlines() == [f"https://github.com/{_KIT}.git", _CARDS]
+    kit = tmp_path / "design-map"
+    assert result.stdout.splitlines() == [
+        f"fetch {kit} https://github.com/{_KIT}.git {_CARDS}",
+        f"checkout {kit} FETCH_HEAD",
+        f"node {kit}/bin/design-map.mjs check --dir . --check-doc",
+    ]
 
 
 @pytest.mark.parametrize("workflow,job,pin", [
