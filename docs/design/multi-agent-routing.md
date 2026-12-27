@@ -8,6 +8,8 @@ Aligns with [Agents](../ARCHITECTURE.md#agents), [Agent runtime (Icarus)](../ARC
 
 ## Invariant
 
+> **Not decided.** Where LINA calls a model, which model answers and how are settled in Psyche once it is complete, or discussed separately (owner decision, 2026-12-27). This covers the classifier of step 2. The rules in code and the blind first round do not depend on it.
+
 `core/src/talk/routing.rs` and `core/src/talk/routing/panel.rs` enforce a three-step contract owned by `lina-core` for shared multi-agent threads (lina#673):
 
 1. **Deterministic routing first (zero model calls).** `route_deterministic` resolves target recipients in code in precedence order: explicit `@mention`, direct reply to an agent's message, direct reply to an open task, clear follow-up to the sole open task (requiring keyword overlap or an unambiguous continuation starter and rejecting meta-routing questions), and single eligible participant. Email addresses and `@file:` / `@url:` references are ignored. Invalid, stale, closed, missing, unknown, or ineligible targets return `InvalidTarget` and never fall through to unrelated heuristics or broadcast. Duplicate participant entries fail closed if any entry marks the agent ineligible.

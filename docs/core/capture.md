@@ -211,6 +211,8 @@ No ambient source (listening, screen reading, the computer's sound) writes audio
 
 ### Where each step runs
 
+> **Not decided.** Where LINA calls a model, which model answers and how are settled in Psyche once it is complete, or discussed separately (owner decision, 2026-12-27). The table below is an earlier proposal. The privacy rules of this page stay.
+
 This split is not built. It is provisional until it is recorded on [#1971](https://github.com/lina-system/lina/issues/1971).
 
 | Capture step | Runs | Default |
