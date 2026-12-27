@@ -12,7 +12,6 @@ on:
 
 permissions:
   contents: read
-  security-events: write
   actions: read
   packages: read
 
@@ -92,6 +91,11 @@ jobs:
           key: ${{ steps.cache-key.outputs.key }}
 
   analyze:
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+      security-events: write
     name: Analyze (swift, ${{ matrix.part }})
     needs: prepare
     if: ${{ !cancelled() }}
