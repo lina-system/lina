@@ -18,24 +18,97 @@
   },
   "engines": [
     {
-      "id": "core",
+      "id": "foundation",
       "group": "module",
-      "name": "리나 코어",
-      "alias": "Core",
-      "role": "대화와 목표를 관리하고 권한과 결과를 확인한다. 프시케 연결 전이라 지금은 빌드하거나 실행할 수 없다.",
+      "name": "코어 기반과 프시케 연결",
+      "alias": "Foundation",
+      "role": "코어를 시작하고 프시케에 연결한다. 새 크레이트는 `lina-psyche-bridge`와 `lina-api`, 실행 파일은 `lina-core`다. forge는 프시케로 옮긴다. 지금은 빌드할 수 없다.",
       "live_paths": [
-        "core/"
+        "core/Cargo.toml",
+        "core/build.rs",
+        "core/src/lib.rs",
+        "core/src/main.rs",
+        "core/src/adapters.rs",
+        "core/src/adapters/",
+        "core/src/application.rs",
+        "core/src/application/",
+        "core/src/platform.rs",
+        "core/src/platform/",
+        "core/src/cli.rs",
+        "core/src/cli/",
+        "core/src/forge.rs",
+        "core/src/forge/",
+        "core/tests/"
+      ],
+      "ignore_paths": [
+        "core/src/application/intake/",
+        "core/src/platform/nodes/"
+      ]
+    },
+    {
+      "id": "work",
+      "group": "module",
+      "name": "대화와 목표",
+      "alias": "Talk & Goals",
+      "role": "대화를 잇고 목표의 진행과 완료를 책임진다. 새 크레이트는 `lina-talk`와 `lina-goals`다.",
+      "live_paths": [
+        "core/src/talk.rs",
+        "core/src/talk/",
+        "core/src/goals.rs",
+        "core/src/goals/",
+        "core/src/artifacts.rs"
+      ],
+      "ignore_paths": []
+    },
+    {
+      "id": "access",
+      "group": "module",
+      "name": "신원, 권한과 금고",
+      "alias": "Access",
+      "role": "누구의 요청인지 확인하고 승인과 비밀값을 지킨다. 새 크레이트는 `lina-identity`, `lina-permissions`, `lina-vault`다.",
+      "live_paths": [
+        "core/src/permissions.rs",
+        "core/src/permissions/"
+      ],
+      "ignore_paths": []
+    },
+    {
+      "id": "intake",
+      "group": "module",
+      "name": "수집과 채널",
+      "alias": "Intake",
+      "role": "메신저와 기기에서 온 원문을 모으고 보관한다. 새 크레이트는 `lina-channels`와 `lina-capture`다.",
+      "live_paths": [
+        "core/src/channels/",
+        "core/src/capture/",
+        "core/src/application/intake.rs",
+        "core/src/application/intake/"
       ],
       "ignore_paths": []
     },
     {
       "id": "agents",
       "group": "module",
-      "name": "워커 역할",
+      "name": "제품 정의",
       "alias": "Agents",
-      "role": "작업별 지시와 결과 보고 형식을 정한다. 공통 지시와 실행 도구는 프시케가 관리한다.",
+      "role": "지금은 워커 지시와 보고 형식만 있다. 에이전트 정의와 말투도 이곳에 모은다. 공통 지시와 실행 도구는 프시케가 관리한다.",
       "live_paths": [
-        "agents/prompts/workers/"
+        "agents/"
+      ],
+      "ignore_paths": []
+    },
+    {
+      "id": "services",
+      "group": "module",
+      "name": "기기와 실행",
+      "alias": "Services",
+      "role": "노드, 텔레그램, 브라우저와 macOS 도우미를 새 apps/로 모은다. 노드와 텔레그램은 코어 연결 전이라 실행할 수 없다.",
+      "live_paths": [
+        "services/node/",
+        "services/telegram/",
+        "services/browser/",
+        "services/helper/macos/",
+        "core/src/platform/nodes/"
       ],
       "ignore_paths": []
     },
@@ -44,7 +117,7 @@
       "group": "module",
       "name": "사용자 앱",
       "alias": "Apps",
-      "role": "공유 클라이언트로 웹과 안경에 대화와 작업을 보여 준다. 네이티브 앱은 별도 작업 공간에서 개발한다.",
+      "role": "웹과 안경만 apps/client를 함께 쓴다. 네이티브 앱은 이를 쓰지 않고 자체 Rust 클라이언트로 코어에 연결한다.",
       "live_paths": [
         "apps/client/",
         "apps/web/",
@@ -54,25 +127,11 @@
       "ignore_paths": []
     },
     {
-      "id": "services",
-      "group": "module",
-      "name": "기기와 메신저",
-      "alias": "Services",
-      "role": "노드와 텔레그램은 코어 연결 전이라 실행할 수 없다. 브라우저 호스트와 macOS 도우미에는 독립 검사가 있다.",
-      "live_paths": [
-        "services/node/",
-        "services/telegram/",
-        "services/browser/",
-        "services/helper/macos/"
-      ],
-      "ignore_paths": []
-    },
-    {
       "id": "contracts",
       "group": "module",
       "name": "앱과 서버의 약속",
       "alias": "Contracts",
-      "role": "앱이 읽는 요청과 응답 형식, 모듈이 의존할 수 있는 대상을 정한다. 실행 환경의 통신 규격은 프시케가 관리한다.",
+      "role": "앱의 요청과 응답 형식, 모듈의 의존 규칙을 정한다. 새 크레이트는 `lina-contract`다. 실행 통신 규격은 프시케가 관리한다.",
       "live_paths": [
         "contracts/"
       ],
@@ -126,7 +185,7 @@
       "id": "core/psyche-connection",
       "kind": "mechanism",
       "tier": "P0",
-      "engine": "core",
+      "engine": "foundation",
       "title": "프시케에 리나 코어 연결",
       "milestone": "first-release",
       "refs": [
@@ -142,13 +201,15 @@
       "must_keep": [
         "프시케의 정해진 버전에 실행과 기억, 세계, 저장과 마스킹을 맡긴다.",
         "리나 코어가 사람과 에이전트를 식별하고 작업을 허가하며 확인한 결과를 기록한다.",
-        "기록마다 쓰는 주인은 한 곳이고 다른 영역은 그 주인의 통로로만 읽고 바꾼다."
+        "기록마다 쓰는 주인은 한 곳이고 다른 영역은 그 주인의 통로로만 읽고 바꾼다.",
+        "옛 core/는 새 코어로 옮길 때까지 두고, 옮긴 뒤 철거한다.",
+        "리나 표는 리나 저장소에서 도메인별로 새로 만든다. 옛 이력 332개를 쪼개 옮기지 않는다."
       ],
       "not_enough": [
         "다른 제품용 예시 코어를 띄워 리나의 대화가 동작한다고 판정한다.",
         "앱 예제 데이터만으로 실제 서버와의 대화 검사를 대신한다."
       ],
-      "current_gap": "코어가 프시케로 옮긴 모듈을 찾지 못해 서버를 시작할 수 없다. 프시케 공용 부품 위에 영역별로 새로 짓고, 세계를 켜고 꺼도 목표와 알림이 같은지 확인해야 한다.",
+      "current_gap": "코어가 프시케로 옮긴 모듈을 찾지 못해 시작할 수 없다. 새 crates/는 아직 없고 제품 전용 스키마 지원도 필요하다. 세계를 켜고 꺼도 목표와 알림이 같은지 확인해야 한다.",
       "evidence": [
         "psyche-boundary"
       ],
@@ -173,13 +234,27 @@
         3110,
         3115,
         3140
+      ],
+      "decision_lines": [
+        {
+          "name": "다섯 층",
+          "line": "omo on senpi 방식을 따른다. 프시케 연결 다리, agents/ 제품 정의, 코어 7도메인, 기기 서비스, 앱·계약·설치로 나눈다."
+        },
+        {
+          "name": "새 crates/",
+          "line": "lina-contract, lina-psyche-bridge, lina-identity, lina-talk, lina-goals, lina-channels, lina-capture, lina-permissions, lina-vault, lina-api"
+        },
+        {
+          "name": "새 apps/",
+          "line": "lina-core, lina-node, lina-telegram, browser, web, client, glasses, native, helper"
+        }
       ]
     },
     {
       "id": "core/conversation-goal",
       "kind": "mechanism",
       "tier": "P0",
-      "engine": "core",
+      "engine": "work",
       "title": "대화에서 목표로 이어지는 일",
       "milestone": "first-release",
       "refs": [],
@@ -232,7 +307,7 @@
       "id": "core/verify-result",
       "kind": "mechanism",
       "tier": "P0",
-      "engine": "core",
+      "engine": "work",
       "title": "완료를 뒷받침하는 증거",
       "milestone": "first-release",
       "refs": [],
@@ -278,7 +353,7 @@
       "id": "core/approval-recovery",
       "kind": "mechanism",
       "tier": "P0",
-      "engine": "core",
+      "engine": "access",
       "title": "승인한 내용과 중단된 전송",
       "milestone": "first-release",
       "refs": [],
@@ -294,13 +369,14 @@
         "승인을 수신자와 최종 내용에 묶는다. 수정하면 다시 승인을 받는다.",
         "인수 전에는 원래 담당자가 책임진다. 인계할 때 대상과 판본, 실행 중인 워커와 결과 미확인 상태를 보존한다.",
         "새 담당자의 접근 권한을 다시 확인한다. 재시도 요청과 실제 전송 승인을 구분한다.",
-        "돈, 외부 발송, 되돌릴 수 없는 일만 묻고 나머지는 기록된 선택에 따라 정하고 되돌릴 수 있게 한다."
+        "돈, 외부 발송, 되돌릴 수 없는 일만 묻고 나머지는 기록된 선택에 따라 정하고 되돌릴 수 있게 한다.",
+        "에이전트의 검증된 계정은 위임받은 프로젝트·수신자·최종 자료 종류만 반복 발송하고, 철회하면 즉시 멈춘다."
       ],
       "not_enough": [
         "연결이 끊긴 요청을 실패로 처리하고 재시작할 때 다시 보낸다.",
         "인계하는 순간 이전 담당자의 승인까지 넘긴다."
       ],
-      "current_gap": "결과가 불분명한 메일을 보낸편지함에서 찾지 않고, 되돌리기가 외부 보관함에 닿지 않는다. 화면 이름이 섞인 \"네\"는 카드만 닫는다. 인계 뒤 중복 방지는 코어 연결 후 확인한다.",
+      "current_gap": "결과가 불분명한 메일을 보낸편지함에서 찾지 않고, 되돌리기가 외부 보관함에 닿지 않는다. 화면 이름이 섞인 \"네\"는 카드만 닫는다. 에이전트 계정의 반복 발송 위임과 철회도 없다.",
       "evidence": [],
       "target_repo": "lina-system/lina",
       "live_paths": [
@@ -320,6 +396,7 @@
         21,
         607,
         685,
+        2325,
         2617,
         2927,
         2975
@@ -329,7 +406,7 @@
       "id": "core/skipped-step",
       "kind": "mechanism",
       "tier": "P1",
-      "engine": "core",
+      "engine": "work",
       "title": "조건이 맞지 않아 건너뛴 단계",
       "milestone": "next",
       "refs": [],
@@ -364,7 +441,7 @@
       "id": "core/lost-access",
       "kind": "mechanism",
       "tier": "P1",
-      "engine": "core",
+      "engine": "work",
       "title": "로그인이나 권한이 막힌 단계",
       "milestone": "next",
       "refs": [],
@@ -401,7 +478,7 @@
       "id": "core/handed-output",
       "kind": "mechanism",
       "tier": "P1",
-      "engine": "core",
+      "engine": "work",
       "title": "다른 에이전트가 돌려주는 결과값",
       "milestone": "next",
       "refs": [],
@@ -440,7 +517,7 @@
       "id": "core/routine-stop",
       "kind": "mechanism",
       "tier": "P1",
-      "engine": "core",
+      "engine": "work",
       "title": "계속 맡는 일, 먼저 하는 준비와 멈추는 범위",
       "milestone": "next",
       "refs": [],
@@ -494,7 +571,7 @@
       "id": "core/capture-retention",
       "kind": "mechanism",
       "tier": "P1",
-      "engine": "core",
+      "engine": "intake",
       "title": "하루를 모으는 수집과 보관",
       "milestone": "later",
       "refs": [],
@@ -550,7 +627,7 @@
       "id": "core/conversation-turns",
       "kind": "mechanism",
       "tier": "P0",
-      "engine": "core",
+      "engine": "work",
       "title": "끊기지 않는 대화와 보고",
       "milestone": "first-release",
       "refs": [],
@@ -604,7 +681,7 @@
       "id": "core/correction-and-forget",
       "kind": "mechanism",
       "tier": "P0",
-      "engine": "core",
+      "engine": "work",
       "title": "정정과 잊기가 딸린 일까지 닿기",
       "milestone": "first-release",
       "refs": [],
@@ -654,7 +731,7 @@
       "id": "core/channels-to-todos",
       "kind": "mechanism",
       "tier": "P1",
-      "engine": "core",
+      "engine": "intake",
       "title": "메일과 메신저를 내 할 일로",
       "milestone": "next",
       "refs": [],
@@ -713,7 +790,7 @@
       "id": "core/connections-settings",
       "kind": "mechanism",
       "tier": "P1",
-      "engine": "core",
+      "engine": "access",
       "title": "설정과 외부 서비스 연결",
       "milestone": "next",
       "refs": [],
@@ -763,7 +840,7 @@
       "id": "core/typed-records",
       "kind": "mechanism",
       "tier": "P2",
-      "engine": "core",
+      "engine": "intake",
       "title": "한 줄과 사진으로 남기는 기록",
       "milestone": "later",
       "refs": [],
@@ -831,7 +908,7 @@
       "id": "core/github-delivery",
       "kind": "mechanism",
       "tier": "P0",
-      "engine": "core",
+      "engine": "work",
       "title": "리나가 고친 코드를 GitHub에 합치기",
       "milestone": "first-release",
       "refs": [],
@@ -845,13 +922,15 @@
       "scene": "앱에서 버그를 말하면 최신 코드에서 고쳐 PR을 연다. 검사와 지적을 처리하고 내가 승인한 그 변경만 합친다.",
       "must_keep": [
         "승인은 특정 변경에 묶이고 코드가 바뀌면 다시 묻는다.",
-        "응답을 잃으면 GitHub 상태부터 확인하고 다시 보내지 않는다."
+        "응답을 잃으면 GitHub 상태부터 확인하고 다시 보내지 않는다.",
+        "워커는 조직 GitHub App 봇으로 커밋하고 에이전트 이름을 남긴다. 오너는 PR 승인자다.",
+        "커밋 계정은 저장소별로 설정하고 시험 저장소에서 확인하기 전에는 끈다. 푸시 전에 작성자를 대조한다."
       ],
       "not_enough": [
         "리나 안의 저장소에서 병합한 것을 GitHub에 합쳤다고 보고한다.",
         "실패한 검사를 끄거나 약하게 고쳐 PR을 통과시킨다."
       ],
-      "current_gap": "리나 저장소의 내용을 GitHub로 내보낼 수는 있다. GitHub의 최신 코드에서 시작해 PR, 검사와 병합까지 가는 길은 없다. 틀린 저장소 이름을 알려 주지 않고 재시도도 거절된다.",
+      "current_gap": "GitHub의 최신 코드에서 시작해 PR, 검사와 병합까지 가는 길이 없다. 틀린 저장소 이름을 알려 주지 않고 재시도도 거절된다. forge의 프시케 이관과 봇 계정 커밋도 남았다.",
       "evidence": [],
       "target_repo": "lina-system/lina",
       "live_paths": [
@@ -869,6 +948,7 @@
         1137,
         1632,
         1701,
+        1841,
         2937,
         2938,
         3027
@@ -939,13 +1019,14 @@
       "scene": "공연 준비를 맡기면 그 분야 담당이 받는다. 대표를 바꿔도 하던 일은 그대로고, 답은 번역투 없는 한국어로 짧게 온다.",
       "must_keep": [
         "담당 분야가 바뀌면 새 담당이 받아들인 뒤에만 진행 중인 목표가 옮겨진다.",
-        "리나 에이전트의 정의와 말투 문장은 리나 저장소에 둔다."
+        "리나 에이전트의 정의와 말투 문장은 리나 저장소에 둔다.",
+        "캐릭터 디자인은 완성되는 대로 에이전트 아바타와 초상화에 반영한다."
       ],
       "not_enough": [
         "대표를 바꾸면 진행 중인 목표와 할 일의 담당까지 한꺼번에 바뀐다.",
         "에이전트를 끄면서 기다리던 질문과 약속한 보고를 말없이 없앤다."
       ],
-      "current_gap": "기본 에이전트 아홉과 담당 분야, 대표 교체, 끄고 다시 켤 때 남은 일 처리가 끝나지 않았다. 기본 지시문을 리나로 옮기고 한국어 답의 길이와 질문 방식도 고쳐야 한다.",
+      "current_gap": "기본 에이전트 아홉과 담당 분야, 대표 교체, 끄고 켤 때 남은 일 처리가 끝나지 않았다. 지시문을 리나로 옮기고 한국어 답을 고쳐야 한다. 캐릭터 디자인은 진행 중이다.",
       "evidence": [],
       "target_repo": "lina-system/lina",
       "live_paths": [
@@ -971,6 +1052,7 @@
         2567,
         2614,
         2715,
+        2727,
         3005,
         3007,
         3161
@@ -1036,13 +1118,14 @@
       "must_keep": [
         "앱이 열린 상태에서 사용자가 듣기를 시작해야 수집하며, 듣는 동안에는 상태를 표시한다.",
         "앱을 닫으면 즉시 수집을 끝낸다. 음성만으로 외부 행동을 승인하지 않는다.",
-        "제삼자의 말은 외부 자료로만 다룬다. 법률 검토가 끝나기 전에는 듣기를 실제로 쓰게 하지 않는다."
+        "제삼자의 말은 외부 자료로만 다룬다. 법률 검토가 끝나기 전에는 듣기를 실제로 쓰게 하지 않는다.",
+        "듣기와 회의 기록은 사용자가 켜고 끈다. 받아쓰기 원문은 30일 보관하고 정리한 요약과 기억은 남긴다."
       ],
       "not_enough": [
         "앱을 닫은 뒤에도 호출어를 기다리며 소리를 계속 읽는다.",
         "다른 사람이 에이전트 이름을 말하면 사용자 명령으로 처리한다."
       ],
-      "current_gap": "안경 앱은 대화 표시와 버튼 입력만 지원한다. 듣기, 상태 표시, 읽지 않을 목록, 말한 사람 구분이 없다. 화면을 끈 동안의 동작과 기록 보관 기간은 미정이다.",
+      "current_gap": "안경 앱은 대화 표시와 버튼 입력만 지원한다. 듣기와 회의 기록 켜고 끄기, 상태 표시, 읽지 않을 목록, 말한 사람 구분과 기록 보관이 없다. 법률 검토(#1970)도 남았다.",
       "evidence": [],
       "target_repo": "lina-system/lina",
       "live_paths": [
@@ -1345,7 +1428,8 @@
       "scene": "맥 메뉴 막대에서 기다리는 일을 보고 열어 답한다. 아이폰에서도 같은 대화가 이어지고 한글 입력이 깨지지 않는다.",
       "must_keep": [
         "웹과 같은 코어 규격과 한 대화를 쓴다. 맥을 먼저, 아이폰을 다음에 낸다.",
-        "GPUI 버전은 고정하고 옮길 때 빌드, 한글 입력과 라이선스를 다시 확인한다."
+        "GPUI 버전은 고정하고 옮길 때 빌드, 한글 입력과 라이선스를 다시 확인한다.",
+        "웹과 안경의 apps/client를 쓰지 않는다. 자체 Rust 클라이언트로 같은 규격을 지킨다."
       ],
       "not_enough": [
         "앱이 빌드되면 한글 입력과 실제 대화도 된다고 본다.",
@@ -1548,13 +1632,14 @@
       "scene": "맥에서 녹음하는 동안 새 빌드는 다른 기기로 간다. 외부 도구는 맡은 폴더만 읽고 끝나면 정해 둔 캐시만 남는다.",
       "must_keep": [
         "같은 이미지와 고정 판본에서 실행하고 선언한 캐시만 남긴다.",
-        "도구는 맡은 파일과 승인된 주소만 읽는다. 사람이 쓰는 기기에는 양보한다."
+        "도구는 맡은 파일과 승인된 주소만 읽는다. 사람이 쓰는 기기에는 양보한다.",
+        "유료 GPU는 사용자의 지시와 예산 설정에 따라 빌린다. 받아쓰기 모델 약관은 도입할 때 사용자가 동의한다."
       ],
       "not_enough": [
         "쓰기만 막고 다른 작업의 파일을 읽는 길은 열어 둔다.",
         "사람이 녹음하거나 쓰는 기기에 빈 자리가 있다고 무거운 빌드를 보낸다."
       ],
-      "current_gap": "컨테이너가 없는 노드에서는 외부 도구가 다른 작업의 파일을 읽을 수 있고 주소 검사에도 빈틈이 있다. 노드를 현재 버전으로 올리고 컨테이너 작업을 병합까지 증명해야 한다.",
+      "current_gap": "컨테이너가 없는 노드에서는 외부 도구가 다른 작업의 파일을 읽을 수 있고 주소 검사에도 빈틈이 있다. 노드 업그레이드와 컨테이너 병합 증명, 유료 GPU 대여와 반납이 남았다.",
       "evidence": [],
       "target_repo": "lina-system/lina",
       "live_paths": [
@@ -1571,6 +1656,7 @@
       ],
       "issues": [
         64,
+        598,
         1037,
         1068,
         1069,
@@ -1588,6 +1674,7 @@
         2324,
         2512,
         2585,
+        2724,
         2734,
         2744,
         2826
@@ -1704,7 +1791,8 @@
       "must_keep": [
         "배포 대상별로 코어, 노드, 텔레그램과 실행 환경을 함께 준비한다.",
         "백업의 내용을 확인한 뒤 버전을 바꾸고 복구 경로를 남긴다.",
-        "공통 시작·정지·백업은 프시케 기능을 쓰고 리나는 설치 화면과 주기, 노드까지 묶는 일을 맡는다."
+        "공통 시작·정지·백업은 프시케 기능을 쓰고 리나는 설치 화면과 주기, 노드까지 묶는 일을 맡는다.",
+        "리나 전용 스키마도 프시케의 백업, 복원, 권한 격리와 철회에 포함한다."
       ],
       "not_enough": [
         "앱 묶음이 만들어지면 서버도 배포 가능하다고 본다.",
@@ -1805,14 +1893,15 @@
         3167,
         3168,
         3173,
-        3176
+        3176,
+        3178
       ]
     },
     {
       "id": "pillar/vault-security",
-      "kind": "pillar",
+      "kind": "mechanism",
       "tier": "P2",
-      "engine": "pillars",
+      "engine": "access",
       "title": "금고와 기기 사이의 열쇠",
       "milestone": "later",
       "refs": [],
@@ -1824,13 +1913,14 @@
       "scene": "1Password에 둔 계정으로 대신 로그인하지만 모델은 비밀번호를 보지 못한다. 다른 사람이 들어와도 내 항목은 닫혀 있다.",
       "must_keep": [
         "개인 암호의 원본은 외부 암호 관리자에 두고 리나는 필요한 항목만 읽는다.",
-        "열쇠 교환과 서명은 검토된 양자 대비 조합을 쓰고 직접 만들지 않는다."
+        "열쇠 교환과 서명은 검토된 양자 대비 조합을 쓰고 직접 만들지 않는다.",
+        "금고의 저장 형식과 연결 규격은 리나가 정한다. 프시케는 비밀값 가리기와 모델 관문의 열쇠만 맡는다."
       ],
       "not_enough": [
         "비밀값을 화면에서만 가리고 노드 요청이나 기록에는 그대로 둔다.",
         "두 서명 중 하나를 확인할 수 없을 때 나머지 하나만 보고 설치한다."
       ],
-      "current_gap": "프시케가 금고를 첫 범위에서 빼서 저장 형식과 연결 규격의 주인을 리나로 다시 정해야 한다. 1Password 연결, 한 작업에만 여는 봉인, 사람별 분리와 두 서명 검사도 없다.",
+      "current_gap": "금고는 리나가 맡지만 저장 형식과 연결 규격을 아직 정하지 않았다. 1Password 연결, 한 작업에만 여는 봉인, 사람별 분리와 두 서명 검사도 없다.",
       "evidence": [],
       "target_repo": "lina-system/lina",
       "live_paths": [
