@@ -567,8 +567,10 @@ export class SyntheticSource implements Source {
     if (body === undefined) return { kind: "missing", at };
     const key = `${name}:${id ?? (name === "status" ? this.core : "")}`, version = versions.get(this.scene) ?? 0;
     if (name === "settings") this.settingsRead = revisionOf(this.scene.settings).id;
-    if (this.served.get(key) === version) return { kind: "unchanged", at };
-    this.served.set(key, version);
+    if (name !== "report") {
+      if (this.served.get(key) === version) return { kind: "unchanged", at };
+      this.served.set(key, version);
+    }
     return { kind: "data", data: structuredClone(body) as Routes[N], at };
   }
 

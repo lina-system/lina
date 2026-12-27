@@ -90,8 +90,8 @@ export class HttpSource implements Source {
     return { close: () => { ended = true; asking.abort(); socket?.close(); } };
   }
 
-  // Reads of the core's version can cross, and the store leaves out the older one. A tag kept from it would pin the older version by a 304.
-  read = <N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> => this.get(routePath(name, id), AbortSignal.timeout(READ_LIMIT_MS), name !== "status");
+  // The store can discard a late status or report answer. Its tag could then yield a 304 for a body the store never kept.
+  read = <N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> => this.get(routePath(name, id), AbortSignal.timeout(READ_LIMIT_MS), name !== "status" && name !== "report");
   /**
    * Binds this source to the first token it is given: a request goes out only while the stored token is that one, so work
    * one person started never goes on as another (lina#832). False for any other token, which needs a source of its own.

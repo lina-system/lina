@@ -8,6 +8,7 @@ import { readSse, SseParser, type SseFrame } from "../../client/src/data/sse";
 import { LIST_ROUTES, SLOW_ROUTES, Store } from "../../client/src/data/store";
 import { STORED_FORMAT, storedCopy, storedKey, type StoredCopy } from "../../client/src/data/stored";
 import { AGENT_REPLY_DELTAS, FIXTURE_REFERENCE, STREAM_TICK_MS, SyntheticSource, TALK_FRAME_MS } from "./data/synthetic-source";
+import { REPORT_IDS } from "./fixtures/reports";
 import { forgetToken, headerToken, readToken, TOKEN_KEY } from "../../client/src/data/token";
 import { openGate, settle } from "./test/helpers";
 import { APP_BUILD, APP_VERSION } from "./version";
@@ -41,6 +42,89 @@ function askedRoutes(source: Source): string[] {
 const slowNames = SLOW_ROUTES.map(([name, id]) => (id === undefined ? name : `${name}:${id}`));
 
 describe("HttpSource, SyntheticSource and Store", () => {
+  test("a late report answer discarded after a failed update cannot leave a retry without a body", async () => {
+    const first = openGate(), id = "rep_000000000001";
+    let reads = 0;
+    const store = new Store(new HttpSource("web", { fetch: async (_url, init) => {
+      const attempt = ++reads;
+      if (attempt === 1) await first.promise;
+      if (attempt === 2) return new Response(null, { status: 503 });
+      if (new Headers(init?.headers).get("If-None-Match") === '"v1"') return new Response(null, { status: 304 });
+      return Response.json({ id, title: "첫 보고" }, { headers: { ETag: '"v1"' } });
+    } }));
+    store.watchReportCard(id);
+    store.reportsChanged([id]);
+    await store.invalidate([["report", id]]);
+    expect(store.status("report", id)).toBe("failed");
+    first.open();
+    await settle();
+    expect(store.get("report", id)).toBeUndefined();
+    await store.readFailed();
+    expect(store.get("report", id)?.title).toBe("첫 보고");
+    expect(store.status("report", id)).toBe("ok");
+  });
+
+  test("opening a synthetic report during a resync still delivers the body", async () => {
+    const store = new Store(new SyntheticSource({ reports: true })), id = REPORT_IDS.long;
+    store.watchReportCard(id);
+    store.reportsChanged();
+    store.want([["report", id]]);
+    await settle();
+    expect(store.get("report", id)?.title).toBe("가상 릴리스 변경 정리 · 중간 보고");
+  });
+
+  test("a failed click without a visible card stays eligible for healing and the pending refresh", async () => {
+    const source = new SyntheticSource({ reports: true }), id = REPORT_IDS.long, paint = openGate();
+    const store = new Store(source, { afterPaint: () => paint.promise }), refresh = store.refresh();
+    await settle();
+    vi.spyOn(source, "read").mockResolvedValueOnce({ kind: "failed", offline: false, at: 1 });
+    store.want([["report", id]]);
+    await settle();
+    expect(store.status("report", id)).toBe("failed");
+    expect.soft(store.healable()).toBe(true);
+    paint.open();
+    await refresh;
+    expect(store.get("report", id)?.title).toBe("가상 릴리스 변경 정리 · 중간 보고");
+    expect(store.healable()).toBe(false);
+  });
+
+  test("a failed card retries once when it returns to view, even if healing ran while hidden", async () => {
+    const id = "rep_000000000002";
+    let reads = 0;
+    const store = new Store(new HttpSource("web", { fetch: async () =>
+      ++reads === 1 ? new Response(null, { status: 503 }) : Response.json({ id, title: "다시 열린 보고" }),
+    }));
+    const hide = store.watchReportCard(id);
+    await vi.waitFor(() => expect(store.status("report", id)).toBe("failed"));
+    hide();
+    await store.readFailed();
+    expect(reads).toBe(1);
+    store.watchReportCard(id);
+    store.watchReportCard(id);
+    await vi.waitFor(() => expect(store.get("report", id)?.title).toBe("다시 열린 보고"));
+    expect(reads).toBe(2);
+  });
+
+  test("returning to a failed card joins a retry already in flight", async () => {
+    const id = "rep_000000000003", retry = openGate();
+    let reads = 0;
+    const store = new Store(new HttpSource("web", { fetch: async () => {
+      if (++reads === 1) return new Response(null, { status: 503 });
+      await retry.promise;
+      return Response.json({ id, title: "복구된 보고" });
+    } }));
+    const hide = store.watchReportCard(id);
+    await vi.waitFor(() => expect(store.status("report", id)).toBe("failed"));
+    const healing = store.readFailed();
+    await vi.waitFor(() => expect(reads).toBe(2));
+    hide();
+    store.watchReportCard(id);
+    retry.open();
+    await healing;
+    expect(reads).toBe(2);
+    expect(store.get("report", id)?.title).toBe("복구된 보고");
+  });
+
   test("the badge count and an opened item go to the core's outgoing routes", async () => {
     const { calls, fetchImpl } = recordingFetch((url) => Response.json(url.endsWith("/badge") ? { count: 2 } : { ok: true, dropped: 1 }));
     const source = new HttpSource("web", { fetch: fetchImpl }), seen = { item_kind: "report", item_id: "rep_1" };

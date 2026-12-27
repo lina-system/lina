@@ -82,6 +82,8 @@ export class Store {
   private readonly talks = new Map<string, number>();
   private readonly runListeners = new Set<(ids?: ReadonlySet<string>) => void>();
   private readonly viewListeners = new Set<(urgent: boolean) => void>();
+  private readonly reportCards = new Set<readonly ["report", string]>();
+  private readonly reportReads = new Map<string, { asked: number; change: number }>();
   private readonly reportEvents = new Map<string, number>();
   private reportResyncs = 0; private talkResyncs = 0; private talkTails = 0;
   private reading: Promise<void> = Promise.resolve();
@@ -212,7 +214,14 @@ export class Store {
 
   private async load(name: RouteName, id?: string): Promise<boolean> {
     if (WORK_ONLY && AGENT_OPS_ROUTES.has(name)) return false;
-    const key = this.key(name, id), marked = this.noticeMarks.length, asked = ++this.asked, mark = this.stored?.mark() ?? null, result = await this.source.read(name, id), before = this.entries.get(key);
+    const key = this.key(name, id), marked = this.noticeMarks.length, asked = ++this.asked, mark = this.stored?.mark() ?? null;
+    if (name === "report" && id) {
+      this.reportReads.set(id, { asked, change: this.reportChanges(id) });
+      const entry = this.entries.get(key);
+      if (entry?.status === "failed") this.entries.set(key, { ...entry, status: "pending" });
+    }
+    const result = await this.source.read(name, id), before = this.entries.get(key);
+    if (name === "report" && id && this.reportReads.get(id)?.asked !== asked) return false;
     if (result.kind === "data" || result.kind === "unchanged") { if (asked > this.refusedAt) { this.refused = false; this.setDenied(false); } }
     else if (result.kind === "failed" && result.denied) this.credentialRefused();
     if (name === "items" && id === undefined) {
@@ -259,6 +268,24 @@ export class Store {
   talkChanges = (agent: string) => (this.talks.get(agent) ?? 0) + this.talkResyncs;
   talkWindowChanges = (agent: string) => this.talkChanges(agent) + this.talkTails;
   reportChanges = (id: string) => (this.reportEvents.get(id) ?? 0) + this.reportResyncs;
+  /** A card and its viewer share a read. Only the cards still in view follow changes. */
+  watchReportCard(id: string): () => void {
+    if (WORK_ONLY) return () => {};
+    const route = ["report", id] as const;
+    this.reportCards.add(route);
+    this.loadMissing([route], true);
+    return () => { this.reportCards.delete(route); };
+  }
+  private reportDue(id: string): boolean {
+    return (this.reportReads.get(id)?.change ?? 0) !== this.reportChanges(id);
+  }
+  // A card or click can already have started a fresh read while a refresh waited.
+  private reportReadSince([name, id]: Want[number], since: number): boolean {
+    return name === "report" && id !== undefined && (this.reportReads.get(id)?.asked ?? 0) > since && !this.reportDue(id) && this.status(name, id) !== "failed";
+  }
+  private hiddenReport(route: Want[number]): boolean {
+    return route[0] === "report" && !route[1]?.includes("@") && !hasRoute(this.wanted, route) && !hasRoute([...this.reportCards], route);
+  }
   watchRun(run: string, read: () => void): () => void {
     const listener = (ids?: ReadonlySet<string>) => { if (!ids || ids.has(run)) read(); };
     this.runListeners.add(listener);
@@ -324,10 +351,11 @@ export class Store {
   }
 
   invalidate(routes: Want): Promise<void> {
+    const started = this.asked;
     return this.queue(async () => {
       const keys = new Map<string, readonly [RouteName, string?]>();
       for (const route of allowed(routes)) {
-        if (onlyShown(route) && !hasRoute(this.wanted, route)) continue;
+        if (this.hiddenReport(route) || this.reportReadSince(route, started) || (onlyShown(route) && !hasRoute(this.wanted, route))) continue;
         const [name, id] = route, key = this.key(name, id);
         if (id === undefined || this.entries.has(key)) keys.set(key, route);
       }
@@ -364,9 +392,10 @@ export class Store {
   healable(): boolean {
     if (this.refused || this.denied) return false;
     // A pairing is announced once, so a read of it that failed is not made up for by a later event.
-    return [...this.lists(), ["notices"] as const, ...this.wanted.filter(([name]) => name === "pairings")].some(([n, id]) => this.entries.get(this.key(n, id))?.status === "failed") || this.ensuredFailed();
+    const visible = this.wanted.filter(([name]) => name === "pairings" || name === "report");
+    return [...this.lists(), ["notices"] as const, ...visible].some(([n, id]) => this.entries.get(this.key(n, id))?.status === "failed") || this.ensuredFailed();
   }
-  ensuredFailed = () => this.ensured.some(([n, id]) => this.entries.get(this.key(n, id))?.status === "failed");
+  ensuredFailed = () => [...this.ensured, ...this.reportCards].some(([n, id]) => this.entries.get(this.key(n, id))?.status === "failed");
   unread(name?: RouteName): boolean {
     return this.lists().filter(([l]) => name === undefined || l === name).some(([l, id]) => { const e = this.entries.get(this.key(l, id)); return e?.status === "failed" && e.data === undefined; });
   }
@@ -374,7 +403,7 @@ export class Store {
     return this.queue(async () => {
       const failed: (readonly [RouteName, string?])[] = [];
       for (const [key, entry] of this.entries) if (entry.status === "failed") { const colon = key.indexOf(":"); failed.push(colon < 0 ? [key as RouteName] : [key.slice(0, colon) as RouteName, key.slice(colon + 1)]); }
-      await this.fetchRoutes(failed, true, true);
+      await this.fetchRoutes(failed.filter((route) => !this.hiddenReport(route)), true, true);
     });
   }
 
@@ -382,9 +411,12 @@ export class Store {
   /** The ids of the routes of this name that a screen shows now. */
   wantedIds = (name: RouteName) => this.wanted.flatMap(([n, id]) => (n === name && id !== undefined ? [id] : []));
   readIds = (name: RouteName) => [...this.entries.keys()].filter((k) => k.startsWith(`${name}:`)).map((k) => k.slice(name.length + 1));
-  refresh = () => this.queue(() => this.readAll());
+  refresh = () => {
+    const started = this.asked;
+    return this.queue(() => this.readAll(started));
+  };
 
-  private async readAll(): Promise<void> {
+  private async readAll(started: number): Promise<void> {
     const slow = this.slowDue(), isPending = (r: Want[number]) => this.entries.get(this.key(r[0], r[1]))?.status === "pending";
     const withLists: Want = WORK_ONLY ? [["notices"]] : [["settings"], ["notices"]];
     const firstWave = await Promise.all([...this.lists(), ...withLists, ...slow.filter((r) => hasRoute(this.wanted, r) && !isPending(r))].map(([n, id]) => this.load(n, id)));
@@ -393,7 +425,11 @@ export class Store {
     const later = slow.filter((r) => !hasRoute(this.wanted, r) && !isPending(r));
     if (later.length) await this.afterPaint();
     this.firstPaint();
-    const reread = distinct([...this.wanted, ...this.ensured]).filter((r) => !isPending(r) && !hasRoute(SLOW_ROUTES, r) && !hasRoute(withLists, r));
+    const cards = [...this.reportCards].filter(([, id]) => this.reportDue(id) || this.status("report", id) === "failed");
+    const reread = distinct([...this.wanted, ...this.ensured, ...cards]).filter((r) => {
+      if (r[0] === "report" && r[1] && this.reportDue(r[1])) return true;
+      return !this.reportReadSince(r, started) && !isPending(r) && !hasRoute(SLOW_ROUTES, r) && !hasRoute(withLists, r);
+    });
     const itemLists = this.lists().filter(([n]) => n === "items");
     const secondWave = await Promise.all([...later, ...reread].map((r) => (this.isBehind(r) ? this.loadBehind(r[1]!, itemLists) : this.load(r[0], r[1]))));
     this.refreshes += 1;
@@ -501,10 +537,16 @@ export class Store {
     run.missed = true; this.notify();
   }
 
-  private loadMissing(routes: Want, keepAfter: boolean): void {
-    const missing = routes.filter(([n, id]) => !this.entries.has(this.key(n, id)));
+  private loadMissing(routes: Want, keepAfter: boolean, previous: Want = []): void {
+    const missing = routes.filter((route) => {
+      const [name, id] = route, entry = this.entries.get(this.key(name, id));
+      if (!entry) return true;
+      if (name !== "report" || !id) return false;
+      // Healing skips hidden cards. Retry on entry, but never on every render of a failed viewer.
+      return this.reportDue(id) || (entry.status === "failed" && !this.denied && !hasRoute(previous, route));
+    });
     if (!missing.length) return;
-    for (const [n, id] of missing) this.entries.set(this.key(n, id), { status: "pending" });
+    for (const [n, id] of missing) this.entries.set(this.key(n, id), { ...this.entries.get(this.key(n, id)), status: "pending" });
     void this.fetchRoutes(missing, false, keepAfter);
   }
   ensure(routes: Want): void { if (WORK_ONLY) return; this.ensured = distinct([...this.ensured, ...routes]); this.loadMissing(distinct(routes), true); }
@@ -514,7 +556,7 @@ export class Store {
     // An item opened again is read again: the read is what drops its waiting notifications in the core (lina#177).
     const entering = this.wanted.filter((route) =>
       (onlyShown(route) || ((route[0] === "agentUsage" || route[0] === "item") && this.entries.has(this.key(...route)))) && !hasRoute(previous, route));
-    this.loadMissing(this.wanted.filter((route) => !onlyShown(route)), false);
+    this.loadMissing(this.wanted.filter((route) => !onlyShown(route)), false, previous);
     if (entering.length) void this.queue(async () => { await this.fetchRoutes(entering); });
   }
   input = () => this.shown;
