@@ -58,6 +58,20 @@ test("a goal that ended a part of another names that goal as its parent, and one
   expect(view.getByTestId("goal-page").textContent).not.toMatch(/hidden-goal|숨은 일/);
 });
 
+test("a parent the list no longer holds is named once it was read by its address", async () => {
+  const { source, goalOf } = scene(), read = source.read.bind(source);
+  goalOf("G4").goal.finish = { proven: [], not_proven: [], decisions: [], expected: null, result: null, delegated: [{ task: "t", n: 1, title: "맡긴 일", done_when: "끝남", goal: "G1" }] };
+  vi.spyOn(source, "read").mockImplementation((async (name: "items", id?: string) => {
+    const result = await read(name, id);
+    return "data" in result && name === "items" ? { ...result, data: { ...result.data, items: result.data.items.filter((item) => item.id !== "G4") } } : result;
+  }) as typeof source.read);
+  const view = await openApp("#/threads/ag-1/G4", { source });
+  fireEvent.click(await view.findByTestId("thread-linked"));
+  await waitFor(() => expect(location.hash).toBe("#/threads/ag-1/G1"));
+  await waitFor(() => expect(view.getAllByTestId("thread-linked").map((each) => each.getAttribute("href"))).toEqual(["#/threads/ag-1/G4"]));
+  expect(view.store.listed().some((item) => item.id === "G4")).toBe(false);
+});
+
 test("a message sent from the page goes to the goal alone and opens the conversation that shows it", async () => {
   const { source } = scene(), item = vi.spyOn(source, "talk"), agent = vi.spyOn(source, "agentTalk");
   const view = await openApp("#/threads/ag-1/G1", { source });

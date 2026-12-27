@@ -147,8 +147,8 @@ export function GoalPage({ goal, told }: { goal: GoalItem; /** Changes when the 
   // A goal the core does not give this person has no item, so it leaves no row and no word that it exists.
   const children = goal.goal.finish?.delegated.map((part) => part.goal) ?? [];
   useEffect(() => store.ensure(children.map((child) => ["item", child])), [store, children.join()]);
-  // A goal names no parent; a finished one names the goals that ended its parts.
-  const parents = store.listed().flatMap((item) => (item.kind === "goal" && item.goal.finish?.delegated.some((part) => part.goal === id) ? [item.id] : []));
+  // A goal names no parent; a finished one names the goals that ended its parts, so only a parent this device read shows.
+  const parents = store.known().flatMap((item) => (item.kind === "goal" && item.goal.finish?.delegated.some((part) => part.goal === id) ? [item.id] : []));
   const linked = [...parents.map((other) => [other, T.parent]), ...children.map((other) => [other, T.child]), [goal.goal.follows, T.earlier], ...goal.goal.followed_by.map((other) => [other, T.later])]
     .flatMap(([other, word]) => { const item = other ? store.item(other) : undefined; return item?.kind === "goal" ? [{ item: displayGoal(store.listed(), item), word }] : []; });
   const runs = steps.flatMap(({ item }) => item.task.runs.map(({ run, state, artifacts }) => [run, state, artifacts]));

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
-import { agentFinalOf, FINAL_LIMIT, finalItems, NOTICE_PAGE, noticesBefore, type AgentTalkHistory, type Notice, type NoticeUnread, type RouteName, type Routes } from "../api/client";
+import { agentFinalOf, FINAL_LIMIT, finalItems, NOTICE_PAGE, noticesBefore, type AgentTalkHistory, type Item, type Notice, type NoticeUnread, type RouteName, type Routes } from "../api/client";
 import { WORK_ONLY } from "../../../web/src/mode";
 import type { ModelInput } from "../model";
 import { nowSeconds, type ReadResult, type Source, type WriteResult } from "./source";
@@ -561,6 +561,11 @@ export class Store {
   }
   input = () => this.shown;
   listed = () => [...(this.get("items")?.items ?? []), ...(this.final()?.items ?? [])];
+  /** Every item this device holds: the listed ones and those read by their address, each once and as `item` gives it. */
+  known = (): Item[] => {
+    const read = [...this.entries].flatMap(([key, { data }]) => (key.startsWith("item:") && data ? [data as Item] : []));
+    return [...new Map([...this.listed(), ...read].map((each) => [each.id, each])).values()];
+  };
   item = (id: string) => this.get("item", id) ?? this.shown.items?.find((e) => e.id === id);
 
   private read(): ModelInput {
