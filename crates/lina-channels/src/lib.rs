@@ -2,4 +2,4 @@
 //! Outside messenger accounts, rooms and messages.
 
 /// Public operations available to the app API.
-pub mod sdk {}
+pub mod sdk;
