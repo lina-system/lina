@@ -34,7 +34,7 @@ npm --prefix apps run build
 
 3. Commit the regenerated files under `apps/client/src/api/` alongside the spec change. CI fails if
    `git diff --exit-code -- apps/client/src/api` is non-empty after `npm run generate`.
-4. Check retired names and core tests:
+4. Check retired names. The core tests here and in step 5 [cannot run yet](../../../docs/development/not-running-yet.md). Record them as `NOT RUN` in the pull request:
 
 ```sh
 python3 scripts/ci/check_old_names.py

@@ -16,7 +16,7 @@ See the [core documentation in Psyche](https://github.com/thisisjun786/psyche/bl
 
 ## Verification
 
-- `cargo check --workspace --tests`
+- `cargo check --workspace --tests` ([not yet](../docs/development/not-running-yet.md))
 - `python3 scripts/ci/check_domain_boundaries.py`
 - `python3 scripts/ci/check_core_calls.py`
 - `bash scripts/ci/check_core_loop_stays_deleted.sh`

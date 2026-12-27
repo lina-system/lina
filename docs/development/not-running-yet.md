@@ -7,6 +7,13 @@ server. A green app check says nothing about a conversation with a real server.
 This list follows the dependencies in `5075d9bb5`, before the split. When a check runs again,
 restore it in CI and remove its entry here in the same pull request.
 
+## What this means for a change
+
+- Keep the tests of the core, node and Telegram bridge, and write new ones for a [design card](../../.design-map/POLICY.md) that asks for them. Record them as [`NOT RUN`](delivery.md#verification) with the reason.
+- A card whose criteria need one of these tests cannot become `verified` before that test has passed.
+- A `cargo` command for the root workspace in a guide or README describes the check to restore. It does not run today.
+- The Python and shell checks in `scripts/ci/`, the app checks, `apps/native/`, the macOS helper and the standalone browser tests run without the core.
+
 ## Jobs that need the new core
 
 Restore the nightly `release.yml` schedule with LINA 0.0.1. CI continues nightly. Release still checks selected pull requests, manual runs and tags, and blocks publication until the server checks below return.

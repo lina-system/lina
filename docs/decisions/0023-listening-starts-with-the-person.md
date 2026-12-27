@@ -26,7 +26,7 @@ The app has to show whether it is listening and stop at once when it closes. Tel
 
 Listening is not built. The [glasses client](../../apps/README.md#glasses-client) shows a conversation and takes answers by press. Its manifest asks for network access only.
 
-The capture guide still lists the time when glasses may listen as [undecided](../core/capture.md#undecided). This record settles the outer limit. The guide also requires a listening session that the person opened, and that rule continues to apply inside the open app. Three details remain open:
+This record settles the outer limit. The [capture guide](../core/capture.md#before-anything-is-collected) also requires a listening session that the person opened, and that rule applies inside the open app. Three details remain [open](../core/capture.md#undecided):
 
 - whether recording a meeting needs its own switch
 - what happens while the display is off

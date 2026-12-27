@@ -27,11 +27,13 @@ For a reusable entry, follow the [Larnax guide](https://github.com/thisisjun786/
 
 Design notes under `docs/design/` and `docs/core/` record why a rule exists and how the repository proves it. Write a note when a bug, regression, or product decision locks in a lasting invariant.
 
+[Design cards](../../.design-map/map.json) own the acceptance criteria of planned work and the open questions, under the [design map policy](../../.design-map/POLICY.md). A note explains a rule that lasts. Do not add a long specification here for a feature that is not built.
+
 Every note in `docs/design/*.md` or `docs/core/*.md` answers three questions.
 
 1. **Invariant.** State the rule or decision in plain, concrete terms. Name the boundary, file, or contract that holds it.
 2. **Forcing failure.** Link the issue, pull request, or incident that required the rule. Explain what broke before the rule existed.
-3. **Proof.** Name the test file or runnable command that verifies the invariant. A reader must be able to rerun the check locally.
+3. **Proof.** Name the test file or runnable command that verifies the invariant. A reader must be able to rerun the check locally. If it needs the core, the node or the Telegram bridge, still name it and link to [what does not run yet](../development/not-running-yet.md). Until it runs, the note and its card must not claim that the rule is verified.
 
 ## Where each rule belongs
 

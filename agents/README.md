@@ -17,5 +17,5 @@ LINA owns worker role prompts. Psyche maintains the shared base rules.
 
 ## Verification
 
-- `cargo check --workspace --tests`
+- `cargo check --workspace --tests` ([not yet](../docs/development/not-running-yet.md))
 - `python3 scripts/ci/check_arch_doc_links.py`

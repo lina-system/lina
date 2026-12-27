@@ -44,7 +44,7 @@ Shared services that the domains and adapters use. A platform module reaches a d
 
 ## Commands
 
-From the repository root:
+From the repository root. The `cargo` line waits until [core tests can run again](../../../docs/development/not-running-yet.md):
 
 ```sh
 cargo test --locked --package lina-core --lib platform::

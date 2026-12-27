@@ -35,7 +35,7 @@ Read the guide of the program you change: [node](node/AGENTS.md), [browser](brow
 
 ## Commands
 
-From the repository root:
+The browser host and the macOS helper have their own checks in their guides. The node and the bridge [cannot build yet](../docs/development/not-running-yet.md). Once they can, run from the repository root:
 
 ```sh
 cargo test --locked -p lina-telegram

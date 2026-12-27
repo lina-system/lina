@@ -11,7 +11,7 @@ A scheduled check and a run started from the automation controls use the same ro
 
 A routine that has news can reply as usual. A person who writes during the check gets a separate turn. A routine's reply does not answer the person's earlier messages: a message that no reply followed is carried by the person's next turn. A quiet request leaves approval requests in place. The agent can look up why a due time failed with [`recorded_failure`](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/talk.md#what-was-recorded-about-a-failure). Work one agent returns to another stays in the linked goal. The agent responsible for the main goal can still report its result.
 
-**Proposed design.** A goal may create a routine and a routine may open a goal. Completing a goal alone neither renews nor cancels the routine. Its own repeat and stop conditions govern the next check. Run registered checks on schedule within their permissions and reassess changed conditions each time. Mood gives no reason to skip or remove a check.
+**Proposed design.** A goal may create a routine and a routine may open a goal. Completing a goal alone neither renews nor cancels the routine. Its own repeat and stop conditions govern the next check. The other way round, [stopping the routine](#what-a-stop-covers) stops the goals it opened. Run registered checks on schedule within their permissions and reassess changed conditions each time. Mood gives no reason to skip or remove a check.
 
 ## Monitors
 
@@ -63,7 +63,17 @@ Each agent can keep up to 20 active routines, monitors, or follow-ups, including
 
 `routine_set` records the schedule, time zone and prompt in a decision when it creates a routine. Undoing that decision pauses the original routine by ID. Creation opens no card. An action that needs approval still asks when the routine attempts it.
 
-It remains open when voluntary activity becomes a registered routine, who may change a user-defined routine and which pending runs or related goals a stop affects beyond the [scheduled pre-check](#scheduled-pre-checks).
+### What a stop covers
+
+The owner decided on 2026-12-28 that pausing or removing a routine stops three things together:
+
+1. its future schedule;
+2. its runs that are still waiting to start;
+3. the goals that the routine opened and that are still open.
+
+**Only part of this is built.** `routine_move` in `core/src/platform/scheduler/routine.rs` ends the schedule and cancels a pending [pre-check](#scheduled-pre-checks). It leaves a turn that is already queued and the goals the routine opened. A goal's row does not name the routine that opened it, so that link has to be recorded first. A goal stopped this way follows the [rules of any stopped goal](goals.md), and an outward act whose outcome is unknown is still checked before it is repeated.
+
+It remains open when voluntary activity becomes a registered routine and who may change a user-defined routine.
 
 ## Contact rhythm of a room (lina#62)
 

@@ -22,6 +22,6 @@ Cross-module schemas, data formats, and versions owned by the `contracts` produc
 ## Verification
 
 - `npm --prefix apps run generate && git diff --exit-code -- apps/client/src/api`
-- `cargo check --workspace --tests`
+- `cargo check --workspace --tests` ([not yet](../docs/development/not-running-yet.md))
 - In Psyche, run `cargo test --locked -p psyche-masking`.
 - `python3 scripts/ci/check_arch_doc_links.py`

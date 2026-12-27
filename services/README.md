@@ -20,7 +20,7 @@ Programs and device hosts owned by the `services` product module.
 
 ## Verification
 
-- `cargo check --locked --workspace --tests`
+- `cargo check --locked --workspace --tests` ([not yet](../docs/development/not-running-yet.md))
 - `python3 scripts/ci/check_module_graph.py`
 - `python3 scripts/ci/check_arch_doc_links.py`
 - `uv run --no-project --with pytest --with ruamel.yaml --with pyyaml python -m pytest tests/ci`
