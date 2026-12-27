@@ -21,8 +21,8 @@ type FileProps = Address & { file: DeskFile | null; lookup?: Lookup; onChanged: 
 type Loaded = Extract<DeskFile, { ok: true }>;
 type Draft = { kind: "text"; value: string; original: string } | { kind: "upload"; value: File };
 type Conflict = { kind: "unread" } | { kind: "latest"; etag: string; content: string | Blob };
-/** The version a file was opened at; without a commit while its history was not read, or could not be. */
-type Opened = { commit?: string };
+/** The version a file was opened at; without a commit until its history was read (`named`), or when it could not be. */
+type Opened = { commit?: string; named?: Promise<void> };
 /** `head` is the newest version when the compare was made, which its lines and its restore are about. */
 type Panel = { kind: "closed" } | { kind: "compare"; etag: string; commit: string; head: string } | { kind: "editing"; etag: string; from: Opened; draft: Draft; conflict?: Conflict };
 
@@ -171,13 +171,14 @@ export function VersionPanel({ repo, path, file, etag, api, store, lookup, onCha
     // Only the first history read after the file's own names its version, also for an edit that was left since: a later one may hold a newer version.
     const file = unnamed.current;
     unnamed.current = null;
-    void api.history({ repo, path }).then((result) => {
+    const named = api.history({ repo, path }).then((result) => {
       const read = result.kind === "data" && result.data.versions.length ? result.data.versions : failureOf(result);
       if (file && typeof read !== "string") file.commit = read[0].commit;
       if (!live) return;
       setAgain(false);
       setVersions(read);
     });
+    if (file) file.named = named;
     return () => { live = false; };
   }, [api, repo, path, reads]);
   const listed = Array.isArray(versions) ? versions : [], count = listed.length;
@@ -191,6 +192,9 @@ export function VersionPanel({ repo, path, file, etag, api, store, lookup, onCha
     })).then((steps) => { if (live) setChanges(new Map(steps.flat())); });
     return () => { live = false; };
   }, [api, repo, path, versions, counted]);
+  // An edit that was left before its version had a name is drawn again once it has one.
+  const [, redraw] = useState(0);
+  useEffect(() => { if (panel.kind === "editing" && !panel.from.commit) void panel.from.named?.then(() => redraw((n) => n + 1)); }, []);
   const here = useRef(true);
   useEffect(() => () => { here.current = false; }, []);
   function show(next: Panel) { setPanel(next); setError(""); }
@@ -205,7 +209,8 @@ export function VersionPanel({ repo, path, file, etag, api, store, lookup, onCha
   async function compare(editing: Extract<Panel, { kind: "editing" }>, read?: Loaded) {
     setBusy(true);
     const latest = read ?? await store.source.deskFile(repo, path);
-    if (!latest.ok && left.get(key) === editing) fileRefused(store, repo, path, latest.status);
+    // A refusal of a sign-in that has ended since says nothing about the one that is here now.
+    if (!latest.ok && LEFT.get(store.source) === left && left.get(key) === editing) fileRefused(store, repo, path, latest.status);
     const content = latest.ok ? await readContent(latest, text) : null;
     setBusy(false);
     const now = left.get(key);

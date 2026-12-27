@@ -523,3 +523,36 @@ test.each([["desktop", true], ["phone", false]] as const)("a conflict met on sav
   await app.findByRole("button", button("v6 현재"));
   expect(await restore.mock.results[0].value).toMatchObject({ ok: true });
 });
+
+test.each([401, 403])("a conflict read refused with %i after the sign-out says nothing about the next sign-in (lina#1579)", async (status) => {
+  const { source, store, save } = await signedInEdit(), gate = openGate();
+  save.mockResolvedValueOnce({ ok: false, status: 412, detail: null });
+  const read = vi.spyOn(source, "deskFile").mockImplementationOnce(async () => { await gate.promise; return { ok: false, status }; });
+  fireEvent.click(screen.getByRole("button", button("저장")));
+  await waitFor(() => expect(read).toHaveBeenCalledOnce());
+  await otherWindow("token-b");
+  await enter("token-a");
+  await openLink(address);
+  fireEvent.click(await screen.findByRole("button", button("편집")));
+  fireEvent.input(await screen.findByLabelText("텍스트 편집"), { target: { value: "the next line" } });
+  await act(async () => { gate.open(); await settle(); });
+  expect(store.denied).toBe(false);
+  expect(screen.getByLabelText<HTMLTextAreaElement>("텍스트 편집").value).toBe("the next line");
+  expect(hasUnsavedEdit(source)).toBe(true);
+});
+
+test("a draft left before its version had a name shows the name once it is known (lina#1579)", async () => {
+  const source = new SyntheticSource({ deskVersions: true }), first = await source.deskVersions!.history(take), gate = openGate();
+  vi.spyOn(source.deskVersions!, "history").mockImplementationOnce(async () => { await gate.promise; return first; });
+  const { props } = await edited(source, "my own line");
+  await act(async () => cleanup());
+  await theirSave(source);
+  const now = await source.deskFile(take.repo, take.path);
+  if (!now.ok || !now.etag) throw new Error("no file");
+  const back = render(<VersionPanel {...props} file={now} etag={now.etag} />);
+  await back.findByText("their line");
+  await back.findByRole("button", button("v4 현재"));
+  expect(back.queryByTestId("draft-from")).toBeNull();
+  await act(async () => { gate.open(); await settle(); });
+  expect(back.getByTestId("draft-from").textContent).toBe("내 초안은 v3 기준");
+});
