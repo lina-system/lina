@@ -32,6 +32,67 @@
       ]
     },
     {
+      "id": "phone-me-settings",
+      "kind": "gate",
+      "date": "2026-12-28",
+      "title": "휴대폰의 ‘나’와 ‘설정’ 위치",
+      "now": "왼쪽 메뉴 페이지에 그대로 두는 쪽을 선호하지만 아직 정하지 않았다. 휴대폰 화면을 만들 때 최종 확정한다.",
+      "item_ids": [
+        "apps/phone-me-settings"
+      ]
+    },
+    {
+      "id": "skipped-step",
+      "kind": "decided",
+      "date": "2026-12-28",
+      "title": "조건이 맞지 않아 건너뛴 단계",
+      "now": "앞 단계를 건너뛰면 그 단계에 의존하는 뒤 단계도 건너뛰고 목표는 정상 완료로 닫는다. 기존 코드의 기본 동작을 확정했다.",
+      "item_ids": [
+        "core/skipped-step"
+      ]
+    },
+    {
+      "id": "lost-access",
+      "kind": "decided",
+      "date": "2026-12-28",
+      "title": "로그인, 권한이나 프로그램이 막혔을 때",
+      "now": "막힌 것이 필요한 단계만 기다리고 나머지는 계속한다. 로그인이나 권한이 없으면 반드시 사용자에게 해결을 요청하고 알린다. 해결하면 이어서 실행한다. 요청과 알림은 확인이 필요하다.",
+      "item_ids": [
+        "core/lost-access"
+      ]
+    },
+    {
+      "id": "handed-output",
+      "kind": "changed",
+      "date": "2026-12-28",
+      "title": "다른 에이전트에게 맡긴 작업의 결과",
+      "now": "맡긴 단계도 정해진 형식의 결과값을 직접 돌려준다. 중간 확인 단계 없이 다음 단계의 조건에 쓴다. 아직 구현하지 않았다.",
+      "was": "맡긴 단계는 순서만 기다리게 했다. 결과를 쓰려면 중간에 확인 단계가 필요했다. 지금 코드는 아직 이렇게 동작한다.",
+      "item_ids": [
+        "core/handed-output"
+      ]
+    },
+    {
+      "id": "capture-retention",
+      "kind": "decided",
+      "date": "2026-12-28",
+      "title": "직접 넣은 글과 링크의 보관",
+      "now": "사용자가 직접 넣은 글과 링크는 직접 삭제할 때까지 보관한다. 자동 수집한 다섯 가지 원문은 30일 뒤 지우는 규칙을 유지한다.",
+      "item_ids": [
+        "core/capture-retention"
+      ]
+    },
+    {
+      "id": "routine-stop",
+      "kind": "decided",
+      "date": "2026-12-28",
+      "title": "정기 작업을 멈추는 범위",
+      "now": "일시정지하거나 삭제하면 앞으로의 예약, 대기 중인 실행과 그 작업이 열어 둔 목표를 함께 멈춘다. 실행과 목표까지 멈추는 부분은 아직 구현하지 않았다.",
+      "item_ids": [
+        "core/routine-stop"
+      ]
+    },
+    {
       "id": "product-boundary",
       "kind": "decided",
       "date": "2026-12-26",

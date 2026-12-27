@@ -58,7 +58,7 @@ The module root is `core/src/goals.rs`. It holds the shared writer helpers and t
 
 ## COMMANDS
 
-Run from the repository root. Two test targets have similar names:
+Once [core tests can run again](../../../docs/development/not-running-yet.md), run from the repository root. Two test targets have similar names:
 
 ```sh
 # Both targets start the node binary in some tests.

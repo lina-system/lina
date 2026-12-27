@@ -24,7 +24,7 @@ Before lina#673, deciding who answers in a shared multi-agent thread had no dete
 
 ## Proof
 
-Run the integration test suite covering deterministic precedence, invalid/stale ID rejection, single tool-less classifier fallback via `lina-mock-magpie`, one-line marker deduplication, non-moving conversation redirect, dual arrival orders, blind-round peer isolation across contexts/summaries/retrieval, explicit missing replies, revoked-access follow-up filtering, single-recipient panel rejection, duplicate-source collapsing, minority exception verification, and non-proof invariants:
+The core tests on this page [cannot run yet](../development/not-running-yet.md). Once they can, run the integration test suite covering deterministic precedence, invalid/stale ID rejection, single tool-less classifier fallback via `lina-mock-magpie`, one-line marker deduplication, non-moving conversation redirect, dual arrival orders, blind-round peer isolation across contexts/summaries/retrieval, explicit missing replies, revoked-access follow-up filtering, single-recipient panel rejection, duplicate-source collapsing, minority exception verification, and non-proof invariants:
 
 ```sh
 cargo test --locked -p lina-core --test talk_routing

@@ -227,13 +227,13 @@ The default applies to capture steps only. It does not change the model calls of
 
 - **Never-capture rules and pause come first.** They are checked on the device before content is requested, and again before anything is sent to the core or a model. When it is unknown whether an item may be read, its content is not requested ([#1969](https://github.com/lina-system/lina/issues/1969)). A pause covers capture sources only, provisionally, so the messenger readers go on.
 - **Typed text is finished text only (D2).** The source keeps what was entered into a field, including a draft that was never sent. It never collects single keystrokes, password fields or payment fields.
-- **Listening needs a session the owner opened.** Speaker labels sort the words of a session and never authorize one ([#1970](https://github.com/lina-system/lina/issues/1970)). The listening source is off by default, provisionally, and a legal review comes before that changes. Whether glasses may ever listen outside such a session is undecided, so no source does.
+- **Listening needs a session the owner opened.** Speaker labels sort the words of a session and never authorize one ([#1970](https://github.com/lina-system/lina/issues/1970)). The listening source is off by default, provisionally, and a legal review comes before that changes. The glasses listen only while the person has the app open, and only inside such a session ([0023](../decisions/0023-listening-starts-with-the-person.md)). Wearing them starts nothing, and closing the app stops listening at once.
 - **The computer's sound is its own source.** The owner approves it once at setup, and it then runs without a session. Calls stay out unless the owner changes that, and a call then needs its own session. Before it ships on by default, its cost is measured and reported to the owner (D5, [#1975](https://github.com/lina-system/lina/issues/1975)).
 - **Another capture tool** is one source, imported only until LINA reads the screen itself (D7). It is [off by default](#another-tools-screen-summaries), provisionally, because app and site exclusions, password managers and banking included, cannot be enforced on a summary that names no app. The same screen is never counted twice. Forgetting in LINA does not delete that tool's own copy, and the source's description says so ([#1966](https://github.com/lina-system/lina/issues/1966)).
 
 ## Retention
 
-The owner decided on 2026-12-18 (D3) that captured originals are deleted after 30 days and refined data stays.
+The owner decided on 2026-12-18 (D3) that captured originals are deleted after 30 days and refined data stays. On 2026-12-28 the owner confirmed the 30 days for the five kinds of captured text in the first row, and that text and links imported on purpose stay until the owner deletes them.
 
 | What | Kept |
 | --- | --- |
@@ -241,10 +241,10 @@ The owner decided on 2026-12-18 (D3) that captured originals are deleted after 3
 | A captured original that a typed record points to | While the record exists. When no record points to it and its 30 days are over, the next expiry pass deletes it. |
 | Photos and files the owner sends on purpose, by import or in a conversation | Until the owner deletes them |
 | Text an extraction step takes from an original (provisional) | As long as that original |
-| Text and links the owner imports on purpose, with no conversation (provisional) | Until the owner deletes them |
+| Text and links the owner imports on purpose, with no conversation | Until the owner deletes them |
 | Summaries, lines, typed records and day pages | Expiry never removes them |
 
-Another tool's summaries are originals here, not refined data, because LINA did not make them. That reading of D3 is provisional.
+Another tool's summaries are originals here, not refined data, because LINA did not make them. They expire with the other captured text.
 
 Among originals that expire, only one a typed record points to is kept past 30 days. A summary, a line, a day page or a turn that cites one does not.
 
@@ -307,10 +307,8 @@ No other domain call to or from `capture` is allowed.
 - **Whether another tool's summaries may be imported by default**, although app and site exclusions cannot be enforced on them. The import is off until the owner turns it on.
 - **Who owns extracted text, and what remains after forgetting.** `capture` owns the text, it goes with its original, and a marker without content remains.
 - **Whether a pause also stops the messenger readers.** It does not.
-- **When the glasses may listen** ([#1970](https://github.com/lina-system/lina/issues/1970)). Code that depends on it waits for the owner's decision.
+- **Three details of listening through the glasses** ([#1970](https://github.com/lina-system/lina/issues/1970)): whether recording a meeting needs its own switch, what happens while the display is off, and how long a meeting record is kept. [When they may listen](#before-anything-is-collected) is decided.
 - **Which outside steps may be on by default**, and under which retention terms ([#1971](https://github.com/lina-system/lina/issues/1971)). They are off until then, the transcription fallback of D6 included.
-- **Whether text and links the owner imports on purpose expire after 30 days.** The table above keeps them until the owner deletes them, as a provisional default. Retention is one value per source, and text and links come from another source than photos and files, so a different answer changes that one value.
 - **Whether the 30 days start when an original is received or when it was observed.** The table counts from the received time, so a late upload stays longer.
-- **Whether another tool's summaries expire like originals.** The table says they do.
 - **Whether typed text and imports are always `external`.** This page grades them so.
 - **How the architecture names local models.** It sends every model call through one gateway, while transcription, speaker labels and screen text run on local models.

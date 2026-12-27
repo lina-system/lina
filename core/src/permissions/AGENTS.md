@@ -45,7 +45,7 @@ For shared policy, approval grants, snapshots, masking (`redact`), vault backend
 
 ## COMMANDS
 
-Run from the repository root.
+Once [core tests can run again](../../../docs/development/not-running-yet.md), run from the repository root:
 
 ```sh
 cargo test --locked -p lina-core --lib permissions::

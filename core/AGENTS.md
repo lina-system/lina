@@ -42,7 +42,7 @@
 
 ## Checks
 
-Run the commands under [Verification](README.md#verification), then the test file of the domain:
+The core [does not build yet](../docs/development/not-running-yet.md), so only the script checks under [Verification](README.md#verification) run today. Once it builds, run all of them, then the test file of the domain:
 
 ```sh
 cargo test --locked --package lina-core --test <file in core/tests without .rs>
