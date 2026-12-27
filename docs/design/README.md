@@ -16,6 +16,7 @@ Start UI changes in the [canonical prototype](prototype/README.md). Run its [che
 | Adjust messages or the composer | [The chat window](chat.md) and [layout tests](../../apps/web/tests/chat-layout.spec.ts) |
 | Route multi-agent threads or run blind parallel replies | [Multi-agent routing and independent replies](multi-agent-routing.md) |
 | Change how a goal's steps start, retry or resume | [Multi-step goals](multi-step-execution.md) |
+| Look up an early Paper draft or its gap to the app | [Paper drafts](paper/README.md) |
 
 ## Assignment examples
 
