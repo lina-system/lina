@@ -2,7 +2,7 @@
 
 use SlotKind::*;
 use lina_contract::{NodeId, RunId, node::*};
-use lina_node::WorkerNode;
+use lina_node::{ExitReason, WorkerNode};
 
 fn job(run: &str, generation: u8) -> Claim {
     Claim {
@@ -53,10 +53,10 @@ fn cancellation_discards_the_queue_and_only_frees_the_matching_slot_once() {
     let mut node = WorkerNode::new(task.node.clone(), vec![offer]);
     node.claim(&mut core, task.clone(), 0, offer).unwrap();
     node.finish(&task, b"discard").unwrap();
-    assert!(!node.cancel_after_exit(&mut core, &job("stop", 2)));
-    assert!(node.cancel_after_exit(&mut core, &task));
+    assert!(!node.confirm_exit(&mut core, &job("stop", 2), ExitReason::Cancelled));
+    assert!(node.confirm_exit(&mut core, &task, ExitReason::Cancelled));
     node.claim(&mut core, job("next", 1), 0, offer).unwrap();
-    assert!(!node.cancel_after_exit(&mut core, &task));
+    assert!(!node.confirm_exit(&mut core, &task, ExitReason::Cancelled));
     assert_eq!(
         node.claim(&mut core, job("third", 1), 0, offer),
         Err(ClaimError::Busy)
@@ -116,7 +116,38 @@ fn a_late_result_survives_reassignment_without_displacing_the_new_result() {
     assert_eq!(core.late_report(&old), Some(&b"late"[..]));
     assert_eq!(node.finish(&old, b"late"), Err(ReportError::StaleClaim));
     assert_eq!(node.reconnect(&mut core), Ok(0));
+    assert_eq!(
+        node.claim(&mut core, job("next", 1), 0, offer),
+        Err(ClaimError::Busy)
+    );
+    assert!(node.confirm_exit(&mut core, &old, ExitReason::Lost));
     node.claim(&mut core, job("next", 1), 0, offer).unwrap();
+}
+
+#[test]
+fn exit_before_reconnect_preserves_the_lost_workers_queued_result() {
+    let mut core = NodeRuns::default();
+    let old = job("render", 1);
+    let new = job("render", 2);
+    let offer = slot(Gpu, 512);
+    let mut node = WorkerNode::new(old.node.clone(), vec![offer]);
+    node.claim(&mut core, old.clone(), 0, offer).unwrap();
+    node.finish(&old, b"offline").unwrap();
+    assert!(!node.confirm_exit(&mut core, &old, ExitReason::Lost));
+    assert!(core.lose(&old));
+    assert!(node.confirm_exit(&mut core, &old, ExitReason::Lost));
+    node.claim(&mut core, new.clone(), 0, offer).unwrap();
+    assert_eq!(node.reconnect(&mut core), Ok(0));
+    assert_eq!(core.late_report(&old), Some(&b"offline"[..]));
+    assert_eq!(core.result(&new.run), None);
+    assert!(!node.confirm_exit(&mut core, &old, ExitReason::Lost));
+    assert_eq!(
+        node.claim(&mut core, job("other", 1), 0, offer),
+        Err(ClaimError::Busy)
+    );
+    node.finish(&new, b"current").unwrap();
+    assert_eq!(node.reconnect(&mut core), Ok(1));
+    assert_eq!(core.result(&new.run), Some(&b"current"[..]));
 }
 
 #[test]
