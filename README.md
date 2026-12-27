@@ -30,27 +30,11 @@ Personal agents that carry conversation, experience, and work through to verifie
 - **Approval only where it counts.** Routine steps run without nagging. Spending, external delivery, and irreversible acts ask first. Silence is never taken for consent.
 - **Outlives any device or model.** Decisions, deliverables, and knowledge stay in your own core. Swap devices or upgrade models and keep your memory.
 
-## Core
-
-<img src="docs/assets/psyche/core.svg" alt="Core mark" width="96" align="left" hspace="16">
+## Psyche System
 
 **Psyche proposes. Core commits.**
 
-We are making the core a part you can swap. Psyche will come with a small Psyche Core, and a product will be able to use it or build its own, as LINA will with LINA Core. Today there is only the one server in [`core/`](core/README.md). A core keeps identity, permissions and records. It hands the engines only what is allowed, and records only what it has checked. When an engine stops, all of this is still there.
-
-<br clear="left">
-
-## Psyche System
-
-<p align="center"><a href="docs/psyche-system.md"><img src="docs/assets/psyche/psyche-system.svg" alt="Psyche System and its six engines: Icarus, Pieria, Moirai, Cradle, Mnemosyne and Larnax" width="100%"></a></p>
-
-**Everything an agent needs to run. How it works is up to you.**
-
-Psyche is a base for building products with agents of any kind. It holds what each of them would need to run an agent on one computer: a runtime, memory, a world, storage, methods and a core to start from. We are building it so that a product can plug in its own way of working without changing Psyche.
-
-LINA is one product built on it. LINA decides who its nine agents are and what they may do. Conversations, goals and workers are LINA's way of working, and LINA is what brings several devices together.
-
-Icarus runs the agent engines Pieria, Moirai and Cradle. Mnemosyne and Larnax are the foundation engines beneath them.
+LINA is a product built on [Psyche](https://github.com/thisisjun786/psyche), a shared base for running agents. Psyche's engines think and act. LINA's core decides who the agents are and what they may use, checks what comes back and makes it a record. When an engine stops, identity, permissions and records are still there.
 
 | Engine | What it does |
 | --- | --- |
@@ -59,9 +43,12 @@ Icarus runs the agent engines Pieria, Moirai and Cradle. Mnemosyne and Larnax ar
 | **Moirai** | Remembers and understands |
 | **Cradle** | Moves the world the agents live in |
 | **Mnemosyne** | Keeps and recovers what the core commits |
-| **Larnax** | Finds, assembles and pins the right method for a job |
+| **Larnax** | Finds the right method for a job and pins its version |
+| **RIYA** (planned) | Will carry each model call to the model and account the core chose |
 
-The structure is decided and partly built. Psyche is being finished in [a repository of its own](https://github.com/thisisjun786/psyche) and does not run without LINA yet. [Meet the engines](docs/psyche-system.md) and see what exists today.
+Conversations, goals, workers, apps and the use of several devices belong to LINA. The new core that will connect them to Psyche is being built in `crates/` and cannot serve requests yet.
+
+Psyche's README introduces the engines and says [what exists today](https://github.com/thisisjun786/psyche#what-exists-today). Two decisions explain the design: [what the core commits](docs/decisions/0034-psyche-proposes-core-commits.md) and [where LINA begins](docs/decisions/0035-lina-is-built-on-psyche.md).
 
 ## Install
 
@@ -79,6 +66,7 @@ The [documentation map](docs/README.md) connects the product design to implement
 
 | Path | What lives here |
 | --- | --- |
+| `crates/` | [Replacement Rust workspace](crates/Cargo.toml) for the new core. Its programs are in `apps/lina-*` and [cannot serve requests yet](docs/development/not-running-yet.md) |
 | `core/` | [LINA server code](core/README.md) for conversations, goals, outside messengers, devices and the app API |
 | `agents/` | [LINA's product definition, base texts and worker prompts](agents/README.md) |
 | `apps/` | [Owner clients](apps/README.md): shared client (`client/`), web app (`web/`), Even Realities G2 glasses client (`glasses/`), and [native skeleton](apps/native/README.md) (`native/`) |
@@ -106,4 +94,4 @@ The [licence guide](docs/licenses.md) records inherited sources and notices. Psy
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Report a problem or an idea in this repository's Issues.
 
-<p align="center"><a href="docs/psyche-system.md"><img src="docs/assets/psyche/powered-by.svg" alt="Powered by Psyche System" width="360"></a></p>
+<p align="center"><a href="https://github.com/thisisjun786/psyche"><img src="docs/assets/psyche/powered-by.svg" alt="Powered by Psyche System" width="360"></a></p>

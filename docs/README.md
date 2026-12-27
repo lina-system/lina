@@ -15,7 +15,7 @@ If an example conflicts with the architecture, follow the architecture. Check th
 | --- | --- |
 | Find a design goal, what is missing and how to verify it | [Design map](DESIGN-MAP.md) · [Cards](../.design-map/map.json) · [Policy](../.design-map/POLICY.md) · [What cannot run yet](development/not-running-yet.md) |
 | Understand why a design choice was made | [Design decision records](decisions/README.md) |
-| Meet the engines behind the agents | [Psyche System](psyche-system.md) |
+| Meet the engines behind the agents | [Psyche System](../README.md#psyche-system) · [What exists today](https://github.com/thisisjun786/psyche#what-exists-today) |
 | Find the responsible module | [Product modules](#product-modules) · [Module names](development/modules.md) · [Shared contracts](#shared-contracts) |
 | Follow a request | [Agents](#agents) · [Agent runtime](#agent-runtime-icarus) · [Verification](#from-request-to-verification) |
 | Trace a memory or simulated event | [Cognition](#cognition-engine-moirai) · [World simulation](#world-engine-cradle) · [Access](#authority-and-recovery) |
