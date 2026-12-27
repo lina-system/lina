@@ -2115,7 +2115,7 @@ const drivers = {
       await page.getByTestId("screen-me").waitFor();
       return new URL(page.url()).hash;
     });
-    if (wide) await step("Tab from Home to the folded goal list past the open recent screens", async () => {
+    if (wide) await step("Tab through recent screens to the folded goal list", async () => {
       await openApp(page, "#/talk");
       await page.getByTestId("goal-talk-1").getByRole("link").click();
       await page.getByTestId("agent-talk").waitFor();
@@ -2126,12 +2126,11 @@ const drivers = {
       const list = page.getByRole("region", { name: "최근 항목" });
       try { await list.waitFor(); } finally { await page.mouse.up(); }
       const clear = await iconName(await tabTo("nav-settings"), true);
+      await page.keyboard.press("Tab");
+      check(await list.getByRole("link").first().evaluate(el => el.matches(":focus-visible")), "Tab missed the first recent screen");
       const todos = await tabTo("home-todos");
-      const beside = await iconName(todos, false);
-      check(await list.isVisible(), "Tab closed the recent screens");
-      await page.keyboard.press("Escape");
-      await list.waitFor({ state: "detached" });
-      return { hash: new URL(page.url()).hash, clear, beside, afterEscape: await iconName(todos, true) };
+      check(!await list.isVisible(), "recent screens still cover the folded to-dos");
+      return { hash: new URL(page.url()).hash, clear, todos: await iconName(todos, true) };
     });
   },
 
