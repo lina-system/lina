@@ -4,7 +4,8 @@
     "id": "lina",
     "name": "LINA",
     "repo": "lina-system/lina",
-    "workspace": "cargo"
+    "workspace": "cargo",
+    "issue_language": "en"
   },
   "policy": {
     "max_scene_chars": 140,
@@ -12,7 +13,8 @@
     "max_gap_chars": 160,
     "adr_mode": "constitutional-only",
     "long_spec_docs": "forbidden",
-    "require_proof_for_verified": true
+    "require_proof_for_verified": true,
+    "require_milestone": true
   },
   "engines": [
     {
@@ -92,6 +94,33 @@
       "ignore_paths": []
     }
   ],
+  "milestones": [
+    {
+      "id": "first-release",
+      "version": "0.0.1",
+      "label": "첫 출시",
+      "note": "0.0.1에 필요한 일. 출시 관문 네 단계(#3028~#3031)가 완료를 확인한다.",
+      "github_milestone": "First release"
+    },
+    {
+      "id": "next",
+      "label": "다음",
+      "note": "첫 출시에 이어서 하는 일. 버전은 정하지 않았다.",
+      "github_milestone": "Next"
+    },
+    {
+      "id": "later",
+      "label": "나중",
+      "note": "목표 버전이 없는 일.",
+      "github_milestone": "Later"
+    },
+    {
+      "id": "rolling",
+      "label": "상시",
+      "note": "출시와 상관없이 이어 가는 검사와 유지보수.",
+      "github_milestone": "Rolling"
+    }
+  ],
   "items": [
     {
       "id": "core/psyche-connection",
@@ -99,6 +128,7 @@
       "tier": "P0",
       "engine": "core",
       "title": "프시케에 리나 코어 연결",
+      "milestone": "first-release",
       "refs": [
         "psyche"
       ],
@@ -151,6 +181,7 @@
       "tier": "P0",
       "engine": "core",
       "title": "대화에서 목표로 이어지는 일",
+      "milestone": "first-release",
       "refs": [],
       "adrs": [
         "0010"
@@ -203,6 +234,7 @@
       "tier": "P0",
       "engine": "core",
       "title": "완료를 뒷받침하는 증거",
+      "milestone": "first-release",
       "refs": [],
       "adrs": [
         "0014"
@@ -248,6 +280,7 @@
       "tier": "P0",
       "engine": "core",
       "title": "승인한 내용과 중단된 전송",
+      "milestone": "first-release",
       "refs": [],
       "adrs": [
         "0011",
@@ -298,6 +331,7 @@
       "tier": "P1",
       "engine": "core",
       "title": "조건이 맞지 않아 건너뛴 단계",
+      "milestone": "next",
       "refs": [],
       "adrs": [],
       "status": "in_progress",
@@ -332,6 +366,7 @@
       "tier": "P1",
       "engine": "core",
       "title": "로그인이나 권한이 막힌 단계",
+      "milestone": "next",
       "refs": [],
       "adrs": [],
       "status": "in_progress",
@@ -368,6 +403,7 @@
       "tier": "P1",
       "engine": "core",
       "title": "다른 에이전트가 돌려주는 결과값",
+      "milestone": "next",
       "refs": [],
       "adrs": [
         "0011",
@@ -406,6 +442,7 @@
       "tier": "P1",
       "engine": "core",
       "title": "계속 맡는 일, 먼저 하는 준비와 멈추는 범위",
+      "milestone": "next",
       "refs": [],
       "adrs": [],
       "status": "planned",
@@ -459,6 +496,7 @@
       "tier": "P1",
       "engine": "core",
       "title": "하루를 모으는 수집과 보관",
+      "milestone": "later",
       "refs": [],
       "adrs": [
         "0003"
@@ -514,6 +552,7 @@
       "tier": "P0",
       "engine": "core",
       "title": "끊기지 않는 대화와 보고",
+      "milestone": "first-release",
       "refs": [],
       "adrs": [
         "0010",
@@ -567,6 +606,7 @@
       "tier": "P0",
       "engine": "core",
       "title": "정정과 잊기가 딸린 일까지 닿기",
+      "milestone": "first-release",
       "refs": [],
       "adrs": [
         "0003",
@@ -616,6 +656,7 @@
       "tier": "P1",
       "engine": "core",
       "title": "메일과 메신저를 내 할 일로",
+      "milestone": "next",
       "refs": [],
       "adrs": [
         "0005"
@@ -674,6 +715,7 @@
       "tier": "P1",
       "engine": "core",
       "title": "설정과 외부 서비스 연결",
+      "milestone": "next",
       "refs": [],
       "adrs": [],
       "status": "in_progress",
@@ -723,6 +765,7 @@
       "tier": "P2",
       "engine": "core",
       "title": "한 줄과 사진으로 남기는 기록",
+      "milestone": "later",
       "refs": [],
       "adrs": [
         "0004",
@@ -790,6 +833,7 @@
       "tier": "P0",
       "engine": "core",
       "title": "리나가 고친 코드를 GitHub에 합치기",
+      "milestone": "first-release",
       "refs": [],
       "adrs": [
         "0013",
@@ -836,6 +880,7 @@
       "tier": "P0",
       "engine": "agents",
       "title": "워커에게 맡기는 범위와 보고",
+      "milestone": "first-release",
       "refs": [],
       "adrs": [
         "0010",
@@ -882,6 +927,7 @@
       "tier": "P1",
       "engine": "agents",
       "title": "아홉 에이전트의 담당과 말투",
+      "milestone": "first-release",
       "refs": [],
       "adrs": [
         "0001",
@@ -936,6 +982,7 @@
       "tier": "P1",
       "engine": "apps",
       "title": "다시 열어도 남는 내 초안",
+      "milestone": "first-release",
       "refs": [],
       "adrs": [
         "0026"
@@ -978,6 +1025,7 @@
       "tier": "P1",
       "engine": "apps",
       "title": "안경으로 듣는 회의와 기록 보관",
+      "milestone": "later",
       "refs": [],
       "adrs": [
         "0023"
@@ -1030,6 +1078,7 @@
       "tier": "P1",
       "engine": "apps",
       "title": "휴대폰에서 ‘나’와 ‘설정’의 자리",
+      "milestone": "first-release",
       "refs": [],
       "adrs": [
         "0026"
@@ -1065,6 +1114,7 @@
       "tier": "P2",
       "engine": "apps",
       "title": "시나리오로 시작하고 내 것으로 만들기",
+      "milestone": "later",
       "refs": [],
       "adrs": [
         "0013",
@@ -1120,6 +1170,7 @@
       "tier": "P2",
       "engine": "apps",
       "title": "모든 에이전트가 함께 만드는 내 피드",
+      "milestone": "next",
       "refs": [],
       "adrs": [
         "0007"
@@ -1170,6 +1221,7 @@
       "tier": "P1",
       "engine": "apps",
       "title": "기다리는 일과 화면 여정",
+      "milestone": "first-release",
       "refs": [],
       "adrs": [
         "0025",
@@ -1235,6 +1287,7 @@
       "tier": "P2",
       "engine": "apps",
       "title": "데스크의 도구와 함께 보는 자료",
+      "milestone": "first-release",
       "refs": [],
       "adrs": [
         "0026",
@@ -1281,6 +1334,7 @@
       "tier": "P2",
       "engine": "apps",
       "title": "맥과 아이폰 앱",
+      "milestone": "later",
       "refs": [],
       "adrs": [
         "0019",
@@ -1328,6 +1382,7 @@
       "tier": "P0",
       "engine": "services",
       "title": "끊어진 노드가 돌려준 결과",
+      "milestone": "first-release",
       "refs": [],
       "adrs": [
         "0015",
@@ -1375,6 +1430,7 @@
       "tier": "P1",
       "engine": "services",
       "title": "보고와 알림 분리",
+      "milestone": "first-release",
       "refs": [],
       "adrs": [
         "0024"
@@ -1423,6 +1479,7 @@
       "tier": "P2",
       "engine": "services",
       "title": "브라우저와 컴퓨터를 대신 다루기",
+      "milestone": "next",
       "refs": [],
       "adrs": [
         "0022"
@@ -1481,6 +1538,7 @@
       "tier": "P1",
       "engine": "services",
       "title": "작업에 맞는 실행 공간과 격리",
+      "milestone": "first-release",
       "refs": [],
       "adrs": [
         "0018"
@@ -1541,6 +1599,7 @@
       "tier": "P2",
       "engine": "services",
       "title": "기기 등록부터 점검과 퇴역까지",
+      "milestone": "later",
       "refs": [],
       "adrs": [
         "0013"
@@ -1591,6 +1650,7 @@
       "tier": "P0",
       "engine": "contracts",
       "title": "같은 규격으로 앱과 서버 연결",
+      "milestone": "first-release",
       "refs": [],
       "adrs": [
         "0019",
@@ -1633,6 +1693,7 @@
       "tier": "P1",
       "engine": "pillars",
       "title": "설치와 업그레이드 복구",
+      "milestone": "first-release",
       "refs": [],
       "adrs": [
         "0035"
@@ -1682,6 +1743,7 @@
       "tier": "P0",
       "engine": "pillars",
       "title": "설계 카드와 빠른 검사",
+      "milestone": "rolling",
       "refs": [
         "psyche"
       ],
@@ -1742,7 +1804,8 @@
         3165,
         3167,
         3168,
-        3173
+        3173,
+        3176
       ]
     },
     {
@@ -1751,6 +1814,7 @@
       "tier": "P2",
       "engine": "pillars",
       "title": "금고와 기기 사이의 열쇠",
+      "milestone": "later",
       "refs": [],
       "adrs": [
         "0022"
@@ -1801,6 +1865,7 @@
       "tier": "P0",
       "engine": "pillars",
       "title": "0.1.0 출시 관문 네 단계",
+      "milestone": "first-release",
       "refs": [],
       "adrs": [
         "0031"

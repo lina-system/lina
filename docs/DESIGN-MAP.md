@@ -13,6 +13,15 @@
 | P1 | 0 | 10 | 5 | 0 | 15 |
 | P2 | 0 | 6 | 2 | 0 | 8 |
 
+## Status by Milestone
+
+| Milestone | Verified / Total | Remaining | Note |
+| --- | ---: | ---: | --- |
+| 0.0.1 · 첫 출시 | 0 / 19 | 19 | 0.0.1에 필요한 일. 출시 관문 네 단계(#3028~#3031)가 완료를 확인한다. |
+| 다음 | 0 / 8 | 8 | 첫 출시에 이어서 하는 일. 버전은 정하지 않았다. |
+| 나중 | 0 / 7 | 7 | 목표 버전이 없는 일. |
+| 상시 | 0 / 1 | 1 | 출시와 상관없이 이어 가는 검사와 유지보수. |
+
 ## Modules & Pillars
 
 ### 리나 코어 (Core) — `module`
@@ -21,23 +30,23 @@
 
 - **Live paths:** `core/`
 
-| ID | Tier | Dialogue | Code Status | Title | Focus |
-| --- | --- | --- | --- | --- | --- |
-| `core/psyche-connection` | P0 | 대담 완료 | `planned` | 프시케에 리나 코어 연결 | 빈 저장소에서 서버를 시작하고 앱으로 보낸 첫 질문과 답을 다시 연 대화에서 확인한다. |
-| `core/conversation-goal` | P0 | 대담 필요 | `in_progress` | 대화에서 목표로 이어지는 일 | 기차 시간을 묻다가 두 좌석을 예약해 달라고 한다. 예약을 기다리는 동안 다른 이야기를 계속한다. |
-| `core/verify-result` | P0 | 대담 완료 | `in_progress` | 완료를 뒷받침하는 증거 | 워커가 인쇄용 파일을 만들었다고 보고한다. 담당자는 실제 파일과 요청한 판본이 일치하는지 확인한다. |
-| `core/approval-recovery` | P0 | 대담 필요 | `in_progress` | 승인한 내용과 중단된 전송 | 제출 직후 연결이 끊기고 다른 에이전트가 이어받는다. 접수 여부를 확인할 때까지 같은 자료를 또 보내지 않는다. |
-| `core/skipped-step` | P1 | 대담 완료 | `in_progress` | 조건이 맞지 않아 건너뛴 단계 | 재고가 있으면 주문하지 않기로 했다. 재고를 확인한 뒤 주문과 배송 확인을 건너뛰고 목표를 완료한다. |
-| `core/lost-access` | P1 | 대담 완료 | `in_progress` | 로그인이나 권한이 막힌 단계 | 보고서를 쓰는 도구의 로그인이 풀렸다. 자료 수집은 계속하고, 사용자는 로그인 요청 알림을 받는다. 로그인하면 보고서 작성이 이어진다. |
-| `core/handed-output` | P1 | 대담 완료 | `planned` | 다른 에이전트가 돌려주는 결과값 | 다른 에이전트에게 견적 비교를 맡긴다. 돌아온 최저가가 예산 안이면 따로 확인하는 단계 없이 예약 단계를 시작한다. |
-| `core/routine-stop` | P1 | 대담 필요 | `planned` | 계속 맡는 일, 먼저 하는 준비와 멈추는 범위 | 매주 가격을 조사하는 정기 작업을 끈다. 다음 예약과 대기 중인 조사뿐 아니라 이 작업이 열어 둔 목표도 멈춘다. |
-| `core/capture-retention` | P1 | 대담 필요 | `planned` | 하루를 모으는 수집과 보관 | 링크 하나를 직접 저장하고 화면 글자는 자동으로 수집했다. 한 달 뒤 화면 원문은 지워지고 저장한 링크는 남아 있다. |
-| `core/conversation-turns` | P0 | 대담 필요 | `in_progress` | 끊기지 않는 대화와 보고 | 연달아 세 문장을 보내고 답하는 중에 말을 고친다. 고친 뜻에 맞는 답 하나만 오고, 정지를 누르면 화면도 바로 멈춘다. |
-| `core/correction-and-forget` | P0 | 대담 필요 | `in_progress` | 정정과 잊기가 딸린 일까지 닿기 | 마감이 18일에서 21일로 바뀌었다고 말하면 묶인 할 일과 알림만 한 번 옮겨진다. 잊어 달라고 한 말은 할 일과 장부에서도 사라진다. |
-| `core/channels-to-todos` | P1 | 대담 필요 | `in_progress` | 메일과 메신저를 내 할 일로 | 거래처가 메일로 자료를 부탁하면 할 일이 한 건 생긴다. 보냈다는 답장이 와도 완료는 내가 누른다. |
-| `core/connections-settings` | P1 | 대담 필요 | `in_progress` | 설정과 외부 서비스 연결 | 대화에서 새 서비스를 연결하고 휴대폰으로 로그인한다. 며칠 뒤 읽기가 끊기면 어디가 끊겼는지와 고칠 링크가 한 줄로 온다. |
-| `core/typed-records` | P2 | 대담 필요 | `planned` | 한 줄과 사진으로 남기는 기록 | 점심 사진과 한 줄이면 식사 기록이 생긴다. "반만 먹었어"라고 하면 옛 값은 남기고 합계까지 다시 계산한다. |
-| `core/github-delivery` | P0 | 대담 필요 | `in_progress` | 리나가 고친 코드를 GitHub에 합치기 | 앱에서 버그를 말하면 최신 코드에서 고쳐 PR을 연다. 검사와 지적을 처리하고 내가 승인한 그 변경만 합친다. |
+| ID | Tier | Dialogue | Code Status | Milestone | Title | Focus |
+| --- | --- | --- | --- | --- | --- | --- |
+| `core/psyche-connection` | P0 | 대담 완료 | `planned` | 0.0.1 · 첫 출시 | 프시케에 리나 코어 연결 | 빈 저장소에서 서버를 시작하고 앱으로 보낸 첫 질문과 답을 다시 연 대화에서 확인한다. |
+| `core/conversation-goal` | P0 | 대담 필요 | `in_progress` | 0.0.1 · 첫 출시 | 대화에서 목표로 이어지는 일 | 기차 시간을 묻다가 두 좌석을 예약해 달라고 한다. 예약을 기다리는 동안 다른 이야기를 계속한다. |
+| `core/verify-result` | P0 | 대담 완료 | `in_progress` | 0.0.1 · 첫 출시 | 완료를 뒷받침하는 증거 | 워커가 인쇄용 파일을 만들었다고 보고한다. 담당자는 실제 파일과 요청한 판본이 일치하는지 확인한다. |
+| `core/approval-recovery` | P0 | 대담 필요 | `in_progress` | 0.0.1 · 첫 출시 | 승인한 내용과 중단된 전송 | 제출 직후 연결이 끊기고 다른 에이전트가 이어받는다. 접수 여부를 확인할 때까지 같은 자료를 또 보내지 않는다. |
+| `core/skipped-step` | P1 | 대담 완료 | `in_progress` | 다음 | 조건이 맞지 않아 건너뛴 단계 | 재고가 있으면 주문하지 않기로 했다. 재고를 확인한 뒤 주문과 배송 확인을 건너뛰고 목표를 완료한다. |
+| `core/lost-access` | P1 | 대담 완료 | `in_progress` | 다음 | 로그인이나 권한이 막힌 단계 | 보고서를 쓰는 도구의 로그인이 풀렸다. 자료 수집은 계속하고, 사용자는 로그인 요청 알림을 받는다. 로그인하면 보고서 작성이 이어진다. |
+| `core/handed-output` | P1 | 대담 완료 | `planned` | 다음 | 다른 에이전트가 돌려주는 결과값 | 다른 에이전트에게 견적 비교를 맡긴다. 돌아온 최저가가 예산 안이면 따로 확인하는 단계 없이 예약 단계를 시작한다. |
+| `core/routine-stop` | P1 | 대담 필요 | `planned` | 다음 | 계속 맡는 일, 먼저 하는 준비와 멈추는 범위 | 매주 가격을 조사하는 정기 작업을 끈다. 다음 예약과 대기 중인 조사뿐 아니라 이 작업이 열어 둔 목표도 멈춘다. |
+| `core/capture-retention` | P1 | 대담 필요 | `planned` | 나중 | 하루를 모으는 수집과 보관 | 링크 하나를 직접 저장하고 화면 글자는 자동으로 수집했다. 한 달 뒤 화면 원문은 지워지고 저장한 링크는 남아 있다. |
+| `core/conversation-turns` | P0 | 대담 필요 | `in_progress` | 0.0.1 · 첫 출시 | 끊기지 않는 대화와 보고 | 연달아 세 문장을 보내고 답하는 중에 말을 고친다. 고친 뜻에 맞는 답 하나만 오고, 정지를 누르면 화면도 바로 멈춘다. |
+| `core/correction-and-forget` | P0 | 대담 필요 | `in_progress` | 0.0.1 · 첫 출시 | 정정과 잊기가 딸린 일까지 닿기 | 마감이 18일에서 21일로 바뀌었다고 말하면 묶인 할 일과 알림만 한 번 옮겨진다. 잊어 달라고 한 말은 할 일과 장부에서도 사라진다. |
+| `core/channels-to-todos` | P1 | 대담 필요 | `in_progress` | 다음 | 메일과 메신저를 내 할 일로 | 거래처가 메일로 자료를 부탁하면 할 일이 한 건 생긴다. 보냈다는 답장이 와도 완료는 내가 누른다. |
+| `core/connections-settings` | P1 | 대담 필요 | `in_progress` | 다음 | 설정과 외부 서비스 연결 | 대화에서 새 서비스를 연결하고 휴대폰으로 로그인한다. 며칠 뒤 읽기가 끊기면 어디가 끊겼는지와 고칠 링크가 한 줄로 온다. |
+| `core/typed-records` | P2 | 대담 필요 | `planned` | 나중 | 한 줄과 사진으로 남기는 기록 | 점심 사진과 한 줄이면 식사 기록이 생긴다. "반만 먹었어"라고 하면 옛 값은 남기고 합계까지 다시 계산한다. |
+| `core/github-delivery` | P0 | 대담 필요 | `in_progress` | 0.0.1 · 첫 출시 | 리나가 고친 코드를 GitHub에 합치기 | 앱에서 버그를 말하면 최신 코드에서 고쳐 PR을 연다. 검사와 지적을 처리하고 내가 승인한 그 변경만 합친다. |
 
 ### 워커 역할 (Agents) — `module`
 
@@ -45,10 +54,10 @@
 
 - **Live paths:** `agents/prompts/workers/`
 
-| ID | Tier | Dialogue | Code Status | Title | Focus |
-| --- | --- | --- | --- | --- | --- |
-| `agents/worker-brief` | P0 | 대담 필요 | `in_progress` | 워커에게 맡기는 범위와 보고 | 자료 조사를 맡긴 워커가 읽지 못한 출처를 밝히고 확인한 내용만 근거와 함께 돌려준다. |
-| `agents/team-and-voice` | P1 | 대담 필요 | `in_progress` | 아홉 에이전트의 담당과 말투 | 공연 준비를 맡기면 그 분야 담당이 받는다. 대표를 바꿔도 하던 일은 그대로고, 답은 번역투 없는 한국어로 짧게 온다. |
+| ID | Tier | Dialogue | Code Status | Milestone | Title | Focus |
+| --- | --- | --- | --- | --- | --- | --- |
+| `agents/worker-brief` | P0 | 대담 필요 | `in_progress` | 0.0.1 · 첫 출시 | 워커에게 맡기는 범위와 보고 | 자료 조사를 맡긴 워커가 읽지 못한 출처를 밝히고 확인한 내용만 근거와 함께 돌려준다. |
+| `agents/team-and-voice` | P1 | 대담 필요 | `in_progress` | 0.0.1 · 첫 출시 | 아홉 에이전트의 담당과 말투 | 공연 준비를 맡기면 그 분야 담당이 받는다. 대표를 바꿔도 하던 일은 그대로고, 답은 번역투 없는 한국어로 짧게 온다. |
 
 ### 사용자 앱 (Apps) — `module`
 
@@ -56,16 +65,16 @@
 
 - **Live paths:** `apps/client/`, `apps/web/`, `apps/glasses/`, `apps/native/`
 
-| ID | Tier | Dialogue | Code Status | Title | Focus |
-| --- | --- | --- | --- | --- | --- |
-| `apps/draft-return` | P1 | 대담 완료 | `in_progress` | 다시 열어도 남는 내 초안 | 목표에 쓰던 글을 남겨 두고 다른 대화에 답한 뒤 돌아온다. 다른 사람이 같은 기기에 로그인해도 초안은 보이지 않는다. |
-| `apps/glasses-listening` | P1 | 대담 필요 | `planned` | 안경으로 듣는 회의와 기록 보관 | 안경을 쓴 채 회의에 들어가도 앱을 열고 듣기를 시작하기 전에는 주변 말을 수집하지 않는다. |
-| `apps/phone-me-settings` | P1 | 대담 필요 | `planned` | 휴대폰에서 ‘나’와 ‘설정’의 자리 | 휴대폰에서 알림 설정을 바꾸려고 왼쪽 메뉴를 연다. ‘설정’을 바로 찾고, 뒤로 가면 보던 목표 목록으로 돌아온다. |
-| `apps/scenarios` | P2 | 대담 필요 | `in_progress` | 시나리오로 시작하고 내 것으로 만들기 | "금요일 부산 미팅에 맞는 기차 찾아 줘"로 시작한다. 마음에 들면 내 시나리오로 저장해 다른 날짜로 다시 쓴다. |
-| `apps/personal-feed` | P2 | 대담 필요 | `planned` | 모든 에이전트가 함께 만드는 내 피드 | 여러 에이전트가 찾은 같은 공지가 카드 하나로 온다. 왜 추천했는지 보고, 담당에게 물은 뒤 읽던 자리로 돌아온다. |
-| `apps/workspace-journeys` | P1 | 대담 필요 | `in_progress` | 기다리는 일과 화면 여정 | 처음 쓰는 사람이 대화, 목표와 데스크를 오가며 일을 끝낸다. 폭이 바뀌거나 영어로 바꿔도 보던 자리가 그대로다. |
-| `apps/desk-tools` | P2 | 대담 필요 | `in_progress` | 데스크의 도구와 함께 보는 자료 | 말로 부탁해 만든 예산 도구를 고정해 두고 검색에서 다시 연다. 날짜를 바꾸기 전에 같이 바뀔 값을 미리 본다. |
-| `apps/native-app` | P2 | 대담 필요 | `in_progress` | 맥과 아이폰 앱 | 맥 메뉴 막대에서 기다리는 일을 보고 열어 답한다. 아이폰에서도 같은 대화가 이어지고 한글 입력이 깨지지 않는다. |
+| ID | Tier | Dialogue | Code Status | Milestone | Title | Focus |
+| --- | --- | --- | --- | --- | --- | --- |
+| `apps/draft-return` | P1 | 대담 완료 | `in_progress` | 0.0.1 · 첫 출시 | 다시 열어도 남는 내 초안 | 목표에 쓰던 글을 남겨 두고 다른 대화에 답한 뒤 돌아온다. 다른 사람이 같은 기기에 로그인해도 초안은 보이지 않는다. |
+| `apps/glasses-listening` | P1 | 대담 필요 | `planned` | 나중 | 안경으로 듣는 회의와 기록 보관 | 안경을 쓴 채 회의에 들어가도 앱을 열고 듣기를 시작하기 전에는 주변 말을 수집하지 않는다. |
+| `apps/phone-me-settings` | P1 | 대담 필요 | `planned` | 0.0.1 · 첫 출시 | 휴대폰에서 ‘나’와 ‘설정’의 자리 | 휴대폰에서 알림 설정을 바꾸려고 왼쪽 메뉴를 연다. ‘설정’을 바로 찾고, 뒤로 가면 보던 목표 목록으로 돌아온다. |
+| `apps/scenarios` | P2 | 대담 필요 | `in_progress` | 나중 | 시나리오로 시작하고 내 것으로 만들기 | "금요일 부산 미팅에 맞는 기차 찾아 줘"로 시작한다. 마음에 들면 내 시나리오로 저장해 다른 날짜로 다시 쓴다. |
+| `apps/personal-feed` | P2 | 대담 필요 | `planned` | 다음 | 모든 에이전트가 함께 만드는 내 피드 | 여러 에이전트가 찾은 같은 공지가 카드 하나로 온다. 왜 추천했는지 보고, 담당에게 물은 뒤 읽던 자리로 돌아온다. |
+| `apps/workspace-journeys` | P1 | 대담 필요 | `in_progress` | 0.0.1 · 첫 출시 | 기다리는 일과 화면 여정 | 처음 쓰는 사람이 대화, 목표와 데스크를 오가며 일을 끝낸다. 폭이 바뀌거나 영어로 바꿔도 보던 자리가 그대로다. |
+| `apps/desk-tools` | P2 | 대담 필요 | `in_progress` | 0.0.1 · 첫 출시 | 데스크의 도구와 함께 보는 자료 | 말로 부탁해 만든 예산 도구를 고정해 두고 검색에서 다시 연다. 날짜를 바꾸기 전에 같이 바뀔 값을 미리 본다. |
+| `apps/native-app` | P2 | 대담 필요 | `in_progress` | 나중 | 맥과 아이폰 앱 | 맥 메뉴 막대에서 기다리는 일을 보고 열어 답한다. 아이폰에서도 같은 대화가 이어지고 한글 입력이 깨지지 않는다. |
 
 ### 기기와 메신저 (Services) — `module`
 
@@ -73,13 +82,13 @@
 
 - **Live paths:** `services/node/`, `services/telegram/`, `services/browser/`, `services/helper/macos/`
 
-| ID | Tier | Dialogue | Code Status | Title | Focus |
-| --- | --- | --- | --- | --- | --- |
-| `services/node-claim` | P0 | 대담 완료 | `in_progress` | 끊어진 노드가 돌려준 결과 | 노드가 오프라인인 사이 작업을 다른 기기에 배정했다. 뒤늦게 돌아온 기기의 결과가 새 결과를 덮지 않는다. |
-| `services/telegram-report` | P1 | 대담 완료 | `in_progress` | 보고와 알림 분리 | 오전 열 시에 받기로 한 보고가 있다. 알림을 끄면 대화에는 보고가 남고 텔레그램은 조용하다. |
-| `services/device-browser-control` | P2 | 대담 필요 | `in_progress` | 브라우저와 컴퓨터를 대신 다루기 | 로그인한 사이트의 신청서를 대신 채운다. 문자 인증이 나오면 그 화면을 내게 넘기고, 끝내면 이어서 진행한다. |
-| `services/node-runs` | P1 | 대담 필요 | `in_progress` | 작업에 맞는 실행 공간과 격리 | 맥에서 녹음하는 동안 새 빌드는 다른 기기로 간다. 외부 도구는 맡은 폴더만 읽고 끝나면 정해 둔 캐시만 남는다. |
-| `services/machine-upkeep` | P2 | 대담 필요 | `in_progress` | 기기 등록부터 점검과 퇴역까지 | 새 기기를 명단에 한 번 적으면 설치와 점검이 이어진다. 되돌릴 수 있는 문제는 고치고 나머지는 한 번에 묻는다. |
+| ID | Tier | Dialogue | Code Status | Milestone | Title | Focus |
+| --- | --- | --- | --- | --- | --- | --- |
+| `services/node-claim` | P0 | 대담 완료 | `in_progress` | 0.0.1 · 첫 출시 | 끊어진 노드가 돌려준 결과 | 노드가 오프라인인 사이 작업을 다른 기기에 배정했다. 뒤늦게 돌아온 기기의 결과가 새 결과를 덮지 않는다. |
+| `services/telegram-report` | P1 | 대담 완료 | `in_progress` | 0.0.1 · 첫 출시 | 보고와 알림 분리 | 오전 열 시에 받기로 한 보고가 있다. 알림을 끄면 대화에는 보고가 남고 텔레그램은 조용하다. |
+| `services/device-browser-control` | P2 | 대담 필요 | `in_progress` | 다음 | 브라우저와 컴퓨터를 대신 다루기 | 로그인한 사이트의 신청서를 대신 채운다. 문자 인증이 나오면 그 화면을 내게 넘기고, 끝내면 이어서 진행한다. |
+| `services/node-runs` | P1 | 대담 필요 | `in_progress` | 0.0.1 · 첫 출시 | 작업에 맞는 실행 공간과 격리 | 맥에서 녹음하는 동안 새 빌드는 다른 기기로 간다. 외부 도구는 맡은 폴더만 읽고 끝나면 정해 둔 캐시만 남는다. |
+| `services/machine-upkeep` | P2 | 대담 필요 | `in_progress` | 나중 | 기기 등록부터 점검과 퇴역까지 | 새 기기를 명단에 한 번 적으면 설치와 점검이 이어진다. 되돌릴 수 있는 문제는 고치고 나머지는 한 번에 묻는다. |
 
 ### 앱과 서버의 약속 (Contracts) — `module`
 
@@ -87,9 +96,9 @@
 
 - **Live paths:** `contracts/`
 
-| ID | Tier | Dialogue | Code Status | Title | Focus |
-| --- | --- | --- | --- | --- | --- |
-| `contracts/app-api` | P0 | 대담 완료 | `in_progress` | 같은 규격으로 앱과 서버 연결 | 목표 응답에 선택 항목을 추가해도 이전 기록을 앱에서 열 수 있고 새 값은 화면까지 전달된다. |
+| ID | Tier | Dialogue | Code Status | Milestone | Title | Focus |
+| --- | --- | --- | --- | --- | --- | --- |
+| `contracts/app-api` | P0 | 대담 완료 | `in_progress` | 0.0.1 · 첫 출시 | 같은 규격으로 앱과 서버 연결 | 목표 응답에 선택 항목을 추가해도 이전 기록을 앱에서 열 수 있고 새 값은 화면까지 전달된다. |
 
 ### 설치와 검증 (Delivery) — `pillar`
 
@@ -97,12 +106,12 @@
 
 - **Live paths:** `deploy/server/`, `deploy/slot/`, `scripts/`, `tests/`, `.github/workflows/`
 
-| ID | Tier | Dialogue | Code Status | Title | Focus |
-| --- | --- | --- | --- | --- | --- |
-| `pillar/install-recovery` | P1 | 대담 완료 | `in_progress` | 설치와 업그레이드 복구 | 업그레이드 중 백업이 끊겨도 사용자가 이전 버전에서 하던 대화를 잃지 않는다. |
-| `pillar/design-map` | P0 | 대담 완료 | `in_progress` | 설계 카드와 빠른 검사 | 카드를 고친 사람이 문서를 다시 만들지 않거나 없는 폴더를 가리키면 병합 전에 원인을 확인한다. |
-| `pillar/vault-security` | P2 | 대담 필요 | `in_progress` | 금고와 기기 사이의 열쇠 | 1Password에 둔 계정으로 대신 로그인하지만 모델은 비밀번호를 보지 못한다. 다른 사람이 들어와도 내 항목은 닫혀 있다. |
-| `pillar/release-gates` | P0 | 대담 완료 | `in_progress` | 0.1.0 출시 관문 네 단계 | 새로 설치한 후보에서 리나로 리나의 버그를 고친다. 만든 세션이 아닌 다른 세션이 다시 확인하고 오너가 직접 써 본다. |
+| ID | Tier | Dialogue | Code Status | Milestone | Title | Focus |
+| --- | --- | --- | --- | --- | --- | --- |
+| `pillar/install-recovery` | P1 | 대담 완료 | `in_progress` | 0.0.1 · 첫 출시 | 설치와 업그레이드 복구 | 업그레이드 중 백업이 끊겨도 사용자가 이전 버전에서 하던 대화를 잃지 않는다. |
+| `pillar/design-map` | P0 | 대담 완료 | `in_progress` | 상시 | 설계 카드와 빠른 검사 | 카드를 고친 사람이 문서를 다시 만들지 않거나 없는 폴더를 가리키면 병합 전에 원인을 확인한다. |
+| `pillar/vault-security` | P2 | 대담 필요 | `in_progress` | 나중 | 금고와 기기 사이의 열쇠 | 1Password에 둔 계정으로 대신 로그인하지만 모델은 비밀번호를 보지 못한다. 다른 사람이 들어와도 내 항목은 닫혀 있다. |
+| `pillar/release-gates` | P0 | 대담 완료 | `in_progress` | 0.0.1 · 첫 출시 | 0.1.0 출시 관문 네 단계 | 새로 설치한 후보에서 리나로 리나의 버그를 고친다. 만든 세션이 아닌 다른 세션이 다시 확인하고 오너가 직접 써 본다. |
 
 ## Decisions & Open Gates
 
