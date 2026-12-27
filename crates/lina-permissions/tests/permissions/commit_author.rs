@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 use lina_permissions::sdk::*;
 
-const BOT: &str = "1+lina-worker[bot]@users.noreply.github.com";
+const BOT: &str = "1+example-app[bot]@users.noreply.github.com";
 
 fn repository(id: &str) -> RepositoryId {
     RepositoryId::new(id).unwrap()
