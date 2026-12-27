@@ -85,8 +85,14 @@ impl LinaCoreService {
         delivery: &Delivery,
         outputs: Outputs,
     ) -> Result<(), WorkError> {
-        // Stop ends the work, but it cannot undo a delivery already in flight.
-        if work.goal.status() == GoalStatus::Stopped {
+        // A late receipt can still prevent a second send. Never resettle a
+        // finished run or apply its outputs to the retry that replaced it.
+        if work.goal.status() != GoalStatus::Open
+            || !work
+                .goal
+                .run(delivery.run)
+                .is_some_and(|run| run.state == RunState::Unknown)
+        {
             return Ok(());
         }
         let receipt = self
@@ -106,9 +112,9 @@ impl LinaCoreService {
 
 impl Delivery {
     fn verify_run(&self, work: &Work) -> Result<(), WorkError> {
-        match work.goal.run(self.run).map(|r| &r.state) {
-            Some(RunState::Unknown) => Ok(()),
-            _ => Err(WorkError::Goal(Error::NotReady)),
-        }
+        work.goal
+            .run(self.run)
+            .map(|_| ())
+            .ok_or(WorkError::Goal(Error::NotReady))
     }
 }

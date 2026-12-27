@@ -281,6 +281,11 @@ fn a_turn_recovers_access_and_checks_a_delegated_result_before_delivery() {
     app.report_send(&mut work, &retry, permit::Report::Unclear, Outputs::new())
         .unwrap();
     check.finding = permit::Finding::Accepted;
+    assert_eq!(
+        app.reconcile(&mut work, &attempt, &check, Outputs::new()),
+        Err(WorkError::Receipt(permit::ReceiptError::OtherAttempt))
+    );
+    assert_eq!(work.goal.state(2), StepState::Unknown);
     check.attempt = 2;
     let sent = |value| [("sent".into(), TypedOutput::Integer(value))].into();
     assert_eq!(
@@ -493,6 +498,60 @@ fn an_owner_withdrawal_revokes_only_approvals_based_on_that_capture() {
     );
     assert_eq!(
         app.outbox.approval(&card("b")).unwrap().state(),
+        ApprovalState::Open
+    );
+}
+
+#[test]
+fn late_acceptance_blocks_an_approved_retry_after_a_negative_check() {
+    use permit::{
+        ActKey, ApprovalId, ApprovalState, Asker, Blocked, Finding, ReceiptState, ReceiverCheck,
+        Report,
+    };
+    let (mut app, agent) = setup();
+    let owner = PersonId::new("owner").unwrap();
+    let mut thread = Thread::new(5);
+    let turn = thread.start("send", 10);
+    let mut work = app
+        .open_goal(&mut thread, turn, 2, &owner, &agent, vec![Step::new(1)])
+        .unwrap();
+    let run = work.goal.start(1).unwrap();
+    let act = letter(work.task());
+    let accounts = Account(act.agent.clone());
+    let first = ApprovalId::new("first").unwrap();
+    let retry = ApprovalId::new("retry").unwrap();
+    for card in [&first, &retry] {
+        app.outbox
+            .approve(&Asker::OwnerCard, card.clone(), act.clone())
+            .unwrap();
+    }
+    let delivery = app
+        .begin_send(&mut work, run, &act, Some(&first), &accounts)
+        .unwrap();
+    app.report_send(&mut work, &delivery, Report::Unclear, Outputs::new())
+        .unwrap();
+    let mut check = ReceiverCheck {
+        attempt: 1,
+        account: act.account.clone(),
+        finding: Finding::NotAccepted,
+    };
+    app.reconcile(&mut work, &delivery, &check, Outputs::new())
+        .unwrap();
+    assert_eq!(work.goal.run(run).unwrap().state, RunState::NotSent);
+    check.finding = Finding::Accepted;
+    app.reconcile(&mut work, &delivery, &check, Outputs::new())
+        .unwrap();
+    assert_eq!(
+        app.outbox.receipt(&ActKey::of(&act)).unwrap().state(),
+        ReceiptState::Done
+    );
+    let next = work.goal.start(1).unwrap();
+    assert!(matches!(
+        app.begin_send(&mut work, next, &act, Some(&retry), &accounts),
+        Err(WorkError::Blocked(Blocked::AlreadyDone))
+    ));
+    assert_eq!(
+        app.outbox.approval(&retry).unwrap().state(),
         ApprovalState::Open
     );
 }
