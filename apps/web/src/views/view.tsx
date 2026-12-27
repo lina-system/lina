@@ -29,6 +29,8 @@ export const viewTextUnsaved = () => [...DRAFTS.values()].some((values) => Objec
 /** An edit whose answer was lost, kept whole: sent again it is the same request (id, source, base and change), so the
  *  core writes it once, and a source changed or made again since then answers it as a conflict instead of taking it. */
 const PENDING = new Map<string, ViewEdit>();
+/** The views open now. A save answered after its own screen closed reads the view again on the one that shows it since. */
+const SCREENS = new Set<{ readonly id: string; readonly refresh: () => void }>();
 /** The end of a sign-in: the next person gets neither the text nor the answer to an earlier save. */
 export const clearViewDrafts = () => { DRAFTS.clear(); BASES.clear(); PENDING.clear(); };
 const newRequest = () => globalThis.crypto?.randomUUID?.() ?? `r${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
@@ -110,6 +112,8 @@ export function ViewScreen({ id, io, frame }: { id: string; io: ViewHost; frame?
   }
   useEffect(() => {
     here.current = true;
+    const screen = { id, refresh: () => void refresh() };
+    SCREENS.add(screen);
     void refresh();
     let next = 0;
     const stop = io.watch?.(urgent => {
@@ -117,7 +121,7 @@ export function ViewScreen({ id, io, frame }: { id: string; io: ViewHost; frame?
       next = Date.now() + 3000;
       void refresh();
     });
-    return () => { here.current = false; sequence.current++; stop?.(); };
+    return () => { here.current = false; SCREENS.delete(screen); sequence.current++; stop?.(); };
   }, [id, io]);
   if (gone || !view) {
     const state = !gone && !unread ? <p class="empty">{W.loading}</p> : (
@@ -155,12 +159,14 @@ export function ViewScreen({ id, io, frame }: { id: string; io: ViewHost; frame?
     const latest = PENDING.get(pending) === request;
     if (r.ok || r.code === "conflict") {
       sequence.current++;
-      if (latest) BASES.delete(pending);
+      // Nobody saw a conflict answered to a closed screen, so the same text sent again must meet it again.
+      if (latest && (r.ok || here.current)) BASES.delete(pending);
     }
     setBusy((b) => { const n = new Set(b); n.delete(slot); return n; });
     if (r.ok) {
       if (latest) PENDING.delete(pending);
       setNotices((n) => ({ ...n, [part.id]: null }));
+      if (!here.current) for (const screen of SCREENS) if (screen.id === id) screen.refresh();
       // A request sent again is answered with the source as it is now, which may hold others' writes since: read it.
       if (again || overlapped) return (await refresh())?.sources[source] ?? { state: "ok", version: r.version, records: [] };
       const next = confirmed(base, change, r); setData(source, next); return next;
@@ -310,8 +316,8 @@ function Choice({ part, readOnly, ctx }: { part: LayoutPart; readOnly: boolean; 
   const held = ctx.draft(part.id)?.chosen, attempt: readonly string[] | null = held === undefined ? null : held ? held.split("\n") : [];
   const send = async (next: readonly string[]) => {
     ctx.setDraft(part.id, { chosen: next.join("\n") });
-    const value = one ? next[0] ?? null : next;
-    if (await ctx.edit(part, part.id, into, { set: { record: SINGLE_RECORD, values: { [key]: value } } }, ctx.view.sources[into])) ctx.setDraft(part.id, null);
+    const value = one ? next[0] ?? null : next, sent = ctx.draft(part.id);
+    if (await ctx.edit(part, part.id, into, { set: { record: SINGLE_RECORD, values: { [key]: value } } }, ctx.view.sources[into]) && ctx.draft(part.id) === sent) ctx.setDraft(part.id, null);
   };
   const tap = (item: string) => {
     ctx.setCurrent((c) => ({ ...c, [of]: item }));
