@@ -1017,17 +1017,22 @@ header.gt-header .gt-title .face {
   white-space: pre-wrap;
   line-height: 1.65;
 }
-/* After the latest answer: one card of rows, ruled apart, for how far the goal is, what waits on the owner and the goals
-   linked to it; then its files as cards. */
-.gt-log .gt-evidence {
-  margin: 10px 0 8px;
+/* The goal's page: one card of rows, ruled apart, for how far the goal is, what waits on the owner and the goals linked
+   to it; then its files as cards. */
+.gt-page .gt-evidence {
+  margin: 0 0 20px;
   padding: 4px;
   border: 1px solid var(--edge);
   border-radius: var(--r-item);
   background: var(--raised);
   box-shadow: var(--talk-card-shadow);
 }
-.gt-log .fileCard {
+.gt-page h2 {
+  margin-bottom: 8px;
+  font-size: 13px;
+  color: var(--label-2);
+}
+.gt-page .fileCard {
   margin-bottom: 8px;
 }
 .gt-evidence > button,
@@ -1108,6 +1113,79 @@ header.gt-header .gt-title .face {
 }
 .gt-text + .icon {
   color: var(--label-2);
+}
+/* The goal's conversation: one line while folded, a pane beside the page while open. */
+.gt-fold {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+  width: 100%;
+  max-width: 760px;
+  min-height: 44px;
+  margin: 0 auto 8px;
+  padding: 0 14px;
+  border: 1px solid var(--edge);
+  border-radius: var(--r-item);
+  background: var(--raised);
+  color: var(--label);
+  font-size: 13px;
+  text-align: left;
+}
+.gt-fold span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--label-2);
+  font-weight: 400;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.gt-fold .icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--label-2);
+}
+.gt-fold[aria-expanded="false"] .icon {
+  transform: rotate(180deg);
+}
+.gt-pair {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  min-height: 0;
+}
+.gt-pair > aside {
+  overflow-y: auto;
+  border-right: var(--border);
+}
+.gt-talk {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.gt-talk > main {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.gt-talk > .gt-fold {
+  flex: none;
+  max-width: none;
+  margin: 0;
+  border-width: 0 0 1px;
+  border-radius: 0;
+  background: none;
+}
+@media (max-width: 900px) {
+  .gt-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .gt-pair > aside {
+    display: none;
+  }
 }
 /* Where the message goes: a line across the top of the goal's composer. */
 .gt-target {

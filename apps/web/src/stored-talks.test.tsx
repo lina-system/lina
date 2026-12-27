@@ -83,7 +83,7 @@ test("on a phone the copy opens at its latest message", async () => {
 });
 
 test("a goal's conversation shows its copy at once, before the goal itself is read", async () => {
-  const said = "항목별 설명을 쓰고 있어요", hash = "#/threads/ag-1/G1", { scene } = await keptByOneVisit(hash, said), source = new HeldCore({ scene }), gate = openGate();
+  const said = "항목별 설명을 쓰고 있어요", hash = "#/threads/ag-1/G1/talk", { scene } = await keptByOneVisit(hash, said), source = new HeldCore({ scene }), gate = openGate();
   const read = source.read.bind(source);
   vi.spyOn(source, "read").mockImplementation((async (name: Parameters<typeof read>[0], id?: string) => { if (name === "item") await gate.promise; return read(name, id); }) as typeof source.read);
   source.gate = gate.promise;
@@ -144,7 +144,7 @@ test("a change in an agent's chat drops its copy, and an answer that began befor
 });
 
 test("without the core a goal's conversation keeps its copy, also when the goal itself cannot be read", async () => {
-  const said = "항목별 설명을 쓰고 있어요", hash = "#/threads/ag-1/G1", { scene } = await keptByOneVisit(hash, said), away = new HeldCore({ scene, live: "down" });
+  const said = "항목별 설명을 쓰고 있어요", hash = "#/threads/ag-1/G1/talk", { scene } = await keptByOneVisit(hash, said), away = new HeldCore({ scene, live: "down" });
   away.fails = "offline";
   const read = away.read.bind(away), item = vi.fn();
   vi.spyOn(away, "read").mockImplementation((async (name: Parameters<typeof read>[0], id?: string) => { if (name !== "item") return read(name, id); item(); return { kind: "failed", offline: true, at: NOW }; }) as typeof away.read);

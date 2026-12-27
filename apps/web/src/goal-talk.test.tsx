@@ -572,7 +572,7 @@ test("a goal with no plan keeps one row with its state and no count, and a linke
     const card = (await view.findByTestId("thread-progress")).closest("ul")!;
     await waitFor(() => { for (const id of followed_by) expect(view.store.status("item", id)).toBe("missing"); expect(view.store.status("automations", "ag-3")).toBe("ok"); });
     const html = card.outerHTML;
-    expect([...card.children].map((row) => row.querySelector("strong")?.textContent)).toEqual(["대기"]);
+    expect([...card.querySelectorAll("strong")].map((title) => title.textContent)).toEqual(["대기"]);
     cleanup();
     return html;
   };

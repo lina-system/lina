@@ -11,13 +11,13 @@ Each drawn screen beside the web client's code on 2026-12-28. D screens are 1440
 | **Missing** | The app has no such screen or action. |
 | **Replaced** | A later rule decided against the drawing. Do not port it. |
 
-Of the 120 drawings, 69 match, 32 are partial, 11 are missing and 8 are replaced.
+Of the 120 drawings, 69 match, 35 are partial, 8 are missing and 8 are replaced.
 
 A verdict describes client code. The [replacement core cannot serve requests yet](../../development/not-running-yet.md), so none of this proves live behavior. The Feed also [draws fixtures only](https://github.com/lina-system/lina/issues/807).
 
 ## Main gaps
 
-1. **The goal screen starts with the conversation, not the result.** The drafts and decision [0025](../../decisions/0025-results-first-goal-screen.md) put the output first (D06, M01.06). [#1668](https://github.com/lina-system/lina/issues/1668), then [#3008](https://github.com/lina-system/lina/issues/3008).
+1. **The goal screen starts with its steps, not the result.** It opens on the goal's page with the conversation folded, but the drafts and decision [0025](../../decisions/0025-results-first-goal-screen.md) put the output first (D06, M01.06). [#1668](https://github.com/lina-system/lina/issues/1668), then [#3008](https://github.com/lina-system/lina/issues/3008).
 2. **Three drawn areas have no app screen:** dialogue, memory search and the V01 correction canvas (D16, [later drafts](v01-future-ux.md)). Dialogue has [#2611](https://github.com/lina-system/lina/issues/2611), memory has a [card](../../DESIGN-MAP.md) and no issue, and the canvas has neither.
 3. **Notifications have one switch.** By kind and by agent are missing. [#177](https://github.com/lina-system/lina/issues/177).
 4. **Feed and Scenarios wait for a service.** [#807](https://github.com/lina-system/lina/issues/807), [#852](https://github.com/lina-system/lina/issues/852).
@@ -80,8 +80,8 @@ Code: `screens/goal-thread.tsx`, `screens/goal-tabs.tsx`, `screens/item-detail.t
 
 | Draft | Drawn | Verdict | App today |
 | --- | --- | --- | --- |
-| 08.01 목표 작업대 | Steps, question, live result, finish conditions, sources and a field on one page | Missing | [#1668](https://github.com/lina-system/lina/issues/1668). The parts exist on separate tabs |
-| 08.01b 다크, 대화 펼침 | The same page with its conversation open | Missing | #1668 |
+| 08.01 목표 작업대 | Steps, question, live result, finish conditions, sources and a field on one page | Partial | The result opens on its own screen. An open goal does not name its linked goals. [#1668](https://github.com/lina-system/lina/issues/1668) |
+| 08.01b 다크, 대화 펼침 | The same page with its conversation open | Partial | As 08.01 |
 | 08.01c 두 판 비교 | Contract versions as the main area | Missing | [#3008](https://github.com/lina-system/lina/issues/3008). The Desk compares text files |
 | 08.01d 해지 조건 검토 | Effect of a clause on dates | Missing | #3008 |
 | 08.01e 회신 초안 | Unsent reply with an empty recipient | Missing | #3008. Sending is [#9](https://github.com/lina-system/lina/issues/9) |
@@ -234,5 +234,5 @@ Code: the same screens with `ui/canon/phone-stack.ts`, `kit/glass.tsx` and `phon
 | M01.03 할 일과 1탭 질문 | One-tap question and **나머지 모두 추천대로** | Match | The button reads **나머지는 추천대로** |
 | M01.04 데스크 | File rows with type chips | Match | A filter in place of chips |
 | M01.05 개인 피드·다크 | Article cards with a reason, save and share | Partial | Fixtures only. Reason, underline and note exist. No save. Sharing is [#1226](https://github.com/lina-system/lina/issues/1226) |
-| M01.06 목표 작업대 | Stored result first, steps, partial output marked **완료 아님**, one-tap decision | Missing | [#1668](https://github.com/lina-system/lina/issues/1668) |
+| M01.06 목표 작업대 | Stored result first, steps, partial output marked **완료 아님**, one-tap decision | Partial | Steps come before the result, and the decision opens its card. [#1668](https://github.com/lina-system/lina/issues/1668) |
 | M01.07 안경 이어받기 | Draft from the glasses with arrival and read times, full text locked until approval | Missing | The approval card exists. Handover is Later: [#82](https://github.com/lina-system/lina/issues/82), [#90](https://github.com/lina-system/lina/issues/90) |

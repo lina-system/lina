@@ -5,13 +5,14 @@ const goalTalk = (() => {
   try {
     local = JSON.parse(sessionStorage.getItem(sessionKey)) || {}
   } catch {}
-  const records = goals.map((g) => ({ draft: '', log: [], ...local[g.id] }))
+  const records = goals.map((g) => ({ draft: '', log: [], progress: true, open: false, ...local[g.id] }))
   const saveMessages = () => {
     try {
       sessionStorage.setItem(sessionKey, JSON.stringify(records))
     } catch {}
   }
   const hasNew = (id) => records[id].log.length > 0
+  const isOpen = (id) => records[id].open
   const initial = (g) => {
     const [time, question, reply, time2, question2, reply2] = historySamples[g.id]
     return `<div class="date">12월 15일</div>${bubble(g, question)}${bubble(g, reply, time)}${bubble(g, question2)}${bubble(g, reply2, time2)}`
@@ -40,7 +41,7 @@ const goalTalk = (() => {
       ...(g.parent != null ? [goalLink(goals[g.parent], '상위 목표')] : []),
       ...goals.filter((c) => c.parent === g.id).map((c) => goalLink(c, '하위 목표')),
     ]
-    return `<div class="gt-evidence"><details class="gt-progress" ${records[g.id].progress ? 'open' : ''}><summary>${row(ring(g), `진행 ${g.done}/${g.steps.length}`, esc(g.steps[g.done]), 'down')}</summary><div>${body}</div></details>${pending(g) ? btn('go:todo', row(icon(obj.kind === 'approve' ? 'lock' : 'todo'), esc(obj.title), obj.kind === 'approve' ? '할 일 · 승인 대기' : '할 일 · 답을 기다리는 질문'), 'gt-asked', '할 일 ' + obj.title) : ''}${linked.join('')}</div>${g.files.map((i) => btn('file:' + i, fileHead(files[i]), 'fileCard', files[i].name)).join('')}`
+    return `<div class="gt-evidence"><details class="gt-progress" ${records[g.id].progress ? 'open' : ''}><summary>${row(ring(g), `진행 ${g.done}/${g.steps.length}`, esc(g.steps[g.done]), 'down')}</summary><div>${body}</div></details>${pending(g) ? btn('go:todo', row(icon(obj.kind === 'approve' ? 'lock' : 'todo'), esc(obj.title), obj.kind === 'approve' ? '할 일 · 승인 대기' : '할 일 · 답을 기다리는 질문'), 'gt-asked', '할 일 ' + obj.title) : ''}${linked.join('')}</div>${g.files.length ? `<h2>최근 결과</h2>${g.files.map((i) => btn('file:' + i, fileHead(files[i]), 'fileCard', files[i].name)).join('')}` : ''}`
   }
   let renaming = null
   // The header: the title over who talks here, the state and the start. A phone keeps the ordinary chat in the header.
@@ -76,12 +77,35 @@ const goalTalk = (() => {
     },
     true,
   )
-  function conversation(id) {
+  // The goal's page is what the route opens. Its conversation is folded into one line above the field; open, it stands
+  // beside the page on a desktop and in its place on a phone.
+  function conversation(id, open = records[id].open) {
     const g = goals[id],
       rec = records[id],
-      destination = g.title + '에 메시지'
-    return `<section class="workspace gt-view">${head(g)}${coreNotice}<main><div class="page chat gt-log">${initial(g)}${progress(g)}<div class="gt-new" aria-live="polite">${rec.log.map((m) => bubble(g, m.body, m.time)).join('')}</div></div></main><div class="dock"><form class="composer glass" id="goal-send"><div class="chips">${replyChip('goal:' + id)}</div><div class="gt-target"><span>보낼 곳</span><b>${g.title}</b></div><div class="field"><textarea name="goalText" rows="1" aria-label="${destination}" placeholder="${destination}" required>${esc(rec.draft)}</textarea><button class="primary send" aria-label="${g.title}에 보내기">${icon('send')}</button></div></form></div></section>`
+      destination = g.title + '에 메시지',
+      page = `<div class="page gt-page">${progress(g)}</div>`,
+      newest = rec.log.at(-1)?.body ?? historySamples[g.id][5],
+      log = `<div class="page chat gt-log">${initial(g)}<div class="gt-new" aria-live="polite">${rec.log.map((m) => bubble(g, m.body, m.time)).join('')}</div></div>`,
+      fold = `<button type="button" class="gt-fold" data-goal-talk="${id}" aria-expanded="${open}" aria-label="${open ? '대화 접기' : '대화 펼치기'}"><strong>대화</strong><span>${open ? '' : esc(newest)}</span>${icon('down')}</button>`,
+      body = open
+        ? `<div class="gt-pair"><aside aria-label="목표">${page}</aside><div class="gt-talk">${fold}<main>${log}</main>`
+        : `<main>${page}</main>`
+    return `<section class="workspace gt-view">${head(g)}${coreNotice}${body}<div class="dock">${open ? '' : fold}<form class="composer glass" id="goal-send"><div class="chips">${replyChip('goal:' + id)}</div><div class="gt-target"><span>보낼 곳</span><b>${g.title}</b></div><div class="field"><textarea name="goalText" rows="1" aria-label="${destination}" placeholder="${destination}" required>${esc(rec.draft)}</textarea><button class="primary send" aria-label="${g.title}에 보내기">${icon('send')}</button></div></form></div>${open ? '</div></div>' : ''}</section>`
   }
+  function setOpen(id, open) {
+    const state = capture()
+    // The page and the conversation scroll on their own.
+    delete state.scroll.main
+    records[id].open = open
+    saveMessages()
+    draw(current, state)
+  }
+  document.addEventListener('click', (e) => {
+    const id = e.target.closest?.('[data-goal-talk]')?.dataset.goalTalk
+    if (id === undefined || !host.contains(e.target)) return
+    setOpen(+id, !records[id].open)
+    host.querySelector('.gt-fold').focus({ preventScroll: true })
+  })
   document.addEventListener('input', (e) => {
     if (e.target.name === 'goalText' && current.page === 'goal') {
       records[current.id].draft = e.target.value
@@ -125,6 +149,11 @@ const goalTalk = (() => {
     records[g.id].draft = ''
     if (replyTargets.delete('goal:' + g.id)) host.querySelector('#goal-send .chips').innerHTML = ''
     const additions = append(g, value.trim())
+    if (!records[g.id].open) {
+      setOpen(g.id, true)
+      host.querySelector('[name="goalText"]').focus({ preventScroll: true })
+      return
+    }
     host
       .querySelector('.gt-new')
       .insertAdjacentHTML('beforeend', additions.map((m) => bubble(g, m.body, m.time)).join(''))
@@ -135,5 +164,5 @@ const goalTalk = (() => {
     main.scrollTop = main.scrollHeight
   }
 
-  return { conversation, post, append, hasNew }
+  return { conversation, post, append, hasNew, isOpen }
 })()

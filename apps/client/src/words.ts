@@ -331,5 +331,7 @@ export const THREAD_WORD = say("THREAD_WORD", {
   hidden: (names: readonly string[], count: number) => `${names.join(", ")} 목표 ${count}개 숨김`,
   noGoal: "진행 중인 목표 없음", unavailable: "이 목표에 메시지를 보낼 수 없음",
   rename: "목표 이름 바꾸기", menu: "목표 메뉴", asked: "답을 기다리는 질문",
-  child: "하위 목표", unattainable: "달성 불가", alternatives: (all: readonly string[]) => `대안: ${all.join(", ")}`, until: (at: string) => `${at}까지`,
+  open: "목표 열기", talk: "대화", foldTalk: "대화 접기", latest: "최근 결과물", usable: "마지막으로 통과한 결과물", before: (count: number) => `이전 결과물 ${count}개`,
+  checks: "완료 조건", verified: (done: number, planned: number) => `자동 검증 ${done}/${planned}`, sources: "출처",
+  parent: "상위 목표", child: "하위 목표", unattainable: "달성 불가", alternatives: (all: readonly string[]) => `대안: ${all.join(", ")}`, until: (at: string) => `${at}까지`,
 });

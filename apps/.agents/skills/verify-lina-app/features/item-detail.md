@@ -12,6 +12,7 @@ A goal opens with its current work, decisions and plan. The same detail frame sh
 
 - In the full app the parent in an item's title opens the goal identified by `parent`.
 - A to-do opens in the one detail frame (lina-app#142), wherever it is chosen (the 할 일 view, a goal): the right-hand pane beside the list at desktop width, a full-screen page with Back and a title on a phone. Back closes the frame; the list is at the scroll it had and the chosen row stays highlighted. At desktop width the pane's head has `닫기`; it and Esc close the pane and focus goes back to the row (lina-app#161). Opened from an agent's chat (its card, the activity, the search), the detail is that agent's sidebar instead, with the head's back and `닫기` (sidebar.md). Every kind of detail (goal, task, work card, run result, report, device, to-do) opens in that one place, whichever item is tapped: the frame and the chat's sidebar both carry `data-frame`, `panel` at the right edge at desktop width and `page` at phone width (lina#68).
+- A goal's detail has `목표 열기`, which opens the goal's page (lina#3214). It is absent when that page is already under the detail.
 - An item's head title is `<goal> › <item>` when it has a goal; a goal's head reads its own name.
 - A goal's head title is changed in place (lina-app#412): tap it, Enter saves, Esc leaves it. A refusal shows the core's text under the head.
 - The head shows `state · time`. A to-do or goal with a due date shows `마감일 · <n월 n일>` under it, red once it has passed and orange on the day (lina-app#161).

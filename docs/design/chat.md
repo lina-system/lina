@@ -239,9 +239,12 @@ opens its facts, its controls and its run history.
 - The pencil or a press on the title turns the header into the goal's name field, beside the way back. A check saves and
   a cross cancels (`저장`, `취소`), as Enter and Escape do, and leaving the field saves a changed name. A refusal shows
   under the header.
-- After the latest answer stands one card of rows ruled apart, each opening its detail: how far the goal is (`진행 2/3`
+- A goal opens on its page, with its conversation folded into one line above the field. Open, the conversation stands
+  beside the page on a wide window and in its place on a phone. Sending from the page opens it.
+- The page starts with one card of rows ruled apart, each opening its detail: how far the goal is (`진행 2/3`
   with its ring, or its state while no count exists) and what it does now, what waits on the owner in it, the follow-ups
-  on it, its steps and its to-dos, and the goals linked to it. Its reports and files come after the card.
+  on it, its steps and its to-dos, and the goals linked to it. Its latest output, finish conditions and sources come
+  after the card. A part with nothing in it is absent.
 - An approval's row has a lock and reads `승인 필요`; a question's reads `답을 기다리는 질문`. A to-do the core
   takes no answer to, such as a wait for a connection, reads only `할 일`. In dark the ring takes the ink of
   the marks beside it, because the agents' colours are too faint on the dark tint.

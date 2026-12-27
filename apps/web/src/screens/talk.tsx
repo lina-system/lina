@@ -240,9 +240,10 @@ const ROOM = { narrow: 404, beside: 520, gutter: 792 } as const;
  * that in CSS, but Safari lays a container out once without what a render has just put in it. A top line that changed
  * left the page shorter for that pass, the window held at its end moved up, and that read as the owner reading up.
  */
-export function TalkControls({ jumpSlot, children }: { jumpSlot: RefObject<HTMLDivElement | null>; children: ComponentChildren }) {
+export function TalkControls({ jumpSlot, above, children }: { jumpSlot: RefObject<HTMLDivElement | null>; /** Changes when something else comes to stand above the controls. */ above?: unknown; children: ComponentChildren }) {
   const controls = useRef<HTMLDivElement>(null);
-  const turnsOf = () => controls.current?.closest(".agent-talk")?.querySelector<HTMLElement>(".agent-talk-turns");
+  // A goal's page stands in the thread's place while its conversation is folded.
+  const turnsOf = () => { const chat = controls.current?.closest(".agent-talk"); return chat?.querySelector<HTMLElement>(".agent-talk-turns") ?? chat?.querySelector<HTMLElement>(".goal-page"); };
   useResize(() => [controls.current, turnsOf()], () => {
     const el = controls.current, chat = el?.closest<HTMLElement>(".agent-talk"), turns = turnsOf();
     if (!el || !chat || !turns) return;
@@ -252,7 +253,7 @@ export function TalkControls({ jumpSlot, children }: { jumpSlot: RefObject<HTMLD
     const pad = getComputedStyle(turns), thread = turns.clientWidth - parseFloat(pad.paddingLeft) - parseFloat(pad.paddingRight);
     const room = [el.clientWidth <= ROOM.narrow ? "narrow" : "", el.clientWidth >= ROOM.beside ? "beside" : "", thread >= ROOM.gutter ? "gutter" : ""].filter(Boolean).join(" ");
     if (chat.dataset.room !== room) chat.dataset.room = room;
-  }, []);
+  }, [above]);
   useLayoutEffect(() => () => { document.documentElement.style.removeProperty("--chat-controls-height"); }, []);
   return <div class="talk-controls" ref={controls}><div class="talk-jump-bar" ref={jumpSlot} />{children}</div>;
 }
@@ -283,26 +284,18 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
   // Stands at the end until the full history brings the saved reading place.
   const waiting = useRef(false);
   const lastPad = useRef<number | null>(null), padOf = () => parseFloat(getComputedStyle(list.current!.parentElement!).paddingBottom) || 0;
-  // Report and file cards can stand below the thread's rows inside `.agent-talk-turns`; the thread's end is above them.
-  const cardsBelow = () => {
-    const cards = list.current?.parentElement?.querySelector<HTMLElement>(":scope > .thread-context > .output-cards");
-    if (!cards) return 0;
-    const prev = cards.previousElementSibling;
-    return Math.max(0, Math.round(prev ? cards.getBoundingClientRect().bottom - prev.getBoundingClientRect().bottom : cards.offsetHeight));
-  };
-  const endHeight = (scroller: HTMLElement) => scroller.scrollHeight - cardsBelow();
-  const endTop = (scroller: HTMLElement) => Math.max(0, endHeight(scroller) - scroller.clientHeight);
+  const endTop = (scroller: HTMLElement) => Math.max(0, scroller.scrollHeight - scroller.clientHeight);
   const atEndOf = (scroller: HTMLElement, grown = 0) => {
     const gap = endTop(scroller) - scroller.scrollTop;
     return gap <= END_PX + grown && gap >= -1;
   };
-  const noteSize = (scroller: HTMLElement) => { sized.current = { height: endHeight(scroller), view: scroller.clientHeight, thread: list.current!.offsetHeight }; };
+  const noteSize = (scroller: HTMLElement) => { sized.current = { height: scroller.scrollHeight, view: scroller.clientHeight, thread: list.current!.offsetHeight }; };
   const pin = (scroller: HTMLElement) => { scroller.scrollTop = endTop(scroller); lastTop.current = scroller.scrollTop; lastPad.current = padOf(); noteSize(scroller); };
   // A thread that gets shorter, or a window that gets taller, makes the browser lower a window that stood at its end. The
   // sizes before and after say how far that can go, but for a pixel of rounding; further up counts as the owner's.
   const loweredByLayout = (scroller: HTMLElement) => {
     const was = sized.current;
-    return atEnd.current && was !== null && scroller.scrollTop < lastTop.current && scroller.scrollTop + 1 >= Math.min(was.height, endHeight(scroller)) - Math.max(was.view, scroller.clientHeight);
+    return atEnd.current && was !== null && scroller.scrollTop < lastTop.current && scroller.scrollTop + 1 >= Math.min(was.height, scroller.scrollHeight) - Math.max(was.view, scroller.clientHeight);
   };
   // When new words show at the end while the owner is there, the ported use-stick-to-bottom's spring carries the window
   // down to them; reading up stops it. The window decides when to follow, as before: the kit only moves it. Opening the
