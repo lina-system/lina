@@ -24,8 +24,8 @@ in this order under [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.h
 Numeric identifiers compare as numbers. The commit count orders development builds on `main`.
 The `+<commit>` metadata does not affect ordering.
 
-Use `Rolling` for ongoing maintenance and `<Topic> (later)` for unscheduled topics.
-Neither gates a tag. See [delivery](delivery.md#issues-without-a-target-version) for issue review.
+Use `Next` for work that follows the first release, `Later` for work without a target version
+and `Rolling` for ongoing maintenance. None of them gates a tag. See [delivery](delivery.md#issues-without-a-target-version) for issue review.
 
 ## Builds that are not releases
 

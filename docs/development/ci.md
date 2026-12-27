@@ -31,7 +31,7 @@ With fewer than 20 runs the workflow writes only a job summary. Otherwise it com
 | The ledger of checks that failed and then passed | `flaky_checks.py` | none |
 | A dependency advisory | `cargo-deny.yml` | none |
 
-The first four find `Rolling` by its exact title among the open milestones, and open the issue without a milestone when it is not there. None sets a milestone again later. They find their issue again by its title, so a person can move it to a [topic](delivery.md#issues-without-a-target-version) and the comments still arrive there.
+The first four find `Rolling` by its exact title among the open milestones, and open the issue without a milestone when it is not there. None sets a milestone again later. They find their issue again by its title, so a person can move it to [another milestone](delivery.md#issues-without-a-target-version) and the comments still arrive there.
 
 Renaming one of those four, or taking the `ci` label off the nightly or the push one, hides it from its script, which then opens a second issue the next time it reports the same failure. The push issue names one commit, so a failed push of another commit always opens its own. A PR timing or nightly issue can reopen as a new issue while the failure persists. A flaky test whose issue was closed gets only new ledger comments, so close it on its `## Done when` alone.
 
