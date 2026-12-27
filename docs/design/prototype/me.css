@@ -201,22 +201,22 @@ main:has(> .me) {
 }
 /* A picture of each scheme, so its colours stay the same in both. */
 .scheme-mini {
-  --mini-ground: #f4f4f5;
+  --mini-ground: #f4f6fb;
   --mini-panel: #ffffff;
-  --mini-line: #dfdfe1;
-  --mini-ink: #202124;
-  --mini-rail: #ededee;
+  --mini-line: #dde2ee;
+  --mini-ink: #1f212b;
+  --mini-rail: #eef1fa;
   display: flex;
   flex: 1;
   min-width: 0;
   background: var(--mini-ground);
 }
 .scheme-mini[data-kind='dark'] {
-  --mini-ground: #19191b;
-  --mini-panel: #272729;
-  --mini-line: #3b3b3f;
-  --mini-ink: #eeeef0;
-  --mini-rail: #0e0e0f;
+  --mini-ground: #17181f;
+  --mini-panel: #232530;
+  --mini-line: #343848;
+  --mini-ink: #f0f2fa;
+  --mini-rail: #111218;
 }
 .scheme-mini i {
   display: block;

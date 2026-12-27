@@ -2759,11 +2759,11 @@ const drivers = {
           const column = node.closest(".talk").getBoundingClientRect(), box = node.getBoundingClientRect();
           return { id: node.dataset.item ?? node.className, aligned: box.left === column.left && box.right === column.right, backgroundColor, boxShadow, borderWidth, borderRadius };
         }));
-        const background = colorScheme === "light" ? "rgb(255, 255, 255)" : "rgb(39, 39, 41)";
+        const background = colorScheme === "light" ? "rgb(255, 255, 255)" : "rgb(35, 37, 48)";
         const attached = cards.filter((card) => card.id === "c-todo");
-        check(attached.length === 1 && attached[0].aligned && attached[0].borderRadius === "12px" && attached[0].backgroundColor === "rgba(0, 0, 0, 0)" && attached[0].boxShadow.includes("inset"), `${colorScheme} attached to-do: ${JSON.stringify(attached)}`);
+        check(attached.length === 1 && attached[0].aligned && attached[0].borderRadius === "14px" && attached[0].backgroundColor === "rgba(0, 0, 0, 0)" && attached[0].boxShadow.includes("inset"), `${colorScheme} attached to-do: ${JSON.stringify(attached)}`);
         check(cards.filter((card) => card.id.includes("monitor-card")).length === 1, "the chat shows one monitor card");
-        for (const card of cards.filter((each) => !attached.includes(each))) check(card.aligned && card.borderWidth === (card.id.includes("monitor-card") ? "1px" : "0px") && card.borderRadius === "16px" && card.backgroundColor === background && card.boxShadow !== "none" && (colorScheme === "light" || card.boxShadow.includes("inset")), `${colorScheme} card: ${JSON.stringify(card)}`);
+        for (const card of cards.filter((each) => !attached.includes(each))) check(card.aligned && card.borderWidth === (card.id.includes("monitor-card") ? "1px" : "0px") && card.borderRadius === "14px" && card.backgroundColor === background && card.boxShadow !== "none" && (colorScheme === "light" || card.boxShadow.includes("inset")), `${colorScheme} card: ${JSON.stringify(card)}`);
       }
       await page.emulateMedia({ colorScheme: "light" });
       const look = await card("c-todo").evaluate((element) => {

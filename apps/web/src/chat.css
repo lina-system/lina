@@ -9,7 +9,6 @@
   --chat-speaker: 16px; --chat-related: 8px; --chat-inside: 4px;
   --chat-gutter: var(--chat-inset);
   --chat-page: var(--talk-ground); --chat-card: var(--talk-raised); --chat-line: color-mix(in srgb, var(--label) 12%, transparent);
-  --chat-field: var(--chat-card);
   --choice-bg: var(--accent-fill); --choice-ink: var(--on-accent);
   position: relative; display: flex; flex-direction: column; min-height: 0; height: 100%;
 }

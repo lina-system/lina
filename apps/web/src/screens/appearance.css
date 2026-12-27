@@ -11,8 +11,8 @@
 [aria-pressed="true"] > .scheme-name > .icon { color: var(--accent); }
 
 /* A picture of each scheme: its colours stay the same whichever scheme the page is in. */
-.scheme-mini { --mini-ground: #f4f4f5; --mini-panel: #ffffff; --mini-line: #dfdfe1; --mini-ink: #202124; --mini-rail: #ededee; display: flex; flex: 1; min-width: 0; background: var(--mini-ground); }
-.scheme-mini[data-scheme="dark"] { --mini-ground: #19191b; --mini-panel: #272729; --mini-line: #3b3b3f; --mini-ink: #eeeef0; --mini-rail: #0e0e0f; }
+.scheme-mini { --mini-ground: #f4f6fb; --mini-panel: #ffffff; --mini-line: #dde2ee; --mini-ink: #1f212b; --mini-rail: #eef1fa; display: flex; flex: 1; min-width: 0; background: var(--mini-ground); }
+.scheme-mini[data-scheme="dark"] { --mini-ground: #17181f; --mini-panel: #232530; --mini-line: #343848; --mini-ink: #f0f2fa; --mini-rail: #111218; }
 .scheme-mini i { display: block; height: 4px; border-radius: var(--r-pill); background: var(--mini-line); }
 .mini-rail { display: grid; flex: none; align-content: start; gap: 4px; width: 22px; padding: 8px 5px; background: var(--mini-rail); }
 .mini-page { display: flex; flex: 1; flex-direction: column; gap: 5px; min-width: 0; padding: 8px; }

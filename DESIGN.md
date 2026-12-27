@@ -24,9 +24,26 @@ LINA is a quiet place to work with several agents. Text comes first and faces st
 - A part follows the width of its place. A pane is never removed to make room for a part.
 - Screens show data, names and real errors. No helper sentences, slogans, decorative badges or emoji.
 
+## Brand
+
+The `brand` group in tokens.json holds the colours of the brand guide. A screen names a role from the next section and never a brand colour.
+
+| Brand colour | Where it goes |
+| --- | --- |
+| Ink | The symbol's body, the wordmark and `--label` |
+| Wing | The wings of the logo, the same on every ground. Never in the interface |
+| Cobalt | `--accent` and `--accent-fill` in light |
+| Night | The dark page, `--bg` |
+| Paper, Mist | `--bg` and `--sidebar` in light |
+| Muted, Line | `--label-2` and `--separator` in light |
+
+- Keep a quarter of the symbol's height clear on every side of the logo.
+- At a height of 36 px or less use the small form of the LINA symbol. Never draw it under 18 px.
+- Never stretch, recolour or tilt the logo, or close the gap between body and wings. The name is not written in Korean.
+
 ## Colour
 
-Surfaces, lines and shadows stay quiet enough that the accent is the only strong colour in a region. The accent is one cobalt.
+Surfaces, lines and text carry the brand's slight blue and stay quiet enough that the accent is the only strong colour in a region. The accent is one cobalt.
 
 | Meaning | Tokens |
 | --- | --- |
@@ -35,10 +52,12 @@ Surfaces, lines and shadows stay quiet enough that the accent is the only strong
 | The one main action | `--accent-fill` with `--on-accent` |
 | Selection | `--flat-select` with `--flat-ink` |
 | Link, progress under way, focus | `--accent`, `--accent-fill`, `--ring` |
-| Finished | `--done` for a bare check; `--done-fill` with `--on-fill` behind one |
+| Finished | `--done` for a bare check; `--done-fill` with `--on-fill` behind one; `--done-soft` with `--done-text` for a label |
 | Counts, defaults, icon boxes | `--fill` with `--label` or `--label-2` |
-| Needs the person | `--warn-soft` with `--warn-text` |
-| Failed or destructive | `--danger-soft` with `--red-text`; `--red-fill` with `--on-fill` for a button |
+| Needs the person | `--warn-soft` with `--warn-text`; `--warning` for a bare word or icon |
+| Failed or destructive | `--danger-soft` with `--red-text`; `--danger` for a bare word or icon; `--red-fill` with `--on-fill` for a button |
+| Off or not set | `--off` |
+| A kind of content, not a state | `--kind-purple` with `--kind-purple-soft`, `--kind-teal` |
 | Agent faces | `--agent-0` to `--agent-5` |
 | Decoration, field edge | `--separator`, `--field-line` |
 
@@ -56,14 +75,22 @@ Surfaces, lines and shadows stay quiet enough that the accent is the only strong
 | List title, menu, button | `--t-label` |
 | Message, report, field | `--t-body` |
 | Page heading | `--t-title` |
+| Large heading on Desk, Feed or a report | `--t-display-sm` |
+| First screen, empty screen | `--t-display-lg` |
 
-The font is Pretendard. Weights are 400, 500 for list rows, 600 for emphasis and headings, and 700 for a pane's title. Numbers use tabular figures. Korean breaks between words, never inside one.
+The font is Pretendard, `--font-sans`. `--font-display` is Outfit, for Latin headlines and large figures. `--font-mono` is JetBrains Mono, for code, differences and logs. Weights are 400, 500 for list rows, 600 for emphasis and headings, and 700 for a pane's title. Numbers use tabular figures. Korean breaks between words, never inside one.
 
 ## Space, corners and depth
 
 - Take spaces from 2, 4, 6, 8, 12, 16, 20, 24 and 32 px. Messages use 16 px between speakers, 8 px between related blocks and 4 px inside one answer.
 - The gap inside a group is smaller than the gap between groups. Use space before a line, and a line before a box.
-- Take corners from the `--r-*` tokens by role: `--r-row`, `--r-ctl`, `--r-block`, `--r-box`, `--r-bubble`, `--r-item`, `--r-card`, `--r-menu`, `--r-frame`.
+- Take corners from the `--r-*` tokens by role, never by size, because several roles share a step:
+  - `--r-row`: list and tree rows, small labels
+  - `--r-ctl`, `--r-block`: buttons, fields and segments; thumbnails and small blocks
+  - `--r-box`, `--r-bubble`, `--r-item`, `--r-menu`, `--r-frame`: panels, tables and code; bubbles; item cards; menus; the window's frame
+  - `--r-card`: cards in the chat and the composer
+  - `--r-pill`: chips, switches and a card's buttons
+- Take row and control heights from `--row`, `--row-dense`, `--row-tall` and `--control`.
 - One raised card style, `--card-shadow`. No card inside a card, blur, gradient, glow or coloured edge on one side.
 
 ## Layout
