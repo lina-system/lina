@@ -22,15 +22,20 @@ import {
 
 /** Typed but not saved, per view, part and item, so the same view opened again from a card or the Desk shows it. */
 const DRAFTS = new Map<string, Readonly<Record<string, string>>>();
+/** The version of the source each draft was begun on. Neither a background refresh nor closing the view may silently
+ *  rebase a form the person is still editing: a source changed since then answers it as a conflict. */
+const BASES = new Map<string, string>();
 export const viewTextUnsaved = () => [...DRAFTS.values()].some((values) => Object.values(values).some((value) => value.trim() && value !== "false"));
 /** An edit whose answer was lost, kept whole: sent again it is the same request (id, source, base and change), so the
  *  core writes it once, and a source changed or made again since then answers it as a conflict instead of taking it. */
 const PENDING = new Map<string, ViewEdit>();
+/** The views open now. A save answered after its own screen closed reads the view again on the one that shows it since. */
+const SCREENS = new Set<{ readonly id: string; readonly refresh: () => void }>();
 /** The end of a sign-in: the next person gets neither the text nor the answer to an earlier save. */
-export const clearViewDrafts = () => { DRAFTS.clear(); PENDING.clear(); };
+export const clearViewDrafts = () => { DRAFTS.clear(); BASES.clear(); PENDING.clear(); };
 const newRequest = () => globalThis.crypto?.randomUUID?.() ?? `r${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
 
-type Notice = EditRefusal;
+type Notice = Exclude<EditRefusal, "token_refused">;
 const NOTICE_WORD: Readonly<Record<Notice, string>> = { // invalid_edit answers a value a field does not take and a file of the view that is broken alike, so it says neither.
   invalid_edit: VIEW_WORD.cannotSave, conflict: VIEW_WORD.conflict, failed: VIEW_WORD.saveFailed, not_allowed: VIEW_WORD.noAccess, unsupported: VIEW_WORD.unsupported, source_missing: VIEW_WORD.gone, unknown_view: VIEW_WORD.gone };
 const STATE_WORD: Readonly<Record<"loading" | "no-access" | "missing" | "unsupported", string>> = { loading: W.loading, "no-access": VIEW_WORD.noAccess, missing: VIEW_WORD.gone, unsupported: VIEW_WORD.unsupported };
@@ -42,6 +47,8 @@ export interface ViewHost extends ViewIO {
   /** Who last changed a file and when, as the Desk's tree says; null while the tree is not read. */
   about?(ref: DeskRef): string | null;
   watch?(listener: (urgent: boolean) => void): () => void;
+  /** The core refused the token of a read or a save. */
+  refused?(): void;
   readonly access?: AccessIO;
   readonly agents?: readonly Agent[];
 }
@@ -68,24 +75,24 @@ export function ViewScreen({ id, io, frame }: { id: string; io: ViewHost; frame?
   const [notices, setNotices] = useState<Readonly<Record<string, Notice | null>>>({});
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [, redraw] = useState(0);
-  const sequence = useRef(0), reading = useRef(false), title = useRef<HTMLHeadingElement>(null);
-  // A background refresh must not silently rebase a form the person is still editing.
-  const bases = useRef(new Map<string, string>());
+  const sequence = useRef(0), reading = useRef(false), here = useRef(false), title = useRef<HTMLHeadingElement>(null);
   /** What was typed goes once the core no longer lets this person read the view, or the sources of one of its parts. */
   const forget = (part?: string) => {
-    const under = (slot: string) => part === undefined || slot === part || slot.startsWith(`${part}/`);
-    for (const key of DRAFTS.keys()) if (key.startsWith(`${id}/`) && under(key.slice(id.length + 1))) DRAFTS.delete(key);
-    for (const slot of bases.current.keys()) if (under(slot)) bases.current.delete(slot);
+    const under = (key: string) => part === undefined ? key.startsWith(`${id}/`) : key === `${id}/${part}` || key.startsWith(`${id}/${part}/`);
+    for (const kept of [DRAFTS, BASES]) for (const key of kept.keys()) if (under(key)) kept.delete(key);
   };
   async function refresh(): Promise<ViewRead | null> {
+    // An edit answered after its screen closed asks for nothing: a sign-in may have ended since.
+    if (!here.current) return null;
     const ticket = ++sequence.current;
     reading.current = true;
     const result = await io.open(id).catch(() => null);
     if (ticket !== sequence.current) return null;
     reading.current = false;
     if (!result?.ok) {
-      const code = result?.code ?? "failed", retry = code === "failed" || (code === "unreadable" && shownOnce.current);
+      const code = result?.code ?? "failed", retry = code === "failed" || code === "token_refused" || (code === "unreadable" && shownOnce.current);
       setUnread(retry);
+      if (code === "token_refused") io.refused?.();
       // The core does not tell a refused view from a removed one.
       if (code === "not_allowed" || code === "unknown_view") forget();
       if (!retry) setGone(code === "not_allowed" ? VIEW_WORD.noAccess : VIEW_WORD.gone);
@@ -104,6 +111,9 @@ export function ViewScreen({ id, io, frame }: { id: string; io: ViewHost; frame?
     if (await refresh() && held && document.activeElement === document.body) title.current?.focus();
   }
   useEffect(() => {
+    here.current = true;
+    const screen = { id, refresh: () => void refresh() };
+    SCREENS.add(screen);
     void refresh();
     let next = 0;
     const stop = io.watch?.(urgent => {
@@ -111,7 +121,7 @@ export function ViewScreen({ id, io, frame }: { id: string; io: ViewHost; frame?
       next = Date.now() + 3000;
       void refresh();
     });
-    return () => { sequence.current++; stop?.(); };
+    return () => { here.current = false; SCREENS.delete(screen); sequence.current++; stop?.(); };
   }, [id, io]);
   if (gone || !view) {
     const state = !gone && !unread ? <p class="empty">{W.loading}</p> : (
@@ -130,40 +140,50 @@ export function ViewScreen({ id, io, frame }: { id: string; io: ViewHost; frame?
     const key = `${id}/${slot}`;
     if (values) DRAFTS.set(key, values);
     else DRAFTS.delete(key);
-    if (!values || !Object.values(values).some(v => v.trim())) bases.current.delete(slot);
-    else if (version !== undefined && !bases.current.has(slot)) bases.current.set(slot, version);
+    if (!values || !Object.values(values).some(v => v.trim())) BASES.delete(key);
+    else if (version !== undefined && !BASES.has(key)) BASES.set(key, version);
     redraw((n) => n + 1);
   };
 
   async function edit(part: LayoutPart, slot: string, source: string, change: ViewChange, base: SourceData | undefined): Promise<SourceData | null> {
     const pending = `${id}/${slot}`, lost = PENDING.get(pending);
     const again = lost !== undefined && lost.source === source && JSON.stringify(lost.change) === JSON.stringify(change);
-    const version = bases.current.get(slot) ?? (base?.state === "ok" ? base.version ?? "" : "");
+    const version = BASES.get(pending) ?? (base?.state === "ok" ? base.version ?? "" : "");
     const request: ViewEdit = again ? lost : { id, source, base: version, request_id: newRequest(), change };
     PENDING.set(pending, request);
     setBusy((b) => new Set(b).add(slot));
     const before = sequence.current, startedDuringRead = reading.current;
     const r = await io.edit(request).catch(() => ({ ok: false as const, code: "failed" as const }));
     const overlapped = startedDuringRead || before !== sequence.current;
+    // An answer that comes after a sign-in ended, or after a newer edit was sent, says nothing about what is typed now.
+    const latest = PENDING.get(pending) === request;
     if (r.ok || r.code === "conflict") {
       sequence.current++;
-      bases.current.delete(slot);
+      // Nobody saw a conflict answered to a closed screen, so the same text sent again must meet it again.
+      if (latest && (r.ok || here.current)) BASES.delete(pending);
     }
     setBusy((b) => { const n = new Set(b); n.delete(slot); return n; });
     if (r.ok) {
-      PENDING.delete(pending);
+      if (latest) PENDING.delete(pending);
       setNotices((n) => ({ ...n, [part.id]: null }));
+      if (!here.current) for (const screen of SCREENS) if (screen.id === id) screen.refresh();
       // A request sent again is answered with the source as it is now, which may hold others' writes since: read it.
       if (again || overlapped) return (await refresh())?.sources[source] ?? { state: "ok", version: r.version, records: [] };
       const next = confirmed(base, change, r); setData(source, next); return next;
     }
-    if (r.code !== "failed") PENDING.delete(pending);
+    // Nothing is known of the view, and an earlier try of the same edit may have reached the core: the text and the request stay.
+    if (r.code === "token_refused") {
+      if (here.current) io.refused?.();
+      return null;
+    }
+    if (latest && r.code !== "failed") PENDING.delete(pending);
     if (r.code === "conflict" && overlapped) void refresh();
     else if (r.code === "conflict" && r.current) setData(source, { state: "ok", version: r.current.version, records: [...r.current.records] });
     if (r.code === "source_missing") setData(source, { state: "missing" });
     // Access taken back, a source gone: what the screen may still do comes from the core again, the typed values stay.
     if (r.code === "not_allowed" || r.code === "source_missing" || r.code === "unknown_view") void refresh();
-    setNotices((n) => ({ ...n, [part.id]: r.code }));
+    const notice = r.code;
+    setNotices((n) => ({ ...n, [part.id]: notice }));
     return null;
   }
 
@@ -296,8 +316,8 @@ function Choice({ part, readOnly, ctx }: { part: LayoutPart; readOnly: boolean; 
   const held = ctx.draft(part.id)?.chosen, attempt: readonly string[] | null = held === undefined ? null : held ? held.split("\n") : [];
   const send = async (next: readonly string[]) => {
     ctx.setDraft(part.id, { chosen: next.join("\n") });
-    const value = one ? next[0] ?? null : next;
-    if (await ctx.edit(part, part.id, into, { set: { record: SINGLE_RECORD, values: { [key]: value } } }, ctx.view.sources[into])) ctx.setDraft(part.id, null);
+    const value = one ? next[0] ?? null : next, sent = ctx.draft(part.id);
+    if (await ctx.edit(part, part.id, into, { set: { record: SINGLE_RECORD, values: { [key]: value } } }, ctx.view.sources[into]) && ctx.draft(part.id) === sent) ctx.setDraft(part.id, null);
   };
   const tap = (item: string) => {
     ctx.setCurrent((c) => ({ ...c, [of]: item }));

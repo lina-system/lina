@@ -5,7 +5,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, describe, expect, test } from "vitest";
 import { SyntheticViews, VIEW_EXAMPLE_DATA, VIEW_EXAMPLES } from "../data/synthetic-views";
 import { VIEW_WORD } from "../../../client/src/words";
-import type { ViewDefinition, ViewRecord } from "../../../client/src/views/view-model";
+import type { ViewDefinition, ViewEditResult, ViewRecord } from "../../../client/src/views/view-model";
+import { settle } from "../test/helpers";
 import { clearViewDrafts, ViewScreen, type ViewHost } from "./view";
 
 afterEach(async () => { await act(async () => cleanup()); });
@@ -249,6 +250,66 @@ describe("views from the #26 examples", () => {
     expect(sent[2]).not.toBe(sent[0]);
   });
 
+  test("a save of an ended sign-in, answered late, leaves the next one's text over the version it was typed on", async () => {
+    clearViewDrafts();
+    const core = queueCore(), bases: string[] = [], answers: ((result: ViewEditResult) => void)[] = [];
+    const io: ViewHost = { ...host(core), edit: (e) => { bases.push(e.base); return new Promise((resolve) => answers.push(resolve)); } };
+    const typeNote = async (value: string) => { render(<ViewScreen id={QUEUE.id} io={io} />); await screen.findByRole("heading", { name: QUEUE.title }); fireEvent.input(noteField(), { target: { value } }); };
+    const send = async (count: number) => { fireEvent.click(within(part("new_item")).getByRole("button", { name: VIEW_WORD.add })); await waitFor(() => expect(answers).toHaveLength(count)); };
+    await typeNote("before");
+    await send(1);
+    cleanup();
+    clearViewDrafts();
+    await typeNote("after");
+    cleanup();
+    await act(async () => answers[0]({ ok: false, code: "conflict" }));
+    core.other(QUEUE.id, "items", { add: { values: { title: "theirs" } } });
+    render(<ViewScreen id={QUEUE.id} io={io} />);
+    await screen.findByRole("heading", { name: QUEUE.title });
+    expect(noteField().value).toBe("after");
+    await send(2);
+    expect(bases[1]).toBe(bases[0]);
+    clearViewDrafts();
+  });
+
+  /** A save under way when its screen closes. The view stands open again, and `answer` lets the core take the save. */
+  const reopenedDuringSave = async (meanwhile = (_: SyntheticViews) => {}) => {
+    clearViewDrafts();
+    const core = queueCore(), bases: string[] = [];
+    let answer = () => {};
+    const gate = new Promise<void>((resolve) => { answer = resolve; });
+    const io: ViewHost = { ...host(core), edit: async (e) => { bases.push(e.base); if (bases.length === 1) await gate; return core.edit(e); } };
+    const open = async () => { render(<ViewScreen id={QUEUE.id} io={io} />); await screen.findByRole("heading", { name: QUEUE.title }); };
+    const add = () => fireEvent.click(within(part("new_item")).getByRole("button", { name: VIEW_WORD.add }));
+    await open();
+    fireEvent.input(noteField(), { target: { value: "sent" } });
+    add();
+    await waitFor(() => expect(bases).toHaveLength(1));
+    cleanup();
+    meanwhile(core);
+    await open();
+    expect(noteField().value).toBe("sent");
+    return { core, bases, add, answer: () => act(async () => { answer(); await settle(); }) };
+  };
+
+  test("a save answered after its view was closed and opened again shows its row and empties the field", async () => {
+    const { core, answer } = await reopenedDuringSave();
+    await answer();
+    await waitFor(() => expect(within(part("queue")).getByText("sent")).toBeTruthy());
+    expect(noteField().value).toBe("");
+    expect(records(core, QUEUE.id, "items")).toHaveLength(1);
+  });
+
+  test("a conflict answered to a closed view is shown when the text is sent again, not saved over", async () => {
+    const { core, bases, add, answer } = await reopenedDuringSave((views) => views.other(QUEUE.id, "items", { add: { values: { title: "theirs" } } }));
+    await answer();
+    add();
+    expect((await screen.findByTestId("view-notice")).textContent).toBe(VIEW_WORD.conflict);
+    expect(noteField().value).toBe("sent");
+    expect(bases[1]).toBe(bases[0]);
+    expect(records(core, QUEUE.id, "items")).toHaveLength(1);
+  });
+
   test("typed input is gone for good once the view may no longer be opened, and stays when a read only failed", async () => {
     const reopened = async (code: "failed" | "not_allowed" | "unknown_view", testId: string) => {
       render(<ViewScreen id={QUEUE.id} io={{ ...host(queueCore()), open: async () => ({ ok: false, code }) }} />);
@@ -287,6 +348,22 @@ describe("views from the #26 examples", () => {
 });
 
 describe("a choice is one value of the one record, moved by one set", () => {
+  test("a pick saved after its view was closed leaves a newer pick marked", async () => {
+    clearViewDrafts();
+    const core = new SyntheticViews().put(COMPARE);
+    let answer = () => {}, sent = 0;
+    const gate = new Promise<void>((resolve) => { answer = resolve; });
+    const io: ViewHost = { ...host(core), edit: async (e) => { sent += 1; if (sent > 1) throw new Error("request lost"); await gate; return core.edit(e); } };
+    const pick = async (name: string) => { render(<ViewScreen id={COMPARE.id} io={io} />); await screen.findByRole("heading", { name: COMPARE.title }); fireEvent.click(within(part("pick")).getByRole("button", { name })); };
+    await pick("1");
+    cleanup();
+    await pick("2");
+    await waitFor(() => expect(chips("pick")).toEqual(["1", "2~", "3"]));
+    await act(async () => answer());
+    await waitFor(() => expect(chips("pick")).toEqual(["1*~", "2~", "3"]));
+    clearViewDrafts();
+  });
+
   test("the first pick and a move are each one set on the one record, shown once confirmed", async () => {
     const core = new SyntheticViews().put(COMPARE);
     await opened(core, COMPARE);

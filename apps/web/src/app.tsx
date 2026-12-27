@@ -551,7 +551,7 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
   }), entry = store.source instanceof HttpSource && (kept === null || store.denied);
   const [pairCode, dropPairCode] = usePairCode(), pairing = useRef(false), pairedBefore = useRef<string | null>(null);
   useEffect(() => { if (pairing.current && pairCode === null) focusHeading(); pairing.current = pairCode !== null; }, [pairCode]);
-  const clearDrafts = () => { clearTalkDrafts(store); clearGoalDrafts(store); clearFileEdits(store.source); actions.forget(); settingsEdits.forget(); };
+  const clearDrafts = () => { clearTalkDrafts(store); clearGoalDrafts(store); clearFileEdits(store.source); clearViewDrafts(); actions.forget(); settingsEdits.forget(); };
   /** False when the app starts again for this token. */
   const signIn = (token: string): boolean => {
     if (!samePerson(token, kept)) { clearDrafts(); store.dropCopy(); host.badge?.(0); }
@@ -590,11 +590,11 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
   useLayoutEffect(() => {
     if (!entry) return startLive(store);
     clearPreviews(store.source);
-    clearViewDrafts();
     for (const id of Object.keys(goals.renaming)) actions.dismiss(`title:${id}`);
     goals.setRenaming({});
     if (kept === null) { store.signOut(); clearDrafts(); }
-  }, [store, entry]);
+    // A refused sign-in can still end, here or in another window, while the token is asked for.
+  }, [store, entry, kept === null]);
   useEffect(() => {
     const warn = (event: Event) => { if (hasUnsavedEdit(store.source)) event.preventDefault(); };
     window.addEventListener("beforeunload", warn);

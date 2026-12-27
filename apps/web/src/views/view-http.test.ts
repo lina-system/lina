@@ -30,7 +30,9 @@ describe("views over HTTP", () => {
     expect(await code(() => answer(502, { error: { code: "forge_error", message: "x" } }))).toBe("failed");
     expect(await code(() => answer(400, { error: { code: "invalid_edit", message: "x" } }))).toBe("unreadable");
     expect(await code(() => answer(422, { error: { code: "unsupported", message: "x" } }))).toBe("unreadable");
-    expect(await code(() => answer(401, {}))).toBe("not_allowed");
+    // A refused token says nothing about the person's access to the view, so what was typed stays.
+    expect(await code(() => answer(401, { error: { code: "unauthorized", message: "x" } }))).toBe("token_refused");
+    expect(await code(() => answer(403, { error: { code: "not_allowed", message: "x" } }))).toBe("not_allowed");
     // Of the 404s, only the core's own word that there is no such view may clear what was typed.
     expect(await code(() => new Response("<h1>Not found</h1>", { status: 404 }))).toBe("failed");
   });
@@ -44,10 +46,11 @@ describe("views over HTTP", () => {
       answer(422, { error: { code: "unsupported", message: "x" } }),
       answer(400, { error: { code: "invalid_edit", message: "x" } }),
       answer(502, { error: { code: "forge_error", message: "x" } }),
+      answer(401, { error: { code: "unauthorized", message: "x" } }),
     ];
     const { http } = source(() => replies.shift()!);
     const got = [];
-    for (let i = 0; i < 7; i += 1) got.push(await http.editView(EDIT));
+    for (let i = 0; i < 8; i += 1) got.push(await http.editView(EDIT));
     expect(got).toEqual([
       { ok: false, code: "conflict", source: "pick", current: { version: "v1:e002", records: [{ id: "one", chosen: "f_c3" }] } },
       { ok: false, code: "source_missing", source: "pick" },
@@ -56,6 +59,7 @@ describe("views over HTTP", () => {
       { ok: false, code: "unsupported" },
       { ok: false, code: "invalid_edit" },
       { ok: false, code: "failed" },
+      { ok: false, code: "token_refused" },
     ]);
     const lost = source(() => { throw new Error("offline"); });
     expect(await lost.http.editView(EDIT)).toEqual({ ok: false, code: "failed" });

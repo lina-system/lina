@@ -39,11 +39,12 @@ export type SourceData = ViewShownSource;
 export type ViewRead = DeskViewRead;
 export type ViewChange = ViewChangeBody;
 export type ViewEdit = DeskViewEditBody;
-export type EditRefusal = "conflict" | "source_missing" | "not_allowed" | "unsupported" | "invalid_edit" | "unknown_view" | "failed";
+/** `token_refused` is about the sign-in alone and says nothing about the view; `not_allowed` is the person's access to it. */
+export type EditRefusal = "token_refused" | "conflict" | "source_missing" | "not_allowed" | "unsupported" | "invalid_edit" | "unknown_view" | "failed";
 export type ViewEditResult =
   | { readonly ok: true; readonly version: string; readonly record: ViewRecord | null }
   | { readonly ok: false; readonly code: EditRefusal; readonly source?: string; readonly current?: { readonly version: string; readonly records: readonly ViewRecord[] } };
-export type ViewOpen = { readonly ok: true; readonly view: ViewRead } | { readonly ok: false; readonly code: "unknown_view" | "not_allowed" | "unreadable" | "failed" };
+export type ViewOpen = { readonly ok: true; readonly view: ViewRead } | { readonly ok: false; readonly code: "token_refused" | "unknown_view" | "not_allowed" | "unreadable" | "failed" };
 export type ViewSummary = DeskViewsList["views"][number];
 export type ViewList = { readonly ok: true; readonly views: readonly ViewSummary[] } | { readonly ok: false; readonly status: number };
 export interface ViewIO { open(id: string): Promise<ViewOpen>; edit(edit: ViewEdit): Promise<ViewEditResult> }
