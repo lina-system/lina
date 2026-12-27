@@ -851,7 +851,7 @@ export class SyntheticSource implements Source {
     return url ? { ok: true, url, release: () => {} } : { ok: false, status: 404 };
   }
 
-  talkFileLimit = async () => 8 * 1024 * 1024;
+  talkFileLimit = async (): Promise<number | null> => 8 * 1024 * 1024;
 
   async talkReferences(agent: string, q: string): Promise<ReadResult<TalkReferences>> {
     const at = nowSeconds();

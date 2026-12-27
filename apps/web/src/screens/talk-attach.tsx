@@ -78,15 +78,15 @@ const isPicture = (file: File) => file.type.startsWith("image/");
 interface ReadFiles { readonly pictures: readonly string[]; readonly files: readonly Omit<AttachedFile, "id">[]; readonly refused: readonly string[]; }
 
 /** Reads what was chosen, pasted or dropped. `refused` has a line for each file above the core's limit for one file, which
- *  is never read, and for each that the browser cannot read, such as a folder. */
-export async function readFiles(chosen: readonly File[], fileLimit: () => Promise<number>): Promise<ReadFiles> {
+ *  is never read, for each that the browser cannot read, such as a folder, and for each file while that limit is unknown. */
+export async function readFiles(chosen: readonly File[], fileLimit: () => Promise<number | null>): Promise<ReadFiles> {
   const limit = chosen.every(isPicture) ? Infinity : await fileLimit();
   const pictures: string[] = [], files: Omit<AttachedFile, "id">[] = [], refused: string[] = [];
-  const read = await Promise.allSettled(chosen.map((file) => (isPicture(file) || file.size <= limit ? readDataUrl(file) : null)));
+  const read = await Promise.allSettled(chosen.map((file) => (isPicture(file) || (limit !== null && file.size <= limit) ? readDataUrl(file) : null)));
   read.forEach((each, index) => {
     const file = chosen[index];
-    if (each.status === "rejected") refused.push(W.readFailed(file.name));
-    else if (each.value === null) refused.push(W.talkFileTooLarge(file.name, Math.floor(limit / 1024 / 1024)));
+    if (each.status === "rejected" || (each.value === null && limit === null)) refused.push(W.readFailed(file.name));
+    else if (each.value === null) refused.push(W.talkFileTooLarge(file.name, Math.floor(limit! / 1024 / 1024)));
     else if (isPicture(file)) pictures.push(each.value);
     // An empty file reads as `data:` in some browsers, with no comma.
     else files.push({ name: file.name, media_type: file.type || "application/octet-stream", data: each.value.split(",")[1] ?? "" });

@@ -230,6 +230,11 @@ describe("files in the write field", () => {
     await waitFor(() => expect(line()).toBe(W.readFailed("folder")));
     expect(files()).toEqual(["합계.csv"]);
 
+    vi.spyOn(source, "talkFileLimit").mockResolvedValue(null);
+    drop(pdf());
+    await waitFor(() => expect(line()).toBe(W.readFailed("contract.pdf")));
+    expect(files()).toEqual(["합계.csv"]);
+
     vi.spyOn(source, "talkFileLimit").mockResolvedValue(16 * 1024 * 1024);
     drop(new File([new Uint8Array(14 * 1024 * 1024)], "most.bin"), pdf());
     await waitFor(() => expect(files()).toEqual(["합계.csv", "most.bin", "contract.pdf"]));
@@ -263,12 +268,13 @@ describe("files in the write field", () => {
     expect(box.queryAllByTestId("attach-file")).toHaveLength(1);
   });
 
-  test("the limit for one file is the one the core publishes, and 8 MiB for a core that does not", async () => {
-    const answers = [Response.json({ pointer_threshold: 1024 * 1024 }), new Response(null, { status: 404 })], asked: string[] = [];
+  test("the limit for one file is the one the core publishes, 8 MiB for a core that does not, and unknown when the read fails", async () => {
+    const answers = [Response.json({ pointer_threshold: 1024 * 1024 }), new Response(null, { status: 404 }), new Response(null, { status: 500 })], asked: string[] = [];
     const source = new HttpSource("web", { token: () => "t", fetch: async (url: RequestInfo | URL) => { asked.push(String(url)); return answers.shift()!; } });
     expect(await source.talkFileLimit()).toBe(1024 * 1024);
     expect(await source.talkFileLimit()).toBe(8 * 1024 * 1024);
-    expect(asked).toEqual(["/api/lina/large-files", "/api/lina/large-files"]);
+    expect(await source.talkFileLimit()).toBeNull();
+    expect(new Set(asked)).toEqual(new Set(["/api/lina/large-files"]));
   });
 });
 

@@ -262,11 +262,11 @@ export class HttpSource implements Source {
   agentTalkHistory = (agent: string) => this.freshGet<AgentTalkHistory>(agentTalkPath(agent));
   // Each @ query is its own address and is never cached: a 304 would carry no list.
   talkReferences = (agent: string, q: string, signal?: AbortSignal) => this.get<TalkReferences>(talkReferencesPath(agent, q), signal, false);
-  // Read for each choice, since a restarted core can have another one. A core from before the route takes 8 MiB, and the
-  // core checks each file again when it is sent.
+  // Read for each choice, since a restarted core can have another one. Only a core without the route takes the
+  // default: after a failed read the limit is unknown.
   talkFileLimit = async () => {
     const read = await this.get<LargeFileThreshold>(LARGE_FILES_PATH, undefined, false);
-    return read.kind === "data" ? read.data.pointer_threshold : OLDER_CORE_FILE_LIMIT;
+    return read.kind === "data" ? read.data.pointer_threshold : read.kind === "missing" ? OLDER_CORE_FILE_LIMIT : null;
   };
   talkSources = (agent: string, signal?: AbortSignal) => this.freshGet<TalkSources>(talkSourcesPath(agent), signal);
   oauthStatus = (id: string, signal: AbortSignal) => this.get<OAuth["OAuthStatus"]>(BOARD_BASE + "/oauth/flows/" + encodeURIComponent(id), signal, false);
