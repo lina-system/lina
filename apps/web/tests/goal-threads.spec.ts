@@ -68,6 +68,12 @@ test("when the last task stops, the agent has no current goal and its history st
   const group = page.getByTestId("goal-talk-0");
   await expect.soft(group.getByTestId("talk-running")).toHaveCount(0);
   await expect(goal(page, "G1")).toContainText("중단됨");
+  if (!phoneViewport(page)) {
+    await goal(page, "G1").click({ button: "right" });
+    const menu = page.getByRole("menu", { name: "릴리스 노트 정리" });
+    await expect(menu).toBeVisible();
+    await expect(menu.getByRole("menuitem", { name: "대화에 인용" })).toHaveCount(0);
+  }
 });
 
 test("a goal correction has its own receipt and checked file in ordinary chat", async ({page}) => {
