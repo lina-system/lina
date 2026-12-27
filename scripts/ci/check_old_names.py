@@ -26,7 +26,7 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
-STORE_MAP = "scripts/ci/store_renames.tsv"
+MAP = "scripts/ci/store_renames.tsv"
 LOCAL_MAP = "storage/postgres/renames.tsv"
 MIGRATIONS = "storage/postgres/migrations/"
 # The last migration written with the old names. A later one is checked.
@@ -182,7 +182,7 @@ ALLOWED = {
     # The core refuses the earlier header.
     "core/tests/goals_suite/cors.rs": {"header"},
     # The rename map and the domain boundary inventory deliberately include historical SQL names.
-    STORE_MAP: {"store"},
+    MAP: {"store"},
     "scripts/ci/domain_sql_names.txt": {"store"},
     # `migrate` moves its ledger from the old schema.
     "core/src/main.rs": {"store"},
@@ -214,10 +214,10 @@ def store_names(path: Path) -> set[str]:
 def store_rule(root: Path) -> Rule:
     # STORE_KINDS rows with different old/new names from 5075d9bb5:storage/postgres/renames.tsv,
     # the last LINA revision before storage moved to Psyche. A checkout can add to this history.
-    names = store_names(Path(__file__).resolve().parents[2] / STORE_MAP)
+    names = store_names(Path(__file__).resolve().parents[2] / MAP)
     if len(names) != 173:
-        raise SystemExit(f"{STORE_MAP}: restore the 173 historical store names from 5075d9bb5")
-    source = STORE_MAP
+        raise SystemExit(f"{MAP}: restore the 173 historical store names from 5075d9bb5")
+    source = MAP
     if (root / LOCAL_MAP).is_file():
         names.update(store_names(root / LOCAL_MAP))
         source += " or " + LOCAL_MAP

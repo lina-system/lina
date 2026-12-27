@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from scripts.ci import check_old_names
+
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "scripts" / "ci" / "check_old_names.py"
 
@@ -127,6 +129,16 @@ def test_engine_lockfile_is_checked_and_notices_are_preserved(tmp_path: Path):
     assert "agent-runtime/bun.lock:1: old engine package name" in proc.stderr
     assert "agent-runtime/packages/natives/THIRD-PARTY-NOTICES.txt:1: old engine package name" in proc.stderr
     assert "2 old name(s)" in proc.stderr
+
+
+def test_prompt_contract_can_check_every_historical_store_name():
+    # The core prompt check loads the store rule only when its exported map is available.
+    rows = (REPO / check_old_names.MAP).read_text(encoding="utf-8").splitlines()
+    rule = check_old_names.store_rule(REPO)
+    for row in rows:
+        _, old, new = row.split("\t")
+        assert rule.pattern.search(f"SELECT * FROM {old}"), old
+        assert not rule.pattern.search(f"SELECT * FROM {new}"), new
 
 
 def test_a_local_map_adds_names_without_replacing_history_or_banning_indexes(tmp_path: Path):
