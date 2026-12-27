@@ -61,7 +61,7 @@ jobs:
       actions: read
       issues: write
       pull-requests: write
-    uses: thisisjun786/design-map/.github/workflows/reusable-scope-canary.yml@a5b4d6192d34bc99f97092aaf49ed9e5d6405fce # v0.1.0
+    uses: thisisjun786/design-map/.github/workflows/reusable-scope-canary.yml@a5b4d6192d34bc99f97092aaf49ed9e5d6405fce # untagged
     with:
       design_map_ref: a5b4d6192d34bc99f97092aaf49ed9e5d6405fce
       failed_run_id: ${{ needs.detect.outputs.run_id }}

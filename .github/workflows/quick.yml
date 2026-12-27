@@ -35,7 +35,7 @@ jobs:
         env:
           TARGET: ${{ inputs.target }}
         run: '[[ "$TARGET" =~ ^[0-9a-f]{40}$ ]]'
-      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # untagged (actions/checkout#2537)
         with:
           ref: ${{ inputs.target }}
           fetch-depth: 2 # Compare each merge with its first parent.
@@ -75,28 +75,12 @@ jobs:
           python3 scripts/ci/check_blob_size.py --base HEAD^1
           bash scripts/ci/check_rust_toolchain_pin.sh
       - name: Supply chain audit
-        run: |
-          set -euo pipefail
-          DIFF=$(git diff HEAD^1 HEAD -- . ':!*.lock' ':!package-lock.json' ':!yarn.lock')
-          ADDED=$(printf '%s\n' "$DIFF" | grep -n '^+' || true)
-          B64=$(printf '%s\n' "$ADDED" | grep -iE 'base64\.(b64decode|decodebytes|urlsafe_b64decode)' | grep -iE 'exec\(|eval\(' | head -10 || true)
-          PROC=$(printf '%s\n' "$ADDED" | grep -E 'subprocess\.(Popen|call|run)\s*\(' | grep -iE 'base64|\\x[0-9a-f]{2}|chr\(' | head -10 || true)
-          if [ -n "$B64$PROC" ]; then
-            [ -z "$B64" ] || printf '::error::base64 decode passed to exec/eval:\n%s\n' "$B64"
-            [ -z "$PROC" ] || printf '::error::subprocess with an encoded command:\n%s\n' "$PROC"
-            exit 1
-          fi
+        run: bash scripts/ci/check_supply_chain.sh
+
       - name: Run pinned Ruff
-        env:
-          RUFF_VERSION: 0.15.13
-          RUFF_SHA256: 66ac0b0582c8d24badc210b8e933e9aa0ad6707414e236409c9b9ad638972fb9
         run: |
-          set -euo pipefail
-          name=ruff-x86_64-unknown-linux-musl
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ruff.tar.gz" "https://github.com/astral-sh/ruff/releases/download/${RUFF_VERSION}/${name}.tar.gz"
-          echo "${RUFF_SHA256}  $RUNNER_TEMP/ruff.tar.gz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/ruff.tar.gz" -C "$RUNNER_TEMP"
-          "$RUNNER_TEMP/$name/ruff" check .
+          ruff_dir=$(bash scripts/ci/install_ruff.sh)
+          "$ruff_dir/ruff" check .
       - uses: ./.github/actions/check-clean-worktree
 
   app:
@@ -109,7 +93,7 @@ jobs:
         working-directory: apps
     steps:
       - *validate-target
-      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # untagged (actions/checkout#2537)
         with:
           ref: ${{ inputs.target }}
           persist-credentials: false
