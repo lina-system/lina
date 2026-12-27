@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
 
 GRAPH_PATH = "contracts/module-graph.json"
+EXTERNAL_MODULES = frozenset({"agent-runtime", "cognition-engine", "storage", "toolbox", "world-engine"})
 EXPECTED_MODULES = frozenset({
     "core",
     "agents",
@@ -28,6 +31,7 @@ EXPECTED_MODULES = frozenset({
 })
 
 _CARGO_MANIFESTS = (
+    ("contracts", "contracts/masking/Cargo.toml"),
     ("core", "core/Cargo.toml"),
     ("storage", "storage/Cargo.toml"),
     ("cognition-engine", "cognition-engine/Cargo.toml"),
@@ -107,6 +111,53 @@ def _iter_cargo_path_deps(data: object) -> list[str]:
     return paths
 
 
+def _check_rust_workspace(repo: Path, crates: object) -> list[str]:
+    """Check the replacement workspace separately from the ten product modules."""
+    if not isinstance(crates, dict) or not crates:
+        return [f"{GRAPH_PATH}: 'rust_crates' must map package paths to allowed dependencies"]
+
+    errors: list[str] = []
+    allowed: dict[str, list[str]] = {}
+    for path, deps in crates.items():
+        if not isinstance(deps, list) or not all(isinstance(d, str) for d in deps):
+            return [f"{GRAPH_PATH}: {path} must list allowed crate names"]
+        allowed[Path(path).name] = deps
+    for owner, deps in allowed.items():
+        for dep in deps:
+            if dep not in allowed:
+                errors.append(f"{GRAPH_PATH}: {owner} references unknown crate {dep}")
+    cycle = _find_cycle(allowed)
+    if cycle:
+        errors.append(f"{GRAPH_PATH}: crate cycle detected: {' -> '.join(cycle)}")
+
+    # Cargo resolves aliases, workspace inheritance and target-specific dependencies.
+    # --no-deps includes all declared edges without fetching or building any crates.
+    result = subprocess.run(
+        ["cargo", "metadata", "--format-version=1", "--no-deps", "--manifest-path", "crates/Cargo.toml"],
+        cwd=repo, capture_output=True, text=True,
+    )
+    if result.returncode:
+        return [*errors, f"crates/Cargo.toml: {result.stderr.strip()}"]
+    packages = json.loads(result.stdout)["packages"]
+    paths = {p["name"]: Path(p["manifest_path"]).parent for p in packages}
+    for path in crates:
+        if paths.get(Path(path).name) != repo / path:
+            errors.append(f"{GRAPH_PATH}: expected workspace member {path} named {Path(path).name}")
+    for package in packages:
+        owner = package["name"]
+        manifest = Path(os.path.relpath(package["manifest_path"], repo))
+        if manifest.parent.as_posix() not in crates:
+            errors.append(f"{manifest}: declare {owner} in {GRAPH_PATH} under rust_crates")
+        for dep in package["dependencies"]:
+            target = dep["name"]
+            external = "path" not in dep and not target.startswith("lina-")
+            if external and owner not in ("lina-node", "lina-telegram"):
+                continue
+            if target not in allowed.get(owner, ()) or dep.get("path") != str(paths.get(target)):
+                errors.append(f"{manifest}: undeclared or forbidden dependency {owner} -> {target}")
+    return errors
+
+
 def check_repo(repo: Path) -> list[str]:
     graph_file = repo / GRAPH_PATH
     if not graph_file.is_file():
@@ -120,7 +171,7 @@ def check_repo(repo: Path) -> list[str]:
     if not isinstance(modules, dict):
         return [f"{GRAPH_PATH}: 'modules' must be an object"]
 
-    errors: list[str] = []
+    errors = _check_rust_workspace(repo.resolve(), data.get("rust_crates"))
     actual_names = frozenset(modules.keys())
     if actual_names != EXPECTED_MODULES:
         missing = sorted(EXPECTED_MODULES - actual_names)
@@ -137,11 +188,21 @@ def check_repo(repo: Path) -> list[str]:
             errors.append(f"{GRAPH_PATH}: module '{name}' must be an object")
             continue
         mod_path = entry.get("path")
-        if mod_path is not None:
-            if not isinstance(mod_path, str) or not (repo / mod_path).is_dir():
+        external = name in EXTERNAL_MODULES
+        if entry.get("external", False) is not external:
+            errors.append(f"{GRAPH_PATH}: module '{name}' must have external={external}")
+        if external:
+            # Keep recognizing edges to the former directory even when it is absent.
+            path_map[name] = name
+            if mod_path is not None:
+                errors.append(f"{GRAPH_PATH}: external module '{name}' must have a null path")
+        else:
+            if mod_path != name:
+                errors.append(f"{GRAPH_PATH}: module '{name}' must have path '{name}'")
+            elif not (repo / mod_path).is_dir():
                 errors.append(f"{GRAPH_PATH}: module '{name}' path '{mod_path}' does not exist")
             else:
-                path_map[mod_path.rstrip("/")] = name
+                path_map[mod_path] = name
         deps = entry.get("allowed_dependencies")
         if not isinstance(deps, list) or not all(isinstance(d, str) for d in deps):
             errors.append(f"{GRAPH_PATH}: module '{name}' allowed_dependencies must be a list of strings")
@@ -222,7 +283,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"::error::{error}", file=sys.stderr)
     if errors:
         return 1
-    print("check_module_graph: 10 modules acyclic; invariants and observed cross-module edges pass")
+    print("check_module_graph: product modules and Rust crates acyclic; invariants and observed edges pass")
     return 0
 
 

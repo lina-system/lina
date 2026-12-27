@@ -2,20 +2,44 @@
 
 > Architecture: [Agents](../docs/ARCHITECTURE.md#agents)
 
-Shared behavior rules and worker role prompts owned by the `agents` product module (#2187).
+This folder holds what makes an agent a LINA agent: the product definition that Psyche reads, the base texts every agent starts from, and the prompts of the workers.
 
-## Ownership and boundaries
+```text
+agents/
+  product/                  the product definition, read by Psyche as a whole
+    product.yaml            name, the Psyche version it was made for, features
+    agents/lina.yaml        one file for each agent, <id>.yaml
+    world.yaml              the setting of World
+    texts/every-agent.md    instructions for every agent
+    texts/app-words.md      the names the app uses on screen, as one line
+  prompts/
+    base/                   the three base texts
+    workers/                lead rules, result format, `research` and `browser` roles
+```
 
-- Owns `prompts/base/` (base rules prepended to conversation and goal sessions, overriding conflicting playbooks, work kits, skills, scenarios, or plugins) and `prompts/workers/` (lead rules, shared result format, and `research` / `browser` worker definitions).
-- Does not own workflows, work kits, skills, or official scenarios (those stay in `toolbox/`), judgment prompts (in `core`), or personal personas (stored owner data).
-- Allowed outbound module dependencies: `contracts/`, `agent-runtime/`. No dependency on `cognition-engine/` or `world-engine/`.
+## Product definition
 
-## Physical entry points
+- `product/` follows the form of [Psyche's `crates/contract`](https://github.com/thisisjun786/psyche/blob/f20d8625fff3bbd0b4aafc1063ed62bb7ec46d47/crates/contract/README.md). Its reader refuses the whole folder when it finds a file or field it does not know, so keep notes, prompts and drafts outside.
+- Raise `made_for` when LINA moves to a Psyche version with another minor number.
+- Nothing loads the folder yet. The new core will ([#3110](https://github.com/lina-system/lina/issues/3110)).
+- `lina` is the one agent the installer makes. It has no `voice`: a personal persona is the owner's data. The other default agents and their areas follow in [#3005](https://github.com/lina-system/lina/issues/3005).
+- `world.yaml` states only what the [architecture](../docs/ARCHITECTURE.md#world-engine-cradle) and [agent roles](../docs/AGENT-ROLES.md) already say. Keep private places, characters and events out of this repository.
 
-- `prompts/base/`: `how-lina-works.md`, `talking-to-the-person.md`, `cards-and-questions.md` (compiled into `lina-core` via `core/src/application/sessions/prompt.rs`).
-- `prompts/workers/`: `lead.md`, `result.md`, `research.md`, `browser.md` (compiled into `lina-core` via `core/src/goals/assign.rs`).
+## Base texts
+
+- `prompts/base/` holds `how-lina-works.md`, `talking-to-the-person.md` and `cards-and-questions.md`. They come before a persona and take precedence over conflicting playbooks, work kits, skills, scenarios or plugins. [Larnax](../docs/README.md#library) owns reusable methods.
+- They are separate files because a goal session leaves out some rules of one of them (`core/src/application/sessions/prompt.rs`).
+- `product/texts/every-agent.md` is the same three texts in that order. `{{shared}}` stands where Psyche puts [the rules every product shares](https://github.com/thisisjun786/psyche/blob/f20d8625fff3bbd0b4aafc1063ed62bb7ec46d47/crates/behavior/shared.md). Make every change in both places. The test below fails when they differ.
+- The texts are copied unchanged from Psyche, so the link to the `unslop` skill in `talking-to-the-person.md` is a path in Psyche.
+
+## Worker prompts
+
+`prompts/workers/` holds `lead.md`, `result.md`, `research.md` and `browser.md`, compiled into `lina-core` by `core/src/goals/assign.rs`.
+
+Allowed module dependencies are `contracts` and Psyche's `agent-runtime`. This module does not depend on `cognition-engine` or `world-engine`.
 
 ## Verification
 
-- `cargo check --workspace --tests`
+- `python3 -m pytest tests/ci/test_product_definition.py -q`
 - `python3 scripts/ci/check_arch_doc_links.py`
+- `cargo check --workspace --tests` ([not yet](../docs/development/not-running-yet.md))

@@ -22,7 +22,7 @@ Each character needs its own way of showing a feeling. The person will sometimes
 
 Agents must read the person with the same care. When a first message gets no answer, the agent waits longer before the next one, without a fixed pattern. Its character decides whether the silence hurts. It does not conclude that the person dislikes it. When the person asks for no contact, check-ins stop until the stated period ends or the person allows them again.
 
-Today the agent settings response has no mood field. Its relationship sentence is about time spent together, and the prompt that writes it forbids naming a feeling. The core can store a mood and pass it to a conversation whose reply will be checked. The server does not yet run the step that [forms moods](../core/world.md#person-bonds-moods-and-display-rules-179), so none appears.
+Today the agent settings response has no mood field. Its relationship sentence is about time spent together, and the prompt that writes it forbids naming a feeling. The core can store a mood and pass it to a conversation whose reply will be checked. The server does not yet run the step that [forms moods](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/world.md#person-bonds-moods-and-display-rules-179), so none appears.
 
 Messages that an agent starts are not built. [Issue 180](https://github.com/lina-system/lina/issues/180) plans them and still lists the end of a contact pause as open. This record settles it. The [goals guide](../core/goals.md#preparing-an-opportunity) also still calls the effect of silence on affection open, while the store already varies it by character.
 

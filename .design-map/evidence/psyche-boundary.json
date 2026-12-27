@@ -1,0 +1,8 @@
+{
+  "ref": "psyche",
+  "kind": "저장소 대조",
+  "date": "2026-12-28",
+  "finding": "프시케는 제품 코어를 연결하는 규격과 예시 코어를 구분한다. 리나의 결정 0035에 따라 리나 코어가 제품별 작업 조율을 맡는다.",
+  "limit": "역할을 대조한 기록이다. 리나와 호환되는 실행 버전이나 작동을 증명하지 않는다.",
+  "url": "https://github.com/thisisjun786/psyche/blob/4c5946485addd2e798a9b3814ebc2d17b3305f5d/.design-map/decisions.json"
+}

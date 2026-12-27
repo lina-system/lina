@@ -8,7 +8,7 @@ Reproduce every measured row below with:
 cargo test --locked -p lina-core --test runtime_comparison -- --test-threads=1 --nocapture
 ```
 
-Harness source: [`core/tests/runtime_comparison.rs`](../../core/tests/runtime_comparison.rs).
+Harness source: [`core/tests/runtime_comparison.rs`](https://github.com/lina-system/lina/blob/5075d9bb562b6fdd7488013d9ede10d3bce24775/core/tests/runtime_comparison.rs).
 
 ## 1. Pinned Candidates and License Constraints
 

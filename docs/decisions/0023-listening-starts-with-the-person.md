@@ -26,11 +26,7 @@ The app has to show whether it is listening and stop at once when it closes. Tel
 
 Listening is not built. The [glasses client](../../apps/README.md#glasses-client) shows a conversation and takes answers by press. Its manifest asks for network access only.
 
-The capture guide still lists the time when glasses may listen as [undecided](../core/capture.md#undecided). This record settles the outer limit. The guide also requires a listening session that the person opened, and that rule continues to apply inside the open app. Three details remain open:
-
-- whether recording a meeting needs its own switch
-- what happens while the display is off
-- how long a meeting record is kept
+This record settles the outer limit. The [capture guide](../core/capture.md#before-anything-is-collected) also requires a listening session that the person opened, and that rule applies inside the open app. Within those limits, the person decides when listening and meeting recording are on. LINA sets no further product rule in advance, including for the time while the display is off. A meeting transcript follows the existing [30-day retention](../core/capture.md#retention), and the summaries and memories refined from it stay.
 
 [Issue 1970](https://github.com/lina-system/lina/issues/1970) covers the session rules and people nearby. [Issue 48](https://github.com/lina-system/lina/issues/48) covers the visible state.
 

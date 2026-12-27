@@ -3,7 +3,7 @@ name: Swift static analysis
 on:
   pull_request:
     branches: [dev, main]
-    paths: ["services/helper/macos/**"]
+    paths: ["services/helper/macos/**", "!services/helper/macos/AGENTS.md", "!services/helper/macos/**/AGENTS.md"]
   push:
     branches: [dev, main]
     paths: ["services/helper/macos/**"]
@@ -12,7 +12,6 @@ on:
 
 permissions:
   contents: read
-  security-events: write
   actions: read
   packages: read
 
@@ -21,18 +20,143 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  analyze:
-    name: Analyze (swift)
+  prepare:
+    name: Prepare Swift module cache (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [test, release]
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # untagged (actions/checkout#2537)
+        with:
+          persist-credentials: false
       - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: swift
           build-mode: manual
-      - name: Build the helper's Swift
-        run: scripts/ci/codeql_swift_build.sh
-      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+      - name: Compute module cache key
+        id: cache-key
+        env:
+          PART: ${{ matrix.part }}
+          DYLD_INSERT_LIBRARIES: ""
+          SEMMLE_PRELOAD_libtrace: ""
+          SEMMLE_COPY_EXECUTABLES_ROOT: ""
+          CODEQL_RUNNER: ""
+          CODEQL_TRACER_LOG: ""
+          CODEQL_TRACER_LANGUAGES: ""
+          CODEQL_TRACER_DIAGNOSTICS_DIR: ""
+        run: python3 -I scripts/ci/codeql_swift_extract.py cache-key "$PWD" "$PART"
+      - name: Check module cache
+        id: cache-check
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        env:
+          DYLD_INSERT_LIBRARIES: ""
+          SEMMLE_PRELOAD_libtrace: ""
+          SEMMLE_COPY_EXECUTABLES_ROOT: ""
+          CODEQL_RUNNER: ""
+          CODEQL_TRACER_LOG: ""
+          CODEQL_TRACER_LANGUAGES: ""
+          CODEQL_TRACER_DIAGNOSTICS_DIR: ""
         with:
-          category: "/language:swift"
+          path: ${{ steps.cache-key.outputs.path }}
+          key: ${{ steps.cache-key.outputs.key }}
+          lookup-only: true
+      - name: Fill module cache
+        if: steps.cache-check.outputs.cache-hit != 'true'
+        env:
+          PART: ${{ matrix.part }}
+          DYLD_INSERT_LIBRARIES: ""
+          SEMMLE_PRELOAD_libtrace: ""
+          SEMMLE_COPY_EXECUTABLES_ROOT: ""
+          CODEQL_RUNNER: ""
+          CODEQL_TRACER_LOG: ""
+          CODEQL_TRACER_LANGUAGES: ""
+          CODEQL_TRACER_DIAGNOSTICS_DIR: ""
+        run: scripts/ci/codeql_swift_build.sh --extract "$PART"
+      - name: Save module cache
+        if: steps.cache-check.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        env:
+          DYLD_INSERT_LIBRARIES: ""
+          SEMMLE_PRELOAD_libtrace: ""
+          SEMMLE_COPY_EXECUTABLES_ROOT: ""
+          CODEQL_RUNNER: ""
+          CODEQL_TRACER_LOG: ""
+          CODEQL_TRACER_LANGUAGES: ""
+          CODEQL_TRACER_DIAGNOSTICS_DIR: ""
+        with:
+          path: ${{ steps.cache-key.outputs.path }}
+          key: ${{ steps.cache-key.outputs.key }}
+
+  analyze:
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+      security-events: write
+    name: Analyze (swift, ${{ matrix.part }})
+    needs: prepare
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [test, release]
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # untagged (actions/checkout#2537)
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: swift
+          build-mode: manual
+      - name: Compute module cache key
+        id: cache-key
+        env:
+          PART: ${{ matrix.part }}
+          DYLD_INSERT_LIBRARIES: ""
+          SEMMLE_PRELOAD_libtrace: ""
+          SEMMLE_COPY_EXECUTABLES_ROOT: ""
+          CODEQL_RUNNER: ""
+          CODEQL_TRACER_LOG: ""
+          CODEQL_TRACER_LANGUAGES: ""
+          CODEQL_TRACER_DIAGNOSTICS_DIR: ""
+        run: python3 -I scripts/ci/codeql_swift_extract.py cache-key "$PWD" "$PART"
+      - name: Restore module cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        env:
+          DYLD_INSERT_LIBRARIES: ""
+          SEMMLE_PRELOAD_libtrace: ""
+          SEMMLE_COPY_EXECUTABLES_ROOT: ""
+          CODEQL_RUNNER: ""
+          CODEQL_TRACER_LOG: ""
+          CODEQL_TRACER_LANGUAGES: ""
+          CODEQL_TRACER_DIAGNOSTICS_DIR: ""
+        with:
+          path: ${{ steps.cache-key.outputs.path }}
+          key: ${{ steps.cache-key.outputs.key }}
+      - name: Build the helper's Swift
+        env:
+          PART: ${{ matrix.part }}
+          DYLD_INSERT_LIBRARIES: ""
+          SEMMLE_PRELOAD_libtrace: ""
+          SEMMLE_COPY_EXECUTABLES_ROOT: ""
+          CODEQL_RUNNER: ""
+          CODEQL_TRACER_LOG: ""
+          CODEQL_TRACER_LANGUAGES: ""
+          CODEQL_TRACER_DIAGNOSTICS_DIR: ""
+        run: scripts/ci/codeql_swift_build.sh --extract "$PART"
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        env:
+          DYLD_INSERT_LIBRARIES: ""
+          SEMMLE_PRELOAD_libtrace: ""
+          SEMMLE_COPY_EXECUTABLES_ROOT: ""
+          CODEQL_RUNNER: ""
+          CODEQL_TRACER_LOG: ""
+          CODEQL_TRACER_LANGUAGES: ""
+          CODEQL_TRACER_DIAGNOSTICS_DIR: ""
+        with:
+          category: "/language:swift/${{ matrix.part }}"

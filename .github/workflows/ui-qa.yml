@@ -22,14 +22,14 @@ jobs:
     name: Browser QA on the feature map
     if: contains(github.event.pull_request.labels.*.name, 'ui')
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 15
     env:
       VERIFY_RUN_ID: pr-${{ github.event.pull_request.number }}
     defaults:
       run:
         working-directory: apps
     steps:
-      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # untagged (actions/checkout#2537)
         with:
           persist-credentials: false
 

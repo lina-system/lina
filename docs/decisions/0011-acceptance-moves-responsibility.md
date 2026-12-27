@@ -26,6 +26,6 @@ The current core is narrower than this decision in three ways:
 
 - Only a message from the person in a fixed format can start a transfer. An agent cannot offer one.
 - A correction cancels the pending request. The colleague cannot review the new scope until someone sends a new request.
-- When the person gives an area to another agent, its open goals should follow once that agent accepts. Today [assigning an area](../../core/src/world/responsibilities.rs) leaves goals where they are.
+- When the person gives an area to another agent, its open goals should follow once that agent accepts. Today [assigning an area](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/core/src/world/responsibilities.rs) leaves goals where they are.
 
 A late answer also needs work. Suppose the first agent asked a third agent about fire rules before the transfer. That answer should reach the new agent once. Today the core [refuses it](../../core/src/talk/consult.rs) because the goal has moved. Nobody has yet compared short help, a change of area, a full transfer and a refusal in one run.

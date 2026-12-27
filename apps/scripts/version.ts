@@ -3,11 +3,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
-/** A release: `0.1.0-alpha.N` (`alpha.0` before the first), then `0.M.P` (docs/development/versioning.md). */
-export const VERSION_PATTERN = /^0\.(?:1\.0-alpha\.(?:0|[1-9]\d*)|[1-9]\d*\.(?:0|[1-9]\d*))$/;
+import { DEV_PATTERN, PRERELEASE_PATTERN, VERSION_PATTERN } from "../client/src/model/core-version.ts";
 
-/** `LINA_PRERELEASE` of a candidate (`rc.K`) or a nightly (`nightly.YYYYMMDD`) build. */
-export const PRERELEASE_PATTERN = /^(?:rc\.[1-9]\d*|nightly\.\d{8})$/;
+export { PRERELEASE_PATTERN, VERSION_PATTERN };
 
 const APP = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -20,9 +18,7 @@ export function cargoVersion(toml: string): string | undefined {
 /** The release version: package.json's, which must have the release form and equal the Rust workspace's. */
 export function readVersion(): string {
   const version = JSON.parse(readFileSync(path.join(APP, "package.json"), "utf8")).version as unknown;
-  if (typeof version !== "string" || !VERSION_PATTERN.test(version)) {
-    throw new Error(`App version must be a release 0.1.0-alpha.N or 0.M.P, got ${String(version)}`);
-  }
+  assertRelease(version);
   const cargo = cargoVersion(readFileSync(path.join(APP, "..", "Cargo.toml"), "utf8"));
   if (cargo !== version) {
     throw new Error(`apps/package.json says ${version} but Cargo.toml says ${String(cargo)}: one version for both`);
@@ -40,25 +36,28 @@ export interface Checkout {
   commit: string;
 }
 
-/** `release` and `word` joined so the build sorts after an alpha release (`0.1.0-alpha.3.dev.…`) or before any other (`0.2.0-dev.…`). */
-function buildOf(release: string, word: string): string {
-  return `${release}${release.includes("-") ? "." : "-"}${word}`;
+function assertRelease(version: unknown): asserts version is string {
+  if (typeof version !== "string" || !VERSION_PATTERN.test(version)) {
+    throw new Error(`App version must be a release X.Y.Z starting at 0.0.1, got ${String(version)}`);
+  }
 }
 
 /**
  * The version a build reports, by the core's rule (core/build.rs): the candidate or nightly `prerelease`
- * names, the release on its own tag's commit, else `dev.<commit count>+<commit>` after the release.
+ * names, the release on its own tag's commit, else a development build of the intended release.
  * `checkout` is undefined outside a Git checkout.
  */
 export function buildVersion(release: string, checkout?: Checkout, prerelease?: string): string {
+  assertRelease(release);
   if (prerelease) {
     if (!PRERELEASE_PATTERN.test(prerelease)) throw new Error(`LINA_PRERELEASE must be rc.K or nightly.YYYYMMDD, got ${prerelease}`);
-    if (release.includes("-") && prerelease.startsWith("rc.")) throw new Error(`an alpha has no candidates: ${release} cannot build ${prerelease}`);
-    return buildOf(release, prerelease);
+    return `${release}-${prerelease}`;
   }
-  if (!checkout) return buildOf(release, "dev");
+  if (!checkout) return `${release}-dev`;
   if (checkout.tagged) return release;
-  return buildOf(release, checkout.count ? `dev.${checkout.count}+${checkout.commit}` : `dev+${checkout.commit}`);
+  const dev = checkout.count === undefined ? `dev+${checkout.commit}` : `dev.${checkout.count}+${checkout.commit}`;
+  if (!DEV_PATTERN.test(dev)) throw new Error(`Invalid development build: ${dev}`);
+  return `${release}-${dev}`;
 }
 
 function git(args: string[]): string | undefined {

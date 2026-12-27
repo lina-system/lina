@@ -34,9 +34,11 @@ The saved entry always holds all three values, and `null` returns to the default
 
 Limits approved before they moved into the settings carry over as one settings revision that the upgrade adds. While it is the newest, a rollback answers `422 invalid_settings`, because the revision before it does not hold them.
 
-A [restored backup](storage.md#lina-core-storage-restore) keeps limits you lowered after it, saved here or approved on a card, and raises none. [The passkey check](permissions.md#the-passkey-check-on-approvals) covers approval cards, not a change in the settings: a limit alone pays for nothing, since each paid call still needs a budget, an allowance or its own approval.
+A [restored backup](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/storage.md#lina-core-storage-restore) keeps limits you lowered after it, saved here or approved on a card, and raises none. [The passkey check](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/permissions.md#the-passkey-check-on-approvals) covers approval cards, not a change in the settings: a limit alone pays for nothing, since each paid call still needs a budget, an allowance or its own approval.
 
 ## Metered core judgments
+
+> **Not decided.** Where LINA calls a model, which model answers and how are settled in Psyche once it is complete, or discussed separately (owner decision, 2026-12-27). The spending rules below apply to any judgment that is billed directly.
 
 Before a directly billed [core judgment](goals.md#proposed-use-of-judgment-candidates), `goals::spend::JudgmentGate` checks via `Judge::with_spend` that the owner approved a standing allowance for that exact point (`core.judge.<point>`), that the price is known, and that the call fits the remaining allowance and shared day/month caps. Worker-tool allowances (such as `rental` or `judges`) and generic goal budgets cannot fund a core judgment, and worker tools cannot reserve or recover a `core.judge.<point>` service.
 
@@ -67,6 +69,6 @@ The adapter uses the same ID at the service and returns the cost, both balances,
 
 ## The image kit
 
-`goals::kit::image::Adapter` runs the image kit's two paid tools from the owner's config, so no vendor or account is named in the core. `gpu.rent` asks the config's `rental.rent` command for a GPU, runs the `generate` command under the lease for at most the reserved minutes, and releases the lease through `stop`. `image.judge` runs the `judge` command once and settles the cost it prints. The rental commands keep the contract of `toolbox/skills/image-rent-gpu/scripts/lease.mjs`: `rent` gets the GPU and the call ID and prints the lease ID, and `release` and `status` take the lease ID.
+`goals::kit::image::Adapter` runs the image kit's two paid tools from the owner's config, so no vendor or account is named in the core. `gpu.rent` asks the config's `rental.rent` command for a GPU, runs the `generate` command under the lease for at most the reserved minutes, and releases the lease through `stop`. `image.judge` runs the `judge` command once and settles the cost it prints. The rental commands keep the contract of [`toolbox/skills/image-rent-gpu/scripts/lease.mjs`](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/skills/image-rent-gpu/scripts/lease.mjs): `rent` gets the GPU and the call ID and prints the lease ID, and `release` and `status` take the lease ID.
 
 The adapter keeps one record per call ID in the kit's folder, so `stop` releases a rental after a restart and answers a repeated stop from the record without calling the service again. A rental the service never named cannot be confirmed released, so that stop never answers and the gate marks it unconfirmed. `cargo test --locked -p lina-core --test goals_suite image_kit::` runs the adapter against a local stand-in rental service.

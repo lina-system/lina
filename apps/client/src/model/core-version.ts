@@ -1,15 +1,13 @@
-/** The forms a LINA version takes (docs/development/versioning.md): a release, and a build named after the release it carries. */
-const ALPHA = /^0\.1\.0-alpha\.(\d+)(?:\.dev(?:\.\d+)?|\.nightly\.\d{8})?(?:\+[0-9a-z]+)?$/;
-const LATER = /^(0(?=\.[1-9])|[1-9]\d*)\.(0|[1-9]\d*)\.(\d+)(?:-dev(?:\.\d+)?|-nightly\.\d{8}|-rc\.\d+)?(?:\+[0-9a-z]+)?$/;
-/** The first alpha, whose development builds still had their count and commit after `+dev`. */
-const FIRST = /^0\.0\.1-alpha\.1(?:\.1)?(?:\+dev(?:\.[0-9a-z]+){0,2})?$/;
+/** Shared with the app build so every build names a release starting at 0.0.1. */
+export const VERSION_PATTERN = /^(?!0\.0\.0$)(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+export const PRERELEASE_PATTERN = /^(?:rc\.[1-9]\d*|nightly\.[1-9]\d{7})$/;
+export const DEV_PATTERN = /^dev(?:(?:\.[1-9]\d*)?\+[0-9a-f]+)?$/;
 
 /** The release a version belongs to, as numbers in release order; null when it is no LINA version. */
-function releaseOf(version: string): readonly number[] | null {
-  const alpha = ALPHA.exec(version), later = LATER.exec(version);
-  if (alpha) return [0, 1, 0, 0, Number(alpha[1])];
-  if (later) return [Number(later[1]), Number(later[2]), Number(later[3]), 1, 0];
-  return FIRST.test(version) ? [0, 0, 0, 0, 0] : null;
+function releaseOf(version: string): readonly bigint[] | null {
+  const [release, suffix, extra] = version.split("-", 3);
+  if (extra !== undefined || (suffix !== undefined && !DEV_PATTERN.test(suffix) && !PRERELEASE_PATTERN.test(suffix))) return null;
+  return VERSION_PATTERN.exec(release)?.slice(1).map(BigInt) ?? null;
 }
 
 /**

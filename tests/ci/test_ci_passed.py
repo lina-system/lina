@@ -26,8 +26,8 @@ def test_a_full_run_of_the_commit_and_a_green_nightly_allow_the_release(event):
 
 @pytest.mark.parametrize("tag_runs", [
     [],
-    # A push and a queue entry skip macOS jobs, so their green is not enough.
-    [run("merge_group", "success"), run("push", "success")],
+    # Only nightly and manual runs qualify for release.
+    [run("pull_request", "success"), run("push", "success")],
     [run("workflow_dispatch", "failure")],
 ])
 def test_a_commit_without_a_passed_full_run_fails(tag_runs):
@@ -48,13 +48,13 @@ def test_a_manual_run_on_the_trunk_stands_in_for_the_nightly():
     assert problem(tag, [run("schedule", "failure", created_at="2026-12-18T17:17:00Z")], manual) is None
 
 
-def test_a_newer_red_full_run_blocks_and_push_or_queue_runs_never_count():
+def test_a_newer_red_full_run_blocks_and_push_or_pr_runs_never_count():
     tag = [run("workflow_dispatch", "success")]
     old_green = [run("workflow_dispatch", "success", created_at="2026-12-19T04:00:00Z")]
     red_nightly = [run("schedule", "failure", created_at="2026-12-19T17:17:00Z")]
     assert "is red" in problem(tag, red_nightly, old_green)
     assert "is red" in problem(tag, old_green, [run("workflow_dispatch", "failure", created_at="2026-12-19T05:00:00Z")])
-    later = [run(event, "success", created_at="2026-12-19T18:00:00Z") for event in ("push", "merge_group")]
+    later = [run(event, "success", created_at="2026-12-19T18:00:00Z") for event in ("push", "pull_request")]
     assert "is red" in problem(tag, red_nightly, later)
     assert "no nightly or manual CI run has finished" in problem(tag, later)
 

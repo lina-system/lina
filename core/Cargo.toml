@@ -14,25 +14,14 @@ test-tools = []
 engine = []
 # Opt-in test against a real S3 large-file store (tests/node_suite/large_files.rs names its variables).
 real-large-files = []
-# Opt-in live check against a real model (tests/contested_live.rs reads MAGPIE_BASE_URL and MAGPIE_API_KEY).
+# Opt-in checks against a real model.
 real-model = []
 
-# The stdio MCP server of tests/talk/mcp_servers.rs; the test-tools feature keeps it out of every build but `cargo test`.
-[[bin]]
-name = "mcp-fixture"
-path = "tests/fixtures/mcp_server.rs"
-required-features = ["test-tools"]
-
-# Stand-in engine for tests/engine_local/wire.rs writing the literal frames of docs/core/engine.md.
+# Stand-in engine for local integration tests.
 [[bin]]
 name = "engine-stand-in"
 path = "tests/fixtures/engine_stand_in.rs"
 required-features = ["test-tools"]
-
-[[test]]
-name = "engine_contract"
-path = "tests/engine_contract.rs"
-required-features = ["engine"]
 
 [[test]]
 name = "engine_talk"
@@ -59,32 +48,7 @@ name = "todo_suite"
 path = "tests/todo_suite.rs"
 required-features = ["engine"]
 
-[[test]]
-name = "voice"
-path = "tests/voice.rs"
-required-features = ["engine"]
-
-[[test]]
-name = "base_prompt_live"
-path = "tests/base_prompt_live.rs"
-required-features = ["real-model"]
-
-[[test]]
-name = "contested_live"
-path = "tests/contested_live.rs"
-required-features = ["real-model"]
-
-[[test]]
-name = "self_refiner_live"
-path = "tests/self_refiner_live.rs"
-required-features = ["real-model"]
-
-[[test]]
-name = "world_runner_live"
-path = "tests/world_runner_live.rs"
-required-features = ["real-model"]
-
-# The fixed turn-path benchmark (docs/core/bench.md): `cargo bench --features engine --bench turn_path`. No test run
+# The fixed turn-path benchmark: `cargo bench --features engine --bench turn_path`. No test run
 # builds it, so its timings never gate a check.
 [[bench]]
 name = "turn_path"
@@ -92,7 +56,7 @@ path = "benches/turn_path.rs"
 harness = false
 required-features = ["engine"]
 
-# Opt-in concurrent admission and first-token latency benchmark (docs/core/bench.md):
+# Opt-in concurrent admission and first-token latency benchmark:
 # `cargo bench --features engine --bench concurrent_admission`. No test run builds it, so its timings never gate a check.
 [[bench]]
 name = "concurrent_admission"
@@ -100,16 +64,9 @@ path = "benches/concurrent_admission.rs"
 harness = false
 required-features = ["engine"]
 
-# Opt-in deterministic hybrid recall and index cutover benchmark (docs/core/bench.md):
-# `cargo bench --locked -p lina-core --bench hybrid_recall`. No test run builds it, so its timings never gate a check.
-[[bench]]
-name = "hybrid_recall"
-path = "benches/hybrid_recall.rs"
-harness = false
-
 [dependencies]
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
-# `unstable` has the ML-DSA context string (docs/core/crypto.md).
+# `unstable` has the ML-DSA context string.
 aws-lc-rs = { version = "1.20.0", default-features = false, features = ["alloc", "aws-lc-sys", "unstable"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio", "ws"] }
 base16ct = { version = "1.0.0", features = ["alloc"] }
@@ -126,8 +83,6 @@ hkdf = "0.13.0"
 hmac = "0.13.0"
 httparse = "1.10.1"
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
-lina-cognition = { path = "../cognition-engine" }
-lina-storage = { path = "../storage" }
 num-bigint = "0.5.1"
 p256 = { version = "0.14.0", default-features = false, features = ["arithmetic", "ecdh", "ecdsa", "getrandom"] }
 percent-encoding = "2.3.2"
@@ -168,6 +123,5 @@ rustix = { version = "1.1.3", features = ["fs", "process", "time"] }
 [dev-dependencies]
 lina-core = { path = ".", features = ["test-tools"] }
 jsonschema = { version = "0.66.1", default-features = false }
-lina-mock-magpie = { path = "../tests/mock-gateway" }
 tokio = { version = "1.49.0", features = ["test-util"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect"] }

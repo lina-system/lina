@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
+[package]
+name = "lina-core"
+workspace = "../../crates"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+lina-api = { path = "../../crates/lina-api" }
+lina-psyche-bridge = { path = "../../crates/lina-psyche-bridge" }

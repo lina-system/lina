@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
+[package]
+name = "lina-api"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+lina-capture = { path = "../lina-capture" }
+lina-channels = { path = "../lina-channels" }
+lina-goals = { path = "../lina-goals" }
+lina-identity = { path = "../lina-identity" }
+lina-permissions = { path = "../lina-permissions" }
+lina-talk = { path = "../lina-talk" }
+lina-vault = { path = "../lina-vault" }

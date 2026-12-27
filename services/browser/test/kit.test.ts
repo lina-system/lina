@@ -15,7 +15,7 @@ import { launch } from "../src/egress.ts";
 import type { Result } from "../src/protocol.ts";
 import { Run } from "../src/run.ts";
 
-const CHECK = fileURLToPath(new URL("../../../toolbox/skills/browser-record/scripts/check.mjs", import.meta.url));
+const CHECK = fileURLToPath(new URL("./check.mjs", import.meta.url));
 
 interface Read { id: string; at: string; page: string; saw: string }
 interface Item { name: string; fits: boolean; read: string }
@@ -65,15 +65,17 @@ describe("the browser kit's method", () => {
     const runDir = await fs.mkdtemp(path.join(os.tmpdir(), "kit-"));
     const { origin } = server;
     const gate = await startGate([origin]);
-    const browser = await launch(gate.url);
-    const run = await Run.create("kit", { url: origin, origins: { a: origin, b: origin }, control: origin, runDir }, browser);
+    let browser: Awaited<ReturnType<typeof launch>> | undefined;
+    let run: Run | undefined;
     try {
+      browser = await launch(gate.url);
+      run = await Run.create("kit", { url: origin, origins: { a: origin, b: origin }, control: origin, runDir }, browser);
       const s = new Script(run, runDir);
       await s.call({ action: "open", url: `${origin}/` });
       await script(s, origin);
     } finally {
-      await run.release();
-      await browser.close();
+      await run?.release();
+      await browser?.close();
       await gate.stop();
       await server.stop();
       await fs.rm(runDir, { recursive: true, force: true });
@@ -124,7 +126,9 @@ describe("the browser kit's method", () => {
             c.onclick = (e) => post("/set", { level: Math.round(e.offsetX / 5) });`);
         },
         async (s, origin) => {
-          assert.doesNotMatch((await s.call({ action: "snapshot" })).text, /20|70/, "the structure does not show the dial's value");
+          // The first line names the page's address, and a port can hold either number.
+          const structure = (await s.call({ action: "snapshot" })).text.replaceAll(origin, "");
+          assert.doesNotMatch(structure, /20|70/, "the structure does not show the dial's value");
           const shot = await s.call({ action: "screenshot" });
           const mark = findColor(decodePng(Buffer.from(shot.image!.data, "base64")), [255, 0, 255])!;
           const at = now();

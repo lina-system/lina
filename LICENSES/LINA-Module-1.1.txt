@@ -1,0 +1,164 @@
+Copyright (c) 2026 LINA
+
+# LINA Module License
+
+Version 1.1
+
+These terms cover two modules of Psyche: Moirai, the cognition engine, and Cradle, the world engine. You may use them as
+part of Psyche, also in a product that you build on Psyche as a whole, or as part of LINA, which is built on Psyche.
+Taking them out on their own, or using them apart from both Psyche and LINA, needs a separate written grant from the
+licensor.
+
+## Acceptance
+
+By using the covered code, you agree to all of the terms and conditions below.
+
+## Covered code
+
+The "covered code" is:
+
+1. the files that `LICENSES/module-files.txt` names as covered; and
+2. every other file that the licensor publishes in the folders that list names, unless the list excludes it.
+
+It includes any portion, any modified version and any compiled form of those files. A covered file stays covered when it
+is moved, renamed, split, merged into another file or translated into another programming language. Where the covered
+code runs, and which program, process, package or database holds it, does not change what is covered. The list that
+counts is the one the licensor published with the version of Psyche or LINA that your copy comes from. When your copy
+holds more than one such list, each list counts for the files it was published with.
+
+The covered code does not include third-party material, which keeps its own license. It also does not include the
+agents, data, memories, worlds and output that you create with Psyche or LINA. Covered code that they contain, or a
+copy, modification or translation of it, stays covered; the rest does not become covered.
+
+## Psyche
+
+"Psyche" is the software that the licensor publishes in the repository https://github.com/thisisjun786/psyche
+and its releases, also when your copy of it comes with LINA. It includes a default core. It also includes a modified
+version that is still Psyche as a whole: one whose main purpose is still to run agents through Psyche's agent runtime,
+modified or not, under a core that keeps the core contract. That core may be the default core, modified or not, or
+another one. Third-party material and your own additions in Psyche may be under other licenses. A program is not a
+modified version of Psyche when it mainly consists of the covered code, or when its main purpose is to make the covered
+code available to another product.
+
+The "core contract" is the rules for a core that the licensor published with the version of Psyche or LINA that your
+copy comes from. When that version has no such rules, as with earlier versions, only a core that came with it, modified
+or not, counts as a core that keeps the core contract.
+
+A product that you build on Psyche uses the covered code as part of Psyche when the Psyche in it is still Psyche as a
+whole in that sense. The product may bring its own core, agents, domains, worlds, settings and interface, and it may
+have other functions besides. It does not use the covered code as part of Psyche when it takes the covered code without
+that agent runtime, or when it keeps the rest of Psyche only to reach the covered code.
+
+## LINA
+
+"LINA" is the software that the licensor publishes in the repository https://github.com/lina-system/lina and its
+releases. It is a product built on Psyche, with a core of its own that keeps the core contract: it sets how its agents
+work, and it brings its apps and the way to install and operate it. A version of LINA either takes one fixed version of
+Psyche as its part or, like earlier versions, holds the code itself. In both cases, the covered code in it is part of
+LINA. LINA includes a modified version that is still LINA as a whole: one that keeps LINA's own functions as its main
+purpose. Third-party material and your own additions in it may be under other licenses. A program is not a modified
+version of LINA when it mainly consists of the covered code, when it is another product to which covered code was added,
+or when its main purpose is to make the covered code available to another product.
+
+## License
+
+The licensor grants you a non-exclusive, royalty-free, worldwide, non-sublicensable, non-transferable license to:
+
+1. read and study the covered code;
+2. use, copy and modify the covered code, and prepare derivative works of it, as part of Psyche or LINA, for every
+   purpose the Sustainable Use License allows: your own internal business purposes, and personal or non-commercial use;
+3. test, benchmark and examine the security of the covered code within Psyche or LINA; and
+4. distribute the covered code, or provide it to others, as part of Psyche or LINA, on the conditions the Sustainable
+   Use License sets for distributing software or providing it to others.
+
+The "Sustainable Use License" is version 1.0 of that license, as the licensor published it in the file `LICENSE`
+together with these terms. This also applies when you combine the covered code with a version of Psyche or LINA that was
+published under other terms.
+
+Selling the covered code, alone or as part of Psyche, LINA or a product built on Psyche, or offering it to others as a
+paid service, needs a separate written grant from the licensor.
+
+## Use apart from Psyche and LINA
+
+Every other use of the covered code needs a separate written grant from the licensor. This applies to every purpose,
+including your own internal business purposes and personal or non-commercial use. Without that grant you may not:
+
+1. extract the covered code from Psyche or LINA to use it in, or together with, another product, program or service;
+2. use the covered code as a component, library or backend of another product, program or service, also when its
+   users see only the results, and also when it reaches the covered code over a network; or
+3. distribute the covered code, or make it available to others, apart from both Psyche and LINA.
+
+In this section, a product that uses the covered code as part of Psyche, as the section "Psyche" describes, is not
+another product, program or service.
+
+Operating your own Psyche, your own LINA or your own product built on Psyche, for a purpose the Sustainable Use License
+allows, is use as part of Psyche or LINA. This includes reaching it through clients, scripts and tools that serve to
+operate it or to exchange messages and data with it. It does not include another product, program or service, an
+internal one included, that relies on the covered code to provide functions of its own: item 2 applies to that, however
+it is connected.
+
+## What these terms do not restrict
+
+You may quote short excerpts of the covered code to comment on it, review it, teach it, document it or report a
+problem in it, with a reference to Psyche or LINA, whichever you took it from, as the source. The section "Notices" does
+not apply to such an excerpt. These terms do not restrict ideas, methods, facts, interfaces or data formats, or software
+you write independently without copying the covered code. This does not allow such software, or anyone, to use the
+covered code itself in a way these terms do not allow. They do not limit rights that the law gives you and that a
+license cannot take away.
+
+## Earlier versions
+
+These terms apply to the versions of Psyche and LINA that contain them. When your copy holds more than one version of
+these terms, each version applies to the files it was published with. Every version of Psyche or LINA published before
+keeps the terms it was published with, whether the GNU Affero General Public License, the Sustainable Use License or an
+earlier version of these terms. These terms take no right away from anyone who has a copy of such a version.
+
+## Patents
+
+The licensor grants you a license, under any patent claims the licensor can license, or becomes able to license, for the
+uses of the covered code that these terms allow. This license does not cover any patent claims that you cause to be
+infringed by modifications or additions to the covered code. If you or your company make any written claim that the
+covered code infringes or contributes to infringement of any patent, your patent license under these terms ends
+immediately. If your company makes such a claim, your patent license ends immediately for work on behalf of your
+company.
+
+## Notices
+
+You must ensure that anyone who gets a copy of any part of the covered code from you also gets a copy of these terms and
+of every `LICENSES/module-files.txt` that counts for it. You may not alter, remove or obscure any licensing, copyright
+or other notices of the licensor in the covered code. If you modify the covered code, you must include in any modified
+copies a prominent notice stating that you have modified it. Any use of the licensor's trademarks is subject to
+applicable law.
+
+## No other rights
+
+These terms do not imply any licenses other than those expressly granted in these terms.
+
+## Termination
+
+If you use the covered code in violation of these terms, such use is not licensed, and your license will automatically
+terminate. If the licensor provides you with a notice of your violation, and you cease all violation of these terms no
+later than 30 days after you receive that notice, your license will be reinstated retroactively. However, if you violate
+these terms after such reinstatement, any additional violation of these terms will cause your license to terminate
+automatically and permanently.
+
+## No liability
+
+As far as the law allows, the covered code comes as is, without any warranty or condition, and the licensor will not be
+liable to you for any damages arising out of these terms or the use or nature of the covered code, under any kind of
+legal claim.
+
+## Definitions
+
+The "licensor" is the entity offering these terms.
+
+"You" refers to the individual or entity agreeing to these terms.
+
+"Your company" is any legal entity, sole proprietorship, or other kind of organization that you work for, plus all
+organizations that have control over, are under the control of, or are under common control with that organization.
+Control means ownership of substantially all the assets of an entity, or the power to direct its management and policies
+by vote, contract, or otherwise. Control can be direct or indirect.
+
+"Your license" is the license granted to you for the covered code under these terms.
+
+"Use" means anything you do with the covered code requiring your license.

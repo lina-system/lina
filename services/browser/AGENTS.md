@@ -25,7 +25,7 @@
 - Node 24 runs the `.ts` files directly, with no build step. `tsconfig.json` sets `erasableSyntaxOnly`, so enums and constructor parameter properties fail the type check. Imports name the `.ts` file.
 - Input is parsed at the edge, in `src/protocol.ts` and `src/server.ts`. Code behind it trusts the types.
 - Throw `ToolError` for something the model can correct (answer 422). Any other error is a fault of the host (answer 500).
-- A new action goes into `Call`, `ACTIONS` and `parseCall` in `src/protocol.ts`, and into `BROWSER_ACTIONS` in `agent-runtime/packages/coding-agent/src/tools/browser.ts`. No test compares the two lists.
+- A new action goes into `Call`, `ACTIONS` and `parseCall` in `src/protocol.ts`, and into the agent runtime's `BROWSER_ACTIONS` list in [Psyche](https://github.com/thisisjun786/psyche/tree/995242520892a07d3242651888b3018eab69d300). No test compares the two lists.
 - The Playwright version is pinned in four places: `services/browser/package.json`, `services/browser/Dockerfile`, `tests/browser/package.json` and `deploy/slot/Dockerfile`. Move them together. `scripts/desktop-node.sh` names it as well.
 - The tests import helpers from `tests/browser/src/`, so that folder must be present. The host's own code does not import it.
 
@@ -49,7 +49,7 @@ npm test
 npm run suite
 ```
 
-**No CI job runs these.** The `Browser task suite` job covers `tests/browser/` only, so run them yourself and give the result in the pull request.
+The `Browser service` job runs the first two. No CI job runs `npm run suite`, so run it yourself and give the result in the pull request.
 
 `npm run test:gate` checks the host behind the real node gate. It needs `LINA_NODE` set to a `lina-node` built with `--features test-tools`, and a hosts entry ([Run the host](../../docs/core/browser.md#run-the-host)).
 

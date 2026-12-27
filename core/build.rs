@@ -31,24 +31,32 @@ fn is_prerelease(word: &str) -> bool {
     let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
     match word.split_once('.') {
         Some(("rc", number)) => digits(number) && !number.starts_with('0'),
-        Some(("nightly", date)) => digits(date) && date.len() == 8,
+        Some(("nightly", date)) => digits(date) && date.len() == 8 && !date.starts_with('0'),
         _ => false,
     }
 }
 
-/// `<release>` and `word` joined so that the build sorts where docs/development/versioning.md puts it: after an alpha
-/// release (`0.1.0-alpha.3.dev.…`, above `0.1.0-alpha.3` and below `0.1.0-alpha.4`), before any other
-/// (`0.2.0-dev.…`, below `0.2.0`).
-fn build_of(release: &str, word: &str) -> String {
-    let joint = if release.contains('-') { '.' } else { '-' };
-    format!("{release}{joint}{word}")
+/// Only stable versions belong in the manifest and the node release history.
+fn stable(release: &str) -> bool {
+    let mut parts = release.split('.');
+    release != "0.0.0"
+        && (0..3).all(|_| {
+            parts.next().is_some_and(|part| {
+                part == "0" || (!part.starts_with(['0', '+']) && part.parse::<u64>().is_ok())
+            })
+        })
+        && parts.next().is_none()
 }
 
-/// The version this build reports (docs/development/versioning.md), by the rule of app/scripts/version.ts: the
+/// The version this build reports (docs/development/versioning.md), by the rule of apps/scripts/version.ts: the
 /// candidate or nightly `LINA_PRERELEASE` names, the release on its own tag's commit, else `dev.<commit count>+<commit>`
-/// after the release. A shallow clone leaves the count out; without Git (an unpacked source archive) it is `dev`.
+/// before the release. A shallow clone leaves the count out; without Git (an unpacked source archive) it is `dev`.
 fn build_version() -> String {
     let release = env::var("CARGO_PKG_VERSION").unwrap();
+    assert!(
+        stable(&release),
+        "expected a stable version from 0.0.1, got {release}"
+    );
     println!("cargo:rerun-if-env-changed=LINA_PRERELEASE");
     if let Some(word) = env::var("LINA_PRERELEASE")
         .ok()
@@ -58,16 +66,12 @@ fn build_version() -> String {
             is_prerelease(&word),
             "LINA_PRERELEASE must be rc.K or nightly.YYYYMMDD, got {word}"
         );
-        assert!(
-            !(release.contains('-') && word.starts_with("rc.")),
-            "an alpha has no candidates: {release} cannot build {word}"
-        );
-        return build_of(&release, &word);
+        return format!("{release}-{word}");
     }
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     // An unpacked source archive can sit inside an unrelated Git checkout.
     if !manifest.join("../.git").exists() {
-        return build_of(&release, "dev");
+        return format!("{release}-dev");
     }
     for name in ["HEAD", "packed-refs", "refs/tags"]
         .into_iter()
@@ -89,7 +93,7 @@ fn build_version() -> String {
         }
     }
     let Some(commit) = git(&["rev-parse", "--short=10", "HEAD"]) else {
-        return build_of(&release, "dev");
+        return format!("{release}-dev");
     };
     let tag = format!("v{release}");
     if git(&["tag", "--points-at", "HEAD", "--list", &tag]).is_some() {
@@ -97,8 +101,8 @@ fn build_version() -> String {
     }
     let shallow = git(&["rev-parse", "--is-shallow-repository"]).as_deref() == Some("true");
     match git(&["rev-list", "--count", "HEAD"]).filter(|_| !shallow) {
-        Some(count) => build_of(&release, &format!("dev.{count}+{commit}")),
-        None => build_of(&release, &format!("dev+{commit}")),
+        Some(count) => format!("{release}-dev.{count}+{commit}"),
+        None => format!("{release}-dev+{commit}"),
     }
 }
 
@@ -132,8 +136,13 @@ fn releases(manifest: &Path) -> String {
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .filter_map(|name| name.strip_suffix(".md").map(str::to_owned))
-        .filter(|name| name.starts_with(|first: char| first.is_ascii_digit()))
+        .filter(|name| stable(name))
         .collect();
+    // Keep the start of the stable line in the window even before the first notes land.
+    // The window counts only entries at or below the build being compared.
+    if !names.iter().any(|name| name == "0.0.1") {
+        names.push("0.0.1".to_owned());
+    }
     names.sort();
     format!("{names:?}")
 }

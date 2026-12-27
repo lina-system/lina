@@ -33,9 +33,7 @@ def _load_classify_changes():
     return module
 
 
-_CLASSIFY_MOD = _load_classify_changes()
-classify = _CLASSIFY_MOD.classify
-platform_lane = _CLASSIFY_MOD.platform_lane
+classify = _load_classify_changes().classify
 
 
 @dataclass(frozen=True)
@@ -81,13 +79,6 @@ ALWAYS_CHECKS: tuple[CheckSpec, ...] = (
         cwd=".",
         safe=True,
     ),
-    CheckSpec(
-        id="lint-skill-homes",
-        lane="lint",
-        command=("python3", "scripts/ci/check_skill_homes.py"),
-        cwd=".",
-        safe=True,
-    ),
 )
 
 SURFACE_CHECKS: dict[str, tuple[CheckSpec, ...]] = {
@@ -103,34 +94,10 @@ SURFACE_CHECKS: dict[str, tuple[CheckSpec, ...]] = {
     "app": (
         CheckSpec(id="app-test", lane="app", command=("npm", "test"), cwd="apps", safe=True),
     ),
-    "core": (
-        CheckSpec(id="core-fmt", lane="core", command=("python3", "scripts/ci/check_rust_fmt.py"), cwd=".", safe=True),
-        CheckSpec(
-            id="core-clippy",
-            lane="core",
-            command=("cargo", "clippy", "--workspace", "--", "-D", "warnings"),
-            cwd=".",
-            safe=True,
-        ),
-    ),
     "helper": (
         CheckSpec(id="helper-test", lane="helper", command=("make", "test"), cwd="services/helper/macos", safe=True),
     ),
-    "library": (
-        CheckSpec(
-            id="library-tests-check",
-            lane="library",
-            command=("python3", "scripts/ci/check_library_tests.py"),
-            cwd=".",
-            safe=True,
-        ),
-    ),
-    "engine": (
-        CheckSpec(id="engine-check-ts", lane="engine", command=("bun", "run", "check:ts"), cwd="agent-runtime", safe=True),
-    ),
 }
-
-_SURFACE_ORDER: tuple[str, ...] = ("ci_scripts", "app", "core", "helper", "library", "engine")
 
 
 def _normalize_paths(paths: list[str]) -> tuple[str, ...]:
@@ -200,16 +167,14 @@ def collect_git_changed_files(base: str, repo_root: Path = _REPO_ROOT) -> tuple[
 
 def build_plan(files: list[str], *, base: str = "origin/HEAD") -> VerifyPlan:
     normalized = _normalize_paths(files)
-    file_list = list(normalized)
-    lanes = classify(file_list)
-    lanes["macos"] = lanes["arm64"] = platform_lane(file_list)
+    lanes = classify(list(normalized))
 
     affected = tuple(sorted(lane for lane, active in lanes.items() if active))
 
     checks: list[CheckSpec] = list(ALWAYS_CHECKS)
-    for surface in _SURFACE_ORDER:
-        if lanes.get(surface):
-            checks.extend(SURFACE_CHECKS[surface])
+    for surface, commands in SURFACE_CHECKS.items():
+        if lanes[surface]:
+            checks.extend(commands)
 
     return VerifyPlan(
         base=base,

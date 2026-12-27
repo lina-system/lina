@@ -1,6 +1,6 @@
 # 0017. PostgreSQL holds facts and Neo4j finds what a correction touches
 
-**Accepted** · [Decision index](README.md) · [Trace the impact of a correction](../core/ontology.md#trace-the-impact-of-a-correction-with-neo4j)
+**Accepted** · [Decision index](README.md) · [Trace the impact of a correction](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/ontology.md#trace-the-impact-of-a-correction-with-neo4j)
 
 ## The choice
 
@@ -22,7 +22,7 @@ If Neo4j is down, late or different from the record, PostgreSQL gives the answer
 
 LINA maintains two ways to find the same links, and they must agree. Work has to record which date it used. A result from Neo4j is a list of things to check. Before anything changes, the core reads the current record and permissions in PostgreSQL.
 
-After a fault the graph is rebuilt in the background. It returns to use only after [a full comparison](../core/ontology.md#return-to-the-graph-after-a-fault) with PostgreSQL. A connection that works again is not enough.
+After a fault the graph is rebuilt in the background. It returns to use only after [a full comparison](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/ontology.md#return-to-the-graph-after-a-fault) with PostgreSQL. A connection that works again is not enough.
 
 Neo4j is planned for 0.1.0, installed with the server. The connection to it is not built. PostgreSQL can already record these links and find the affected tasks and reminders, but nothing in the running product submits a corrected date yet. [Issue 1536](https://github.com/lina-system/lina/issues/1536) covers the graph lookup, and [issue 2713](https://github.com/lina-system/lina/issues/2713) covers installation. The ontology document still lists the default installation as undecided. Rebuild time is unknown.
 

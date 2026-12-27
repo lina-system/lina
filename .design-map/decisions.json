@@ -1,0 +1,268 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "lina-module-architecture",
+      "kind": "decided",
+      "date": "2026-12-28",
+      "title": "리나의 다섯 층과 새 모듈",
+      "now": "프시케 연결, agents/ 제품 정의, 코어 7도메인, 기기 서비스, 앱·계약·설치로 나눈다. crates/와 apps/에 새로 지은 뒤 옛 core/를 철거한다. forge는 프시케로 옮긴다.",
+      "item_ids": [
+        "core/psyche-connection",
+        "core/github-delivery",
+        "pillar/vault-security",
+        "contracts/app-api"
+      ]
+    },
+    {
+      "id": "lina-own-db-schemas",
+      "kind": "decided",
+      "date": "2026-12-28",
+      "title": "리나 전용 저장 표",
+      "now": "프시케가 제품 전용 스키마의 백업, 복원, 권한 격리와 철회 연동을 제공한다. 리나는 옛 이력 332개를 쪼개지 않고 자기 저장소에서 도메인별 새 표로 시작한다.",
+      "item_ids": [
+        "core/psyche-connection",
+        "pillar/install-recovery"
+      ]
+    },
+    {
+      "id": "design-map-validation",
+      "kind": "decided",
+      "date": "2026-12-28",
+      "title": "설계 카드와 문서를 한 곳에서 관리",
+      "now": "카드로 요약 문서를 만들고 두 내용이 일치하는지 검사한다. 검증한 변경과 통과 기록을 남길 때까지 카드를 검증됨으로 표시하지 않는다.",
+      "item_ids": [
+        "pillar/design-map"
+      ]
+    },
+    {
+      "id": "glasses-listening",
+      "kind": "decided",
+      "date": "2026-12-26",
+      "title": "안경이 듣기 시작하는 조건",
+      "now": "앱을 열고 사용자가 듣기를 시작한 동안에만 소리를 수집한다. 앱을 닫으면 즉시 멈춘다. 안경을 쓰는 것만으로는 듣지 않는다.",
+      "item_ids": [
+        "apps/glasses-listening"
+      ]
+    },
+    {
+      "id": "glasses-recording",
+      "kind": "decided",
+      "date": "2026-12-28",
+      "title": "회의 녹음과 기록 보관",
+      "now": "안경 듣기와 회의 기록은 사용자가 판단해 켜고 끈다. 제품 제약을 미리 더 정하지 않는다. 받아쓰기 원문은 30일 보관하고 정리한 요약과 기억은 계속 남긴다.",
+      "item_ids": [
+        "apps/glasses-listening"
+      ]
+    },
+    {
+      "id": "phone-me-settings",
+      "kind": "gate",
+      "date": "2026-12-28",
+      "title": "휴대폰의 ‘나’와 ‘설정’ 위치",
+      "now": "왼쪽 메뉴 페이지에 그대로 두는 쪽을 선호하지만 아직 정하지 않았다. 휴대폰 화면을 만들 때 최종 확정한다.",
+      "item_ids": [
+        "apps/phone-me-settings"
+      ]
+    },
+    {
+      "id": "model-calls",
+      "kind": "gate",
+      "date": "2026-12-27",
+      "title": "리나가 어디서 어떤 모델을 부를지",
+      "now": "작업 종류별 모델 배정과 권고에 반대 의견을 내는 두 번째 모델을 둘지는 결정이 필요하다. 오너가 프시케 완성 뒤로 미뤘다. (#124, #166)",
+      "item_ids": [
+        "agents/worker-brief",
+        "core/conversation-goal"
+      ]
+    },
+    {
+      "id": "agent-own-sending",
+      "kind": "decided",
+      "date": "2026-12-28",
+      "title": "에이전트가 자기 이름으로 보내는 일",
+      "now": "사용자 이름으로 보낼 때는 매번 승인받는다. 에이전트의 검증된 계정은 지정한 프로젝트·수신자·최종 자료 종류만 반복 발송한다. 범위 변경, 프로젝트 종료나 철회 시 즉시 멈춘다. (#2325)",
+      "item_ids": [
+        "core/approval-recovery"
+      ]
+    },
+    {
+      "id": "paid-compute-and-transcription",
+      "kind": "decided",
+      "date": "2026-12-28",
+      "title": "유료 GPU 대여와 받아쓰기 모델 약관",
+      "now": "유료 GPU 대여를 허용한다. 제품 한도를 미리 두지 않고 사용자의 지시와 예산 설정에 따라 쓴다. 받아쓰기 모델 약관은 설치하거나 도입할 때 사용자가 동의한다. (#598, #2724)",
+      "item_ids": [
+        "services/node-runs"
+      ]
+    },
+    {
+      "id": "app-store-distribution",
+      "kind": "gate",
+      "date": "2026-12-28",
+      "title": "아이폰 앱 배포 방식",
+      "now": "현재 라이선스로 앱스토어와 TestFlight에 올릴 수 있는지 검토가 필요하다. 어렵다면 별도 허가로 낼지, 스토어 없이 배포할지 정한다. (#510)",
+      "item_ids": [
+        "apps/native-app"
+      ]
+    },
+    {
+      "id": "worker-commit-identity",
+      "kind": "decided",
+      "date": "2026-12-28",
+      "title": "워커 커밋의 작성자 표시",
+      "now": "워커는 조직 GitHub App 봇으로 커밋하고 에이전트 이름을 남긴다. 오너는 PR 승인자이며 필요하면 공동 작성자다. 저장소별로 켜고, 시험 전에는 끈다. 푸시 전에 작성자를 검사한다. (#1841)",
+      "item_ids": [
+        "core/github-delivery"
+      ]
+    },
+    {
+      "id": "character-art",
+      "kind": "decided",
+      "date": "2026-12-28",
+      "title": "에이전트 캐릭터 그림",
+      "now": "캐릭터 디자인은 멈춘 일이 아니라 진행 중인 일이다. 완성되는 대로 리나 에이전트의 아바타와 초상화에 반영한다. (#2727)",
+      "item_ids": [
+        "agents/team-and-voice"
+      ]
+    },
+    {
+      "id": "design-intent-ideas",
+      "kind": "decided",
+      "date": "2026-12-28",
+      "title": "의도 카드와 시제품 실험 아이디어",
+      "now": "다섯 아이디어는 지금 쓰는 설계도(design-map)로 대신하고 리나 제품 기능에서 뺀다. 필요하면 나중에 설계도 기능으로 발전시킨다. (#34, #1237, #1239, #1242, #1244)",
+      "item_ids": [
+        "pillar/design-map"
+      ]
+    },
+    {
+      "id": "skipped-step",
+      "kind": "decided",
+      "date": "2026-12-28",
+      "title": "조건이 맞지 않아 건너뛴 단계",
+      "now": "앞 단계를 건너뛰면 그 단계에 의존하는 뒤 단계도 건너뛰고 목표는 정상 완료로 닫는다. 기존 코드의 기본 동작을 확정했다.",
+      "item_ids": [
+        "core/skipped-step"
+      ]
+    },
+    {
+      "id": "lost-access",
+      "kind": "decided",
+      "date": "2026-12-28",
+      "title": "로그인, 권한이나 프로그램이 막혔을 때",
+      "now": "막힌 것이 필요한 단계만 기다리고 나머지는 계속한다. 로그인이나 권한이 없으면 반드시 사용자에게 해결을 요청하고 알린다. 해결하면 이어서 실행한다. 요청과 알림은 확인이 필요하다.",
+      "item_ids": [
+        "core/lost-access"
+      ]
+    },
+    {
+      "id": "handed-output",
+      "kind": "changed",
+      "date": "2026-12-28",
+      "title": "다른 에이전트에게 맡긴 작업의 결과",
+      "now": "맡긴 단계도 정해진 형식의 결과값을 직접 돌려준다. 중간 확인 단계 없이 다음 단계의 조건에 쓴다. 아직 구현하지 않았다.",
+      "was": "맡긴 단계는 순서만 기다리게 했다. 결과를 쓰려면 중간에 확인 단계가 필요했다. 지금 코드는 아직 이렇게 동작한다.",
+      "item_ids": [
+        "core/handed-output"
+      ]
+    },
+    {
+      "id": "capture-retention",
+      "kind": "decided",
+      "date": "2026-12-28",
+      "title": "직접 넣은 글과 링크의 보관",
+      "now": "사용자가 직접 넣은 글과 링크는 직접 삭제할 때까지 보관한다. 자동 수집한 다섯 가지 원문은 30일 뒤 지우는 규칙을 유지한다.",
+      "item_ids": [
+        "core/capture-retention"
+      ]
+    },
+    {
+      "id": "routine-stop",
+      "kind": "decided",
+      "date": "2026-12-28",
+      "title": "정기 작업을 멈추는 범위",
+      "now": "일시정지하거나 삭제하면 앞으로의 예약, 대기 중인 실행과 그 작업이 열어 둔 목표를 함께 멈춘다. 실행과 목표까지 멈추는 부분은 아직 구현하지 않았다.",
+      "item_ids": [
+        "core/routine-stop"
+      ]
+    },
+    {
+      "id": "product-boundary",
+      "kind": "decided",
+      "date": "2026-12-26",
+      "title": "프시케와 리나의 책임",
+      "now": "프시케는 공통 실행과 저장을 맡는다. 리나가 자체 코어로 대화, 목표, 작업 배정과 기기 연결을 관리한다. 두 시스템을 연결하기 전에는 서버 배포를 보류한다.",
+      "item_ids": [
+        "core/psyche-connection",
+        "services/node-claim",
+        "pillar/install-recovery"
+      ]
+    },
+    {
+      "id": "work-owner",
+      "kind": "decided",
+      "date": "2026-12-26",
+      "title": "목표마다 한 명이 결과를 책임진다",
+      "now": "대화에서 목표를 열고 목표가 워커에게 작업을 맡긴다. 새 담당자가 현재 조건을 받아들여야 책임이 넘어간다.",
+      "item_ids": [
+        "core/conversation-goal",
+        "core/approval-recovery",
+        "agents/worker-brief"
+      ]
+    },
+    {
+      "id": "completion",
+      "kind": "decided",
+      "date": "2026-12-26",
+      "title": "작업 보고와 완료 판정",
+      "now": "코어가 확인한 증거와 담당 에이전트의 판단을 따로 기록한다. 워커의 성공 보고만으로 목표를 자동 완료하지 않는다.",
+      "item_ids": [
+        "agents/worker-brief",
+        "core/verify-result"
+      ]
+    },
+    {
+      "id": "outcome-unknown",
+      "kind": "decided",
+      "date": "2026-12-26",
+      "title": "승인은 한 번의 행동에만 유효하다",
+      "now": "승인한 대상이나 내용이 바뀌면 다시 묻는다. 전송 결과가 불분명하면 중단이나 인계 뒤에도 접수 여부부터 확인한다.",
+      "item_ids": [
+        "core/approval-recovery",
+        "services/node-claim"
+      ]
+    },
+    {
+      "id": "resume-draft",
+      "kind": "decided",
+      "date": "2026-12-26",
+      "title": "계정별로 초안 복원",
+      "now": "다시 열 때 접근 권한을 확인하고 같은 사람이 쓰던 초안과 위치를 복원한다.",
+      "item_ids": [
+        "apps/draft-return"
+      ]
+    },
+    {
+      "id": "notification",
+      "kind": "decided",
+      "date": "2026-12-26",
+      "title": "알림을 꺼도 약속은 남는다",
+      "now": "알림 설정은 기기에 울리는 알림만 제어한다. 약속한 시각에 보고를 대화에 남긴다.",
+      "item_ids": [
+        "services/telegram-report"
+      ]
+    },
+    {
+      "id": "one-contract",
+      "kind": "decided",
+      "date": "2026-12-26",
+      "title": "앱과 서버의 공통 규격",
+      "now": "앱과 서버는 같은 규격을 따르고 빠진 값의 의미도 같아야 한다. 리나의 앱 규격과 프시케의 실행 규격은 각 저장소에서 관리한다.",
+      "item_ids": [
+        "contracts/app-api",
+        "core/psyche-connection"
+      ]
+    }
+  ]
+}

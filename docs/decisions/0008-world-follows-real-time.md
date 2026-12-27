@@ -26,6 +26,6 @@ Keep the time of an event apart from the time of a post about it. A photo of Tue
 
 Urgent work goes ahead of a meeting between agents. The meeting then continues from where it stopped.
 
-Today the store keeps event and post times apart. The [World switch](../core/world.md#world-switch) refuses new events dated before World was last turned on. The runner skips missed ticks, but the server does not start it yet. No saved clock or summary of a gap exists. A meeting is one model call with no point to resume from. The core also starts the person's day at a set hour and has no rule for sleep.
+Today the store keeps event and post times apart. The [World switch](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/world.md#world-switch) refuses new events dated before World was last turned on. The runner skips missed ticks, but the server does not start it yet. No saved clock or summary of a gap exists. A meeting is one model call with no point to resume from. The core also starts the person's day at a set hour and has no rule for sleep.
 
 [Issue 2192](https://github.com/lina-system/lina/issues/2192) covers gaps, [issue 2193](https://github.com/lina-system/lina/issues/2193) covers yielding to work, and [issue 338](https://github.com/lina-system/lina/issues/338) covers posts and the end of a day. Nobody has yet tested a return after several days.

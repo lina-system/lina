@@ -55,10 +55,14 @@ Each folder in `src/` holds the parts of the file with the same name.
 
 ## Commands
 
-From the repository root:
+Once [the node builds against the new core](../../docs/development/not-running-yet.md), run from the repository root:
 
 ```sh
 cargo test --locked -p lina-node --features test-tools
 ```
 
-On Linux, CI sets `LINA_REQUIRE_NETNS=1` and loads the profile `deploy/server/lina-node.apparmor` first (`.github/actions/linux-rust-tests/action.yml`). Where user namespaces are restricted, the network checks need that profile.
+When restoring Linux CI, run the offline checks before loading the AppArmor profile.
+On runners that restrict user namespaces, replace `/usr/local/bin/lina-node` in a copy of
+`deploy/server/lina-node.apparmor` with both executable paths reported by Cargo for `lina-node`
+and its unit test harness (including the hash). Load the profile, verify that user namespace
+restrictions are active and the profile is loaded, then run the tests with `LINA_REQUIRE_NETNS=1`.

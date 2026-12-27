@@ -1,9 +1,11 @@
 .DS_Store
+/.design-map/dist/
 /venv/
 /venv.old/
 /venv.stale.runtime-*/
 /bin/
 /target/
+/crates/target/
 /_pycache/
 *.pyc*
 __pycache__/

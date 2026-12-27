@@ -2,6 +2,8 @@
 
 [Documentation map](../README.md)
 
+Psyche maintains the authoritative version of [0034](https://github.com/thisisjun786/psyche/blob/main/docs/decisions/0034-psyche-proposes-core-commits.md). It removed its copies of 0033 and 0036 on 2026-12-27, when it kept only records of lasting boundaries. The copies here keep the reasoning, and [Psyche's design map](https://github.com/thisisjun786/psyche/blob/main/.design-map/map.json) describes its current engines.
+
 Each record explains a choice that a future contributor might otherwise reverse without knowing the trade-off. Follow the linked design document for the current rule and its implementation status.
 
 | Record | Decision | Status |
@@ -41,8 +43,14 @@ Each record explains a choice that a future contributor might otherwise reverse 
 | [0033](0033-psyche-system.md) | Three agent engines run on one runtime, inside the Psyche System | Accepted, not built |
 | [0034](0034-psyche-proposes-core-commits.md) | Psyche proposes, the core commits, and two foundation engines keep what lasts | Accepted, partly built |
 | [0035](0035-lina-is-built-on-psyche.md) | Psyche sets the rules of a core and brings one, and LINA is a product built on them | Accepted, not built |
+| [0036](0036-riya-connects-models.md) | RIYA connects Psyche to models, and the core decides which model and account | Accepted, not built |
 
 ## Adding a record
+
+Reserve new records for lasting boundaries such as ownership, authority, compatibility or licensing.
+Keep implementation criteria in [design cards](../../.design-map/map.json) and link the relevant
+record numbers. The [design map](../DESIGN-MAP.md) shows every open question and the ten newest
+decisions. [decisions.json](../../.design-map/decisions.json) has all of them.
 
 Use the next number and a short name. Start with a concrete situation where the alternatives lead to different outcomes. Explain the choice, what each alternative would cost, and what a future change must preserve. Link to the document that owns the rule.
 

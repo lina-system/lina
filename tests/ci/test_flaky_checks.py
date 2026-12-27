@@ -50,7 +50,7 @@ class Repo:
     def before_comment(self, issue):
         pass
 
-    def run(self, run_id, tree, conclusion, jobs_per_attempt, event="merge_group", branch="main"):
+    def run(self, run_id, tree, conclusion, jobs_per_attempt, event="push", branch="main"):
         self.runs[run_id] = {"id": run_id, "run_attempt": len(jobs_per_attempt), "conclusion": conclusion,
                              "event": event, "head_branch": branch, "workflow_id": 7, "created_at": "2026-12-18T10:00:00Z",
                              "head_commit": {"tree_id": tree}, "html_url": f"https://ci/{run_id}"}
@@ -84,7 +84,7 @@ class Repo:
         if route.endswith("/annotations"):
             return [{"message": self.annotations[int(parts[-2])]}] if int(parts[-2]) in self.annotations else []
         if route.endswith("/milestones"):
-            return [{"title": "Upkeep (rolling)", "number": 9}]
+            return [{"title": "Rolling", "number": 9}]
         if route.endswith("/issues"):
             return sorted((i for i in self.issues if (params.get("state") == "all" or i["state"] == "open")
                            and i["number"] not in self.unlisted),
@@ -112,7 +112,7 @@ def test_the_test_names_of_each_runners_failure_lines():
                                  "tests/talk.spec.ts:22:3 › a to-do opens", "ledger keeps order"]
 
 
-def test_a_rerun_and_a_queue_entry_of_the_same_tree_are_recorded_and_the_repeat_gets_one_issue():
+def test_a_rerun_and_a_push_of_the_same_tree_are_recorded_and_the_repeat_gets_one_issue():
     repo = Repo()
     # A rerun: attempt 1 failed in Linux workspace (hash:1/3) and Core talk (browser), attempt 2 passed.
     repo.run(1, "tree-a", "success", [
@@ -128,7 +128,7 @@ def test_a_rerun_and_a_queue_entry_of_the_same_tree_are_recorded_and_the_repeat_
     # Recording the same run again writes nothing new.
     assert _record(repo, 1) == []
 
-    # A failed queue entry and a later one of another tree: only the same tree counts.
+    # Only a later push of tree-b can establish that the failed check recovered.
     repo.run(2, "tree-b", "failure", [[(21, "Linux workspace (hash:1/3)", "failure")]])
     repo.run(3, "tree-c", "success", [[(31, "Linux workspace (hash:1/3)", "success")]])
     assert _record(repo, 3) == []
@@ -244,12 +244,13 @@ def test_every_attempt_of_a_failed_run_of_the_same_tree_is_compared():
     assert sorted(line.split(" (job")[0] for line in wrote) == ["ledger: Lint", "ledger: Linux workspace (hash:1/3)"]
 
 
-def test_a_check_that_recovered_in_an_attempt_before_the_last_is_recorded():
+@pytest.mark.parametrize("event", ["push", "pull_request"])
+def test_a_check_that_recovered_in_an_attempt_before_the_last_is_recorded(event):
     repo = Repo()
     # Attempt 1 fails Rust tests and Lint, attempt 2 passes Rust tests but fails Lint, attempt 3 reruns only Lint.
     repo.run(1, "tree-a", "success", [[(11, "Linux workspace (hash:1/3)", "failure"), (12, "Lint", "failure")],
                                       [(14, "Linux workspace (hash:1/3)", "success"), (21, "Lint", "failure")],
-                                      [(16, "Lint", "success")]])
+                                      [(16, "Lint", "success")]], event=event)
     wrote = _record(repo, 1)
     ledger = sorted(line.split(" (job")[0] for line in wrote if line.startswith("ledger: "))
     assert ledger == ["ledger: Lint", "ledger: Lint", "ledger: Linux workspace (hash:1/3)"]
@@ -331,55 +332,72 @@ def test_pull_request_runs_are_compared_only_with_their_own_attempts():
     assert [line.split(" (job")[0] for line in _record(repo, 1)] == ["ledger: Linux workspace (hash:1/3)"]
 
 
+def test_unrelated_events_neither_record_retries_nor_supply_failures_to_pushes():
+    repo = Repo()
+    repo.run(1, "tree-a", "success", [[(11, "Lint", "failure")], [(12, "Lint", "success")]], event="other")
+    repo.run(2, "tree-a", "failure", [[(21, "Lint", "failure")]], event="other")
+    repo.run(3, "tree-a", "success", [[(31, "Lint", "success")]])
+    assert _record(repo, 1) == []
+    assert _record(repo, 3) == []
+    assert repo.issues == []
+
+
 def test_a_gate_over_cancelled_or_failed_parts_is_not_recorded_itself():
     repo = Repo()
-    # The queue dropped this entry: its parts were cancelled and each gate over them failed.
-    repo.run(2, "tree-b", "cancelled", [[(22, "Linux workspace (hash:1/3)", "cancelled"),
-                                         (12, "Rust tests (Linux)", "failure"),
-                                         (15, "macOS workspace (hash:1/2)", "cancelled"),
-                                         (16, "Rust tests (macOS)", "failure"),
-                                         (13, "Goal contracts (hash:1/3)", "cancelled"),
-                                         (14, "Engine contract (goal)", "failure")]])
-    repo.run(4, "tree-b", "success", [[(41, "Linux workspace (hash:1/3)", "success"),
-                                       (42, "Rust tests (Linux)", "success"),
-                                       (45, "macOS workspace (hash:1/2)", "success"),
-                                       (46, "Rust tests (macOS)", "success"),
-                                       (43, "Goal contracts (hash:1/3)", "success"),
-                                       (44, "Engine contract (goal)", "success")]])
+    # The run was cancelled and each gate over its cancelled parts failed.
+    repo.run(2, "tree-b", "cancelled", [[(22, "App tests (unit)", "cancelled"),
+                                         (12, "App (build, test and capture)", "failure"),
+                                         (14, "PR OK", "failure")]])
+    repo.run(4, "tree-b", "success", [[(41, "App tests (unit)", "success"),
+                                       (42, "App (build, test and capture)", "success"),
+                                       (44, "PR OK", "success")]])
     assert _record(repo, 4) == []
 
     # A part that failed is recorded once, with its test, and its gate is not.
-    repo.run(5, "tree-e", "failure", [[(21, "Linux workspace (hash:1/3)", "failure"),
-                                       (12, "Rust tests (Linux)", "failure")]])
-    repo.run(6, "tree-e", "success", [[(51, "Linux workspace (hash:1/3)", "success"),
-                                       (52, "Rust tests (Linux)", "success")]])
-    assert [line.split(" (job")[0] for line in _record(repo, 6)] == ["ledger: Linux workspace (hash:1/3)"]
+    repo.run(5, "tree-e", "failure", [[(21, "App tests (unit)", "failure"),
+                                       (12, "App (build, test and capture)", "failure"),
+                                       (14, "PR OK", "failure")]])
+    repo.run(6, "tree-e", "success", [[(51, "App tests (unit)", "success"),
+                                       (52, "App (build, test and capture)", "success"),
+                                       (54, "PR OK", "success")]])
+    assert _record(repo, 6) == ["ledger: App tests (unit) (job 21, tests ['desk::work_search_finds_related_work'])"]
 
 
 def test_a_part_that_hit_its_time_limit_is_recorded_and_one_cancelled_with_its_run_is_not():
     repo = Repo()
     # GitHub concludes both as cancelled; only the job's annotation tells them apart.
-    repo.run(2, "tree-b", "failure", [[(23, "Linux workspace (hash:1/3)", "cancelled"),
-                                       (24, "Linux workspace (hash:2/3)", "cancelled"),
-                                       (12, "Rust tests (Linux)", "failure")]])
+    repo.run(2, "tree-b", "failure", [[(23, "App tests (browser-1)", "cancelled"),
+                                       (24, "App tests (browser-2)", "cancelled"),
+                                       (12, "App (build, test and capture)", "failure")]])
     repo.annotations = {23: "The job has exceeded the maximum execution time of 30m0s",
                         24: "The run was canceled by @github-actions[bot]."}
-    repo.run(4, "tree-b", "success", [[(41, "Linux workspace (hash:1/3)", "success"),
-                                       (42, "Linux workspace (hash:2/3)", "success"),
-                                       (43, "Rust tests (Linux)", "success")]])
-    assert _record(repo, 4) == ["ledger: Linux workspace (hash:1/3) (job 23, tests [])"]
+    repo.run(4, "tree-b", "success", [[(41, "App tests (browser-1)", "success"),
+                                       (42, "App tests (browser-2)", "success"),
+                                       (43, "App (build, test and capture)", "success")]])
+    assert _record(repo, 4) == ["ledger: App tests (browser-1) (job 23, tests [])"]
 
 
 def _only_reads_results(job):
-    return all("uses" not in step and re.search(r"needs\.\w+\.result", str(step.get("env"))) for step in job["steps"])
+    return all("uses" not in step and (
+        re.search(r"needs\.\w+\.result", str(step.get("env")))
+        or (step.get("env") == {"NEEDS": "${{ toJSON(needs) }}"} and '.get("result")' in step["run"])
+    ) for step in job["steps"])
 
 
 def test_of_all_failed_ci_jobs_only_those_that_just_read_the_result_of_others_are_not_recorded():
     workflow = Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml"
-    jobs = YAML(typ="safe").load(workflow.read_text(encoding="utf-8-sig"))["jobs"].values()
+    jobs = []
+    for job in YAML(typ="safe").load(workflow.read_text(encoding="utf-8-sig"))["jobs"].values():
+        if "uses" in job:
+            called = workflow.parents[2] / job["uses"]
+            for part in YAML(typ="safe").load(called.read_text(encoding="utf-8-sig"))["jobs"].values():
+                jobs.append({**part, "name": f"{job['name']} / {part['name']}"})
+        else:
+            jobs.append(job)
     repo = Repo()
     repo.run(2, "tree-b", "failure", [[(200 + i, job["name"], "failure") for i, job in enumerate(jobs)]])
     repo.run(4, "tree-b", "success", [[(400 + i, job["name"], "success") for i, job in enumerate(jobs)]])
     record(repo, lambda job: "", "o/r", 4, NOW)
     recorded = {entry["check"] for entry in flaky_checks.records(sum(repo.comments.values(), []))}
-    assert {job["name"] for job in jobs} - recorded == {job["name"] for job in jobs if _only_reads_results(job)}
+    readers = {job["name"] for job in jobs if _only_reads_results(job)}
+    assert {job["name"] for job in jobs} - recorded == readers == flaky_checks.GATES

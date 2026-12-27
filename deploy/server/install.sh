@@ -705,8 +705,10 @@ bootstrap() {
         version=${file#lina-server-}
         version=${version%-linux-"$arch".tar.gz}
     else
-        # No pipe from curl: a reader that stops at the first tag would fail the pipe under pipefail.
-        releases=$(fetch "the list of releases" "https://api.github.com/repos/$repo/releases?per_page=1" --max-time 30)
+        # Read the whole response before looking for the first tag. Bash would drop NULs and turn [\0] into [].
+        releases=$(fetch "the list of releases" "https://api.github.com/repos/$repo/releases?per_page=1" --max-time 30 |
+            tr '\000' '?')
+        [[ ${releases//[$' \t\r\n']/} != '[]' ]] || die "no release is published yet for $repo"
         tag=$(awk -F'"' '/^ *"tag_name":/ { print $4; exit }' <<<"$releases")
         [[ -n $tag ]] || die "could not read the newest release of $repo"
         version=${tag#v}

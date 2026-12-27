@@ -143,6 +143,28 @@ const goalSidebar = (() => {
   }
   layer.addEventListener('scroll', place, true)
   window.addEventListener('resize', place)
+  // Desk scrolls under the rail. Pins float over both strips, and related work can stay open across an automatic fold.
+  function placeName() {
+    const button = document.activeElement
+    if (!button?.matches(':is(.g-mini, .g-strip) button[aria-label]')) return
+    const beside = (menu) => {
+      const at = button.getBoundingClientRect()
+      const box = menu.getBoundingClientRect()
+      const clip = menu.closest('.deskSide, main')?.getBoundingClientRect()
+      return Math.max(at.top, box.top, clip?.top ?? 0) < Math.min(at.bottom, box.bottom, clip?.bottom ?? innerHeight)
+    }
+    const menus = [...document.querySelectorAll('.deskMenu, .g-pins:popover-open')]
+    // Only the longer profile and strip names reach the edge of the folded list.
+    if (button.closest('.g-strip, .g-end') && layer.querySelector('.g-strip')) {
+      const detail = layer.querySelector('.g-detail:not([hidden])')
+      if (detail) menus.push(detail)
+    }
+    button.toggleAttribute('data-beside', menus.some(beside))
+  }
+  layer.addEventListener('focusin', placeName)
+  layer.addEventListener('toggle', placeName, true)
+  document.addEventListener('scroll', placeName, true)
+  window.addEventListener('resize', placeName)
   const scroller = () => layer.querySelector('.g-scroll') ?? layer.querySelector('.g-detail')
   function showLinks(id) {
     clearMarks()

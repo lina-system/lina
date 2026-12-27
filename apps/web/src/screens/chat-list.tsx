@@ -214,6 +214,26 @@ export function AppSidebar({ rail: wide = true, action = <SearchButton /> }: { r
     setRecent(null);
   };
   useTopEscape(!!recent, dismissRecent);
+  // The list covers the place where an icon level with it, here or in the folded goal list, shows its name.
+  useLayoutEffect(() => {
+    const list = bar.current?.querySelector(".recent-tabs");
+    if (!list) return;
+    const mark = () => {
+      const at = document.activeElement!.getBoundingClientRect(), box = list.getBoundingClientRect();
+      list.toggleAttribute("data-beside", at.top < box.bottom && at.bottom > box.top && at.right < box.right);
+    };
+    mark();
+    document.addEventListener("focusin", mark);
+    // The focus can scroll its icon into view after it lands.
+    document.addEventListener("scroll", mark, true);
+    window.addEventListener("resize", mark);
+    return () => {
+      document.removeEventListener("focusin", mark);
+      document.removeEventListener("scroll", mark, true);
+      window.removeEventListener("resize", mark);
+    };
+    // A new message can move the agents, and a new title can change the list's size.
+  }, [recent, model]);
   const name = (address: string) => {
     const route = parse(address);
     if (route.name === "talk") return model.names.get(route.id) ?? W.talk;

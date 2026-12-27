@@ -127,8 +127,7 @@ impl Drop for Port {
 }
 
 /// Carries the owner's requests to the run's server for as long as it is polled; the drive drops it when the run
-/// ends, which ends every request still being carried. It returns early only when it can carry nothing more: no HTTP
-/// client, or the claim no longer holds the run.
+/// ends, which ends every request still being carried. It returns early only when it has no HTTP client.
 pub async fn carry(
     core: &Core,
     held: Held,
@@ -168,10 +167,7 @@ pub async fn carry(
                 carrying.push(answer(core, &client, held, &target, group, secrets, ask))
             }
             Ok(Next::Idle) => {}
-            Ok(Next::Stale) => {
-                while carrying.next().await.is_some() {}
-                return;
-            }
+            // Also a refused claim: a late renewal gives it back, and a run that is lost is stopped by the poll.
             Err(_) => drain_for(&mut carrying, PAUSE).await,
         }
     }
@@ -917,6 +913,34 @@ mod tests {
             !owned(port.number(), group).await,
             "nothing listens any more"
         );
+    }
+
+    /// A renewal that comes late gives the run its lease back, so one refusal must not end its preview.
+    #[tokio::test]
+    async fn a_run_refused_while_its_lease_had_run_out_is_offered_again() {
+        let (asked, mut asks) = tokio::sync::mpsc::unbounded_channel();
+        let router = axum::Router::new().fallback(async move || {
+            asked.send(()).unwrap();
+            axum::http::StatusCode::CONFLICT
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // The same listener stands in for the run's server: it belongs to this process's group.
+        let port = listener.local_addr().unwrap().port();
+        let core = Core::new(&format!("http://127.0.0.1:{port}"), "test".into()).unwrap();
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        let led = OnceLock::from(rustix::process::getpgrp());
+        let held = Held {
+            run: Uuid::new_v4(),
+            claim: Uuid::new_v4(),
+        };
+        let twice = async {
+            asks.recv().await.unwrap();
+            asks.recv().await.unwrap();
+        };
+        tokio::select! {
+            () = carry(&core, held, Target::Host { port }, &led, &[]) => panic!("the offer ended at the first refusal"),
+            asked = tokio::time::timeout(Duration::from_secs(60), twice) => asked.expect("asked only once"),
+        }
     }
 
     #[test]

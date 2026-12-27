@@ -39,7 +39,7 @@ public/        service worker, manifest, fonts and icons
 - **`?source=synthetic` shows the app without a core.** Without it, the dev and preview servers pass API calls to `LINA_CORE_URL`, or to the default in `vite.config.ts`.
 - **Unit tests read Korean.** `src/test-setup.ts` sets the browser language to Korean. Set `LINA_TEST_CLOCK=HH:MM` to run them at a fixed time of day.
 - **A new spec runs at three sizes.** `playwright.config.ts` runs it wide, wide in dark and on a phone; WebKit takes only the files it names. Use `phoneViewport` from `tests/helpers.ts` where the layouts differ.
-- **Specs that need a core skip themselves without one.** [Mock gateway](../../docs/core/mock.md#browser-specs-that-need-a-core) lists the script and setup each one needs.
+- **Specs that need a core skip themselves without one.** [Mock gateway](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/mock.md#browser-specs-that-need-a-core) lists the script and setup each one needs.
 - **`tests/numbered-reply.spec.ts` and `tests/oauth.spec.ts` do not skip.** They start a core with `cargo test`, so a full Playwright run needs Rust and the test database too.
 
 ## ANTI-PATTERNS

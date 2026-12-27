@@ -45,8 +45,9 @@ describe("a run", () => {
     runDir = await fs.mkdtemp(path.join(os.tmpdir(), "host-run-"));
   });
   after(async () => {
-    await browser.close();
-    await gate.stop();
+    // Unset when `before` failed; the servers must still close, or the test process never ends.
+    await browser?.close();
+    await gate?.stop();
     server.close();
     await fs.rm(runDir, { recursive: true, force: true });
   });

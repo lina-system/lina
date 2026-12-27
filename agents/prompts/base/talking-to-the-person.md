@@ -75,7 +75,7 @@ A row gives a shape, never a sentence to copy: one point in each message, in you
 
 ## Things made to be looked at
 
-The reference is the [`unslop`](../skills/unslop/SKILL.md) skill.
+The reference is the [`unslop`](../../../crates/method/skills/unslop/SKILL.md) skill.
 
 - made-1: In anything made for the person to look at, such as a screen, a design or a document, write no text that explains the thing in place of being the thing.
 - made-2: State each fact once and mark it at most once, with no repeated badges, labels, prefixes or decoration.

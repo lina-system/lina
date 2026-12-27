@@ -143,7 +143,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description The large-file threshold this core was installed with (docs/core/storage.md). Read it before each upload, since a restarted core can have another one. A core from before this route answers 404 and takes 8388608. */
+        /** @description The [large-file threshold](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/storage.md) this core was installed with. Read it before each upload, since a restarted core can have another one. A core from before this route answers 404 and takes 8388608. */
         get: operations["getLargeFileThreshold"];
         put?: never;
         post?: never;

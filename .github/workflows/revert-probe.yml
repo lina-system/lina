@@ -1,0 +1,37 @@
+name: Revert probe
+
+# A successful probe must never count as a manual CI run for release.
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Full commit SHA to check
+        type: string
+        required: true
+      probe_job:
+        description: Job display name from the failed run
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Probe
+    if: inputs.target && inputs.probe_job && !contains(fromJSON('["Quick lint","Quick app types"]'), inputs.probe_job)
+    # The reusable workflow declares this permission for its skipped detect job.
+    # The selected job inherits only ci.yml's contents: read.
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/ci.yml
+    with: &probe-inputs
+      target: ${{ inputs.target }}
+      probe_job: ${{ inputs.probe_job }}
+
+  quick-proof:
+    name: Quick proof
+    if: inputs.target && contains(fromJSON('["Quick lint","Quick app types"]'), inputs.probe_job)
+    uses: ./.github/workflows/quick.yml
+    with: *probe-inputs

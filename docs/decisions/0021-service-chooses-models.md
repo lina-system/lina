@@ -22,8 +22,8 @@ The core must record the model behind every call so that a fault can be traced. 
 
 When an account reaches its limit, work should continue on another account of the same provider that the person has allowed. It must not [repeat finished acts](0015-check-before-retry.md). Today a worker run [waits for the limit to reset](../core/goals.md#runs-at-a-usage-limit).
 
-The web app has no page for choosing a model. The API still lets an owner device [set models](../core/model-uses.md#change-the-goal-entry) for agents, goals, reply checks and subagents. A later change must not bring that choice back into the app.
+The web app has no page for choosing a model. The API still lets an owner device [set models](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/model-uses.md#change-the-goal-entry) for agents, goals, reply checks and subagents. A later change must not bring that choice back into the app.
 
-The two routes are not in the code yet. Connecting a subscription is planned for 0.2.0 and is not built either. The runtime [has no provider sign-in](../core/engine.md#process-isolation-and-lina-entry) and reaches models only through the gateway. Before release, someone must check which connections each provider permits for business use. Whether a person can switch routes is undecided.
+The two routes are not in the code yet. Connecting a subscription is planned for 0.2.0 and is not built either. The runtime [has no provider sign-in](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md#process-isolation-and-lina-entry) and reaches models only through the gateway. Before release, someone must check which connections each provider permits for business use. Whether a person can switch routes is undecided.
 
 The day record is the one exception. There the person chooses [where processing happens](0022-external-processing-is-a-choice.md).

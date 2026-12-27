@@ -19,7 +19,9 @@ CREATE FUNCTION talk.lowest(x int) RETURNS int LANGUAGE sql AS $$ SELECT x $$;
 
 
 def tree(tmp_path: Path, files: dict[str, str], allowlist: str = "", migrations: dict[str, str] | None = None) -> Path:
-    for rel, text in {**{f"storage/postgres/migrations/{k}": v for k, v in (migrations or {"0001_a.sql": MIGRATION}).items()},
+    if migrations is None:
+        migrations = {"0001_a.sql": MIGRATION}
+    for rel, text in {**{f"storage/postgres/migrations/{k}": v for k, v in migrations.items()},
                       **files, ".github/domain-boundary-allowlist.txt": allowlist}.items():
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / rel).write_text(text, encoding="utf-8")
@@ -209,6 +211,28 @@ def test_sql_values_comments_and_escapes_do_not_hide_or_invent_a_crossing(tmp_pa
 
 def crossings(out: str) -> list[str]:
     return [line.removeprefix("new crossing: ") for line in out.splitlines() if line.startswith("new")]
+
+
+def test_rust_sql_without_migrations_keeps_counts_and_detects_new_objects(tmp_path: Path) -> None:
+    repo = tree(tmp_path, {GOALS: (
+        'const A: &str = "SELECT * FROM talk.messages";\n'
+        'const B: &str = "SELECT * FROM talk.messages";\n'
+        'const C: &str = "DELETE FROM capture.originals";\n'
+        'const D: &str = "SELECT world.is_enabled()";\n'
+    )}, allowlist=f"{GOALS} read talk.messages\n", migrations={})
+    code, out = run(repo)
+    assert code == 1 and crossings(out) == [
+        f"{GOALS} call world.is_enabled",
+        f"{GOALS} read talk.messages (allowlist has 1, code has 2)",
+        f"{GOALS} write capture.originals",
+    ], out
+
+
+def test_live_migrations_extend_rust_sql_coverage(tmp_path: Path) -> None:
+    repo = tree(tmp_path, {GOALS: 'const Q: &str = "SELECT * FROM talk.messages JOIN talk.notes USING (id)";\n'},
+                migrations={"0001_a.sql": "CREATE TABLE talk.notes (id bigint);"})
+    code, out = run(repo)
+    assert code == 1 and crossings(out) == [f"{GOALS} read talk.messages", f"{GOALS} read talk.notes"], out
 
 
 @pytest.mark.parametrize(("file", "source", "finding"), [

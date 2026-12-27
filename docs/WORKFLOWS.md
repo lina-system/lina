@@ -95,4 +95,4 @@ The agents module owns shared behavior rules and worker role instructions. The c
 
 A playbook combines a target (constraints to preserve) and a method (how far to go and where to stop), so new request combinations do not need new documents. A tool performs one action, a skill explains how to apply tools, and a work kit bundles the means and limits to prove one class of outcome. Opening a scenario card starts no work, and changing the agent leaves completion and approval criteria intact. Today's date, companions, approvals, and confirmation numbers stay in the run record, and personal accounts stay in owner settings.
 
-Authoring principles, kit splitting rules, and declarative Scenario Studio rules live in the [Larnax guide](../toolbox/LIBRARY-GUIDE.md).
+Authoring principles, kit splitting rules, and declarative Scenario Studio rules live in the [Larnax guide](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/LIBRARY-GUIDE.md).

@@ -1,27 +1,3 @@
 {
-  "0.1.0": [
-    "Icarus | Sessions, workers and recovery (0.1.0)",
-    "Moirai | Source memory, recall and learning (0.1.0)",
-    "Cradle | Events, relationships and private experience (0.1.0)",
-    "Core | Goals, authority and commitments (0.1.0)",
-    "Larnax | Methods and verified local work (0.1.0)",
-    "Agents | Conversation, routing and collaboration (0.1.0)",
-    "Moirai and Mnemosyne | Correction, continuity and restore (0.1.0)",
-    "Mnemosyne | Connected graph with Neo4j (0.1.0)",
-    "Core | Failure stop, restart and upgrade (0.1.0)",
-    "LINA | Live World and standalone acceptance (0.1.0)",
-    "App | Conversation, goals and Desk (0.1.0)",
-    "App | First use, settings and notifications (0.1.0)",
-    "Runtime | Nodes and external workers (0.1.0)",
-    "Operations | Install, backup and upgrade (0.1.0)"
-  ],
-  "0.2.0": [
-    "Cradle | Live World, feelings and tastes (0.2.0)",
-    "Channels | Reading and sending for the person (0.2.0)",
-    "App | Built apps, reports and goal screens (0.2.0)",
-    "Goals | Standing duties, operations and scenarios (0.2.0)",
-    "Moirai | Memory across sessions and in the app (0.2.0)",
-    "Feed | News for the person (0.2.0)",
-    "Access | Outside services, sites and subscriptions (0.2.0)"
-  ]
+  "first_release": "First release"
 }

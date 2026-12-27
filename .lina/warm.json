@@ -1,8 +1,6 @@
 {
   "version": 1,
   "commands": [
-    ["cargo", "build", "--locked", "-p", "lina-core", "--tests"],
-    ["bun", "install", "--frozen-lockfile", "--cwd", "agent-runtime"],
     ["npm", "ci", "--prefix", "apps", "--no-audit", "--no-fund"]
   ]
 }

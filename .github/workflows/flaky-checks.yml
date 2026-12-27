@@ -6,7 +6,7 @@ name: Flaky checks
 # never a pull request's code.
 
 on:
-  workflow_run:
+  workflow_run: # zizmor: ignore[dangerous-triggers]
     workflows: [CI]
     types: [completed]
 
@@ -29,7 +29,7 @@ jobs:
       contents: read
       issues: write
     steps:
-      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # untagged (actions/checkout#2537)
         with:
           sparse-checkout: scripts/ci/flaky_checks.py
           sparse-checkout-cone-mode: false

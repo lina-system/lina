@@ -1,18 +1,19 @@
 """Merge gates for a pull request: Automated review, Linked issue, trunk CI, and Manifesto freeze.
 
     python3 scripts/ci/codex_review_gate.py --repo owner/name [--trunk dev|main] (--pr 123 | --all) [--dry-run]
-    python3 scripts/ci/codex_review_gate.py --repo owner/name [--trunk dev|main] --merge-group <head_ref> --sha <sha>
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
 import time
 from collections import namedtuple
+from datetime import datetime
 from typing import Any
 
 CODEX_BOT = "chatgpt-codex-connector[bot]"
@@ -24,6 +25,12 @@ TRUNK_CONTEXTS = ("dev green", "main green")
 # The trunk's name before the switch to main. Its push runs keep that name after the rename.
 FORMER_TRUNK = "dev"
 CI_WORKFLOW = ".github/workflows/ci.yml"
+RETRY_GRACE_SECONDS = 10 * 60
+INVESTIGATED_CONTEXT = "Retry investigated"
+QUICK_PR_CHECKS = {
+    "Quick lint": "Lint",
+    "Quick app types": "App (build, test and capture)",
+}
 FIX_LABELS = frozenset({"dev-red-fix", "main-red-fix"})
 APPROVED_LABELS = frozenset({"dev-red-approved", "main-red-approved"})
 FREEZE_CONTEXT = "Manifesto freeze"
@@ -47,16 +54,11 @@ _TITLE = re.compile(r"!\[P[0-3] Badge\][^\n]*?(?:</sub>)+\s*(.+?)\s*\*\*")
 _STATE = re.compile(r"<!--\s*codex-review-state:v1\s*(\{.*?\})\s*-->", re.DOTALL)
 _NO_MAJOR = re.compile(r"(?:\bno|n[’']t find any) major issues", re.IGNORECASE)
 _BRANCH_ISSUE = re.compile(r"^[a-z]+/(\d+)-")
-_QUEUE_REF = re.compile(r"^(?:refs/heads/)?gh-readonly-queue/[^/]+/pr-(\d+)-[0-9a-f]+$")
 _HTTP_STATUS = re.compile(r"HTTP (\d{3})")
 
 _CLOSING_QUERY = (
     "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {"
-    " pullRequest(number: $number) { mergeQueueEntry { headCommit { oid } } closingIssuesReferences(first: 50) { nodes { number state repository { nameWithOwner } } } } } }"
-)
-_QUEUE_QUERY = (
-    'query($owner: String!, $name: String!, $trunk: String!) { repository(owner: $owner, name: $name) {'
-    ' mergeQueue(branch: $trunk) { entries(first: 100) { nodes { pullRequest { number } headCommit { oid } } } } } }'
+    " pullRequest(number: $number) { closingIssuesReferences(first: 50) { nodes { number state repository { nameWithOwner } } } } } }"
 )
 
 Status = namedtuple("Status", "state description")
@@ -134,6 +136,28 @@ def freeze_status(files: list[dict[str, Any]], labels: frozenset[str], owner_lab
         return Status("failure", _limit(f"Files are frozen: missing owner approval record for {' and '.join(absent)} on this revision"))
     return Status("success", _limit(f"Owner approval recorded for {' and '.join(needed)} on this revision"))
 
+def _check_times(check: dict[str, Any]) -> tuple[datetime, datetime] | None:
+    try:
+        started = datetime.strptime(check.get("started_at"), "%Y-%m-%dT%H:%M:%SZ")
+        completed = datetime.strptime(check.get("completed_at"), "%Y-%m-%dT%H:%M:%SZ")
+    except (TypeError, ValueError):
+        return None
+    return (started, completed) if started <= completed else None
+
+def _superseded_cancellation(check: dict[str, Any], passed: list[dict[str, Any]]) -> bool:
+    if check.get("conclusion") != "cancelled" or check.get("status") != "completed":
+        return False
+    # A label change can restart a check in a different suite on the same head.
+    identity = ("head_sha", "app_id", "name")
+    if not all(check.get(k) for k in identity) or not (old := _check_times(check)):
+        return False
+    for run in passed:
+        if any(run.get(k) != check[k] for k in identity):
+            continue
+        if (new := _check_times(run)) and new[0] > old[0] and new[1] > old[1]:
+            return True
+    return False
+
 def dev_green_status(dev_run: dict[str, Any] | None, dev_red: frozenset[str], labels: frozenset[str],
                      head_checks: list[dict[str, Any]], owner_approved: bool = False, *, trunk: str) -> Status:
     if dev_run is None:
@@ -145,20 +169,18 @@ def dev_green_status(dev_run: dict[str, Any] | None, dev_red: frozenset[str], la
     if owner_approved and labels & APPROVED_LABELS:
         return Status("success", _limit(f"Owner approved merging while {trunk} is red at {at} ({reds})"))
     if FIX_LABELS.isdisjoint(labels):
-        return Status("pending", _limit(f"{trunk} is red at {at} ({reds}); only a '{trunk}-red-fix' PR merges"))
+        state = "failure" if trunk == "main" else "pending"
+        return Status(state, _limit(f"{trunk} is red at {at} ({reds}); only a '{trunk}-red-fix' PR merges"))
     checks = [c for c in head_checks if c.get("name") != GATE_JOB]
-    if added := sorted({c["name"] for c in checks if c.get("conclusion") in RED} - dev_red):
+    passed = [c for c in checks if c.get("status") == "completed" and c.get("conclusion") == "success"]
+    head_red = {c["name"] for c in checks if c.get("conclusion") in RED and not _superseded_cancellation(c, passed)}
+    if added := sorted(head_red - dev_red):
         return Status("failure", _limit("Adds red: " + ", ".join(added)))
     if any(c.get("status") != "completed" for c in checks):
         return Status("pending", f"Waiting for this fix's checks; {trunk} is red at {at}")
-    if fixed := sorted(dev_red & {c["name"] for c in checks if c.get("conclusion") == "success"}):
+    if fixed := sorted((dev_red - head_red) & {c["name"] for c in passed}):
         return Status("success", _limit(f"Fixes {trunk}'s red: " + ", ".join(fixed)))
     return Status("failure", _limit(f"Fixes none of {trunk}'s red at {at}: {reds}"))
-
-def queue_pull_request(head_ref: str) -> int:
-    if not (match := _QUEUE_REF.match(head_ref or "")):
-        raise ValueError(f"not a merge queue ref: {head_ref!r}")
-    return int(match.group(1))
 
 def _call_gh(*args: str) -> str:
     return subprocess.run(["gh", *args], check=True, capture_output=True, text=True, encoding="utf-8", timeout=GH_TIMEOUT_S).stdout
@@ -239,18 +261,97 @@ def former_trunk_run(repo: str) -> dict[str, Any] | None:
         return None
     return max(same, key=lambda run: int(run.get("run_number") or 0))
 
+def _retry_overdue(repo: str, run: dict[str, Any]) -> bool:
+    if os.environ.get("INVESTIGATED_RUN_ID") == str(run["id"]):
+        return True
+    ended = datetime.fromisoformat(run["updated_at"].replace("Z", "+00:00"))
+    if time.time() - ended.timestamp() >= RETRY_GRACE_SECONDS:
+        return True
+    return f"{INVESTIGATED_CONTEXT} {run['id']}" in _latest_posted(repo, run["head_sha"])
+
+
+def _record_investigation(repo: str, target_url: str) -> bool:
+    """Mark the failed commit, so that refreshes without this run's environment reach the same verdict."""
+    run_id = os.environ.get("INVESTIGATED_RUN_ID")
+    if not run_id:
+        return True
+    status = Status("success", "The investigation of this failed run has ended")
+    try:
+        post_status(repo, os.environ["INVESTIGATED_SHA"], f"{INVESTIGATED_CONTEXT} {run_id}", status, target_url)
+    except _GH_ERRORS as exc:
+        _log_gh_failure(exc)
+        return False
+    return True
+
+
+def _main_verdict(repo: str, workflow: str, pushes: dict[str, Any], event: str = "push") -> dict[str, Any] | None:
+    """Walk push order, not completion order. A first failure awaits its failed-job retry."""
+    page = 1
+    while True:
+        runs = pushes["workflow_runs"]
+        for current in runs:
+            run = current
+            attempt = int(run.get("run_attempt") or 1)
+            path = f"repos/{repo}/actions/runs/{run['id']}/attempts"
+            while attempt:
+                if run["status"] == "completed":
+                    end = run["conclusion"]
+                    if end == "success" or end == "startup_failure":
+                        return run
+                    if end == "failure":
+                        # A retry cancelled before any job started leaves the first failure standing.
+                        if attempt >= 2 or (current["status"] == "completed" and _retry_overdue(repo, current)):
+                            return run
+                    elif gh_json(f"{path}/{attempt}/jobs?per_page=1")["total_count"]:
+                        # A superseded waiting push has no jobs. An interrupted job blocks immediately.
+                        return run
+                # A manual retry can start after a cancellation on the very first attempt.
+                attempt -= 1
+                if attempt:
+                    run = gh_json(f"{path}/{attempt}")
+        # Full CI replaces intermediate waiting pushes. Look past a whole page of them.
+        if not runs or page * 20 >= pushes.get("total_count", len(runs)):
+            return None
+        page += 1
+        pushes = gh_json(f"repos/{repo}/actions/workflows/{workflow}/runs?branch=main&event={event}&per_page=20&page={page}")
+
+
+def _latest_verdict(repo: str, workflow: str, pushes: dict[str, Any]) -> dict[str, Any] | None:
+    """A run started on main, by hand or by main_tip.py, decides like the run of a push. The newer verdict counts."""
+    event = "workflow_dispatch"
+    started = gh_json(f"repos/{repo}/actions/workflows/{workflow}/runs?branch=main&event={event}&per_page=20")
+    found = (_main_verdict(repo, workflow, pushes), _main_verdict(repo, workflow, started, event))
+    return max(filter(None, found), key=lambda run: int(run.get("run_number") or 0), default=None)
+
+
 def latest_dev_run(repo: str, trunk: str) -> tuple[dict[str, Any] | None, frozenset[str]]:
     pushes = gh_json(f"repos/{repo}/actions/workflows/ci.yml/runs?branch={trunk}&event=push&per_page=20")
     if trunk == "main" and not pushes["workflow_runs"] and pushes.get("total_count") == 0:
         return former_trunk_run(repo), frozenset()
+    if trunk == "main":
+        full = _latest_verdict(repo, "ci.yml", pushes)
+        quick = _latest_verdict(repo, "quick.yml", gh_json(
+            f"repos/{repo}/actions/workflows/quick.yml/runs?branch=main&event=push&per_page=20"))
+        failures = [run for run in (full, quick) if run and run["conclusion"] != "success"]
+        if failures:
+            red = frozenset(QUICK_PR_CHECKS.get(job, job) if run is quick else job
+                            for run in failures for job in _red_jobs(repo, run, pinned=True))
+            return failures[0], red
+        return (full if quick else None), frozenset()
     run = pick_dev_run(pushes["workflow_runs"])
     if run is None or run.get("conclusion") == "success":
         return run, frozenset()
+    return run, _red_jobs(repo, run)
+
+
+def _red_jobs(repo: str, run: dict[str, Any], *, pinned: bool = False) -> frozenset[str]:
     attempt = int(run.get("run_attempt") or 1)
     suffix = f"/attempts/{attempt - 1}/jobs" if run.get("status") != "completed" and attempt > 1 else "/jobs"
+    if pinned:
+        suffix = f"/attempts/{attempt}/jobs"
     out = _gh("api", "--paginate", f"repos/{repo}/actions/runs/{run['id']}{suffix}?per_page=100",
               "--jq", ".jobs[] | select(.conclusion != null) | [.name, .conclusion] | @tsv")
-    return run, frozenset(name for name, _, conclusion in (line.partition("\t") for line in out.splitlines()) if conclusion in RED)
+    return frozenset(name for name, _, conclusion in (line.partition("\t") for line in out.splitlines()) if conclusion in RED)
 
 def _owner_labels(repo: str, pr: int, wanted: frozenset[str]) -> dict[str, dict[str, Any]]:
     """Keep the current admin's event so a new review round has a distinct identity."""
@@ -319,22 +420,9 @@ def _frozen_touched_from_trees(repo: str, base_sha: str, head_sha: str) -> list[
     return sorted(path for path in FROZEN_PATHS if base_tree.get(path) != head_tree.get(path))
 
 
-def _queue_matches(repo: str, head: str, queued: str, documents: frozenset[str]) -> bool:
-    """The queue can merge newer base text into a document after the owner read it."""
-    parents = gh_json(f"repos/{repo}/git/commits/{queued}")["parents"]
-    if len(parents) != 2 or parents[1]["sha"] != head:
-        return False
-    editions = []
-    for sha in (head, queued):
-        tree = gh_json(f"repos/{repo}/git/trees/{sha}?recursive=1")
-        if tree["truncated"]:
-            return False
-        editions.append({row["path"]: (row["mode"], row["sha"]) for row in tree["tree"]
-                         if FROZEN_PATHS.get(row["path"]) in documents})
-    return editions[0] == editions[1]
-
 def _head_check_runs(repo: str, sha: str) -> list[dict[str, Any]]:
-    return _gh_ndjson("--paginate", f"repos/{repo}/commits/{sha}/check-runs?per_page=100", "--jq", ".check_runs[] | {name, status, conclusion}")
+    return _gh_ndjson("--paginate", f"repos/{repo}/commits/{sha}/check-runs?per_page=100",
+                      "--jq", ".check_runs[] | {name, status, conclusion, head_sha, app_id: .app.id, started_at, completed_at}")
 
 def _emit_and_post(repo: str, number: int, sha: str, context: str, status: Status,
                    target_url: str, dry_run: bool, skip_post: bool = False) -> bool:
@@ -359,12 +447,12 @@ def _publish(repo: str, number: int, sha: str, statuses: dict[str, Status], post
                 break
     return ok
 
-def judge(repo: str, pr: int, dev: tuple[dict[str, Any] | None, frozenset[str]], queue_sha: str = "", *, trunk: str) -> tuple[
-    dict[str, Any], dict[str, Status] | None, tuple[frozenset[str], list[dict[str, Any]], bool, str]
+def judge(repo: str, pr: int, dev: tuple[dict[str, Any] | None, frozenset[str]], *, trunk: str) -> tuple[
+    dict[str, Any], dict[str, Status] | None, tuple[frozenset[str], list[dict[str, Any]], bool]
 ]:
     pull = gh_json(f"repos/{repo}/pulls/{pr}")
     if pull.get("state") != "open" or pull.get("merged"):
-        return pull, None, (frozenset(), [], False, "")
+        return pull, None, (frozenset(), [], False)
     head_sha = pull["head"]["sha"]
     labels = frozenset(label["name"] for label in pull["labels"])
     checks = _head_check_runs(repo, head_sha)
@@ -383,12 +471,9 @@ def judge(repo: str, pr: int, dev: tuple[dict[str, Any] | None, frozenset[str]],
     approved = not APPROVED_LABELS.isdisjoint(owner_labels)
     details = _gh_graphql(repo, _CLOSING_QUERY, number=pr)["pullRequest"]
     closing = details["closingIssuesReferences"]["nodes"]
-    queued = ((details.get("mergeQueueEntry") or {}).get("headCommit") or {}).get("oid", "")
     freeze = freeze_status(freeze_files, labels, frozenset(owner_labels), recorded)
     if incomplete:
         freeze = Status("failure", "Incomplete pull request file list")
-    elif queue_sha and recorded and freeze.state == "success" and not _queue_matches(repo, head_sha, queue_sha, recorded):
-        freeze = Status("failure", "Queued document differs from the reviewed revision. Update the branch and review it again.")
     statuses = {
         **dict.fromkeys(TRUNK_CONTEXTS, dev_green_status(*dev, labels, checks, approved, trunk=trunk)),
         REVIEW_CONTEXT: review_status(
@@ -398,7 +483,7 @@ def judge(repo: str, pr: int, dev: tuple[dict[str, Any] | None, frozenset[str]],
         LINKED_CONTEXT: linked_issue_status(repo, pull["head"]["ref"], closing, labels),
         FREEZE_CONTEXT: freeze,
     }
-    return pull, statuses, (labels, checks, approved, queued)
+    return pull, statuses, (labels, checks, approved)
 
 def _sweep_all(repo: str, trunk: str, dry_run: bool, target_url: str) -> list[int]:
     missed: list[int] = []
@@ -418,87 +503,49 @@ def _sweep_all(repo: str, trunk: str, dry_run: bool, target_url: str) -> list[in
             continue
         if not _publish(repo, number, sha, dict.fromkeys(TRUNK_CONTEXTS, status), posted, target_url or pull["html_url"], dry_run):
             missed.append(number)
-    run, _ = latest_dev_run(repo, trunk)
-    if run is not None and run.get("conclusion") == "success":
-        queue = _gh_graphql(repo, _QUEUE_QUERY, trunk=trunk)["mergeQueue"]
-        entries = [(int(n["pullRequest"]["number"]), n["headCommit"]["oid"]) for n in queue["entries"]["nodes"] if n["headCommit"] is not None] if queue else []
-        for number, sha in entries:
-            try:
-                # History is newest first. An older pending status must not reopen a finished entry.
-                history = _gh_list(f"repos/{repo}/commits/{sha}/statuses?per_page=100")
-                posted = {item["context"]: Status(item["state"], item.get("description") or "")
-                          for item in reversed(history) if item.get("context") in TRUNK_CONTEXTS}
-                states = {item.state for item in posted.values()}
-                missing_alias = len(posted) < len(TRUNK_CONTEXTS) and states == {"success"}
-                if "pending" not in states and not missing_alias:
-                    continue
-                status = dev_green_status(*latest_dev_run(repo, trunk), frozenset(), [], False, trunk=trunk)
-            except _GH_ERRORS as exc:
-                _log_gh_failure(exc)
-                missed.append(number)
-                continue
-            if not _publish(repo, number, sha, dict.fromkeys(TRUNK_CONTEXTS, status), posted, target_url, dry_run):
-                missed.append(number)
     return missed
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Set the merge gate statuses.")
     parser.add_argument("--repo", required=True)
-    # Optional: the gate workflow runs this script from the default branch but its own YAML from a merge group, so a
-    # new argument must be accepted here before the workflow passes it.
     parser.add_argument("--trunk", default="main", choices=("dev", "main"),
                         help="The trunk the gates judge: the repository's default branch (default main).")
     which = parser.add_mutually_exclusive_group(required=True)
     which.add_argument("--pr", type=int)
-    which.add_argument("--all", action="store_true", help="Refresh both trunk statuses on open PRs and pending queue entries.")
-    which.add_argument("--merge-group", metavar="HEAD_REF", help="A merge queue ref; needs --sha.")
-    parser.add_argument("--sha", help="The merge queue commit to set the statuses on.")
+    which.add_argument("--all", action="store_true", help="Refresh both trunk statuses on open PRs.")
     parser.add_argument("--target-url", default="")
     parser.add_argument("--dry-run", action="store_true", help="Print the statuses, post nothing.")
     args = parser.parse_args(argv)
-    if args.merge_group and not args.sha:
-        parser.error("--merge-group needs --sha")
     try:
         if args.all:
+            recorded = args.dry_run or _record_investigation(args.repo, args.target_url)
             missed = _sweep_all(args.repo, args.trunk, args.dry_run, args.target_url)
             if missed:
                 print("Could not judge " + ", ".join(f"#{n}" for n in dict.fromkeys(missed)))
-            return 1 if missed else 0
-        numbers = [queue_pull_request(args.merge_group)] if args.merge_group else [args.pr]
+            return 0 if recorded and not missed else 1
         dev = latest_dev_run(args.repo, args.trunk)
     except _GH_ERRORS as exc:
         _log_gh_failure(exc)
         print(f"Could not read the open pull requests or {args.trunk}'s CI runs; judged none")
         return 1
-    missed = []
-    for number in numbers:
-        posted: dict[str, Status] = {}
-        try:
-            pull, statuses, facts = judge(args.repo, number, dev, args.sha if args.merge_group else "", trunk=args.trunk)
-            if statuses is not None:
-                labels, checks, approved, queued = facts
-                if not args.dry_run:
-                    posted = _latest_posted(args.repo, args.sha if args.merge_group else pull["head"]["sha"])
-                current = dev_green_status(*latest_dev_run(args.repo, args.trunk), labels, checks, approved, trunk=args.trunk)
-                statuses.update(dict.fromkeys(TRUNK_CONTEXTS, current))
-        except _GH_ERRORS as exc:
-            _log_gh_failure(exc)
-            missed.append(number)
-            continue
+    number = args.pr
+    try:
+        pull, statuses, facts = judge(args.repo, number, dev, trunk=args.trunk)
         if statuses is None:
             print(f"#{number} skipped: pull request is no longer open")
-            continue
-        target_sha = args.sha if args.merge_group else pull["head"]["sha"]
-        # A withdrawal after enqueue must reach the separate commit the queue is waiting on.
-        if not args.merge_group and queued and statuses[FREEZE_CONTEXT].state == "failure":
-            if not _emit_and_post(args.repo, number, queued, FREEZE_CONTEXT, statuses[FREEZE_CONTEXT],
-                                  args.target_url or pull["html_url"], args.dry_run):
-                missed.append(number)
-        if not _publish(args.repo, number, target_sha, statuses, posted, args.target_url or pull["html_url"], args.dry_run):
-            missed.append(number)
-    if missed:
-        print("Could not judge " + ", ".join(f"#{n}" for n in dict.fromkeys(missed)))
-    return 1 if missed else 0
+            return 0
+        labels, checks, approved = facts
+        target_sha = pull["head"]["sha"]
+        posted = {} if args.dry_run else _latest_posted(args.repo, target_sha)
+        current = dev_green_status(*latest_dev_run(args.repo, args.trunk), labels, checks, approved, trunk=args.trunk)
+        statuses.update(dict.fromkeys(TRUNK_CONTEXTS, current))
+    except _GH_ERRORS as exc:
+        _log_gh_failure(exc)
+    else:
+        if _publish(args.repo, number, target_sha, statuses, posted, args.target_url or pull["html_url"], args.dry_run):
+            return 0
+    print(f"Could not judge #{number}")
+    return 1
 
 if __name__ == "__main__":
     sys.exit(main())

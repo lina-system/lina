@@ -1,7 +1,7 @@
 [workspace]
-members = ["core", "storage", "cognition-engine", "services/node", "services/telegram", "tests/mock-gateway"]
+members = ["core", "services/node", "services/telegram"]
 resolver = "3"
 
 # The one version of everything this repository ships (docs/development/versioning.md).
 [workspace.package]
-version = "0.1.0-alpha.2"
+version = "0.0.1"

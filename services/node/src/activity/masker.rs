@@ -1,6 +1,5 @@
 use super::Secret;
 use lina_core::goals::contract::activity::privacy;
-use lina_core::permissions::redact;
 
 pub(super) struct Masker {
     needles: Vec<(usize, Vec<u8>)>,
@@ -37,10 +36,10 @@ impl Masker {
     }
 
     fn exact(&self, text: &str, keep_partial: bool) -> String {
-        let mut exact = redact::Exact::labelled(
+        let mut exact = psyche_masking::Exact::labelled(
             self.needles
                 .iter()
-                .map(|(_, value)| (value.clone(), redact::SECRET.as_bytes().to_vec())),
+                .map(|(_, value)| (value.clone(), psyche_masking::SECRET.as_bytes().to_vec())),
         );
         let mut bytes = exact.push(text.as_bytes());
         if keep_partial {

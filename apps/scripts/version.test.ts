@@ -8,33 +8,38 @@ describe("the version a build reports (docs/development/versioning.md)", () => {
     expect(readVersion()).toMatch(VERSION_PATTERN);
   });
 
-  test("during the alpha a build reports the last alpha with .dev, never the next one", () => {
-    expect(buildVersion("0.1.0-alpha.3", { ...AT, tagged: true })).toBe("0.1.0-alpha.3");
-    expect(buildVersion("0.1.0-alpha.3", AT)).toBe("0.1.0-alpha.3.dev.4310+abc1234567");
-    expect(buildVersion("0.1.0-alpha.0", { tagged: false, commit: "abc1234567" })).toBe("0.1.0-alpha.0.dev+abc1234567");
-    expect(buildVersion("0.1.0-alpha.3")).toBe("0.1.0-alpha.3.dev");
-    expect(buildVersion("0.1.0-alpha.3", AT, "nightly.20261220")).toBe("0.1.0-alpha.3.nightly.20261220");
-    expect(() => buildVersion("0.1.0-alpha.3", AT, "rc.1")).toThrow(/no candidates/);
+  test.each(["0.0.1", "0.2.0", "1.0.0"])("builds lead to %s until its own tag", (release) => {
+    const tagged = { ...AT, tagged: true };
+    expect(buildVersion(release, tagged)).toBe(release);
+    expect(buildVersion(release, AT)).toBe(`${release}-dev.4310+abc1234567`);
+    expect(buildVersion(release, { tagged: false, commit: AT.commit })).toBe(`${release}-dev+abc1234567`);
+    expect(buildVersion(release)).toBe(`${release}-dev`);
+    expect(buildVersion(release, AT, "rc.1")).toBe(`${release}-rc.1`);
+    expect(buildVersion(release, AT, "nightly.20261220")).toBe(`${release}-nightly.20261220`);
+    expect(buildVersion(release, tagged, "nightly.20261220")).toBe(`${release}-nightly.20261220`);
+    expect(buildVersion(release, undefined, "rc.12")).toBe(`${release}-rc.12`);
   });
 
-  test("after the alpha a build reports the release it leads to with -dev, -rc or -nightly", () => {
-    expect(buildVersion("0.2.0", { ...AT, tagged: true })).toBe("0.2.0");
-    expect(buildVersion("0.2.0", AT)).toBe("0.2.0-dev.4310+abc1234567");
-    expect(buildVersion("0.2.0", { tagged: false, commit: "abc1234567" })).toBe("0.2.0-dev+abc1234567");
-    expect(buildVersion("0.2.0")).toBe("0.2.0-dev");
-    expect(buildVersion("0.2.0", AT, "rc.1")).toBe("0.2.0-rc.1");
-    expect(buildVersion("0.2.0", { ...AT, tagged: true }, "nightly.20261220")).toBe("0.2.0-nightly.20261220");
-    for (const bad of ["rc.0", "beta.1", "nightly.2026122", "dev.1"]) expect(() => buildVersion("0.2.0", undefined, bad)).toThrow(/LINA_PRERELEASE/);
+  test("only candidates and nightlies can override a build", () => {
+    for (const bad of ["rc.0", "rc.01", "beta.1", "nightly.2026122", "nightly.00261220", "daily.20261220", "dev.1"]) {
+      expect(() => buildVersion("0.0.1", undefined, bad)).toThrow(/LINA_PRERELEASE/);
+    }
+    expect(() => buildVersion("0.1.0-alpha.3", AT, "rc.1")).toThrow(/release/);
+    expect(() => buildVersion("0.0.1", { ...AT, count: "01" })).toThrow(/development/);
+    expect(() => buildVersion("0.0.1", { ...AT, commit: "bad+hash" })).toThrow(/development/);
   });
 
-  test("the release forms are 0.1.0-alpha.N and 0.M.P, nothing else", () => {
-    for (const good of ["0.1.0-alpha.0", "0.1.0-alpha.1", "0.1.0-alpha.12", "0.1.0", "0.1.1", "0.2.0", "0.10.12"]) expect(good).toMatch(VERSION_PATTERN);
-    for (const bad of ["0.0.1-alpha.1", "0.0.1-alpha.1.1", "0.0.3", "0.1.0-alpha.01", "0.1.0-alpha.1.1", "0.2.0-alpha.1", "0.1.0-rc.1", "0.1.0-alpha.3.dev.5+abc", "1.0.0", "0.01.0", "0.1.01", "0.0"]) expect(bad).not.toMatch(VERSION_PATTERN);
+  test("a release has three canonical numbers starting at 0.0.1", () => {
+    for (const good of ["0.0.1", "0.0.3", "0.1.0", "0.1.1", "0.2.0", "0.10.12", "1.0.0", "12.3.4"]) expect(good).toMatch(VERSION_PATTERN);
+    for (const bad of ["0.0.0", "0.0.1-alpha.1", "0.0.1-alpha.1.1", "0.1.0-alpha.2", "0.1.0-alpha.01", "0.1.0-alpha.1.1", "0.2.0-alpha.1", "0.1.0-rc.1", "0.1.0-alpha.3.dev.5+abc", "01.0.0", "0.01.0", "0.1.01", "0.0", "v0.0.1", "0.0.1+abc"]) {
+      expect(bad).not.toMatch(VERSION_PATTERN);
+      expect(() => buildVersion(bad, { ...AT, tagged: true })).toThrow(/release/);
+    }
     for (const good of ["rc.1", "rc.12", "nightly.20261220"]) expect(good).toMatch(PRERELEASE_PATTERN);
   });
 
   test("the workspace version is read from [workspace.package] only", () => {
-    expect(cargoVersion('[workspace]\nmembers = []\n\n[workspace.package]\nversion = "0.1.0-alpha.0"\n\n[x]\nversion = "9"\n')).toBe("0.1.0-alpha.0");
-    expect(cargoVersion('[package]\nversion = "0.1.0-alpha.0"\n')).toBeUndefined();
+    expect(cargoVersion('[workspace]\nmembers = []\n\n[workspace.package]\nversion = "0.0.1"\n\n[x]\nversion = "9"\n')).toBe("0.0.1");
+    expect(cargoVersion('[package]\nversion = "0.0.1"\n')).toBeUndefined();
   });
 });

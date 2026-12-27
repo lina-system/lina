@@ -29,7 +29,7 @@ Unofficial clients, reverse-engineered app APIs, and signing in to or operating 
 
 ## Conditions that lift the block
 
-All of these are needed. Record the evidence as [service review](../../toolbox/README.md#evidence-for-each-service) asks.
+All of these are needed. Record the evidence as [service review](https://github.com/lina-system/lina/blob/5075d9bb562b6fdd7488013d9ede10d3bce24775/toolbox/README.md#evidence-for-each-service) asks.
 
 1. KORAIL agrees in writing that LINA may use the integration, including requests made by an AI agent for a person and installations the owner hosts.
 2. LINA holds the versioned specification and the terms. They cover reservation, live seats and fares, payment deadline, cancellation terms, and lookup of the original transaction by a reference that survives a lost response.
@@ -39,7 +39,7 @@ All of these are needed. Record the evidence as [service review](../../toolbox/R
 
 ## What LINA already has and what is missing
 
-This table comes from reading the code at `c6a85b0fb`. One point has changed since then: a goal turn now gets its agent's MCP servers, but may only read through them ([MCP servers](../core/mcp.md), lina#856). Only two points were also run, against a fake service on the same machine: the engine sent one call twice after HTTP 404, 502 and 503, and it takes the read-only mark from the server.
+This table comes from reading the code at `c6a85b0fb`. One point has changed since then: a goal turn now gets its agent's MCP servers, but may only read through them ([MCP servers](https://github.com/lina-system/lina/blob/5075d9bb562b6fdd7488013d9ede10d3bce24775/docs/core/mcp.md), lina#856). Only two points were also run, against a fake service on the same machine: the engine sent one call twice after HTTP 404, 502 and 503, and it takes the read-only mark from the server.
 
 | Requirement | Existing mechanism | Missing |
 |---|---|---|

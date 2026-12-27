@@ -28,6 +28,6 @@ Public plans still describe the earlier scope:
 - The [roadmap](https://github.com/lina-system/lina/issues/1) keeps client apps separate, and the [acceptance test](https://github.com/lina-system/lina/issues/2219) runs through the API without them.
 - Support for [more named coding tools](https://github.com/lina-system/lina/issues/2077) has no target version.
 
-None of the three questions has been answered. LINA can already take a code task in its own Git storage to a [checked and merged pull request](../core/storage.md#current-storage-layout). This record found no evidence of a change to LINA itself that went from conversation to an upgraded server entirely in LINA. Whether 0.1.0 needs containers for work is undecided, and so is what happens if a promise is missed.
+None of the three questions has been answered. LINA can already take a code task in its own Git storage to a [checked and merged pull request](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/storage.md#current-storage-layout). This record found no evidence of a change to LINA itself that went from conversation to an upgraded server entirely in LINA. Whether 0.1.0 needs containers for work is undecided, and so is what happens if a promise is missed.
 
 A later change may move a feature between versions. It must keep this test of use.

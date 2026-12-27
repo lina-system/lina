@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 
-const paths = execFileSync("git", ["ls-files", "-z", "--", "engine", "crates/lina-core", "docs/core/engine.md", ".github/workflows/release.yml"], { encoding: "utf8" });
+const paths = execFileSync("git", ["ls-files", "-z", "--", "engine", "crates/lina-core", ".github/workflows/release.yml"], { encoding: "utf8" });
 let changed = 0;
 for (const file of paths.split("\0")) {
 	if (!/\.(?:[cm]?[jt]sx?|rs|md|yml|kdl)$/.test(file) && basename(file) !== "package.json" && file !== "engine/bun.lock") continue;

@@ -4,7 +4,7 @@ name: Nightly CI report
 # it when it passes (scripts/ci/nightly_issue.py, lina#2003, lina#2055). A workflow_run workflow runs the default branch's file and checks out only that script.
 
 on:
-  workflow_run:
+  workflow_run: # zizmor: ignore[dangerous-triggers]
     workflows: [CI, Release]
     types: [completed]
 
@@ -27,7 +27,7 @@ jobs:
       contents: read
       issues: write
     steps:
-      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # untagged (actions/checkout#2537)
         with:
           sparse-checkout: scripts/ci/nightly_issue.py
           sparse-checkout-cone-mode: false

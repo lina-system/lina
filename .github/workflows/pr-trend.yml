@@ -1,0 +1,42 @@
+name: Pull request CI trend
+
+on:
+  schedule:
+    - cron: '43 3 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  report:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: pr-ci-trend
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            .github/ci-stages.yml
+            scripts/ci/pr_trend.py
+            scripts/ci/flaky_checks.py
+            scripts/ci/nightly_issue.py
+
+      - name: Install the stage file reader
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pr-venv"
+          "$RUNNER_TEMP/pr-venv/bin/pip" install --quiet ruamel.yaml==0.18.16
+
+      - name: Report pull request CI and revert outcomes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: '"$RUNNER_TEMP/pr-venv/bin/python" -m scripts.ci.pr_trend'

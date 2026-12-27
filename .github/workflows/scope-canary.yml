@@ -1,0 +1,70 @@
+name: Scope Canary
+
+on:
+  # Only inspects completed push failures on the default branch; never checks out PR code.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: [CI]
+    branches: [main]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  detect:
+    name: Detect failed skippable lanes
+    if: >-
+      github.event.workflow_run.head_branch == github.event.repository.default_branch &&
+      github.event.workflow_run.path == '.github/workflows/ci.yml' &&
+      github.event.workflow_run.event == 'push' &&
+      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'timed_out')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      run_id: ${{ steps.inspect.outputs.run_id }}
+      lanes: ${{ steps.inspect.outputs.lanes }}
+    steps:
+      - id: inspect
+        name: Inspect failed jobs in main CI run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          lanes=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?filter=latest&per_page=100" |
+            jq -sc '
+              {
+                "CI script tests": "ci_scripts",
+                "Browser task suite": "browser",
+                "Browser service": "browser_service",
+                "LINA Helper (macOS)": "helper",
+                "App (build, test and capture)": "app",
+                "App glasses lens (simulator)": "glasses"
+              } as $lanes |
+              [.[].jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled")
+               | $lanes[.name] // empty] | unique')
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "lanes=$lanes" >> "$GITHUB_OUTPUT"
+
+  canary:
+    name: Scope Canary (${{ matrix.lane }})
+    needs: detect
+    if: needs.detect.outputs.lanes != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: ${{ fromJSON(needs.detect.outputs.lanes) }}
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+      pull-requests: write
+    uses: thisisjun786/design-map/.github/workflows/reusable-scope-canary.yml@2a935767973ed2a197b73e2ef9b2da1b78d09f30 # untagged
+    with:
+      design_map_ref: 2a935767973ed2a197b73e2ef9b2da1b78d09f30
+      failed_run_id: ${{ needs.detect.outputs.run_id }}
+      failed_lane: ${{ matrix.lane }}
+      classifier_cmd: 'EVENT_NAME=pull_request GITHUB_OUTPUT= python3 scripts/ci/classify_changes.py'
+      base_branch: main

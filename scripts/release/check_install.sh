@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# check_install.sh <folder with the archives and SHA256SUMS> <lina-mock-magpie binary> <folder with the previous release>
+# check_install.sh <folder with the archives and SHA256SUMS> <lina-mock-magpie binary> [previous release folder]
 #
 # Proves the one command on a clean machine: starts a throwaway systemd container with its own Docker, makes a plain
 # user, starts the mock gateway, runs install.sh as that user from the archive for this machine's architecture, and
@@ -12,16 +12,17 @@
 #   - on the same machine with that install removed, the previous release upgrades to this one with a backup first, and
 #     the printed restore command goes back to it (check_upgrade.sh).
 # The previous release's folder holds its archive for this machine and its SHA256SUMS, as published.
+# Without that folder, look up the predecessor with gh and jq on the build host.
+# Only a confirmed first release runs the clean install checks alone.
 # LINA_CHECK_NAME names the container, volume and image (default lina-install-check).
 set -euo pipefail
 
-if (($# != 3)); then
-    echo "usage: check_install.sh <folder with the archives and SHA256SUMS> <lina-mock-magpie binary> <folder with the previous release>" >&2
+if (($# != 2 && $# != 3)); then
+    echo "usage: check_install.sh <folder with the archives and SHA256SUMS> <lina-mock-magpie binary> [previous release folder]" >&2
     exit 2
 fi
 archives=$(cd "$1" && pwd)
 mock=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
-previous=$(cd "$3" && pwd)
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 case $(uname -m) in
@@ -39,6 +40,20 @@ name=${LINA_CHECK_NAME:-lina-install-check}
 answer="Hello from the install check's mock gateway."
 key=$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')
 tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+if (($# == 3)); then
+    previous=$(cd "$3" && pwd)
+else
+    version=${found[0]##*/lina-server-}
+    version=${version%-linux-"$arch".tar.gz}
+    tag=$(bash "$here/previous_release.sh" --github "v$version")
+    previous=
+    if [[ -n $tag ]]; then
+        previous="$tmp/previous"
+        gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$previous" \
+            --pattern "lina-server-${tag#v}-linux-$arch.tar.gz" --pattern SHA256SUMS
+    fi
+fi
 ready=0
 
 # The user's own systemd session: the container has no login, so name its runtime folder.
@@ -104,12 +119,12 @@ as_user systemctl --user show-environment >/dev/null 2>&1 || fail "the clean mac
 # --- inputs from the build, as a person would have them -------------------------------------------------------
 
 docker exec "$name" mkdir -p /check
-cp "$archives/SHA256SUMS" "${found[0]}" "$mock" "$here/check_install.mock.json" "$tmp/"
-tar -xzf "${found[0]}" -C "$tmp" --strip-components=1 --wildcards '*/install.sh'
-cp "$here/check_upgrade.sh" "$tmp/"
-docker cp "$tmp/." "$name:/check"
-docker cp "$previous" "$name:/previous"
-docker exec "$name" chmod -R a+rX /check /previous
+mkdir "$tmp/check"
+cp "$archives/SHA256SUMS" "${found[0]}" "$mock" "$here/check_install.mock.json" "$tmp/check/"
+tar -xzf "${found[0]}" -C "$tmp/check" --strip-components=1 --wildcards '*/install.sh'
+cp "$here/check_upgrade.sh" "$tmp/check/"
+docker cp "$tmp/check/." "$name:/check"
+docker exec "$name" chmod -R a+rX /check
 docker exec "$name" chmod a+x /check/"$(basename "$mock")"
 
 docker exec -d -u lina "$name" bash -c "exec /check/$(basename "$mock") /check/check_install.mock.json >/tmp/mock.out 2>&1"
@@ -124,7 +139,7 @@ done
 
 # install.sh arrives on stdin, as it does when piped from the README command.
 install() {
-    docker exec -i -u lina -e XDG_RUNTIME_DIR="/run/user/$uid" -e MAGPIE_API_KEY="$key" "$name" bash -s -- --from /check --gateway "$gateway" --model mock/mock --name Tester <"$tmp/install.sh"
+    docker exec -i -u lina -e XDG_RUNTIME_DIR="/run/user/$uid" -e MAGPIE_API_KEY="$key" "$name" bash -s -- --from /check --gateway "$gateway" --model mock/mock --name Tester <"$tmp/check/install.sh"
 }
 
 core=http://127.0.0.1:8642
@@ -183,6 +198,13 @@ expect "a serve flag in the env file reaches the core and survives another run"
 
 # --- the upgrade from the previous release ----------------------------------------------------------------------
 
+if [[ -z $previous ]]; then
+    echo "check_install: skipping upgrade for v$version because GitHub lists no earlier published release"
+    echo "check_install: passed for lina-server-*-linux-$arch"
+    exit 0
+fi
+docker cp "$previous" "$name:/previous"
+docker exec "$name" chmod -R a+rX /previous
 as_user systemctl --user disable --now --quiet lina-server
 as_user docker compose --env-file /home/lina/lina-server/env -f /home/lina/lina-server/store/compose.yaml down --volumes --timeout 30 >/dev/null 2>&1
 as_user rm -r /home/lina/lina-server /home/lina/.config/systemd/user/lina-server.service

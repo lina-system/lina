@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Fail when a part of the tree that came from another project has no row in docs/licenses.md, or when the files under
-the LINA Module License and the list of what it covers differ.
+the LINA Module License and the list of what it covers differ, or when its terms are not the approved text.
 
     python3 scripts/ci/check_ported_notices.py [--root <checkout>]
 """
@@ -8,6 +8,7 @@ the LINA Module License and the list of what it covers differ.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import re
 import subprocess
 import sys
@@ -22,10 +23,16 @@ MARKER = re.compile(r"\b(vendored|adapted|ported) from\b", re.IGNORECASE)
 SPDX = re.compile(r"SPDX-Licen[cs]e-Identifier:\s*([^\n]*?)\s*(?:-->|\*/)?\s*$", re.IGNORECASE)
 OWN = "LicenseRef-Sustainable-Use-1.0"
 # The second licence of LINA's own code: its identifier, its text and the list of what it covers.
-MODULE = "LicenseRef-LINA-Module-1.0"
-MODULE_TEXT = "LICENSES/LINA-Module-1.0.txt"
+MODULE = "LicenseRef-LINA-Module-1.1"
+MODULE_TEXT = "LICENSES/LINA-Module-1.1.txt"
+# The owner approved this exact text (lina#3117). Other terms need a new approval and a version of their own.
+MODULE_TEXT_SHA256 = "5500326fbe84eb89b52bb680097c5c9eafe66ef54c82522d5971d7a9e688436b"
 MODULE_LIST = "LICENSES/module-files.txt"
 MODULE_FOLDERS = ("cognition-engine/", "core/src/memory/", "core/src/world/", "world-engine/")
+# Folders that hold code of the two modules beside other code, each with its parts that are not theirs: a file or a folder
+# by its name without the extension. They are named here and not in MODULE_LIST, because the terms cover every file of a
+# folder that list names.
+MIXED_FOLDERS = {"core/src/application/": {"capture", "evaluation", "intake", "sessions", "upkeep"}}
 # Covered files that need no identifier: prompts and data, whose text is used as it is.
 MODULE_TEXTS = (".md", ".txt", ".json", ".jsonl")
 # Covered files must be LINA's own, so more wordings of an outside origin count there.
@@ -85,6 +92,8 @@ def check(root: Path) -> list[str]:
     for path in (MODULE_TEXT, MODULE_LIST):
         if not (root / path).is_file():
             errors.append(f"{path} is missing: it belongs to the LINA Module License")
+    if (root / MODULE_TEXT).is_file() and hashlib.sha256((root / MODULE_TEXT).read_bytes()).hexdigest() != MODULE_TEXT_SHA256:
+        errors.append(f"{MODULE_TEXT}: differs from the text the owner approved; restore it, or publish approved new terms as a new version")
     if (root / MODULE_LIST).is_file():
         folders, excluded = [], set()
         for line in (root / MODULE_LIST).read_text(encoding="utf-8").splitlines():
@@ -110,13 +119,19 @@ def check(root: Path) -> list[str]:
                 errors.append(f"{MODULE_LIST}: {path} is excluded, but no folder above it is covered")
             (module if kind == "covered" else excluded).add(path)
         errors.extend(f"{MODULE_LIST}: does not name the folder {f}" for f in MODULE_FOLDERS if f not in folders)
-        if not module:
+        # After the split all four folders are planned and empty. The first file
+        # in any of them restores the coverage requirement, even if excluded.
+        if not module and any(path.startswith(tuple(folders)) for path in tracked):
             errors.append(f"{MODULE_LIST}: names no covered file")
         for path in tracked:
             if path.startswith(tuple(folders)) and path not in module | excluded:
                 errors.append(f"{path}: new in a folder of the LINA Module License; add it to {MODULE_LIST} as covered, "
                               "or as excluded with a reason")
-    # The binaries of lina-server hold the covered code, so that archive carries the text and the list.
+            for folder, others in MIXED_FOLDERS.items():
+                if path.startswith(folder) and path not in module and path[len(folder):].split("/")[0].split(".")[0] not in others:
+                    errors.append(f"{path}: new in {folder}, which requires a licence decision; add it to {MODULE_LIST} "
+                                  "as covered, or name its part in MIXED_FOLDERS of this script")
+    # The server archive still carries the terms and list when all module folders are planned.
     own = {"lina-server": {MODULE_TEXT, MODULE_LIST}}
 
     carried, all_carried, release = {}, set(), root / RELEASE_LIST

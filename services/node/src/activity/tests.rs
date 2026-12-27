@@ -1,4 +1,3 @@
-use lina_core::permissions::redact;
 use lina_core::wire::frame::{CommandEnv, Effort, FromEngine, VERSION, decode};
 use lina_core::wire::session::{Act, Session};
 use serde_json::json;
@@ -419,7 +418,7 @@ fn credentials_and_payment_values_in_command_lines_and_answers_are_masked_once()
     for kept in ["1250", "2026-12-12", "2 passed"] {
         assert!(sent.contains(kept), "{kept} lost in {sent}");
     }
-    let twice = format!("{0}{0}", redact::SECRET);
+    let twice = format!("{0}{0}", psyche_masking::SECRET);
     assert!(!sent.contains(&twice));
     let masker = Masker::new(vec![secret("a", SECRET_A.as_bytes())]);
     let doubled = format!("{SECRET_A}{SECRET_A} and {SECRET_A}");
@@ -430,7 +429,7 @@ fn credentials_and_payment_values_in_command_lines_and_answers_are_masked_once()
     }
     assert_eq!(
         Masker::new(vec![secret("s", b"ab")]).mask("abab"),
-        redact::SECRET
+        psyche_masking::SECRET
     );
 }
 
@@ -476,7 +475,7 @@ fn a_secret_split_across_deltas_never_leaves() {
         assert!(!sent.contains(part), "{part} leaked in {sent}");
     }
     assert!(
-        sent.contains(redact::SECRET) && sent.contains("that is all"),
+        sent.contains(psyche_masking::SECRET) && sent.contains("that is all"),
         "{sent}"
     );
     assert_eq!(r.leaked(), Some("vault/a"));

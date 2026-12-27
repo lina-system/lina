@@ -10,7 +10,6 @@ pub mod outward;
 mod pairing;
 pub mod passkey;
 pub(crate) mod policy;
-pub mod redact;
 pub mod secrets;
 pub mod send;
 pub mod spend;
@@ -26,4 +25,6 @@ pub use pairing::{
     Pairing, PairingId, pairing_active, pairing_by_token, pairing_redeem, pairing_remove,
     pairing_start, pairing_still_active, pairings,
 };
+/// The masking every core and node shares.
+pub use psyche_masking as redact;
 pub use secrets::{SecretAction, SecretBy, SecretUse, connection_read, secret_use};
