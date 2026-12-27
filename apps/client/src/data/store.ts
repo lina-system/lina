@@ -215,7 +215,11 @@ export class Store {
   private async load(name: RouteName, id?: string): Promise<boolean> {
     if (WORK_ONLY && AGENT_OPS_ROUTES.has(name)) return false;
     const key = this.key(name, id), marked = this.noticeMarks.length, asked = ++this.asked, mark = this.stored?.mark() ?? null;
-    if (name === "report" && id) this.reportReads.set(id, { asked, change: this.reportChanges(id) });
+    if (name === "report" && id) {
+      this.reportReads.set(id, { asked, change: this.reportChanges(id) });
+      const entry = this.entries.get(key);
+      if (entry?.status === "failed") this.entries.set(key, { ...entry, status: "pending" });
+    }
     const result = await this.source.read(name, id), before = this.entries.get(key);
     if (name === "report" && id && this.reportReads.get(id)?.asked !== asked) return false;
     if (result.kind === "data" || result.kind === "unchanged") { if (asked > this.refusedAt) { this.refused = false; this.setDenied(false); } }
@@ -532,8 +536,14 @@ export class Store {
     run.missed = true; this.notify();
   }
 
-  private loadMissing(routes: Want, keepAfter: boolean): void {
-    const missing = routes.filter(([n, id]) => !this.entries.has(this.key(n, id)) || (n === "report" && id && this.reportDue(id)));
+  private loadMissing(routes: Want, keepAfter: boolean, previous: Want = []): void {
+    const missing = routes.filter((route) => {
+      const [name, id] = route, entry = this.entries.get(this.key(name, id));
+      if (!entry) return true;
+      if (name !== "report" || !id) return false;
+      // Healing skips hidden cards. Retry on entry, but never on every render of a failed viewer.
+      return this.reportDue(id) || (entry.status === "failed" && !this.denied && !hasRoute(previous, route));
+    });
     if (!missing.length) return;
     for (const [n, id] of missing) this.entries.set(this.key(n, id), { ...this.entries.get(this.key(n, id)), status: "pending" });
     void this.fetchRoutes(missing, false, keepAfter);
@@ -545,7 +555,7 @@ export class Store {
     // An item opened again is read again: the read is what drops its waiting notifications in the core (lina#177).
     const entering = this.wanted.filter((route) =>
       (onlyShown(route) || ((route[0] === "agentUsage" || route[0] === "item") && this.entries.has(this.key(...route)))) && !hasRoute(previous, route));
-    this.loadMissing(this.wanted.filter((route) => !onlyShown(route)), false);
+    this.loadMissing(this.wanted.filter((route) => !onlyShown(route)), false, previous);
     if (entering.length) void this.queue(async () => { await this.fetchRoutes(entering); });
   }
   input = () => this.shown;
