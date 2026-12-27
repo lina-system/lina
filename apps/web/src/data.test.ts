@@ -73,6 +73,21 @@ describe("HttpSource, SyntheticSource and Store", () => {
     expect(store.get("report", id)?.title).toBe("가상 릴리스 변경 정리 · 중간 보고");
   });
 
+  test("a failed click without a visible card stays eligible for healing and the pending refresh", async () => {
+    const source = new SyntheticSource({ reports: true }), id = REPORT_IDS.long, paint = openGate();
+    const store = new Store(source, { afterPaint: () => paint.promise }), refresh = store.refresh();
+    await settle();
+    vi.spyOn(source, "read").mockResolvedValueOnce({ kind: "failed", offline: false, at: 1 });
+    store.want([["report", id]]);
+    await settle();
+    expect(store.status("report", id)).toBe("failed");
+    expect.soft(store.healable()).toBe(true);
+    paint.open();
+    await refresh;
+    expect(store.get("report", id)?.title).toBe("가상 릴리스 변경 정리 · 중간 보고");
+    expect(store.healable()).toBe(false);
+  });
+
   test("a failed card retries once when it returns to view, even if healing ran while hidden", async () => {
     const id = "rep_000000000002";
     let reads = 0;

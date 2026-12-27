@@ -281,7 +281,7 @@ export class Store {
   }
   // A card or click can already have started a fresh read while a refresh waited.
   private reportReadSince([name, id]: Want[number], since: number): boolean {
-    return name === "report" && id !== undefined && (this.reportReads.get(id)?.asked ?? 0) > since && !this.reportDue(id);
+    return name === "report" && id !== undefined && (this.reportReads.get(id)?.asked ?? 0) > since && !this.reportDue(id) && this.status(name, id) !== "failed";
   }
   private hiddenReport(route: Want[number]): boolean {
     return route[0] === "report" && !route[1]?.includes("@") && !hasRoute(this.wanted, route) && !hasRoute([...this.reportCards], route);
@@ -392,7 +392,8 @@ export class Store {
   healable(): boolean {
     if (this.refused || this.denied) return false;
     // A pairing is announced once, so a read of it that failed is not made up for by a later event.
-    return [...this.lists(), ["notices"] as const, ...this.wanted.filter(([name]) => name === "pairings")].some(([n, id]) => this.entries.get(this.key(n, id))?.status === "failed") || this.ensuredFailed();
+    const visible = this.wanted.filter(([name]) => name === "pairings" || name === "report");
+    return [...this.lists(), ["notices"] as const, ...visible].some(([n, id]) => this.entries.get(this.key(n, id))?.status === "failed") || this.ensuredFailed();
   }
   ensuredFailed = () => [...this.ensured, ...this.reportCards].some(([n, id]) => this.entries.get(this.key(n, id))?.status === "failed");
   unread(name?: RouteName): boolean {
