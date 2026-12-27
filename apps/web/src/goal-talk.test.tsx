@@ -7,7 +7,7 @@ import { approvalOf } from "./fixtures/approvals";
 import { navigate } from "./router";
 import type { RouteName, Routes, TodoItem } from "../../client/src/api/client";
 import type { AgentTalkResult, ReadResult } from "../../client/src/data/source";
-import { openApp, openGate, typeText } from "./test/helpers";
+import { makeRun, makeTask, openApp, openGate, typeText } from "./test/helpers";
 
 afterEach(async () => {
   await act(async () => cleanup());
@@ -272,6 +272,22 @@ describe("a message to one goal, by quoting its card in the chat", () => {
     await waitFor(() => expect(agent).toHaveBeenCalledTimes(1));
     expect(agent.mock.calls[0][1].parts).toEqual([{ type: "text", text: "첫 번째 초안" }]);
     expect(item).toHaveBeenCalledTimes(1);
+  });
+
+  test("a live run waiting for input keeps its goal available for quoting and retry after a sibling stops", async () => {
+    const source = new SyntheticSource({ todoList: true });
+    source.scene.rows.find(row => row.id === "G1")!.state = "waiting";
+    source.scene.rows.find(row => row.id === "k-101")!.state = "stopped";
+    source.scene.rows.push(makeTask({ agent: "ag-1", goal_id: "G1", state: "waiting", detail: ["보낼까요?"],
+      task: { n: 2, runs: [makeRun({ state: "running", mid_state: "awaiting_input" })] } }));
+    const item = vi.spyOn(source, "talk").mockResolvedValueOnce({ ok: false, status: 0, code: null });
+    const { talk } = await chat(source);
+    await talk.findByRole("textbox");
+    expect(talk.getByTestId("doing-line").textContent).toContain("릴리스 노트 정리");
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    send(talk, "그대로 보내 주세요");
+    fireEvent.click(await talk.findByTestId("talk-resend"));
+    await waitFor(() => expect(item.mock.calls.map(([id]) => id)).toEqual(["G1", "G1"]));
   });
 
   test.each(["done", "stopped", "last task stopped"] as const)("retry and the next draft wait for a new goal (%s)", async state => {
