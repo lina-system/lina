@@ -433,6 +433,10 @@ async function turnControls(page, step, where) {
     check(await send().isDisabled(), "보내기 is enabled while the reply streams on an empty field");
     const doing = box.locator(".agent-talk-form > button[data-testid=doing-line]");
     check((await doing.innerText()).trim() === "답하는 중", "the line above the field reads " + (await doing.innerText()));
+    if (page.viewportSize().width >= 900) {
+      const row = page.getByTestId("goal-talk-0");
+      check(await text(row.locator(".goal-agent-state")) === "답하는 중", "the agent row missed the reply");
+    }
     check(await box.getByTestId("talk-stop").isVisible(), "중단 does not show while the reply streams");
     check((await page.getByTestId("pinned-bar").count()) === 0, "a to-do strip shows during a turn");
     check((await box.getByTestId("after-this").count()) === 0, "이 다음에 shows on an empty field");
