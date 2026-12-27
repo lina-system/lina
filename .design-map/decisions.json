@@ -42,6 +42,74 @@
       ]
     },
     {
+      "id": "model-calls",
+      "kind": "gate",
+      "date": "2026-12-27",
+      "title": "리나가 어디서 어떤 모델을 부를지",
+      "now": "작업 종류별 모델 배정과 권고에 반대 의견을 내는 두 번째 모델을 둘지는 결정이 필요하다. 오너가 프시케 완성 뒤로 미뤘다. (#124, #166)",
+      "item_ids": [
+        "agents/worker-brief",
+        "core/conversation-goal"
+      ]
+    },
+    {
+      "id": "agent-own-sending",
+      "kind": "gate",
+      "date": "2026-12-28",
+      "title": "에이전트가 자기 이름으로 보내는 일",
+      "now": "사용자 이름으로 보내는 일은 매번 승인한다. 에이전트 자신의 이름으로는 정해 둔 상대와 자료에 한해 반복 발송을 맡길지 결정이 필요하다. (#2325)",
+      "item_ids": [
+        "core/approval-recovery"
+      ]
+    },
+    {
+      "id": "paid-compute-and-transcription",
+      "kind": "gate",
+      "date": "2026-12-28",
+      "title": "유료 GPU 대여와 받아쓰기 모델 약관",
+      "now": "한 작업이 묻지 않고 쓸 수 있는 GPU 대여 한도를 둘지, 받아쓰기 모델의 사용 약관을 받아들일지 결정이 필요하다. 지금 승인된 한도는 없다. (#598, #2724)",
+      "item_ids": [
+        "services/node-runs"
+      ]
+    },
+    {
+      "id": "app-store-distribution",
+      "kind": "gate",
+      "date": "2026-12-28",
+      "title": "아이폰 앱 배포 방식",
+      "now": "현재 라이선스로 앱스토어와 TestFlight에 올릴 수 있는지 검토가 필요하다. 어렵다면 별도 허가로 낼지, 스토어 없이 배포할지 정한다. (#510)",
+      "item_ids": [
+        "apps/native-app"
+      ]
+    },
+    {
+      "id": "worker-commit-identity",
+      "kind": "gate",
+      "date": "2026-12-28",
+      "title": "워커 커밋의 작성자 표시",
+      "now": "리나가 쓴 코드를 오너 이름으로 남길지, 봇 계정과 에이전트 이름으로 남기고 오너는 승인자로 표시할지 결정이 필요하다. (#1841)",
+      "item_ids": [
+        "core/github-delivery"
+      ]
+    },
+    {
+      "id": "character-art",
+      "kind": "gate",
+      "date": "2026-12-28",
+      "title": "에이전트 캐릭터 그림 재개",
+      "now": "오너가 멈춘 캐릭터 디자인을 언제 어떤 기준으로 다시 시작할지 결정이 필요하다. 그 전에는 그림 작업을 시작하지 않는다. (#2727)",
+      "item_ids": [
+        "agents/team-and-voice"
+      ]
+    },
+    {
+      "id": "design-intent-ideas",
+      "kind": "gate",
+      "date": "2026-12-28",
+      "title": "의도 카드와 시제품 실험 아이디어",
+      "now": "사용자의 의도를 기능 카드에 적고 실험 증거로 잇는 기능을 제품에 넣을지, 설계도 운영으로 충분하다고 볼지 정하지 않았다. (#34, #1237, #1239, #1242, #1244)"
+    },
+    {
       "id": "skipped-step",
       "kind": "decided",
       "date": "2026-12-28",
