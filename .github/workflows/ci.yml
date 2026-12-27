@@ -193,6 +193,7 @@ jobs:
           cargo check --manifest-path crates/Cargo.toml --workspace --locked
           cargo test --manifest-path crates/Cargo.toml --workspace --locked
           cargo clippy --manifest-path crates/Cargo.toml --workspace --locked --all-targets -- -D warnings
+          cargo run --manifest-path crates/Cargo.toml --locked -p lina-core -- --self-check
           cargo run --manifest-path crates/Cargo.toml --locked -p lina-node -- --self-check
           cargo run --manifest-path crates/Cargo.toml --locked -p lina-telegram -- --self-check
 

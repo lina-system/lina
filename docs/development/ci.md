@@ -102,13 +102,14 @@ These workflows run outside `PR OK`.
 The root Rust workspace and goal partitions await the new core. The native app has its own Cargo workspace and workflow.
 The [replacement workspace](../../crates/Cargo.toml) has a separate lockfile. Changes under `crates/`
 or `apps/lina-*/` select **CI script tests**. On those PRs and full runs, the job checks and tests
-the workspace, denies Clippy warnings on all targets and runs the node and Telegram self-checks
+the workspace, denies Clippy warnings on all targets and runs the core, node and Telegram self-checks
 offline. To repeat the checks from `crates/`:
 
 ```sh
 cargo check --workspace --locked
 cargo test --workspace --locked
 cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo run --locked -p lina-core -- --self-check
 cargo run --locked -p lina-node -- --self-check
 cargo run --locked -p lina-telegram -- --self-check
 ```
