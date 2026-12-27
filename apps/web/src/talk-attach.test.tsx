@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { AgentTalkHistory, TalkReferences, TalkRequest } from "../../client/src/api/client";
+import { HttpSource } from "../../client/src/data/http-source";
 import type { AgentTalkResult, ReadResult } from "../../client/src/data/source";
 import { FIXTURE_PICTURE_TEXT, FIXTURE_REFERENCE, SYNTHETIC_WORK_FILES, SyntheticSource } from "./data/synthetic-source";
 import { conversationOf } from "../../glasses/src/conversation";
@@ -55,7 +56,7 @@ test.each([false, true])("a paste identified by input remains one pasted block b
 describe("pictures in the write field", () => {
   test("the picker, a paste and a drop each add a preview with a named remove button, and remove takes it away", async () => {
     const { box, field, previews, attach } = await openTalk();
-    expect(box.getByRole("button", { name: W.talkAttachPicture })).toBeTruthy();
+    expect(box.getByRole("button", { name: W.talkAttachFile })).toBeTruthy();
     expect(box.queryByTestId("attach-row")).toBeNull();
 
     await attach(png("picked.png"));
@@ -74,6 +75,8 @@ describe("pictures in the write field", () => {
     expect(previews()).toHaveLength(2);
     fireEvent.click(box.getByRole("button", { name: W.talkRemovePicture(1) }));
     fireEvent.click(box.getByRole("button", { name: W.talkRemovePicture(1) }));
+    expect(previews()).toHaveLength(0);
+    fireEvent.click(box.getByRole("button", { name: W.talkRemoveReference("notes.txt") }));
     expect(box.queryByTestId("attach-row")).toBeNull();
   });
 
@@ -170,6 +173,102 @@ describe("pictures in the write field", () => {
     expect(within(mine).getByTestId("talk-picture").getAttribute("src")).toMatch(/^data:image\/png;base64,/);
     expect(within(mine).getByTestId("talk-chip").textContent).toBe("README.md");
     gate.open();
+  });
+});
+
+describe("files in the write field", () => {
+  const csv = () => new File(["day,sum\n월,3\n"], "합계.csv", { type: "text/csv" }), pdf = () => new File(["%PDF-1.4"], "contract.pdf", { type: "application/pdf" });
+
+  test("a chosen, a dropped and a pasted file each show as a chip and go out as file parts between the pictures and the references", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), bodies = sentBodies(source);
+    const { box, field, attach, typeAt, options } = await openTalk(source);
+    const files = () => box.queryAllByTestId("attach-file").map((each) => each.textContent);
+    expect((box.getByTestId("talk-picker") as HTMLInputElement).accept).toBe("");
+
+    fireEvent.change(box.getByTestId("talk-picker"), { target: { files: [csv()] } });
+    await waitFor(() => expect(files()).toEqual(["합계.csv"]));
+    fireEvent.drop(field.closest(".talk-form")!, { dataTransfer: { types: ["Files"], files: [pdf()] } });
+    await waitFor(() => expect(files()).toEqual(["합계.csv", "contract.pdf"]));
+    const pasted = new File([], "empty.log");
+    expect(fireEvent.paste(field, { clipboardData: { items: [{ kind: "file", type: "", getAsFile: () => pasted }], getData: () => "" } })).toBe(false);
+    await waitFor(() => expect(files()).toEqual(["합계.csv", "contract.pdf", "empty.log"]));
+    await attach(png());
+    typeAt("@README");
+    await waitFor(() => expect(options()).toHaveLength(1));
+    fireEvent.click(options()[0]);
+
+    fireEvent.click(box.getByRole("button", { name: W.send }));
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0].parts).toEqual([
+      { type: "image", url: expect.stringMatching(/^data:image\/png;base64,/) },
+      { type: "file", name: "합계.csv", media_type: "text/csv", data: Buffer.from("day,sum\n월,3\n").toString("base64") },
+      { type: "file", name: "contract.pdf", media_type: "application/pdf", data: Buffer.from("%PDF-1.4").toString("base64") },
+      { type: "file", name: "empty.log", media_type: "application/octet-stream", data: "" },
+      { type: "reference", kind: "file", target: "README.md" },
+    ]);
+    const mine = box.getAllByTestId("talk-mine").at(-1)!;
+    expect(within(mine).getAllByTestId("talk-chip").map((each) => each.textContent)).toEqual(["합계.csv", "contract.pdf", "empty.log", "README.md"]);
+    expect(box.queryByTestId("attach-row")).toBeNull();
+  });
+
+  test("a file above the core's limit, one that cannot be read and one that no longer fits are each refused with a line, and what fits stays", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    vi.spyOn(source, "talkFileLimit").mockResolvedValue(2 * 1024 * 1024);
+    const read = FileReader.prototype.readAsDataURL;
+    vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(function (this: FileReader, blob) {
+      if ((blob as File).name === "folder") this.onerror?.(new ProgressEvent("error") as ProgressEvent<FileReader>);
+      else read.call(this, blob);
+    });
+    const { box, field } = await openTalk(source);
+    const files = () => box.queryAllByTestId("attach-file").map((each) => each.textContent), line = () => box.getByTestId("write-error").textContent;
+    const drop = (...dropped: File[]) => fireEvent.drop(field.closest(".talk-form")!, { dataTransfer: { types: ["Files"], files: dropped } });
+
+    drop(new File([new Uint8Array(2 * 1024 * 1024 + 1)], "big.zip"), csv());
+    await waitFor(() => expect(line()).toBe(W.talkFileTooLarge("big.zip", 2)));
+    expect(files()).toEqual(["합계.csv"]);
+    drop(new File([], "folder"));
+    await waitFor(() => expect(line()).toBe(W.readFailed("folder")));
+    expect(files()).toEqual(["합계.csv"]);
+
+    vi.spyOn(source, "talkFileLimit").mockResolvedValue(16 * 1024 * 1024);
+    drop(new File([new Uint8Array(14 * 1024 * 1024)], "most.bin"), pdf());
+    await waitFor(() => expect(files()).toEqual(["합계.csv", "most.bin", "contract.pdf"]));
+    fireEvent.change(box.getByTestId("talk-picker"), { target: { files: [new File([new Uint8Array(1024 * 1024)], "more.bin")] } });
+    await waitFor(() => expect(line()).toBe(W.talkAttachedTooLarge));
+    expect(files()).toEqual(["합계.csv", "most.bin", "contract.pdf"]);
+  });
+
+  test("a send that waits for a file does not go out when that file is refused", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), bodies = sentBodies(source), limit = openGate();
+    vi.spyOn(source, "talkFileLimit").mockImplementation(async () => { await limit.promise; return 1; });
+    const { box, field } = await openTalk(source);
+    typeText(field, "이 표 봐 주세요");
+    fireEvent.change(box.getByTestId("talk-picker"), { target: { files: [csv()] } });
+    fireEvent.click(box.getByRole("button", { name: W.send }));
+    limit.open();
+    await waitFor(() => expect(box.getByTestId("write-error").textContent).toContain("합계.csv"));
+    await act(async () => { await settle(); });
+    expect(bodies).toHaveLength(0);
+    expect(field.value).toBe("이 표 봐 주세요");
+  });
+
+  test("a core that finds too much text in the files gives the draft back with the reason in the person's words", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    vi.spyOn(source, "agentTalk").mockResolvedValue({ ok: false, status: 413, code: "references_too_large", message: "the references and files hold too many tokens" });
+    const { box } = await openTalk(source);
+    fireEvent.change(box.getByTestId("talk-picker"), { target: { files: [csv()] } });
+    await waitFor(() => expect(box.queryAllByTestId("attach-file")).toHaveLength(1));
+    fireEvent.click(box.getByRole("button", { name: W.send }));
+    await waitFor(() => expect(box.getByTestId("write-error").textContent).toBe(W.talkFilesTooLong));
+    expect(box.queryAllByTestId("attach-file")).toHaveLength(1);
+  });
+
+  test("the limit for one file is the one the core publishes, and 8 MiB for a core that does not", async () => {
+    const answers = [Response.json({ pointer_threshold: 1024 * 1024 }), new Response(null, { status: 404 })], asked: string[] = [];
+    const source = new HttpSource("web", { token: () => "t", fetch: async (url: RequestInfo | URL) => { asked.push(String(url)); return answers.shift()!; } });
+    expect(await source.talkFileLimit()).toBe(1024 * 1024);
+    expect(await source.talkFileLimit()).toBe(8 * 1024 * 1024);
+    expect(asked).toEqual(["/api/lina/large-files", "/api/lina/large-files"]);
   });
 });
 

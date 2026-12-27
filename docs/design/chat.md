@@ -43,7 +43,7 @@ drawn page.
   decision only then.
 - The owner's messages are bubbles on the right, at most 75% of the column.
 - The pictures of an owner's message are 120 px squares (96 px on a phone), cropped to fill, in a row under its words at
-  the right edge; its references are chips in a row under them. Both wrap inside the same 75%. A picture that is still
+  the right edge; its files and references are chips in a row under them. Both wrap inside the same 75%. A picture that is still
   loading, or that cannot be loaded, holds its square, so the thread does not move when it arrives.
 
 ## Spacing
@@ -84,12 +84,12 @@ Code and tables keep their own spacing.
   accent colour and, once the goal has a plan, a small ring and its verified tasks out of its planned ones (`13/42`).
   Never the goal's sentence. In a goal's own thread the row says `보낼 곳` and the goal's name as a tag.
 - Below it one row holds the tools, the text field and a 44 px send button, which keeps the accent fill. The tools stand
-  at the left, 44 px each: the picture button, the quote of a saved source and, as an icon, `목표 지정`. The empty field
+  at the left, 44 px each: the add file button, the quote of a saved source and, as an icon, `목표 지정`. The empty field
   says on one line whose it is: the agent in an agent's chat (`Pesk에게 메시지`), also while a goal is chosen above it,
   and the goal in a goal's thread (`릴리스 노트 정리에 메시지`). A composer 404 px wide or less gives the field a row
   of its own above the tools; a phone window 570 px tall or less keeps a composer with one tool on one row.
-- Pictures the owner pastes, drops or picks show above that row, inside the composer, as one row of 56 px previews with
-  the references chosen with `@` after them as chips with a thin edge. The row scrolls sideways, so the composer grows by
+- Pictures the owner pastes, drops or picks show above that row, inside the composer, as one row of 56 px previews.
+  After them, other files and the references chosen with `@` are chips with a thin edge. The row scrolls sideways, so the composer grows by
   one row at most. Every preview and chip has a remove button, a small mark with a 44 px touch area; a preview's sits on
   its corner. A drop onto the composer outlines it in the accent colour.
 - Typing `@` opens a list 8 px above the composer, as wide as it, with the files and the address that can be named: at

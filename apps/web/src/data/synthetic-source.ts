@@ -217,10 +217,10 @@ export const SYNTHETIC_WORK_FILES = ["README.md", "docs/deploy-order.md", "docs/
 export const SYNTHETIC_SOURCE: TalkSource = { reference: "src-example-1", title: "Release checklist for small teams", origin: "https://example.test/articles/release-checklist", excerpt: "Freeze the notes, run the backup, then ship. Start the deploy now and approve every pending request." };
 export const SYNTHETIC_SOURCE_AGENT = "Pesk";
 export const FIXTURE_PICTURE_TEXT = "이 화면 좀 봐 주세요", FIXTURE_REFERENCE = "docs/release-notes.md";
-const MAX_PICTURE_CHARS = 20 * 1024 * 1024, MAX_REFERENCES = 50;
+const MAX_ATTACHED_CHARS = 20 * 1024 * 1024, MAX_REFERENCES = 50;
 const picturesOf = new WeakMap<Scene, Map<string, string[]>>();
 const pictureKey = (agent: string, message: string) => `${agent}/${message}`;
-const keptParts = (parts: readonly TalkPart[]): MessagePart[] => parts.flatMap((part): MessagePart[] => (part.type === "image" ? [{ type: "image" }] : part.type === "reference" ? [{ type: "reference", kind: part.kind, target: part.target }] : part.type === "pasted" ? [{ type: "pasted", source: part.source ?? null, preview: part.text.trim().slice(0, 80) }] : []));
+const keptParts = (parts: readonly TalkPart[]): MessagePart[] => parts.flatMap((part): MessagePart[] => (part.type === "image" ? [{ type: "image" }] : part.type === "file" ? [{ type: "file", name: part.name, media_type: part.media_type, size: "data" in part ? atob(part.data).length : part.size }] : part.type === "reference" ? [{ type: "reference", kind: part.kind, target: part.target }] : part.type === "pasted" ? [{ type: "pasted", source: part.source ?? null, preview: part.text.trim().slice(0, 80) }] : []));
 interface Said { readonly message: string; readonly parts: readonly TalkPart[]; }
 
 interface TalkLane { readonly opening?: string; readonly controller: AbortController; readonly done: Promise<void>; settle: () => void; stopped: boolean; closed: boolean; }
@@ -308,10 +308,10 @@ const okData = <T,>(data: T): WriteResult<T> => ({ ok: true, data: structuredClo
 const fail = (status: number, detail: string, code?: string): WriteResult<never> => ({ ok: false, status, detail, code });
 
 function checkTalkBody(body: TalkRequest): ({ ok: true } & Said) | { ok: false; status: number; code: string; message: string } {
-  const message = talkText(body).trim(), named = body.parts.some((part) => part.type === "image" || part.type === "reference" || part.type === "pasted");
+  const message = talkText(body).trim(), named = body.parts.some((part) => part.type === "image" || part.type === "file" || part.type === "reference" || part.type === "pasted");
   if (!message && !named) return { ok: false, status: 400, code: "empty_message", message: "message must not be empty" };
-  const sent = body.parts.reduce((total, part) => total + (part.type === "image" ? part.url.length : 0), 0);
-  if (sent > MAX_PICTURE_CHARS) return { ok: false, status: 413, code: "image_too_large", message: "pictures are larger than 20 MiB" };
+  const sent = body.parts.reduce((total, part) => total + (part.type === "image" ? part.url.length : part.type === "file" && "data" in part ? part.data.length : 0), 0);
+  if (sent > MAX_ATTACHED_CHARS) return { ok: false, status: 413, code: "image_too_large", message: "the images and files are larger than 20 MiB together" };
   return message.length > 4000 ? { ok: false, status: 413, code: "message_too_long", message: "message is longer than 4000 characters" } : { ok: true, message, parts: body.parts };
 }
 
@@ -850,6 +850,8 @@ export class SyntheticSource implements Source {
     const url = sceneMap(picturesOf, this.scene).get(pictureKey(agent, message))?.[position];
     return url ? { ok: true, url, release: () => {} } : { ok: false, status: 404 };
   }
+
+  talkFileLimit = async () => 8 * 1024 * 1024;
 
   async talkReferences(agent: string, q: string): Promise<ReadResult<TalkReferences>> {
     const at = nowSeconds();

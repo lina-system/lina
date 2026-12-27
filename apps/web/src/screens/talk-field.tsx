@@ -2,13 +2,14 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { KoreanInput } from "../korean-input";
 import { openedAgain } from "../router";
-import { W } from "../../../client/src/words";
+import { SEP, W } from "../../../client/src/words";
 import {
-  type Attached, hasAttached, type Mention, mentionAt, PictureGlyph, readPictures, type Reference, ReferenceList, AttachedRow,
-  useReferenceEntries, withoutMention, withPasted, withPictures, withReference,
+  type Attached, hasAttached, type Mention, mentionAt, AddGlyph, readFiles, type Reference, ReferenceList, AttachedRow,
+  useReferenceEntries, withoutMention, withPasted, withFiles, withReference,
 } from "./talk-attach";
 import { type QuoteControl, QuoteSlot } from "./talk-quote";
 import { useAskedFocus } from "../ui/ask-focus";
+import { useApp } from "../ui/parts";
 
 export const TalkSvg = ({ d, rect }: { d?: string; rect?: boolean }) => (
   <svg viewBox="0 0 24 24" aria-hidden="true">{rect ? <rect x="7" y="7" width="10" height="10" rx="1" fill="currentColor" /> : <path d={d} fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />}</svg>
@@ -25,9 +26,9 @@ function focusFree(field: Element): boolean {
 
 const isImeEvent = (event: KeyboardEvent) => event.isComposing || event.keyCode === 229;
 const hasFiles = (transfer: DataTransfer | null) => transfer !== null && Array.from(transfer.types ?? []).includes("Files");
-const pastedPictures = (transfer: DataTransfer | null): File[] => {
+const pastedFiles = (transfer: DataTransfer | null): File[] => {
   if (!transfer || transfer.getData("text/plain")) return [];
-  return Array.from(transfer.items ?? []).flatMap((item) => (item.kind === "file" && item.type.startsWith("image/") ? [item.getAsFile()].filter((file): file is File => file !== null) : []));
+  return Array.from(transfer.items ?? []).flatMap((item) => (item.kind === "file" ? [item.getAsFile()].filter((file): file is File => file !== null) : []));
 };
 
 type SelectionRange = { start: number; end: number };
@@ -61,10 +62,11 @@ interface FieldProps {
 }
 
 export function TalkField({ agent, className, text, onText, onEnter, attached, onAttached, onRefuse, posting, streaming, open, afterThis, onAfterThis, onSend, onStop, quote, children, card, goalPicker, placeholder, goal, reading, onReading }: FieldProps) {
+  const { store } = useApp();
   const form = useRef<HTMLDivElement>(null), picker = useRef<HTMLInputElement>(null), focusField = () => form.current?.querySelector("textarea")?.focus();
   useAskedFocus(focusField);
   const [caret, setCaret] = useState(0), [picked, setPicked] = useState<{ readonly list: string; readonly at: number }>({ list: "", at: 0 }), [dismissed, setDismissed] = useState<string | null>(null), [dropping, setDropping] = useState(false);
-  // Pictures are read one file at a time, so what is attached is read from here and not from a render that has gone by.
+  // Files are read one choice at a time, so what is attached is read from here and not from a render that has gone by.
   const current = useRef(attached);
   current.current = attached;
   const clipboard = useRef<string | null>(null);
@@ -107,8 +109,8 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
     else { area.removeAttribute("aria-controls"); area.removeAttribute("aria-activedescendant"); }
   }, [listed, active]);
 
-  // A send asked for while a picture is still being read waits for it, so the message never goes out without a
-  // picture the person already gave it. It goes out from the render that holds the picture.
+  // A send asked for while a file is still being read waits for it, so the message never goes out without a
+  // file the person already gave it. It goes out from the render that holds the file.
   const sendWhenRead = useRef(false);
   useLayoutEffect(() => { sendWhenRead.current = false; }, [agent, goal]);
   const sendOnce = (send: () => void) => {
@@ -123,12 +125,15 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
   const take = async (files: readonly File[]) => {
     onReading(1);
     try {
-      const urls = await readPictures(files);
-      if (!urls.length) return;
-      const next = withPictures(current.current, urls);
+      const read = await readFiles(files, store.source.talkFileLimit);
+      const next = withFiles(current.current, read);
       current.current = next.attached;
       onAttached(next.attached);
-      if (next.refused) onRefuse(W.talkPicturesTooLarge);
+      if (next.refused.length) {
+        // A send that waited for this file does not go out without it.
+        sendWhenRead.current = false;
+        onRefuse(next.refused.join(SEP));
+      }
     } finally {
       onReading(-1);
     }
@@ -157,10 +162,10 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
       onKeyDownCapture={keys} onKeyUp={readCaret} onClick={readCaret} onInput={readCaret} onCompositionEnd={readCaret}
       onSelectCapture={rememberSelection} onBeforeInputCapture={rememberSelection}
       onPaste={(event) => {
-        const pictures = pastedPictures(event.clipboardData);
-        if (pictures.length) {
+        const files = pastedFiles(event.clipboardData);
+        if (files.length) {
           event.preventDefault();
-          void take(pictures);
+          void take(files);
           return;
         }
         const pasted = event.clipboardData?.getData("text/plain") ?? "";
@@ -192,9 +197,9 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
       onDrop={(event) => { if (!hasFiles(event.dataTransfer)) return; event.preventDefault(); setDropping(false); void take(Array.from(event.dataTransfer?.files ?? [])); }}>
       {children}
       <AttachedRow attached={attached} onChange={onAttached} />
-      <button type="button" class="talk-attach" aria-label={W.talkAttachPicture} data-testid="talk-attach" onClick={() => picker.current?.click()}><PictureGlyph /></button>
+      <button type="button" class="talk-attach" aria-label={W.talkAttachFile} data-testid="talk-attach" onClick={() => picker.current?.click()}><AddGlyph /></button>
       {quote ? <QuoteSlot key={agent} agent={agent} control={quote} reading={reading > 0} onChosen={focusField} /> : null}
-      <input ref={picker} type="file" accept="image/*" multiple hidden tabIndex={-1} data-testid="talk-picker"
+      <input ref={picker} type="file" multiple hidden tabIndex={-1} data-testid="talk-picker"
         onChange={(event) => { const input = event.currentTarget, files = Array.from(input.files ?? []); input.value = ""; void take(files); }} />
       {goalPicker}
       <KoreanInput label={quote?.chosen ? W.talkQuoteQuestion : W.talkField} placeholder={quote?.chosen ? undefined : placeholder} value={text} onValue={onText} onEnter={() => sendOnce(onEnter)} inline multiline />

@@ -1,6 +1,5 @@
-import { BOARD_BASE, deskFilePath } from "../api/client";
+import { BOARD_BASE, deskFilePath, LARGE_FILES_PATH, type LargeFileThreshold } from "../api/client";
 import type { components } from "../api/goals.generated";
-import type { components as Platform } from "../api/platform.generated";
 import type { ReadResult, WriteResult } from "./source";
 
 type Schema = components["schemas"];
@@ -22,7 +21,7 @@ export interface VersionSource {
 
 const base = `${BOARD_BASE}/desk`;
 /** What a core from before it published its threshold takes. */
-const olderCoreThreshold = 8 * 1024 * 1024;
+export const OLDER_CORE_FILE_LIMIT = 8 * 1024 * 1024;
 const failed = (status: number): WriteResult<never> => ({ ok: false, status, detail: null });
 
 export function versionSource(
@@ -41,9 +40,9 @@ export function versionSource(
     try {
       const headers = authorize({});
       if (!headers) return failed(401);
-      const published = await request(`${BOARD_BASE}/large-files`, { headers, credentials: "same-origin", redirect: "error" });
+      const published = await request(LARGE_FILES_PATH, { headers, credentials: "same-origin", redirect: "error" });
       if (!published.ok && published.status !== 404) return failed(published.status);
-      const threshold = published.ok ? ((await published.json()) as Platform["schemas"]["LargeFileThreshold"]).pointer_threshold : olderCoreThreshold;
+      const threshold = published.ok ? ((await published.json()) as LargeFileThreshold).pointer_threshold : OLDER_CORE_FILE_LIMIT;
       let response: Response | undefined;
       if (content.size > threshold) {
         const hash = await crypto.subtle.digest("SHA-256", await content.arrayBuffer());

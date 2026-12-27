@@ -243,7 +243,7 @@ test("the write field holds no model control", async ({ page }) => {
   const buttons = await form.locator("button:not([data-testid=doing-line])").evaluateAll((all) => all.map((e) => e.getAttribute("aria-label") ?? e.textContent?.trim()));
   expect(buttons).toContain("저장한 글 인용");
   expect(buttons).toContain("목표 지정");
-  expect(buttons.every((name) => name === "보내기" || name === "멈추기" || name === "중단" || name === "사진 붙이기" || name === "저장한 글 인용" || name === "목표 지정"), JSON.stringify(buttons)).toBe(true);
+  expect(buttons.every((name) => name === "보내기" || name === "멈추기" || name === "중단" || name === "파일 추가" || name === "저장한 글 인용" || name === "목표 지정"), JSON.stringify(buttons)).toBe(true);
 });
 
 test.describe("the sidebar's stack", () => {

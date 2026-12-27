@@ -99,7 +99,7 @@ export const failedLine = (frame: { readonly cause: string; readonly resets_at?:
 
 const TALK_ERR: Record<number, string> = { 429: W.talkBusy, 409: W.talkBusy, 503: W.talkDown, 413: W.talkTooLong, 404: W.notFound, 0: W.offline };
 export const talkError = (result: Extract<TalkResult, { ok: false }>) =>
-  result.code === "source_unavailable" ? W.talkQuoteGone : result.message || (result.code === "unknown_agent" ? W.talkUnknownAgent : result.code === "no_owning_agent" ? W.talkNoAgent : (TALK_ERR[result.status] ?? W.saveFailed));
+  result.code === "source_unavailable" ? W.talkQuoteGone : result.code === "references_too_large" ? W.talkFilesTooLong : result.message || (result.code === "unknown_agent" ? W.talkUnknownAgent : result.code === "no_owning_agent" ? W.talkNoAgent : (TALK_ERR[result.status] ?? W.saveFailed));
 
 export interface ThreadLine {
   readonly key: string; readonly mine: boolean; readonly text: string; readonly at: number | null;
