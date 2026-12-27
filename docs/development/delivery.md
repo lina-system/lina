@@ -4,7 +4,7 @@ How a change reaches `main` under GitHub required checks:
 
 1. **Issue.** Include `## Summary`, observable `## Done when` boxes, `## Context` (`Depends on: #n` or `none`), and `Size: S|M|L` ([template repo](https://github.com/lina-system/.github/tree/main/ISSUE_TEMPLATE)).
 2. **Start.** Only start an issue whose `Blocked by` dependencies are closed. Wait for chained dependencies to merge into `main`.
-3. **Labels & milestones.** Set kind, size and the appropriate milestone at open. Use `First release` for work required for `0.0.1`, `Rolling` for maintenance and `<Topic> (later)` for a deferred topic. Review issues without a target version [as below](#issues-without-a-target-version). Urgent blockers carry `priority/1` with a one-line reason.
+3. **Labels & milestones.** Set kind, size and the appropriate milestone at open. Use `First release` for work required for `0.0.1`, `Next` for work that follows it, `Later` for work without a target version and `Rolling` for maintenance. Review issues without a target version [as below](#issues-without-a-target-version). Urgent blockers carry `priority/1` with a one-line reason.
 4. **Pull request.** One PR into `main` from `<type>/<issue>-<slug>`, for one issue or a [bundle](#bundling) of small ones. The body has `Closes #<n>` for each issue, checked `## Done when`, and `## Verification` (commands + real output; see [Verification](#verification)). For a user-visible change, add `changelog.d/<issue>.md` with [one bullet per change](../../changelog.d/README.md). Otherwise add `no-changelog`. Small one-line fixes/typos may carry `no-issue`.
 5. **Parallel work.** Avoid concurrent edits on the same storage/wire/command contract; everything else runs in parallel.
 6. **Required checks.** Wait for `PR OK`, the only required CI check, and the four separate [policy statuses](ci.md#required-checks-on-main). UI PRs (`ui` label) also run browser QA against `apps/.agents/skills/verify-lina-app/`. Automated reviews follow `## Code Review Rules` in [AGENTS.md](../../AGENTS.md).
@@ -72,34 +72,34 @@ Two passing PRs can still break each other if the base changes after CI. Watch t
 
 A review of these issues decides where each one belongs and what it waits for. It changes an issue's milestone, labels and text. It never closes an issue because of its age, milestone or label, and it never leads to a tag: an issue closes when its `## Done when` is met, or when a person records why it is a duplicate or no longer wanted, and a release follows [its own steps](versioning.md#making-a-release) with the owner's approval.
 
-Read the current topics and the issues that have none. Take topic names from this list, not from an older issue or document:
+Read the open milestones and the issues that have none. Take milestone names from this list, not from an older issue or document:
 
 ```sh
 gh api --paginate 'repos/lina-system/lina/milestones?state=open&per_page=100' --jq '.[] | [.number, .title, .open_issues] | join("  ")'
 gh issue list --repo lina-system/lina --state open --search 'no:milestone' --limit 200
 ```
 
-`Rolling` holds ongoing maintenance such as flaky tests, CI and follow-ups of merged work. A `<Topic> (later)` milestone groups work toward one outcome that has no version yet. Neither gates a release.
+`Next` holds work that follows the first release, and its version is not set. `Later` holds work without a target version. `Rolling` holds ongoing maintenance such as flaky tests, CI and follow-ups of merged work. None of the three gates a release. The [design map](../DESIGN-MAP.md#status-by-milestone) uses the same four milestones.
 
 | Issue | What to do |
 | --- | --- |
-| **Rolling follow-up**, in `Rolling` | Keep it there while it is plain maintenance. Move it to an open topic when that topic's outcome depends on it. |
-| **Unassigned**, no milestone | Give it the open topic whose outcome it serves, or `Rolling` for maintenance. Add a missing kind, size, `## Done when` and `Depends on`. When no topic fits, leave it unassigned and ask in the issue. |
-| **Explicit hold**, says it is on hold | Keep it open in its topic with the hold and its reason. Do not start it. Only a recorded decision lifts the hold; a review does not. |
-| **Deferred topic item with a trigger**, says what would start it | Check whether the trigger has happened. If not, leave it. If so, record the evidence in the issue, and it may start under step 2. If the text names no trigger, ask for one. |
+| **Rolling follow-up**, in `Rolling` | Keep it there while it is plain maintenance. Move it to another open milestone when that work depends on it. |
+| **Unassigned**, no milestone | Give it `Next` or `Later`, or `Rolling` for maintenance. Add a missing kind, size, `## Done when` and `Depends on`. When none fits, leave it unassigned and ask in the issue. |
+| **Explicit hold**, says it is on hold | Keep it open in its milestone with the hold and its reason. Do not start it. Only a recorded decision lifts the hold; a review does not. |
+| **Deferred item with a trigger**, says what would start it | Check whether the trigger has happened. If not, leave it. If so, record the evidence in the issue, and it may start under step 2. If the text names no trigger, ask for one. |
 
-Any of them joins a release only when it is explicitly assigned to that release's scope. A trigger that happened, a finished topic or a full milestone does not assign it. Moving an issue to a topic does not start it either.
+Any of them joins a release only when it is explicitly assigned to that release's scope. A trigger that happened or a full milestone does not assign it. Moving an issue to another milestone does not start it either.
 
-The [roadmap](https://github.com/lina-system/lina/issues/1) is an index, not product work, so it gets none of these dispositions, whatever milestone it carries. Check it on its own: its topic links open the current open milestones, and the release it calls latest is the latest published one.
+The [roadmap](https://github.com/lina-system/lina/issues/1) is an index, not product work, so it gets none of these dispositions, whatever milestone it carries. Check it on its own: its milestone links open the current open milestones, and the release it calls latest is the latest published one.
 
 History stays as it is. Do not reopen, rename or empty a closed milestone, move its closed issues, or touch a published tag. Older names read as follows:
 
-- **`Later`** (closed) was the one place for all unscheduled work. The `(later)` topics replaced it. Its rule that an issue says why it waits and what would start it still helps, as the trigger above.
+- **`<Topic> (later)`** and **`<Topic> (0.1.0)`** or **`(0.2.0)`** milestones (closed) grouped work by topic. The four open milestones replaced them. An issue in `Later` still says why it waits and what would start it, as the trigger above.
 - **The one-cycle limit** no longer applies. Leave issues in `Rolling` regardless of age while they remain maintenance.
 - **Stage names** such as `M4` or `M5`, and closed milestones such as `0.2.0`, record an earlier plan. An open issue that mentions one is not assigned to that release.
 - **`follow-up`** and **`Upkeep`** labels say where an issue came from, not which milestone it belongs to. **`idea`** marks direction kept for later design, and no work starts from it alone. **`priority/1`** is urgency, not a target version.
 
-An issue that CI opened starts in `Rolling` or with no milestone, and may since have moved to a topic ([where CI files its issues](ci.md#where-ci-files-its-issues)). The topic it is in now is the one that counts.
+An issue that CI opened starts in `Rolling` or with no milestone, and may since have moved ([where CI files its issues](ci.md#where-ci-files-its-issues)). The milestone it is in now is the one that counts.
 
 ## Verification
 

@@ -4,9 +4,9 @@ LINA owns the apps, conversations, goals, app API, node, Telegram bridge and dev
 [Psyche](https://github.com/thisisjun786/psyche) owns the runtime, memory and world engines, storage,
 masking, shared agent instructions, tool library and mock gateway.
 
-The core, node and Telegram bridge cannot build or start until the new core connects to Psyche.
-Keep their tests. See [what does not run yet](docs/development/not-running-yet.md) for dependencies
-and the conditions for bringing checks back. The apps have independent type and unit checks.
+The replacement Rust workspace builds in `crates/`. Its binaries cannot serve requests yet.
+Keep the root workspace and its tests as reference until the new core connects to Psyche.
+See [what does not run yet](docs/development/not-running-yet.md) for the remaining dependencies.
 
 Start with the [documentation map](docs/README.md) for the design rules and the primary docs for your task.
 Before editing a folder, read the nearest `AGENTS.md` and the ones above it ([module guides](#module-guides)). This always
@@ -32,9 +32,10 @@ After editing the map, run `design-map build --write-doc` and `design-map check 
 ## STRUCTURE
 
 ```text
-core/              lina-core, the central server
+crates/            replacement Rust workspace and domain libraries
+core/              reference server
 agents/            LINA's product definition, base texts and worker prompts
-apps/              web, glasses and native clients
+apps/              clients and the replacement core, node and Telegram binaries
 services/          worker node, Telegram bridge, browser host, macOS helper
 contracts/         API schemas and the module graph
 deploy/            server and node install, slot image
@@ -120,6 +121,7 @@ The [module map](docs/development/modules.md) links each moved component to its 
 From the repository root. The module guides have the tests for each folder.
 
 ```sh
+cargo test --manifest-path crates/Cargo.toml --workspace --locked
 npm --prefix apps run typecheck
 (cd apps && ./node_modules/.bin/vitest run --config web/vitest.config.ts)
 node --test "tests/design-eval/**/*.test.mjs"
@@ -128,7 +130,7 @@ bash scripts/ci/check_agent_text.sh
 
 ## NOTES
 
-- The root and `apps/native/` are separate Cargo workspaces. Each has its own toolchain and lock file.
+- The root, `crates/` and `apps/native/` have separate Cargo lockfiles. Only the native workspace has its own toolchain.
 - Run browser host tests in `services/browser/` with sandboxed Chromium.
 - Skills for work on this repository are in `.agents/skills/`.
 

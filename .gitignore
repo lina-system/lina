@@ -5,6 +5,7 @@
 /venv.stale.runtime-*/
 /bin/
 /target/
+/crates/target/
 /_pycache/
 *.pyc*
 __pycache__/

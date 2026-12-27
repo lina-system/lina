@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
+[package]
+name = "lina-node"
+workspace = "../../crates"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+lina-contract = { path = "../../crates/lina-contract" }

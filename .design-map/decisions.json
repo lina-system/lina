@@ -2,6 +2,30 @@
   "version": 1,
   "entries": [
     {
+      "id": "lina-module-architecture",
+      "kind": "decided",
+      "date": "2026-12-28",
+      "title": "리나의 다섯 층과 새 모듈",
+      "now": "프시케 연결, agents/ 제품 정의, 코어 7도메인, 기기 서비스, 앱·계약·설치로 나눈다. crates/와 apps/에 새로 지은 뒤 옛 core/를 철거한다. forge는 프시케로 옮긴다.",
+      "item_ids": [
+        "core/psyche-connection",
+        "core/github-delivery",
+        "pillar/vault-security",
+        "contracts/app-api"
+      ]
+    },
+    {
+      "id": "lina-own-db-schemas",
+      "kind": "decided",
+      "date": "2026-12-28",
+      "title": "리나 전용 저장 표",
+      "now": "프시케가 제품 전용 스키마의 백업, 복원, 권한 격리와 철회 연동을 제공한다. 리나는 옛 이력 332개를 쪼개지 않고 자기 저장소에서 도메인별 새 표로 시작한다.",
+      "item_ids": [
+        "core/psyche-connection",
+        "pillar/install-recovery"
+      ]
+    },
+    {
       "id": "design-map-validation",
       "kind": "decided",
       "date": "2026-12-28",
@@ -23,10 +47,10 @@
     },
     {
       "id": "glasses-recording",
-      "kind": "gate",
-      "date": "2026-12-26",
+      "kind": "decided",
+      "date": "2026-12-28",
       "title": "회의 녹음과 기록 보관",
-      "now": "회의 녹음에 별도 스위치가 필요한지, 화면이 꺼지면 어떻게 할지, 기록을 얼마나 보관할지는 결정이 필요하다.",
+      "now": "안경 듣기와 회의 기록은 사용자가 판단해 켜고 끈다. 제품 제약을 미리 더 정하지 않는다. 받아쓰기 원문은 30일 보관하고 정리한 요약과 기억은 계속 남긴다.",
       "item_ids": [
         "apps/glasses-listening"
       ]
@@ -54,20 +78,20 @@
     },
     {
       "id": "agent-own-sending",
-      "kind": "gate",
+      "kind": "decided",
       "date": "2026-12-28",
       "title": "에이전트가 자기 이름으로 보내는 일",
-      "now": "사용자 이름으로 보내는 일은 매번 승인한다. 에이전트 자신의 이름으로는 정해 둔 상대와 자료에 한해 반복 발송을 맡길지 결정이 필요하다. (#2325)",
+      "now": "사용자 이름으로 보낼 때는 매번 승인받는다. 에이전트의 검증된 계정은 지정한 프로젝트·수신자·최종 자료 종류만 반복 발송한다. 범위 변경, 프로젝트 종료나 철회 시 즉시 멈춘다. (#2325)",
       "item_ids": [
         "core/approval-recovery"
       ]
     },
     {
       "id": "paid-compute-and-transcription",
-      "kind": "gate",
+      "kind": "decided",
       "date": "2026-12-28",
       "title": "유료 GPU 대여와 받아쓰기 모델 약관",
-      "now": "한 작업이 묻지 않고 쓸 수 있는 GPU 대여 한도를 둘지, 받아쓰기 모델의 사용 약관을 받아들일지 결정이 필요하다. 지금 승인된 한도는 없다. (#598, #2724)",
+      "now": "유료 GPU 대여를 허용한다. 제품 한도를 미리 두지 않고 사용자의 지시와 예산 설정에 따라 쓴다. 받아쓰기 모델 약관은 설치하거나 도입할 때 사용자가 동의한다. (#598, #2724)",
       "item_ids": [
         "services/node-runs"
       ]
@@ -84,30 +108,33 @@
     },
     {
       "id": "worker-commit-identity",
-      "kind": "gate",
+      "kind": "decided",
       "date": "2026-12-28",
       "title": "워커 커밋의 작성자 표시",
-      "now": "리나가 쓴 코드를 오너 이름으로 남길지, 봇 계정과 에이전트 이름으로 남기고 오너는 승인자로 표시할지 결정이 필요하다. (#1841)",
+      "now": "워커는 조직 GitHub App 봇으로 커밋하고 에이전트 이름을 남긴다. 오너는 PR 승인자이며 필요하면 공동 작성자다. 저장소별로 켜고, 시험 전에는 끈다. 푸시 전에 작성자를 검사한다. (#1841)",
       "item_ids": [
         "core/github-delivery"
       ]
     },
     {
       "id": "character-art",
-      "kind": "gate",
+      "kind": "decided",
       "date": "2026-12-28",
-      "title": "에이전트 캐릭터 그림 재개",
-      "now": "오너가 멈춘 캐릭터 디자인을 언제 어떤 기준으로 다시 시작할지 결정이 필요하다. 그 전에는 그림 작업을 시작하지 않는다. (#2727)",
+      "title": "에이전트 캐릭터 그림",
+      "now": "캐릭터 디자인은 멈춘 일이 아니라 진행 중인 일이다. 완성되는 대로 리나 에이전트의 아바타와 초상화에 반영한다. (#2727)",
       "item_ids": [
         "agents/team-and-voice"
       ]
     },
     {
       "id": "design-intent-ideas",
-      "kind": "gate",
+      "kind": "decided",
       "date": "2026-12-28",
       "title": "의도 카드와 시제품 실험 아이디어",
-      "now": "사용자의 의도를 기능 카드에 적고 실험 증거로 잇는 기능을 제품에 넣을지, 설계도 운영으로 충분하다고 볼지 정하지 않았다. (#34, #1237, #1239, #1242, #1244)"
+      "now": "다섯 아이디어는 지금 쓰는 설계도(design-map)로 대신하고 리나 제품 기능에서 뺀다. 필요하면 나중에 설계도 기능으로 발전시킨다. (#34, #1237, #1239, #1242, #1244)",
+      "item_ids": [
+        "pillar/design-map"
+      ]
     },
     {
       "id": "skipped-step",

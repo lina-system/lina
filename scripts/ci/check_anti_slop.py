@@ -136,7 +136,10 @@ def _is_rust_prod(rel: Path) -> bool:
     parts = rel.parts
     if len(parts) >= 3 and parts[0] in ("core", "storage", "cognition-engine") and parts[1] == "src":
         rest = parts[2:-1]
-    elif len(parts) >= 4 and parts[:2] in (("tests", "mock-gateway"), ("services", "node"), ("services", "telegram")) and parts[2] == "src":
+    elif len(parts) >= 4 and parts[2] == "src" and (
+        parts[:2] in (("tests", "mock-gateway"), ("services", "node"), ("services", "telegram"))
+        or (parts[0] in ("crates", "apps") and parts[1].startswith("lina-"))
+    ):
         rest = parts[3:-1]
     else:
         return False
@@ -195,7 +198,11 @@ def collect_files(root: Path) -> dict[Scope, list[Path]]:
             elif path.suffix in _TS_EXTS and ".test." not in path.name:
                 scoped["ts_prod"].append(path)
 
-    for rs_root in (root / "core", root / "storage", root / "cognition-engine", root / "services" / "node", root / "services" / "telegram", root / "tests" / "mock-gateway"):
+    for rs_root in (
+        root / "core", root / "storage", root / "cognition-engine", root / "services" / "node",
+        root / "services" / "telegram", root / "tests" / "mock-gateway",
+        *root.glob("crates/lina-*"), *root.glob("apps/lina-*"),
+    ):
         if not rs_root.is_dir():
             continue
         for path in rs_root.rglob("*.rs"):

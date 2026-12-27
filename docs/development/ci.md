@@ -31,7 +31,7 @@ With fewer than 20 runs the workflow writes only a job summary. Otherwise it com
 | The ledger of checks that failed and then passed | `flaky_checks.py` | none |
 | A dependency advisory | `cargo-deny.yml` | none |
 
-The first four find `Rolling` by its exact title among the open milestones, and open the issue without a milestone when it is not there. None sets a milestone again later. They find their issue again by its title, so a person can move it to a [topic](delivery.md#issues-without-a-target-version) and the comments still arrive there.
+The first four find `Rolling` by its exact title among the open milestones, and open the issue without a milestone when it is not there. None sets a milestone again later. They find their issue again by its title, so a person can move it to [another milestone](delivery.md#issues-without-a-target-version) and the comments still arrive there.
 
 Renaming one of those four, or taking the `ci` label off the nightly or the push one, hides it from its script, which then opens a second issue the next time it reports the same failure. The push issue names one commit, so a failed push of another commit always opens its own. A PR timing or nightly issue can reopen as a new issue while the failure persists. A flaky test whose issue was closed gets only new ledger comments, so close it on its `## Done when` alone.
 
@@ -59,8 +59,8 @@ Changing a label can cancel and restart `Review / Automated review` on the same 
 
 | Job and flag | Inputs | What must pass |
 | --- | --- | --- |
-| **CI script tests** (`ci_scripts`) | `tests/ci/`, `tests/design-eval/`, `.github/`, `scripts/ci/`, `scripts/dev/`, `scripts/release/`, `scripts/trunk.py`, `agents/product/`, `agents/prompts/base/` and the server installer | `pytest tests/ci`, `node --test "tests/design-eval/**/*.test.mjs"` and the clean checkout check |
-| **App (build, test and capture)** (`app`) | App sources, OpenAPI YAML, root `Cargo.toml`, `contracts/models/efforts.json`, design tokens and browser setup | All three [app parts](#app-parts) |
+| **CI script tests** (`ci_scripts`) | `crates/`, `apps/lina-*`, `contracts/module-graph.json`, `tests/ci/`, `tests/design-eval/`, `.github/`, `scripts/ci/`, `scripts/dev/`, `scripts/release/`, `scripts/trunk.py`, `agents/product/`, `agents/prompts/base/` and the server installer | `pytest tests/ci`, Rust formatting, the replacement workspace build and tests, `node --test "tests/design-eval/**/*.test.mjs"` and the clean checkout check |
+| **App (build, test and capture)** (`app`) | Client app sources, OpenAPI YAML, root `Cargo.toml`, `contracts/models/efforts.json`, design tokens and browser setup | All three [app parts](#app-parts) |
 | **App glasses lens (simulator)** (`glasses`) | Lens sources, shared words, talk text, models, data, fixtures, API and schema inputs, build configuration, version and browser setup (`_GLASSES_PATHS` and `_GLASSES_FILES`) | `build:glasses`, `test:glasses` under Xvfb and the `glasses-lens` capture |
 | **LINA Helper (macOS)** (`helper`) | `services/helper/` and `contracts/masking/` | Python tool tests, Swift tests, `unlock` native checks and the ad-hoc signed app build |
 | **Browser task suite** (`browser`) | Either browser package or `scripts/ci/browser-apt.sh` | `npm run check` and `npm test` in `tests/browser/` with Chromium |
@@ -100,6 +100,9 @@ These workflows run outside `PR OK`.
 ### Workspace and goal partitions
 
 The root Rust workspace and goal partitions await the new core. The native app has its own Cargo workspace and workflow.
+The [replacement workspace](../../crates/Cargo.toml) has a separate lockfile. Run `cargo check --locked`
+and `cargo test --locked` in `crates/`. The formatter checks this workspace and checks each remaining
+Rust file of the original core, node and Telegram bridge independently.
 
 ### Engine-only tests
 
@@ -176,6 +179,12 @@ CI uses GitHub-hosted `ubuntu-24.04` and `macos-latest` runners. The native app 
 
 ## Domain boundaries
 
+`scripts/ci/check_module_graph.py` compares Cargo's view of the replacement workspace with
+`rust_crates` in [the module graph](../../contracts/module-graph.json). Each package path lists
+the local crates it may use, including build, test, optional and platform-specific dependencies.
+The node and Telegram bridge depend only on `lina-contract`. Each domain exposes its SDK to
+`lina-api` and cannot import another domain. The core assembles the API and the Psyche bridge.
+
 `scripts/ci/check_domain_boundaries.py` checks production code under `core/src/<domain>` against the [architecture](../ARCHITECTURE.md#shared-contracts).
 
 - **Directions.** Direct `crate::<domain>` references follow the allowed arrows. `talk` uses `goals`, `memory`, `world`, `permissions` and `channels`. `goals` uses `memory`, `world` and `permissions`. `memory` uses `permissions`, `channels` and `capture`. `world` uses `permissions` because every risky call passes `permissions` first. `channels` uses `talk`, `memory` and `permissions`. `capture` uses `memory` and `permissions`.
@@ -202,7 +211,7 @@ It misses prose between an unpaired backtick and the next one in the same paragr
 
 ## Anti-slop lint rules
 
-`scripts/ci/check_anti_slop.py` scans TypeScript tests and product code in the client, web and glasses apps, plus Rust sources in the core, node and Telegram service. Generated API code and the web kit are excluded from the product scan.
+`scripts/ci/check_anti_slop.py` scans TypeScript tests and product code in the client, web and glasses apps, plus Rust sources in the replacement workspace and the original core, node and Telegram service. Generated API code and the web kit are excluded from the product scan.
 
 - **Two-tier severity.** Use `error` only for patterns with zero honest counter-examples (focused `.only` tests, snapshot assertions, `#[ignore]` in Rust, `todo!` and `unimplemented!` in production Rust). Use `warn` for judgment calls (`sleep-in-test`, `unannotated-skip`, `broad-module-mock`, `empty-catch`, `unsafe-any-cast`). Pass `--strict` locally to fail on warnings as well.
 - **Adding a rule.** When a recurring PR review finding warrants automation, add a typed `Rule` entry to `RULES` in `scripts/ci/check_anti_slop.py` and add paired positive (must-catch) and negative (must-allow) fixtures to `RULE_FIXTURES` in `tests/ci/test_check_anti_slop.py`. `pytest tests/ci` enforces that every rule ID in `RULES` carries both fixture kinds.

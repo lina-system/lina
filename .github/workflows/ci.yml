@@ -187,6 +187,12 @@ jobs:
       - name: Run tests/ci
         run: '"$RUNNER_TEMP/test-venv/bin/python" -m pytest tests/ci -q'
 
+      - name: Check the replacement Rust workspace
+        run: |
+          python3 scripts/ci/check_rust_fmt.py
+          cargo check --manifest-path crates/Cargo.toml --workspace --locked
+          cargo test --manifest-path crates/Cargo.toml --workspace --locked
+
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
