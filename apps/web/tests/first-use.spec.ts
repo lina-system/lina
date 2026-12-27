@@ -56,7 +56,7 @@ test("a first conversation shows what was remembered, no note of its own, and th
     said("a0", "assistant", "Good morning to you.", at - 55, { kind_label: "Proceed with operations", tools: [used("kind", "other", "write", "done")] }),
     said("u1", "user", "I drink green tea in the morning. Then clean the old folder.", at, { state: "complete" }),
     said("a1", "assistant", "I will keep that in mind.", at + 5, { tools: [used("kind", "other", "write", "done")] }),
-    said("a2", "assistant", "Kept.", at + 10, { tools: [used("remember", "memory", "Jun drinks green tea in the morning", "failed"), used("remember", "memory", "Jun drinks green tea every morning", "done")] }),
+    said("a2", "assistant", "Kept.", at + 10, { tools: [used("remember", "memory", "Jun drinks green tea every morning", "failed"), used("remember", "memory", "Jun drinks green tea every morning", "done")] }),
     said("c1", "assistant", "recursive delete", at + 20, { role: "approval", target: "", question: { options: ["approve", "reject"], recommend: null, state: "answered", answer: "approve", answered_by: "person", answered_at: at + 60 } }),
     said("a3", "assistant", "A card for it is waiting for you.", at + 25),
   ] } });

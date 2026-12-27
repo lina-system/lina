@@ -270,7 +270,7 @@ The code of these parts is in `apps/web/src/kit/`; where it comes from is record
   how many steps are done, and opens by itself.
 - **What is not a step.** The agent's own note on the kind of task (`kind`) is no work and draws no row, live or later.
   A `remember` says `기억함`, and `기억하는 중` while it runs or when it failed. The core refuses a line close to one it
-  keeps and asks for the call again, so a refused try is not drawn once a later call of the turn kept the line.
+  keeps and asks for the call again, so a refused try is not drawn once a later call of the turn kept the same line.
 - **What a search found.** A web search keeps up to three pages it found with its step, and a page read keeps the address
   a redirect took it to (lina#686). They stay with the step in the history, so they are there after a reload. Opened,
   the step shows one line per page under its input: the site and the title (`forum.restic.net · Retry a failed backup`), or the

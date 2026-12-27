@@ -214,13 +214,13 @@ test("a live note on the kind of task shows no step while it runs or after (lina
 test("a line the agent keeps reads as remembered, and only a refused try that was kept in the end goes (lina#2954)", async () => {
   const keep = (preview: string, state?: string) => usedTool("remember", "memory", preview, state);
   const talk = await reopened([
-    asks, { role: "assistant", content: "", tools: [keep("준은 아침마다 녹차를 마신다", "failed")] }, { role: "assistant", content: "기억해 둘게요.", tools: [keep("준은 요즘 아침마다 녹차를 마신다")] },
-    asks, { role: "assistant", content: "하나는 못 했어요.", tools: [keep("금고 번호는 비밀이다", "failed"), keep("준은 서울에 산다")] },
+    asks, { role: "assistant", content: "", tools: [keep("준은 아침마다 녹차를 마신다", "failed")] }, { role: "assistant", content: "기억해 둘게요.", tools: [keep("준은 아침마다 녹차를 마신다")] },
+    asks, { role: "assistant", content: "하나는 못 했어요.", tools: [keep("준은 아침마다 녹차를 마신다", "failed"), keep("준은 아침마다 커피를 마신다")] },
     asks, { role: "assistant", content: "찾아봤어요.", tools: [usedTool("search", "memory", "녹차")] },
   ]);
   const [kept, mixed, searched, ...rest] = talk.getAllByTestId("tool-steps");
   expect(rest).toEqual([]);
-  expect(kept.textContent).toBe("기억함 · 준은 요즘 아침마다 녹차를 마신다0.0초");
+  expect(kept.textContent).toBe("기억함 · 준은 아침마다 녹차를 마신다0.0초");
   fireEvent.click(within(mixed).getByRole("button"));
   expect([...mixed.querySelectorAll(".step")].map((s) => [s.querySelector(".step-name")?.textContent, s.querySelector(".steps-time")?.textContent])).toEqual([["기억하는 중", "실패 · 0.0초"], ["기억함", "0.0초"]]);
   expect(searched.querySelector(".step-name")?.textContent).toBe("기억 찾기");

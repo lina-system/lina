@@ -48,24 +48,18 @@ const address = (url: string) => url.replace(/^https?:\/\//, "");
 export const NOTE_TOOL = "kind";
 const REMEMBER = "remember";
 
-// The core refuses a line close to one it keeps and asks for the same call again, often in slightly other words.
-const wordsOf = (text: string) => new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu));
-function sameLine(a: string, b: string): boolean {
-  const [one, other] = [wordsOf(a), wordsOf(b)];
-  return a === b || [...one].filter((word) => other.has(word)).length * 2 > Math.max(one.size, other.size);
-}
-
 /**
  * The steps of one turn, reply by reply, as the person sees them: without the agent's note on the kind of task, and
- * without a refused try to remember a line that a later call kept. `idle` says that the turn named a kind and made no
- * other call: a kind label on its reply would announce work that was not done. After a lookup the label stays, since the
- * core then tells by it how the agent read an unclear request.
+ * without a refused try to remember a line that a later call kept. The core refuses a line close to one it has and asks
+ * for the same line again; other words may be another fact, so their failure stays. `idle` says that the turn named a
+ * kind and made no other call: a kind label on its reply would announce work that was not done. After a lookup the label
+ * stays, since the core then tells by it how the agent read an unclear request.
  */
 export function turnSteps(replies: readonly (readonly StepView[])[]): { readonly shown: readonly (readonly StepView[])[]; readonly idle: boolean } {
   const all = replies.flat(), settled = new Set<StepView>();
   all.forEach((step, at) => {
     if (step.name !== REMEMBER || step.state !== "done") return;
-    const tried = all.slice(0, at).filter((s) => s.name === REMEMBER && s.state === "failed" && !settled.has(s) && sameLine(s.preview, step.preview));
+    const tried = all.slice(0, at).filter((s) => s.name === REMEMBER && s.state === "failed" && s.preview === step.preview);
     for (const s of tried) settled.add(s);
   });
   return {
