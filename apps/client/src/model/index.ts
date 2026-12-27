@@ -135,6 +135,13 @@ function foldState(goal: GoalFacts, cards: readonly CardRow[], items: ReadonlyMa
   return { ...goal, state: "in_progress", reason: null, stateSince };
 }
 
+/** Lists use the same stop as the detail, including a stopped step with no live sibling.
+ * Keep stuck goals distinct: they have their own reason and still accept a decision. */
+export function displayGoal(goals: readonly GoalRow[], item: GoalItem): GoalItem {
+  if (item.state !== "running" && item.state !== "waiting" && item.state !== "not_started") return item;
+  return goals.find(g => g.id === item.id)?.state === "stopped" ? { ...item, state: "stopped" } : item;
+}
+
 export function buildModel(input: ModelInput, now: number): Model {
   const today = localDay(now), rawAgents = input.agents ?? [];
   const agents: Agent[] = rawAgents.map((p, index) => ({
@@ -155,11 +162,14 @@ export function buildModel(input: ModelInput, now: number): Model {
     const { state, reason } = readingOf(g, tasks);
     return foldState({ id: g.id, state, reason, stateSince: g.since }, [...cards.values()].filter((c) => itemMap.get(c.id)?.goal_id === g.id && !unlisted.has(c.id)), itemMap);
   });
+  const agentGoals = lists.agentGoals.map(({ agent, goals: rows }) => ({
+    agent, goals: rows.map(row => ({ ...row, item: displayGoal(goals, row.item) })),
+  }));
   const errors = [...new Set(input.failed)].map((s) => SOURCE_WORD[s] ?? SOURCE_WORD.detail).filter((w, i, all) => all.indexOf(w) === i);
   return {
     agents, names, todos: { open: lists.todos.length, waitingSince, rows: lists.todos },
-    todoList: todoList(lists.todos, lists.goalTitles, lists.agentGoals, lists.finished, today, input.finalMore ?? false),
-    agentGoals: lists.agentGoals, running: runningAgents(lists.agentGoals), unseen: unseenAgents(agents, input.seen ?? new Map()),
+    todoList: todoList(lists.todos, lists.goalTitles, agentGoals, lists.finished, today, input.finalMore ?? false),
+    agentGoals, running: runningAgents(agentGoals), unseen: unseenAgents(agents, input.seen ?? new Map()),
     keepers: lists.keepers, goals, cards, unlisted, items: itemMap, errors, today, now,
   };
 }

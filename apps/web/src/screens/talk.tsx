@@ -9,7 +9,7 @@ import { readJson, readStorage, storageOf, writeJson, writeStorage } from "../..
 import { SIGN_IN_KEY } from "../../../client/src/data/token";
 import { Markdown, plainLine } from "../markdown";
 import { storedTitle } from "../../../client/src/model";
-import { itemOpen } from "../../../client/src/model/items";
+import { currentGoals, itemOpen } from "../../../client/src/model/items";
 import { type Arrival, flush, type Paced, pace } from "../../../client/src/model/pace";
 import { answerLabel, openTodos } from "../../../client/src/model/todos";
 import { messageParts, referencesAsSummaries } from "../report/reference";
@@ -1156,9 +1156,9 @@ export function pointAtGoal(store: Store, agent: string, goal: string | null): v
 
 function GoalPicker({ agent, choose }: { agent: string; choose: (id: string) => void }) {
   const { model } = useApp(), [open, setOpen] = useState(false), root = useRef<HTMLDivElement>(null);
-  const goals = model.agentGoals.find((entry) => entry.agent.id === agent)?.goals;
+  const goals = currentGoals(model.agentGoals, agent);
   useDismiss(open, () => setOpen(false), { ref: root, preventDefault: true });
-  if (!goals?.length) return null;
+  if (!goals.length) return null;
   return (
     <div ref={root} class="talk-goals">
       <button type="button" class="talk-attach" aria-label={W.chooseGoal} title={W.chooseGoal} aria-expanded={open} data-testid="choose-goal" onClick={() => setOpen(!open)}><TargetIcon /></button>
@@ -1327,8 +1327,7 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
     if (sent.replacedId || goalStatus(store, owner, sent.goal) !== "open") return false;
     const goals = await store.source.freshGoals(owner);
     const goal = goals.find(item => item?.kind === "goal" && item.id === sent.goal && item.agent === owner);
-    return goalStatus(store, owner, sent.goal) === "open" && !!goal &&
-      (goal.state === "not_started" || goal.state === "running" || goal.state === "waiting" || goal.state === "stuck");
+    return goalStatus(store, owner, sent.goal) === "open" && !!goal && itemOpen(goal);
   };
   const deliverToGoal = async (sent: GoalSend) => {
     let result = await store.source.talk(sent.goal, sent.request);

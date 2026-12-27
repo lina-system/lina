@@ -50,7 +50,11 @@ export function readingOf(item: Item, tasks: readonly TaskItem[] = []): { state:
   return { state: workState(item.state), reason: null };
 }
 
-export const itemOpen = (item: Item) => item.state !== "done" && item.state !== "dropped";
+// Stopped goals remain available for reading, but cannot take a directed message.
+const listed = (item: Item) => item.state !== "done" && item.state !== "dropped";
+export const itemOpen = (item: Item) => listed(item) && !(item.kind === "goal" && item.state === "stopped");
+export const currentGoals = (groups: AgentGoals, agent: string) =>
+  groups.find(each => each.agent.id === agent)?.goals.filter(({ item }) => itemOpen(item)) ?? [];
 export const itemAgent = (item: Item) => item.doer ?? item.agent;
 export const stopResult = (item: Item) =>
   item.kind !== "task" || workState(item.state) !== "stopped" ? null : item.detail[0] ?? (item.line || null) ?? (latestRun(item)?.line || null);
@@ -88,7 +92,7 @@ export function buildRecordLists(rows: readonly Item[], agents: readonly AgentCa
   const goalTitles = new Map(goals.map((g) => [g.id, g.title]));
   const keepers = new Map<string, string>([...items.map((i) => [i.id, itemAgent(i)] as const), ...todos.map((w) => [w.id, w.agent] as const)]);
   const agentGoals: AgentGoals = agents
-    .map((a) => ({ agent: { id: a.id, name: a.name }, goals: goals.filter((g) => itemOpen(g) && g.agent === a.id).map((g): GoalLine => ({ id: g.id, title: g.title, agent: g.agent, item: g })) }))
+    .map((a) => ({ agent: { id: a.id, name: a.name }, goals: goals.filter((g) => listed(g) && g.agent === a.id).map((g): GoalLine => ({ id: g.id, title: g.title, agent: g.agent, item: g })) }))
     .filter((e) => e.goals.length > 0);
   const finished: FinishedRow[] = every.filter(finishedTodo).filter((item) => !heldQuestion(item)).sort((a, b) => b.since - a.since)
     .map((item) => ({ id: item.id, item, title: todoTitle(item, item.goal_id ? goalTitles.get(item.goal_id) : undefined), keeper: item.agent, done: true, at: item.since }));

@@ -1,7 +1,7 @@
 import type { Answer, GoalItem, Item, Run, TaskItem, TodoItem } from "../api/client";
 import { imagesOnly } from "../../../web/src/markdown";
 import { dayLabel } from "../time";
-import { READING_WORD, SEP, W } from "../words";
+import { READING_WORD, SEP, STATE_WORD, W } from "../words";
 import { answerRefused, endable, ownTodo } from "./items";
 import { answerLabel, choices, goalAsk, todoTitle } from "./todos";
 
@@ -102,7 +102,7 @@ export function cardOf(item: Item, context: CardContext): Card {
     if (item.state === "done") return { ...card, struck: true, spend };
     const { tasks_verified: verified, tasks_planned: planned } = goalCounts(item);
     const part = verified !== null && planned ? Math.min(1, verified / planned) : null;
-    const status = item.state === "stuck" ? [W.stuck, item.line].filter(Boolean).join(SEP) : item.state === "not_started" ? READING_WORD.ceiling : item.line;
+    const status = item.state === "stopped" ? STATE_WORD.stopped : item.state === "stuck" ? [W.stuck, item.line].filter(Boolean).join(SEP) : item.state === "not_started" ? READING_WORD.ceiling : item.line;
     return { ...card, mark: { kind: "ring", part }, status, spend };
   }
   if (ownTodo(item)) {

@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import { newMessageId, sentMessageId, type AgentTalkHistory, type GoalItem } from "../../../client/src/api/client";
 import type { Store } from "../../../client/src/data/store";
 import { Glass } from "../kit/glass";
+import { displayGoal } from "../../../client/src/model";
 import { goalCounts } from "../../../client/src/model/card";
 import type { GoalStep } from "../../../client/src/model/goal-plan";
 import { answerRefused, itemOpen, latestRun, readingOf } from "../../../client/src/model/items";
@@ -28,7 +29,7 @@ type Address = Extract<Route, { name: "thread" }>;
 export function ThreadHead({ route: { id, agent } }: { route: Address }) {
   const { model, store, wide, now } = useApp(), item = store.item(id) ?? model.items.get(id), rename = useRef<() => void>(null), pencil = useRef<HTMLButtonElement>(null);
   if (item?.kind !== "goal" || item.agent !== agent) return <h1>{W.goals}</h1>;
-  const ordinary = `${model.names.get(agent) ?? agent} ${T.ordinary}`, stands = [goalProgress(item), duration(now - item.goal.since)];
+  const ordinary = `${model.names.get(agent) ?? agent} ${T.ordinary}`, stands = [goalProgress(displayGoal(model.goals, item)), duration(now - item.goal.since)];
   // The title, which a press renames, over its agent's face, its state and its start. The ways to its progress and
   // results and to its agent's ordinary chat stand in the menu, and on a phone in the header itself.
   return <div class="thread-head">
@@ -84,14 +85,14 @@ function mailbox(store: Store, goal: GoalItem) {
 }
 
 export function GoalThread({ route: { id, agent } }: { route: Address }) {
-  const { store } = useApp(), status = store.status("item", id), copied = useMemo(() => store.talkCopy(`goal:${id}`) !== undefined, [store, id]);
+  const { store, model } = useApp(), status = store.status("item", id), copied = useMemo(() => store.talkCopy(`goal:${id}`) !== undefined, [store, id]);
   // The list's row stands in for the goal until the core has answered, so a conversation kept on this device shows at once and stays without the core.
   const unanswered = copied && (status === "pending" || store.unreached("item", id)), goal = store.get("item", id) ?? (unanswered ? store.item(id) : undefined);
   if (status === "pending" && !goal) return <p class="empty">{W.loading}</p>;
   if (goal?.kind !== "goal" || goal.id !== id || goal.agent !== agent || !goal.conversation_id || (!unanswered && status !== "ok")) {
     return <p class="empty" role="status">{W.historyFailed} <button class="text-button" onClick={() => void store.invalidate([["item", id]])}>{W.retry}</button></p>;
   }
-  return <Conversation key={goal.conversation_id} goal={goal} />;
+  return <Conversation key={goal.conversation_id} goal={displayGoal(model.goals, goal)} />;
 }
 
 /** One row of the card after a thread's latest answer: a mark on a tint, a title over a small line, and the way in. */
@@ -154,16 +155,18 @@ function GoalChecks({ goal }: { goal: GoalItem }) {
 function ThreadContext({ goal }: { goal: GoalItem }) {
   const { model, store, now } = useApp(), cardFor = useCards(), { steps, unread } = useGoalSteps(goal);
   const { tasks_verified: done, tasks_planned: planned } = goalCounts(goal), counted = done !== null && planned;
+  const stopped = goal.state === "stopped";
   const todos = model.todos.rows.filter((todo) => todo.goal_id === goal.id);
   // A goal the core does not give this person has no item, so it leaves no row and no word that it exists.
   const children = goal.goal.finish?.delegated.map((part) => part.goal) ?? [];
   useEffect(() => store.ensure(children.map((id) => ["item", id])), [store, children.join()]);
   const linked = [[goal.goal.follows, T.earlier], ...children.map((id) => [id, T.child]), ...goal.goal.followed_by.map((id) => [id, T.later])]
-    .flatMap(([id, word]) => { const item = id ? store.item(id) : undefined; return item?.kind === "goal" ? [{ item, word }] : []; });
+    .flatMap(([id, word]) => { const item = id ? store.item(id) : undefined; return item?.kind === "goal" ? [{ item: displayGoal(model.goals, item), word }] : []; });
   return <div class="thread-context">
     <ul class="thread-rows">
       <ThreadRow to={{ name: "goal", id: goal.id }} testid="thread-progress" mark={<GoalMark goal={goal} />}
-        title={counted ? W.progressOf(done, planned) : STATE_WORD[readingOf(goal).state]} line={(planned && unread) || nextLine(goal, counted || !goal.line ? steps : [], model.names, now)} />
+        title={stopped ? goalProgress(goal) : counted ? W.progressOf(done, planned) : STATE_WORD[readingOf(goal).state]}
+        line={stopped ? "" : (planned && unread) || nextLine(goal, counted || !goal.line ? steps : [], model.names, now)} />
       {todos.map((todo) => {
         // A wait that only a read can end takes no answer, so its row does not call it a question (lina#856).
         const approval = Boolean(todo.todo.approval), asks = answerRefused(todo) !== "no_answer" && (approval || cardFor(todo).mark.kind === "question");

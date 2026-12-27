@@ -100,7 +100,7 @@ export function Activity({ agent }: { agent: string }) {
       {goals.length ? (
         <ul class="activity-goals" aria-label={W.goals}>
           {goals.map(({ id, title, item }) => {
-            const { status } = cardFor(item);
+            const status = item.state === "stopped" ? null : cardFor(item).status;
             return (
               <li key={id} data-testid="side-goal" data-id={id}>
                 <button type="button" class="activity-goal" onClick={() => open({ kind: "item", id })}>
