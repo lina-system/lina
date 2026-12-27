@@ -121,7 +121,7 @@ def test_psyche_can_read_the_definition_of_lina():
 @pytest.mark.parametrize("file,text", [
     ("prompts/workers/lead.md", "Lead."),
     ("texts/notes.md", "Notes."),
-    ("agents/Lina.yaml", "name: LINA\n"),
+    ("agents/Second.yaml", "name: Second\n"),
     ("agents/lina.yaml", "name: LINA\npersona: Calm.\n"),
     ("agents/lina.yaml", "name: LINA\nvoice:\n"),
     ("agents/lina.yaml", "name: LINA\nvoice: ' '\n"),
