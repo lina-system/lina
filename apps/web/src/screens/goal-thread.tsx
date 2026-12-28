@@ -129,8 +129,16 @@ function Conversation({ goal, open }: { goal: GoalItem; open: boolean }) {
   const section = useRef<HTMLElement>(null), page = useRef<HTMLDivElement>(null), fold = useRef<HTMLButtonElement>(null), bar = useRef<HTMLAnchorElement>(null), was = useRef(open), pressed = useRef(false);
   const pageTo = { name: "thread", agent, id } as const, talkTo = { ...pageTo, talk: true } as const;
   useResize(() => section.current, () => { const el = section.current; if (el) el.dataset.pair = String(el.clientWidth >= BESIDE); }, []);
-  // A phone's page scrolls with its screen, whose place the shell keeps.
-  useLayoutEffect(() => { if (page.current && box.page) page.current.scrollTop = box.page; }, []);
+  // A late scroll event on a detached page reports zero. Save the visible page before it leaves instead.
+  const keepPage = () => {
+    const el = page.current;
+    if (el?.getClientRects().length) box.page = el.scrollTop;
+  };
+  useLayoutEffect(() => {
+    if (!wide) return; // The phone shell keeps its own place.
+    if (page.current && box.page) page.current.scrollTop = box.page;
+    return keepPage;
+  }, [wide, box]);
   // The control that folds stands where the one that opens did not, so the focus goes from one to the other.
   useLayoutEffect(() => {
     if (was.current === open) return;
@@ -203,7 +211,7 @@ function Conversation({ goal, open }: { goal: GoalItem; open: boolean }) {
   </TalkField> : unread ?? (showsCopy ? <p class="empty" role="status" data-testid="talk-copy">{failed ? <>{W.talkCopyOnly} <button class="text-button" onClick={() => box.view?.refresh()}>{W.retry}</button></> : W.talkCopyFetching}</p> : <p class="empty" role="status">{T.unavailable}</p>);
   // A phone shows one of the two at a time, and Back leads from the conversation to the page.
   return <section class="agent-talk goal-screen" ref={section} aria-label={`${goal.title} ${W.talk}`} data-open={open || undefined} data-testid="goal-thread">
-    {(wide || !open) && <div class="goal-page" ref={page} onScroll={wide ? (event) => { box.page = event.currentTarget.scrollTop; } : undefined}><GoalPage goal={goal} told={shown?.messages.filter((m) => m.role === "user").length ?? 0} /></div>}
+    {(wide || !open) && <div class="goal-page" ref={page} onScroll={wide ? keepPage : undefined}><GoalPage goal={goal} told={shown?.messages.filter((m) => m.role === "user").length ?? 0} /></div>}
     {open && wide && <div class="goal-talk-head"><h2>{T.talk}</h2><button type="button" class="text-button" ref={fold} aria-expanded="true" onClick={foldTalk} data-testid="goal-talk-fold">{T.foldTalk}</button></div>}
     {open && <div class="agent-talk-turns">
       {lines.length > 0 && <Thread lines={lines} position={box.position} historyPending={false} partial={showsCopy} layout={layout} jumpSlot={jumpSlot} agent={agent} onResend={resend} />}

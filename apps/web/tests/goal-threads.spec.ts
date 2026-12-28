@@ -561,16 +561,21 @@ test("Back from a goal opened in the page's rows returns to the same page and re
   await expect(page.getByTestId("thread-linked")).toHaveCount(2);
   await expect(page.getByTestId("goal-checks")).toBeVisible();
   const opened = { "thread-progress": page.getByTestId("screen-goal"), "thread-linked": page.locator('[data-testid="goal-thread"][aria-label^="온보딩 문서 갱신"]') };
-  for (const [row, address] of [["thread-progress", /#\/goals\/G1$/], ["thread-linked", /#\/threads\/ag-1\/G4$/]] as const) {
-    await scroller.evaluate((el) => { el.scrollTop = 90; });
-    await expect.poll(top).toBe(90);
-    await page.getByTestId(row).first().dispatchEvent("click");
+  for (const [row, address, position] of [["thread-progress", /#\/goals\/G1$/, 90], ["thread-linked", /#\/threads\/ag-1\/G4$/, 120]] as const) {
+    // Follow the row before the browser delivers the scroll event. Each visit leaves a different position.
+    const leftAt = await scroller.evaluate((el, { row, position }) => {
+      el.scrollTop = position;
+      const read = el.scrollTop;
+      el.querySelector<HTMLElement>(`[data-testid="${row}"]`)!.click();
+      return read;
+    }, { row, position });
+    expect(leftAt).toBe(position);
     await expect(page).toHaveURL(address);
     await expect(opened[row]).toBeVisible();
     await page.goBack();
     await expect(page).toHaveURL(/#\/threads\/ag-1\/G1$/);
     await expect(page.getByTestId("thread-linked")).toHaveCount(2);
-    await expect.poll(top, row).toBe(90);
+    await expect.poll(top, row).toBe(position);
   }
 });
 
