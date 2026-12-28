@@ -116,8 +116,8 @@ test("an agent keeps its colour when others are added before it", async ({ page 
   await page.goto("/app/#/");
   const before = await colours(3);
   added = ["new-a", "new-b"];
-  // Without a change in the event stream the app keeps its copy of the list, so the copy goes first.
-  await page.evaluate(() => { for (const key of Object.keys(localStorage)) if (key !== "lina-app:token") localStorage.removeItem(key); });
+  // Clear the copy before the new page reads it. The old page can still save its three agents until it unloads.
+  await page.addInitScript(() => { for (const key of Object.keys(localStorage)) if (key !== "lina-app:token") localStorage.removeItem(key); });
   await page.reload();
   expect(await colours(5)).toMatchObject(before);
 });
