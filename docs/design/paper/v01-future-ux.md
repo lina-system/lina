@@ -55,7 +55,8 @@ V01 draws seven desktop screens (1440 × 900) for behavior the app does not have
   - No majority decides. The person chooses and writes the reason, and an older decision is kept as withdrawn.
   - A decision can become a shared principle. Names and dates of the case are masked first, and private conversation is not shared.
 - **Owners:** [`core/decision-dialogue`](../../DESIGN-MAP.md), [#2611](https://github.com/lina-system/lina/issues/2611) (Later) and shared knowledge in the Desk [#1674](https://github.com/lina-system/lina/issues/1674) (Next). D16 draws an [earlier version](screens-and-gap.md#d16-proposals-and-grid).
-- **Open:** Where a dialogue sits in the menu, how a phone reaches it, what happens to one left unanswered, and whether a decision becomes shared knowledge.
+- **Agreed 2026-12-28:** LINA will use the [design-map](https://github.com/thisisjun786/design-map) engine planned for Psyche. A one-off session opens where goals do, without a separate menu entry. The question, options, evidence from one or more agents and live draft take center stage. Confirming a choice and reason closes the session and returns the decision to the original conversation or goal.
+- **Open:** When and how to enter on desktop and phone, how to arrange the material, where to revisit decisions, how to handle long silences and whether a decision becomes shared knowledge.
 
 ## V01.05 모이라이 기억 서재
 

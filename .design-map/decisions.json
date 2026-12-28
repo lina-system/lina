@@ -36,6 +36,27 @@
       ]
     },
     {
+      "id": "decision-dialogue-session",
+      "kind": "changed",
+      "date": "2026-12-28",
+      "title": "한 안건을 정하는 일회성 대담",
+      "now": "프시케에 내장될 design-map이 대담 엔진과 저장을 맡는다. 리나는 목표 세션과 같은 자리에서 안건 하나만 새로 열고 선택지, 근거와 실시간 결정 초안을 중심에 둔다. (#2611)",
+      "was": "대담 전용 왼쪽 메뉴에서 진행 중인 대담과 끝난 대담을 나눠 보기로 하고 메뉴 위치를 미뤘다.",
+      "item_ids": [
+        "core/decision-dialogue"
+      ]
+    },
+    {
+      "id": "decision-dialogue-details",
+      "kind": "gate",
+      "date": "2026-12-28",
+      "title": "대담을 열고 결정을 다시 보는 방법",
+      "now": "휴대폰을 포함해 언제 어떻게 대담을 열지, 안건과 근거를 어떻게 배치할지, 닫힌 뒤 기록을 어디서 볼지, 오래 답이 없으면 어떻게 할지 정한다. 결정을 공동 지식으로 올릴지도 열려 있다. (#2611)",
+      "item_ids": [
+        "core/decision-dialogue"
+      ]
+    },
+    {
       "id": "glasses-listening",
       "kind": "decided",
       "date": "2026-12-26",
