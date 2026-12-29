@@ -591,7 +591,7 @@ fn the_terminal_and_telegram_search_messengers_and_an_exclusion_holds_in_both() 
 }
 
 #[test]
-fn without_a_language_the_owner_reads_korean() {
+fn without_a_language_the_owner_reads_korean_but_the_agent_is_not_translated() {
     let world = World::new("korean");
     let _bridge = world.bridge_with(&[]);
     world.says(50, "/rooms");
@@ -610,4 +610,11 @@ fn without_a_language_the_owner_reads_korean() {
     wait("the answer to the press", || {
         world.telegram().notices == ["승인했고, 보냈어요."]
     });
+
+    let _node = world.node();
+    world.says(54, "work sort the photos");
+    world.shown("작업을 마쳤어요: \"work sort the photos\"\nresult of sort the photos");
+    // The agent quotes the core's words.
+    world.says(55, "report");
+    world.shown("The latest report: Finished \"work sort the photos\".");
 }

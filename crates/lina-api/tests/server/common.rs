@@ -153,6 +153,8 @@ impl Script {
                 Ok(Reply::Text("one two".into()))
             }
             "refused" => Err(fault(FaultKind::Refused)),
+            "fails" => Err(Fault::new(FaultKind::Refused, rest)),
+            "says" => Ok(Reply::Text(rest.into())),
             "transient" => Err(fault(FaultKind::Transient)),
             "down" => Err(fault(FaultKind::DependencyDown)),
             "unknown" => Err(fault(FaultKind::OutcomeUnknown)),

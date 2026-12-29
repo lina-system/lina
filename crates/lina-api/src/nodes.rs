@@ -11,7 +11,7 @@ use crate::backend::*;
 use crate::digest::{hex, sha256};
 use crate::engine::{Core, Engine, Refusal, now};
 use crate::json::Json;
-use crate::telegram::Origin;
+use crate::telegram::{Origin, Own};
 
 /// A node that could not prepare a job is not offered it again at once.
 const HOLD_BACK: Duration = Duration::from_secs(10);
@@ -166,9 +166,12 @@ impl Core {
                 }
                 .map(|()| end.report(&self.goals[goal].title))
                 .map_err(|_| "the step took no result")?;
+                // A correction can change the title later.
+                let own = Own::work(&end, &self.goals[goal].title);
                 job.state = State::Ended(claim, end);
                 let report = Uuid::derived("report", id, 0);
                 self.push_note(report, text, Origin::Report, at);
+                self.notes.last_mut().expect("the new note").own = Some(own);
                 self.offer_cards(goal, at);
             }
             _ => return Err("the job was in another state"),

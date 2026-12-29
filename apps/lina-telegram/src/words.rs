@@ -5,6 +5,8 @@
 use std::fmt;
 use std::str::FromStr;
 
+use crate::json::Json;
+
 /// Telegram's limit for one message, in UTF-16 units.
 const MAX_MESSAGE: usize = 4096;
 const DAY: i32 = 24 * 60;
@@ -246,6 +248,47 @@ impl Words {
         question(text).unwrap_or_else(|| text.to_owned())
     }
 
+    /// An alert that the core marks as its own. `None` leaves the English text: for a code or a shape that is not
+    /// known here, which a newer core may send.
+    pub(crate) fn alert(self, own: &Json) -> Option<String> {
+        if self.language == Language::English {
+            return None;
+        }
+        let title = own.get("title").as_str();
+        // The state comes first, so a long title or result cannot push it out.
+        let head = match own.get("code").as_str()? {
+            "reply_timed_out" => "답변이 너무 오래 걸려 멈췄어요.".into(),
+            "reply_failed" => format!("답변하지 못했어요: {}", own.get("detail").as_str()?),
+            "restarted" => "답변하기 전에 다시 시작됐어요. 메시지를 다시 보내 주세요.".into(),
+            "kept" => {
+                "대화에 남겨 두었지만 따로 처리하지는 않았어요. 직접 쓴 글만 처리할 수 있어요."
+                    .into()
+            }
+            "work_finished" => format!("작업을 마쳤어요: \"{}\"", title?),
+            "work_failed" => {
+                let why = match own.get("exit_code").as_i64() {
+                    Some(code) => format!("종료 코드 {code}"),
+                    None => "중간에 끊김".into(),
+                };
+                format!("작업을 끝내지 못했어요 ({why}): \"{}\"", title?)
+            }
+            "send_unknown" => format!(
+                "메시지가 전달됐는지 확인하지 못했어요. 받는 쪽을 확인한 뒤 할 일 목록의 질문에 답해 주세요. 제가 다시 보내지는 않아요.\n받는 곳: {}",
+                title?
+            ),
+            "send_altered" => format!(
+                "도착한 내용이 승인한 내용과 달라요. 다시 보내지 않으며, 목표는 끝나지 않았어요.\n받는 곳: {}",
+                title?
+            ),
+            _ => return None,
+        };
+        let result = own.get("detail").as_str().filter(|_| title.is_some());
+        Some(cut(&match result {
+            Some(result) => format!("{head}\n{result}"),
+            None => head,
+        }))
+    }
+
     /// The core's answer to a messenger command, in the parts Telegram takes.
     pub(crate) fn answer(self, command: &str, parts: &[&str]) -> Vec<String> {
         let whole = parts.concat();
@@ -358,6 +401,16 @@ fn question(text: &str) -> Option<String> {
     let (from, to) = names.split_once(" to ")?;
     // With a second " to " it is unclear where the account ends. Approving must not rest on a guess.
     (!to.contains(" to ")).then(|| format!("보낼까요?\n계정: {from}\n받는 곳: {to}\n\n{body}"))
+}
+
+/// The start of a text that is too long for one message.
+fn cut(text: &str) -> String {
+    let mut parts = split(text);
+    if parts.len() > 1 {
+        parts[0].pop();
+        parts[0].push('…');
+    }
+    parts.swap_remove(0)
 }
 
 /// Cuts between characters, so each part fits in one message.
