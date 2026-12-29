@@ -21,9 +21,8 @@ use crate::json::Json;
 const SEARCH: usize = 100;
 const AROUND: usize = 50;
 const EXCLUSION_BODY: usize = 64 * 1024;
-/// The bounds of one pass. A plugin whose cursor moves for ever must not run for ever.
+/// A plugin whose cursor moves for ever must not run for ever.
 const PASS_BATCHES: u32 = 100;
-const PASS_TIME: Duration = Duration::from_secs(5 * 60);
 
 fn micros(at: SystemTime) -> i64 {
     at.duration_since(UNIX_EPOCH)
@@ -347,6 +346,9 @@ pub struct Collector {
     pub command: PluginCommand,
     /// The pause between two passes.
     pub every: Duration,
+    /// How long one pass may take with all its batches. The time limit of the command
+    /// holds for one batch.
+    pub limit: Duration,
 }
 
 /// What one pass brought in.
@@ -392,8 +394,11 @@ impl Collector {
                 pass.more = false;
                 return Ok(pass);
             };
+            let mut command = self.command.clone();
+            let left = self.limit.saturating_sub(begun.elapsed());
+            command.timeout = command.timeout.min(left);
             let now = micros(SystemTime::now());
-            let mut batch = self.command.collect_until(&request, &policy, now, ended);
+            let mut batch = command.collect_until(&request, &policy, now, ended);
             if ended.load(Ordering::SeqCst) {
                 // The core cut it off, which says nothing about the source.
                 return Ok(pass);
@@ -402,6 +407,10 @@ impl Collector {
             // One pass has one status, or its last batch would hide what an earlier one missed.
             match batch.status {
                 PassStatus::Complete => batch.status = pass.status,
+                // An earlier batch was read.
+                PassStatus::Failed(code) if pass.batches > 0 => {
+                    pass.status = PassStatus::Partial(code);
+                }
                 status => pass.status = status,
             }
             let (excluded, rejected) = (batch.excluded, batch.rejected);
@@ -412,7 +421,7 @@ impl Collector {
             pass.report.revised += report.revised;
             pass.report.duplicate += report.duplicate;
             pass.report.excluded += excluded + report.excluded;
-            if !pass.more || pass.batches == PASS_BATCHES || begun.elapsed() >= PASS_TIME {
+            if !pass.more || pass.batches == PASS_BATCHES || begun.elapsed() >= self.limit {
                 return Ok(pass);
             }
         }
@@ -461,6 +470,10 @@ impl Collectors {
             }
             if collector.every.is_zero() || collector.command.timeout.is_zero() {
                 return invalid("a collector needs a pause and a time limit");
+            }
+            // The pass would end each such batch early and never get past it.
+            if collector.command.timeout > collector.limit {
+                return invalid("one batch may not take longer than a pass");
             }
         }
         let channels = Arc::new(Mutex::new(channels));

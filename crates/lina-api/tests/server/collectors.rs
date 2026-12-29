@@ -62,6 +62,7 @@ impl Plugin {
                 timeout: Duration::from_secs(60),
             },
             every: Duration::from_millis(20),
+            limit: Duration::from_secs(300),
         }
     }
 
@@ -325,6 +326,24 @@ fn a_pass_ends_when_the_cursor_moves_for_ever_or_the_provider_asks_to_wait() {
     let pass = plugin.collect(&channels);
     assert_eq!(pass.batches, 1);
     assert_eq!(pass.status, PassStatus::Partial(PassCode::RateLimited));
+}
+
+#[test]
+fn a_batch_that_hangs_ends_with_the_time_of_the_pass() {
+    let (plugin, channels) = (Plugin::new(), MemoryChannels::default());
+    let more = r#"{"type":"status","status":"ok","cursor":"a","has_more":true}"#;
+    plugin.answers("null", &[&message("team", 1, "null", "plan"), more]);
+    plugin.runs("a", &format!("echo '{HEADER}'\nexec sleep 50\n"));
+    let mut collector = plugin.collector();
+    collector.limit = Duration::from_secs(2);
+    let store: Channels = Box::new(channels.clone());
+    let begun = Instant::now();
+    let pass = collector.collect_once(&Mutex::new(store)).unwrap();
+    assert!(begun.elapsed() < Duration::from_secs(20));
+    assert_eq!(pass.status, PassStatus::Partial(PassCode::TimedOut));
+    assert_eq!(channels.cursor(&source()).unwrap().as_deref(), Some("a"));
+    // Such a limit would end every long batch early, so it is refused up front.
+    assert!(Collectors::start(Box::new(channels), vec![collector]).is_err());
 }
 
 #[test]

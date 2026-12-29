@@ -42,7 +42,7 @@ next pass gets the old cursor again.
 
 A batch that is cut short gives a new `cursor` and `"has_more":true`, and LINA asks again at once from
 there. `"has_more":false` ends the pass. Without the field, LINA asks again while a batch brings
-messages and a new cursor. One pass ends after 100 batches or five minutes and the next one goes on.
+messages and a new cursor. One pass ends after 100 batches or at its time limit, and the next one goes on.
 LINA does not ask again at once after one of the codes above.
 
 - **Identity.** A message is named by `source`, `room` and `native_id`, so sending it again is safe.
