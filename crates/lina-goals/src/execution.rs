@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{Error, Goal, GoalStatus, plan::*};
+use crate::{Error, Goal, plan::*};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RunId {
-    goal: u64,
-    index: usize,
+    pub(crate) goal: u64,
+    pub(crate) index: usize,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunState {
     Queued,
     Running,
@@ -21,7 +21,7 @@ pub enum RunState {
     Cancelled { started: bool },
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Run {
     pub id: RunId,
     pub step: StepId,
@@ -32,7 +32,7 @@ pub struct Run {
 }
 
 impl Run {
-    fn cancel(&mut self) {
+    pub(crate) fn cancel(&mut self) {
         if matches!(self.state, RunState::Queued | RunState::Running) {
             self.state = RunState::Cancelled {
                 started: self.state == RunState::Running,
@@ -40,7 +40,7 @@ impl Run {
         }
     }
 
-    fn started(&self) -> bool {
+    pub(crate) fn started(&self) -> bool {
         !matches!(
             self.state,
             RunState::Queued | RunState::Cancelled { started: false }
@@ -110,7 +110,7 @@ impl Goal {
             .unwrap_or(StepState::Removed)
     }
 
-    fn plan(&self) -> &PlanVersion {
+    pub(crate) fn plan(&self) -> &PlanVersion {
         self.plans.last().unwrap()
     }
 
@@ -118,6 +118,19 @@ impl Goal {
     pub fn revise(&mut self, steps: Vec<Step>) -> Result<(), Error> {
         self.ensure_open()?;
         let next = PlanVersion::build(&self.plans, steps)?;
+        // A corrected copy works with the access the finished goal already had.
+        if self.corrects.is_some() {
+            let steps = self.plans.iter().flat_map(|p| &p.steps);
+            let held: BTreeSet<_> = steps.flat_map(|s| &s.needs).collect();
+            if next
+                .steps
+                .iter()
+                .flat_map(|s| &s.needs)
+                .any(|a| !held.contains(a))
+            {
+                return Err(Error::WrongAccess);
+            }
+        }
         for run in &self.runs {
             if run.state == RunState::Unknown && next.step(run.step).is_none() {
                 return Err(Error::NotReady);
@@ -137,7 +150,7 @@ impl Goal {
         Ok(())
     }
 
-    fn outputs(&self, id: RunId) -> &Outputs {
+    pub(crate) fn outputs(&self, id: RunId) -> &Outputs {
         let RunState::Reported(values) = &self.runs[id.index].state else {
             unreachable!()
         };
@@ -189,7 +202,7 @@ impl Goal {
 
     // Every mutation that can affect dispatch runs this pass. Earlier dependencies
     // are already current, including skips that disappeared after a correction.
-    fn advance(&mut self) {
+    pub(crate) fn advance(&mut self) {
         self.offer = None;
         self.states.clear();
         for i in 0..self.plan().steps.len() {
@@ -227,6 +240,8 @@ impl Goal {
         {
             match r.state {
                 RunState::Running => return StepState::Running(r.id),
+                // Only a requested retry replaces it: the step may have acted outside.
+                RunState::Reported(_) if self.is_wrong(r.id) => return StepState::NeedsReview,
                 RunState::Reported(_) => return StepState::Reported(r.id),
                 _ => {}
             }
@@ -292,6 +307,7 @@ impl Goal {
             return Err(Error::InvalidOutput);
         }
         self.runs[id.index].state = if valid {
+            self.reports.push(id);
             RunState::Reported(outputs)
         } else {
             RunState::InvalidOutput
@@ -384,24 +400,5 @@ impl Goal {
         self.incidents.remove(&prompt.access);
         self.advance();
         Ok(())
-    }
-
-    pub fn stop(&mut self) {
-        if self.status != GoalStatus::Open {
-            return;
-        }
-        self.status = GoalStatus::Stopped;
-        self.incidents.clear();
-        for run in &mut self.runs {
-            run.cancel();
-        }
-        for state in self.states.values_mut() {
-            if !matches!(
-                state,
-                StepState::Reported(_) | StepState::Skipped(_) | StepState::Unknown
-            ) {
-                *state = StepState::Stopped;
-            }
-        }
     }
 }

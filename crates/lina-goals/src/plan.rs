@@ -96,7 +96,7 @@ impl Step {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PlanVersion {
     pub steps: Vec<Step>,
     // Old references follow replacements without rewriting a saved step.
