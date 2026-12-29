@@ -22,7 +22,7 @@
       "group": "module",
       "name": "코어 기반과 프시케 연결",
       "alias": "Foundation",
-      "role": "코어를 시작하고 프시케에 연결한다. 새 `lina-core`는 `lina-psyche-bridge`와 `lina-api`로 오프라인 점검만 한다. forge는 프시케로 옮긴다.",
+      "role": "코어를 시작하고 프시케에 연결한다. 새 `lina-core`는 프시케 없이 맥 한 대용 데모만 켠다. forge는 프시케로 옮긴다.",
       "live_paths": [
         "core/Cargo.toml",
         "core/build.rs",
@@ -72,13 +72,14 @@
       "group": "module",
       "name": "신원, 권한과 금고",
       "alias": "Access",
-      "role": "누구의 요청인지 확인하고 승인과 비밀값을 지킨다. 새 크레이트는 `lina-identity`, `lina-permissions`, `lina-vault`다.",
+      "role": "누구의 요청인지 확인하고 승인과 비밀값을 지킨다. 새 크레이트는 `lina-identity`, `lina-permissions`, `lina-vault`, `lina-mail`이다.",
       "live_paths": [
         "core/src/permissions.rs",
         "core/src/permissions/",
         "crates/lina-identity/",
         "crates/lina-permissions/",
-        "crates/lina-vault/"
+        "crates/lina-vault/",
+        "crates/lina-mail/"
       ],
       "ignore_paths": []
     },
@@ -116,7 +117,7 @@
       "group": "module",
       "name": "기기와 실행",
       "alias": "Services",
-      "role": "노드, 텔레그램, 브라우저와 macOS 도우미를 새 apps/로 모은다. 새 노드와 텔레그램은 오프라인 점검만 되고 코어에 연결되지 않았다.",
+      "role": "노드, 텔레그램, 브라우저와 macOS 도우미를 새 apps/로 모은다. 새 노드와 텔레그램은 새 코어의 데모와 연결해 시험했다.",
       "live_paths": [
         "services/node/",
         "services/telegram/",
@@ -228,7 +229,7 @@
         "앱 예제 데이터만으로 실제 서버와의 대화 검사를 대신한다.",
         "개발 기기의 상대 경로나 움직이는 브랜치로 프시케를 연결한다."
       ],
-      "current_gap": "로컬 데모로 코어·텔레그램·노드·터미널을 함께 시험했고, CI가 crates/의 도메인 표 경계를 검사한다. 프시케 버전 고정과 실행·저장 연결, 실제 서버 기동(#3110, #3115), 세계를 켜고 꺼도 업무가 같은지 확인(#3140)이 남았다.",
+      "current_gap": "명령 하나로 맥 한 대에서 코어·텔레그램·수집기를 켜는 데모까지 시험했다. 다음은 프시케 버전 고정, 런타임·영구 저장소·모이라이·공용 로컬 워커(psyche#484) 연결(#3110, #3115), 세계 켬·끔 비교(#3140)와 실사용 5장면 종단 검증이다.",
       "evidence": [
         "psyche-boundary",
         "tech-psyche-storage"
@@ -266,7 +267,7 @@
         },
         {
           "name": "새 crates/",
-          "line": "lina-contract, lina-psyche-bridge, lina-identity, lina-talk, lina-goals, lina-channels, lina-capture, lina-permissions, lina-vault, lina-api"
+          "line": "lina-contract, lina-psyche-bridge, lina-identity, lina-talk, lina-goals, lina-channels, lina-capture, lina-permissions, lina-mail, lina-vault, lina-api"
         },
         {
           "name": "새 apps/",
@@ -307,7 +308,7 @@
         "조회할 때마다 새 목표를 만든다.",
         "대화가 워커를 직접 실행하거나 예약이 끝날 때까지 다른 질문을 막는다."
       ],
-      "current_gap": "새 목표 규칙은 메모리에서만 시험했고 실제 대화로 재현할 수 없다. 기존 코드에서는 멈춘 목표의 카드 다섯 장이 다른 목표를 막는다. 이룰 수 없는 목표를 끝내거나 같은 일을 합치는 방법도 없다.",
+      "current_gap": "새 코어는 정정으로 원래 목표의 계획을 바꾸고 무관한 말로 끝내지 않는다. 각본 데모로만 시험했다. 실제 모델 대화, 멈춘 목표의 카드가 다른 목표를 막는 문제, 이룰 수 없는 목표 끝내기와 같은 일 합치기가 남았다.",
       "evidence": [
         "paper-d06-goals"
       ],
@@ -368,7 +369,7 @@
         "워커가 성공했다고 쓰면 파일이 없어도 자동으로 목표를 닫는다.",
         "열리지 않는 증거를 성공이나 실패로 단정한다."
       ],
-      "current_gap": "새 규칙은 확인한 증거와 담당자 판단이 모두 있어야 완료하지만 메모리에서만 시험했다. 끝난 목표의 0/1 표시, 틀린 값이 밝혀진 뒤의 재검토와 판본별 전달·검토·승인 증거가 남았다.",
+      "current_gap": "코어의 결과 확인과 담당자 판단이 모두 있어야 1/1로 완료되는 흐름을 각본 데모로 시험했다. 실제 파일과 모델로 확인하기, 틀린 값이 밝혀진 뒤 재검토(#3139), 판본별 전달·검토·승인 증거가 남았다.",
       "evidence": [
         "paper-v01-correction"
       ],
@@ -424,7 +425,7 @@
         "연결이 끊긴 요청을 실패로 처리하고 재시작할 때 다시 보낸다.",
         "인계하는 순간 이전 담당자의 승인까지 넘긴다."
       ],
-      "current_gap": "승인, 결과 미확인, 위임과 철회는 메모리에서만 시험했다. 실제 발송과 장부 저장, 보낸편지함 확인, 외부 보관함 되돌리기가 없다. 화면 이름이 섞인 \"네\"는 카드만 닫는다. 안경 승인(#21)은 최후순위(Later)로 분리·축소했다.",
+      "current_gap": "메일의 제목·첨부 고정, 발송 직전 대조, 보낸편지함 확인과 결과 불명 재확인은 시험용 메일 서버로 통과했다. 실제 계정으로 1통 발송, 발송 장부의 영구 저장, 외부 보관함 되돌리기가 남았다. 안경 승인(#21)은 나중이다.",
       "evidence": [
         "paper-v01-glasses",
         "paper-m01-phone",
@@ -440,7 +441,8 @@
         "core/tests/transfer_general.rs",
         "crates/lina-permissions/",
         "crates/lina-goals/",
-        "crates/lina-api/"
+        "crates/lina-api/",
+        "crates/lina-mail/"
       ],
       "ignore_paths": [],
       "done_when": [
@@ -741,7 +743,7 @@
         "정지를 누르면 버튼만 바뀌고 남은 답은 계속 그려진다.",
         "모델이 멈춘 이유를 숨기고 다른 모델의 답을 대신 보여 준다."
       ],
-      "current_gap": "고친 뒤에도 옛 답이 남거나 두 번 그려지고, 답이 끝나기 전에 정지 버튼이 사라진다. 코어가 꺼지면 끝없이 \"답하는 중\"이다. 휴대폰용 한 장 보고도 없다. 목표 화면 배치(#1922)는 웹 앱 0.1.0 범위로 분리했다.",
+      "current_gap": "새 코어는 정지하면 쓰던 답을 남기고 정정하면 원래 목표의 계획을 바꾼다. 실제 모델과 저장소로는 확인하지 못했다. 웹의 옛 답·중복 표시, 정지 버튼, 끝없는 \"답하는 중\"과 한 장 보고도 남았다.",
       "evidence": [
         "paper-v01-glasses"
       ],
@@ -922,7 +924,7 @@
         "받은 글에 적힌 요청을 사용자의 지시로 보고 답장을 보낸다.",
         "읽기가 멈춘 채널에서 찾지 못한 것을 \"온 메시지가 없다\"고 답한다."
       ],
-      "current_gap": "새 규격은 원문의 참조만 대화에 넘기지만 실제 메신저와 저장소에는 연결되지 않았다. 재시작 뒤 읽던 위치와 호출 한도 유지, \"이건 가져오지 마\" 규칙의 모든 출처 적용이 남았다.",
+      "current_gap": "주기 수집과 읽던 위치의 원자 저장, 수정·취소 중복 제거는 메모리에서 시험했다. 프시케 저장소로 재시작 뒤 이어 읽기, 호출 한도 유지, 할 일 추출, \"이건 가져오지 마\" 규칙의 모든 출처 적용이 남았다.",
       "evidence": [],
       "target_repo": "lina-system/lina",
       "live_paths": [
@@ -987,12 +989,14 @@
         "읽기가 멈춘 채널이나 비공개 플러그인 오류를 메시지가 없다고 답한다.",
         "제외 목록에 올린 방·출처를 수집하거나 조회 결과에 섞는다."
       ],
-      "current_gap": "플러그인 규격, 제외 규칙, 디스코드·iMessage 내보내기 읽기와 터미널·텔레그램 검색 명령(#3250)은 메모리 저장소로 시험했다. 프시케 저장, 자연어 조회, 실제 맥 내보내기와 비공개 플러그인 검증이 남았다.",
+      "current_gap": "주기 수집, 수정·취소 반영, 도우미 플러그인, 명령과 대화 속 검색은 시험 자료와 메모리 저장소로 통과했다. 프시케 저장, 실제 모델의 자연어 조회, 맥 전체 디스크 접근 권한과 비공개 플러그인 실연동이 남았다.",
       "evidence": [],
       "target_repo": "lina-system/lina",
       "live_paths": [
         "crates/lina-channels/",
-        "core/src/channels/"
+        "core/src/channels/",
+        "crates/lina-api/",
+        "services/helper/macos/"
       ],
       "ignore_paths": [],
       "done_when": [
@@ -1228,14 +1232,15 @@
         "실행 못 한 검사를 성공으로 적거나 근거 없이 높은 확신을 표시한다.",
         "웹 접근이 막힌 주소마다 답할 수 없는 확인 카드를 각각 띄우거나, 다른 접근 가능한 단서를 확인하지 않고 바로 포기한다."
       ],
-      "current_gap": "조합된 지시와 결과를 실제 코어에서 확인할 수 없다. 웹 접근이 막힌 워커가 접근 가능한 범위까지 최대한 조사한 뒤 원인을 한 번에 보고·중단하도록 고치는 일이 남았다.",
+      "current_gap": "워커 보고는 다음 답의 맥락에 들어간다. 프시케에 공용 로컬 워커(psyche#484)가 병합됐지만 리나에는 연결하지 않았다. 연결한 뒤 조사 1건과, 웹이 막히면 가능한 곳까지 조사해 원인을 한 번에 보고하는 일이 남았다.",
       "evidence": [],
       "target_repo": "lina-system/lina",
       "live_paths": [
         "agents/prompts/workers/",
         "core/src/goals/",
         "core/tests/worker_context_research.rs",
-        "core/tests/goal_suite/"
+        "core/tests/goal_suite/",
+        "crates/lina-api/"
       ],
       "ignore_paths": [],
       "done_when": [
@@ -1284,7 +1289,7 @@
         "대표를 바꾸면 진행 중인 목표와 할 일의 담당까지 한꺼번에 바뀐다.",
         "에이전트를 끄면서 기다리던 질문과 약속한 보고를 말없이 없앤다."
       ],
-      "current_gap": "기본 지시문과 리나 한 명의 정의는 저장소에 있지만 아직 불러오지 않는다. 아홉 명은 공개 명단 확정(#3199)이 먼저다. 대표 교체, 남은 일 처리와 한국어 답도 남았다. 캐릭터 디자인은 진행 중이다.",
+      "current_gap": "기본 지시문 셋을 0.0.1에 맞췄지만 지시문과 리나 정의를 아직 불러오지 않는다. 아홉 명은 공개 명단 확정(#3199)이 먼저다. 대표 교체, 남은 일 처리와 한국어 답도 남았다. 캐릭터 디자인은 진행 중이다.",
       "evidence": [
         "paper-v01-first-setup"
       ],
@@ -1914,7 +1919,7 @@
         "리나 내부에 별도 알림 차단 토글을 두어 답장이나 승인 버튼 전달을 막는다.",
         "코어가 저장하기 전에 텔레그램 offset을 올려 재시작 뒤 메시지를 잃거나 중복 전송한다."
       ],
-      "current_gap": "수신·발신 분리, 승인 버튼, 강제 종료 뒤 offset 보존은 네 프로그램 TCP 시험까지 통과했다. 코어의 발송 장부는 아직 메모리에만 있다. 기존 알림 끄기 설정 제거, 실제 텔레그램 서버와 TLS 경유, 프시케 저장소 연결, 앱에서 답한 알림 정리(#2880)가 남았다.",
+      "current_gap": "한국어 기본 화면, /stop·/goals, 실패 시 버튼 보존, 알림 끄기 제거와 HTTPS 직결을 시험했다. 공식 서버에는 잘못된 토큰의 거절까지만 확인했다. 실제 봇 대화, 발송 장부의 영구 저장, 앱에서 답한 알림 정리(#2880)가 남았다.",
       "evidence": [
         "paper-v01-devices",
         "paper-d11-settings",
@@ -1927,7 +1932,8 @@
         "core/tests/goal_suite/tick.rs",
         "apps/lina-telegram/",
         "crates/lina-contract/",
-        "crates/lina-talk/"
+        "crates/lina-talk/",
+        "crates/lina-api/"
       ],
       "ignore_paths": [],
       "done_when": [
@@ -1980,7 +1986,7 @@
         "로그인하려고 비밀번호를 모델 지시나 작업 기록에 넣는다.",
         "인증 화면에서 작업을 끝내고 처음부터 다시 시작한다."
       ],
-      "current_gap": "프로필과 도우미의 안전장치는 일부 있다. 금고를 쓰는 로그인, 사람에게 화면을 넘기는 과정과 실제 과제 증명이 남았다. 도우미도 코어에 직접 연결되지 않는다.",
+      "current_gap": "도우미가 메시지 수집용으로 코어와 연결되지만 화면 조작은 연결되지 않았다. 프로필과 도우미의 안전장치는 일부 있다. 금고를 쓰는 로그인, 사람에게 화면을 넘기는 과정과 실제 과제 증명이 남았다.",
       "evidence": [],
       "target_repo": "lina-system/lina",
       "live_paths": [
@@ -2170,7 +2176,7 @@
         "생성된 앱 코드만 직접 고쳐서 차이를 가린다.",
         "서버와 앱이 서로 다른 기본값을 쓰는데도 자료형 검사만으로 호환을 선언한다."
       ],
-      "current_gap": "lina-api가 로컬 HTTP와 이어 받기(/events)를 제공하고, 데모 서버의 응답을 OpenAPI와 자동 대조한다. 0.0.1에는 프시케의 실제 실행·저장 연결이 남았다. 권한 변경을 열린 화면에 알리는 일(#2596)은 나중으로 미뤘다.",
+      "current_gap": "lina-api가 로컬 HTTP와 이어 받기(/events)를 제공하고, 데모 응답을 OpenAPI와 자동 대조하며 비밀값을 가린다. 0.0.1에는 프시케의 실제 실행·저장 연결이 남았다. 열린 화면에 권한 변경 알리기(#2596)는 나중이다.",
       "evidence": [
         "tech-external-contracts"
       ],
@@ -2217,7 +2223,7 @@
         "앱 묶음이 만들어지면 서버도 배포 가능하다고 본다.",
         "백업 명령의 성공 표시만 보고 빈 백업으로 업그레이드한다."
       ],
-      "current_gap": "리나 표의 백업과 철회는 PG18에서 시험했지만 네 실행 파일을 함께 배포할 수 없어 설치 검사가 멈춰 있다. 맥 한 대에서 한 명령으로 켜기와 업그레이드, 백업 주기, 빈 저장소 복원, 재시작 기록이 남았다. Neo4j 설치(#2713)는 0.1.0 범위다.",
+      "current_gap": "맥 한 대에서 한 명령으로 켜고 함께 끄는 것은 데모로 시험했다. 프시케와 로컬 워커를 포함한 기동, 네 실행 파일 배포, 업그레이드, 백업 주기, 빈 저장소 복원과 재시작 기록이 남았다. Neo4j 설치(#2713)는 0.1.0 범위다.",
       "evidence": [
         "server-checks",
         "tech-psyche-storage"
@@ -2229,7 +2235,8 @@
         "scripts/release/",
         "tests/ci/",
         ".github/workflows/release.yml",
-        "crates/lina-psyche-bridge/"
+        "crates/lina-psyche-bridge/",
+        "apps/lina-core/"
       ],
       "ignore_paths": [],
       "done_when": [
