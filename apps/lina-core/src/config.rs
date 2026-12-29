@@ -2,6 +2,7 @@
 //! The settings file of `lina-core up` (`apps/lina-core/README.md`).
 
 use std::fs;
+use std::net::ToSocketAddrs;
 use std::path::{self, Path, PathBuf};
 use std::time::Duration;
 
@@ -133,11 +134,37 @@ impl Telegram {
             utc_offset: checked("utc_offset", is_offset, "the UTC offset looks like +09:00")?,
             bot_api: checked(
                 "bot_api",
-                |text| text.starts_with("https://") || text.starts_with("http://"),
-                "bot_api starts with https:// or http://",
+                is_bot_api,
+                "bot_api is an https:// address, or an http:// address on this machine",
             )?,
         })
     }
+}
+
+/// Over plain HTTP the bot's token must not leave this machine.
+fn is_bot_api(url: &str) -> bool {
+    let (rest, port, local) = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
+        (Some(rest), _) => (rest, 443, false),
+        (_, Some(rest)) => (rest, 80, true),
+        _ => return false,
+    };
+    let host = rest.split('/').next().unwrap_or_default();
+    if host.is_empty() || rest.contains(|c: char| c.is_whitespace() || "@?#".contains(c)) {
+        return false;
+    }
+    let has_port = host
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| port.parse::<u16>().is_ok());
+    let target = if has_port {
+        host.to_owned()
+    } else {
+        format!("{host}:{port}")
+    };
+    !local
+        || target.to_socket_addrs().is_ok_and(|found| {
+            let found: Vec<_> = found.collect();
+            !found.is_empty() && found.iter().all(|address| address.ip().is_loopback())
+        })
 }
 
 fn is_offset(text: &str) -> bool {

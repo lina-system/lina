@@ -126,17 +126,19 @@ impl Home {
         self.requests()[seen + 1].clone()
     }
 
-    /// The process ids and command lines that name `part` in this folder.
+    /// The process ids and command lines of what a test started from `part` of this folder.
+    /// Something else that only names a file in it, such as an editor, is left out.
     fn running(&self, part: &str) -> Vec<(String, String)> {
         let output = Command::new("ps")
             .args(["-A", "-ww", "-o", "pid=", "-o", "command="])
             .output()
             .unwrap();
-        let path = self.folder.join(part);
+        let program = self.folder.join(part).display().to_string();
+        let plugin = format!("/bin/sh {program}");
         String::from_utf8_lossy(&output.stdout)
             .lines()
-            .filter(|line| line.contains(path.to_str().unwrap()))
             .filter_map(|line| line.trim().split_once(' '))
+            .filter(|(_, command)| command.starts_with(&program) || command.starts_with(&plugin))
             .map(|(pid, command)| (pid.to_owned(), command.to_owned()))
             .collect()
     }
@@ -235,6 +237,24 @@ fn a_killed_bridge_comes_back_and_answers() {
     home.telegram.shown("You said: hello again");
     let ends = home.errors().matches("Telegram bridge ended").count();
     assert_eq!(ends, 1, "{}", home.errors());
+}
+
+#[test]
+fn the_bridge_never_runs_with_a_token_that_the_core_does_not_hide() {
+    let home = Home::new("other-token");
+    home.configure("");
+    let _core = home.up();
+    let bot = home.folder.join("bot");
+    fs::write(&bot, "7:another-secret").unwrap();
+    signal("KILL", &home.bridge());
+    wait("the changed token to be refused", || {
+        home.errors().contains("the bot token changed")
+    });
+    assert_eq!(home.running("bin/lina-telegram"), []);
+
+    fs::write(&bot, BOT_TOKEN).unwrap();
+    home.telegram.says(25, "back again");
+    home.telegram.shown("You said: back again");
 }
 
 #[test]

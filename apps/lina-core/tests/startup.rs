@@ -141,6 +141,14 @@ fn a_bad_section_names_its_line_before_anything_starts() {
         (&format!("{telegram}language = fr"), "core.conf:7: "),
         (&format!("{telegram}utc_offset = Seoul"), "core.conf:7: "),
         (
+            &format!("{telegram}bot_api = http://192.0.2.1"),
+            "core.conf:7: ",
+        ),
+        (
+            &format!("{telegram}bot_api = https://user@127.0.0.1"),
+            "core.conf:7: ",
+        ),
+        (
             "[telegram]\nbot_token_file = bot\nowner = me\noffset_file = offset",
             "core.conf:5: ",
         ),

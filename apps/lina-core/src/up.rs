@@ -31,13 +31,14 @@ pub fn run(config: Config) -> Result<(), String> {
     let server = demo::start(
         &config.listen,
         &config.token_file,
-        Secrets::new(bot_token),
+        Secrets::new(bot_token.clone()),
         channels.clone(),
     )?;
     let core = format!("http://{}/api/lina", server.addr());
     let _bridge = config
         .telegram
-        .map(|telegram| bridge::start(&telegram, &core, &config.token_file))
+        .zip(bot_token)
+        .map(|(telegram, token)| bridge::start(telegram, token, &core, &config.token_file))
         .transpose()
         .map_err(|error| format!("cannot start the Telegram bridge: {error}"))?;
     let _collectors = Collectors::start(Box::new(channels), config.collectors.clone())

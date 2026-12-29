@@ -64,7 +64,8 @@ Starts [`lina-telegram`](../lina-telegram/README.md).
 | `language`, `utc_offset`, `bot_api` | As the bridge's `--language`, `--utc-offset` and `--bot-api`. |
 
 When the bridge ends, it starts again after 1 second. The pause doubles up to 30 seconds and is short again after a
-run of 60 seconds. Each end is one line on standard error, next to what the bridge itself wrote there. The bridge
+run of 60 seconds. If the bot's token changed or its file is no longer private, the bridge does not start again. Restart
+`up` to use a new token. Each end is one line on standard error, next to what the bridge itself wrote there. The bridge
 also ends when the core is killed.
 
 ### `[collector SOURCE]`

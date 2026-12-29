@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 
+use std::net::TcpListener;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -102,25 +103,33 @@ fn the_end_of_its_input_ends_the_bridge_only_when_asked_to() {
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("bot"), "1:token").unwrap();
     std::fs::write(folder.join("core"), "token").unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
     let start = |options: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_lina-telegram"))
             .current_dir(&folder)
             .args(["--bot-token-file", "bot", "--core-token-file", "core"])
             .args(["--owner", "7", "--offset-file", "offset"])
-            .args(["--core", "http://127.0.0.1:9", "--bot-api"])
-            .args(["http://127.0.0.1:9"])
+            .args(["--core", &address, "--bot-api", &address])
             .args(options)
             .stdin(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .unwrap()
     };
-    let mut plain = start(&[]);
-    let mut tied = start(&["--exit-with-stdin"]);
-    drop(plain.stdin.take());
-    let still_runs = tied.try_wait().unwrap().is_none();
-    drop(tied.stdin.take());
     let until = Instant::now() + Duration::from_secs(20);
+    let mut tied = start(&["--exit-with-stdin"]);
+    // It works for as long as its input is open.
+    let mut called = false;
+    while !called && Instant::now() < until {
+        called = listener.accept().is_ok();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let still_runs = tied.try_wait().unwrap().is_none();
+    let mut plain = start(&[]);
+    drop(plain.stdin.take());
+    drop(tied.stdin.take());
     let ended = loop {
         let ended = tied.try_wait().unwrap();
         if ended.is_some() || Instant::now() > until {
@@ -135,6 +144,6 @@ fn the_end_of_its_input_ends_the_bridge_only_when_asked_to() {
         let _ = bridge.wait();
     }
     std::fs::remove_dir_all(&folder).unwrap();
-    assert!(still_runs && plain_runs);
+    assert!(called && still_runs && plain_runs);
     assert!(ended.is_some_and(|status| status.success()), "{ended:?}");
 }
