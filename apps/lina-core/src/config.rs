@@ -18,6 +18,9 @@ const PASS_SECONDS: u64 = 600;
 const EVERY_SECONDS: u64 = 60;
 const MOST_SECONDS: u64 = 24 * 60 * 60;
 
+/// Why real mail needs a permission of its own.
+pub const FORGETS: &str = "The local demo forgets at exit what it sent, so the same mail could go out twice after a restart";
+
 /// Every path in it is absolute.
 pub struct Config {
     pub listen: String,
@@ -25,6 +28,8 @@ pub struct Config {
     pub telegram: Option<Telegram>,
     pub collectors: Vec<Collector>,
     pub excluded: Vec<Exclusion>,
+    /// The account file of `lina-mail`, once the config allows a trial with real mail.
+    pub mail: Option<PathBuf>,
 }
 
 pub struct Telegram {
@@ -69,10 +74,12 @@ impl Config {
             telegram: None,
             collectors: vec![],
             excluded: vec![],
+            mail: None,
         };
         for section in sections {
             match (section.kind, section.id) {
                 ("telegram", "") => config.telegram = Some(Telegram::read(&section)?),
+                ("mail", "") => config.mail = Some(mail(&section)?),
                 ("collector", id) if !id.is_empty() => {
                     let source = SourceId::new(id)
                         .map_err(|error| section.error(section.line, &error.to_string()))?;
@@ -85,7 +92,7 @@ impl Config {
                     config.collectors.push(collector(&section, source)?);
                 }
                 _ => {
-                    let known = "the sections are [telegram] and [collector SOURCE]";
+                    let known = "the sections are [telegram], [mail] and [collector SOURCE]";
                     return Err(section.error(section.line, known));
                 }
             }
@@ -178,6 +185,17 @@ fn is_offset(text: &str) -> bool {
         (minutes < 60).then_some(hours * 60 + minutes)
     };
     minutes().is_some_and(|minutes| minutes <= 14 * 60)
+}
+
+/// The path of the account file.
+fn mail(section: &Section) -> Result<PathBuf, String> {
+    section.expect(&["account_file", "trial"])?;
+    let (line, wrong) = match section.get("trial") {
+        Some(trial) if trial.value == "allow" => return section.path("account_file"),
+        Some(trial) => (trial.line, "trial can only be allow"),
+        None => (section.line, "real mail needs trial = allow"),
+    };
+    Err(section.error(line, &format!("{wrong}. {FORGETS}")))
 }
 
 fn collector(section: &Section, source: SourceId) -> Result<Collector, String> {

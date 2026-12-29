@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
-//! `lina-core up` with the Telegram bridge and a collector, as real processes.
+//! `lina-core up` with the Telegram bridge, a collector and a mail account, as real processes.
 
 mod common;
+#[path = "../../../crates/lina-mail/src/tests/server.rs"]
+#[allow(dead_code, reason = "these tests need neither TLS nor every fault")]
+mod mail_server;
 
 use std::fs::{self, File};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use common::{BOT_TOKEN, OWNER, Process, Telegram, program, wait};
+use common::{BOT_TOKEN, OWNER, Process, Telegram, buttons, program, wait};
 use lina_api::client::Client;
+use mail_server::{After, PASSWORD, Provider, Tls};
 
 /// Writes down each request and answers with what the test put into `batch`.
 const PLUGIN: &str = r#"cd "${0%/*}" || exit 1
@@ -69,6 +73,23 @@ impl Home {
             ),
         )
         .unwrap();
+    }
+
+    /// Names a mail account at a provider that this test plays.
+    fn mail(&self) -> Provider {
+        let provider = Provider::start(Tls::None);
+        let account = self.folder.join("mail.json");
+        let host = |port| format!(r#"{{"host":"127.0.0.1","port":{port},"tls":"none"}}"#);
+        let text = format!(
+            r#"{{"sender":"owner@example.com","username":"owner","password":"{}","smtp":{},"imap":{}}}"#,
+            PASSWORD.replace('"', "\\\""),
+            host(provider.smtp),
+            host(provider.imap),
+        );
+        fs::write(&account, text).unwrap();
+        fs::set_permissions(&account, fs::Permissions::from_mode(0o600)).unwrap();
+        self.configure("[mail]\naccount_file = mail.json\ntrial = allow\n");
+        provider
     }
 
     fn up(&self) -> Core {
@@ -172,6 +193,20 @@ struct Core {
 impl Core {
     fn pid(&self) -> String {
         self.process.child.id().to_string()
+    }
+
+    /// Waits until the goal with this title is in `state`.
+    fn goal(&self, token: &str, title: &str, state: &str) {
+        let client = Client::new(&self.url, token).unwrap();
+        wait(&format!("{title:?} to be {state}"), || {
+            ["false", "true"].iter().any(|ended| {
+                let goals = client.items(&format!("kind=goal&final={ended}")).unwrap();
+                goals.body.get("items").unwrap().list().iter().any(|goal| {
+                    let is = |name, value| goal.text_at(&[name]) == Some(value);
+                    is("title", title) && is("state", state)
+                })
+            })
+        });
     }
 
     fn is_ready(&self, token: &str) -> bool {
@@ -394,4 +429,121 @@ fn a_helper_that_cannot_be_reached_only_gives_a_warning() {
     let core = home.up();
     core.process.read("LINA Helper");
     assert!(!home.errors().contains("LINA Helper"));
+}
+
+fn received(provider: &Provider) -> usize {
+    provider.with(|state| state.received.len())
+}
+
+#[test]
+fn a_mail_goes_out_once_and_only_after_the_approval() {
+    let home = Home::new("mail");
+    let provider = home.mail();
+    let core = home.up();
+    let warning = core.process.read("owner@example.com");
+    assert!(warning.contains("twice after a restart"), "{warning}");
+    let token = home.token();
+    let mut chat = home.chat(&core);
+
+    for line in [
+        "mail team@example.org",
+        "mail team@example.org The guide",
+        "mail nobody The guide / Here it is.",
+        "mail team@example.org / Here it is.",
+    ] {
+        chat.enter(line);
+        chat.read("mail ADDRESS SUBJECT / BODY");
+    }
+    chat.enter("/goals");
+    chat.read("No active goals.");
+
+    // Asked in the terminal, approved in Telegram.
+    chat.enter("mail team@example.org The guide / Here it is / as promised.");
+    chat.read("Something waits for your approval");
+    chat.enter("/approvals");
+    chat.read("1. Send from owner@example.com to mail: team@example.org");
+    chat.read("Subject: The guide");
+    chat.read("\"Here it is / as promised.\"");
+    let (request, _) = home.telegram.shown("Subject: The guide");
+    let [(_, approve), _] = buttons(&request);
+    provider.with(|state| assert_eq!((state.sign_ins, state.received.len()), (0, 0)));
+    home.telegram.presses(60, &approve);
+    home.telegram.presses(61, &approve);
+    home.telegram.passes(61);
+    let title = "mail team@example.org The guide / Here it is / as promised.";
+    core.goal(&token, title, "done");
+    wait("the answers to both presses", || {
+        home.telegram.seen().notices.len() == 2
+    });
+    provider.with(|state| {
+        assert_eq!(state.recipients, ["RCPT TO:<team@example.org>"]);
+        let mail = String::from_utf8(state.received[0].clone()).unwrap();
+        assert!(mail.contains("Subject: The guide\r\n"), "{mail}");
+        assert!(mail.contains("\r\n\r\nHere it is / as promised."), "{mail}");
+    });
+
+    chat.enter("mail team@example.org Another / No thanks.");
+    chat.read("Something waits for your approval");
+    chat.enter("/approvals");
+    chat.read("Subject: Another");
+    chat.enter("/reject 1");
+    chat.read("Rejected. Nothing was sent.");
+    core.goal(
+        &token,
+        "mail team@example.org Another / No thanks.",
+        "stuck",
+    );
+
+    // The account of the demo still sends nothing real.
+    chat.enter("send see you at nine");
+    chat.read("Something waits for your approval");
+    chat.enter("/approvals");
+    chat.read("1. Send from local-demo-account");
+    chat.enter("/approve 1");
+    chat.read("Approved and sent.");
+    core.goal(&token, "send see you at nine", "done");
+    assert_eq!(received(&provider), 1);
+
+    // As the provider shows the password, and without its spaces.
+    for password in [PASSWORD.to_owned(), PASSWORD.replace(' ', "")] {
+        chat.enter(&format!("my password is {password}"));
+        let shown = chat.read("You said: my password is");
+        assert!(!shown.contains("efgh"), "{shown}");
+    }
+}
+
+#[test]
+fn a_mail_whose_answer_was_lost_stays_unknown_and_is_not_sent_again() {
+    let home = Home::new("lost-mail");
+    let provider = home.mail();
+    provider.with(|state| (state.after, state.stores_nothing) = (After::HangUp, true));
+    let core = home.up();
+    let token = home.token();
+    let mut chat = home.chat(&core);
+    let line = "mail team@example.org The guide / Here it is.";
+    chat.enter(line);
+    chat.read("Something waits for your approval");
+    chat.enter("/approvals");
+    chat.read("Subject: The guide");
+    chat.enter("/approve 1");
+    let answer = chat.read("! ");
+    assert!(answer.contains("may have been sent"), "{answer}");
+    chat.enter("/approve 1");
+    chat.read("! ");
+    core.goal(&token, line, "stuck");
+
+    // The core looks again by itself, and a copy that comes late completes the goal.
+    let lookups = || {
+        provider.with(|state| {
+            let commands = state.imap_commands.iter();
+            commands
+                .filter(|line| line.starts_with("UID SEARCH"))
+                .count()
+        })
+    };
+    wait("a lookup", || lookups() > 0);
+    core.goal(&token, line, "stuck");
+    provider.with(|state| state.sent = state.received.clone());
+    core.goal(&token, line, "done");
+    assert_eq!(received(&provider), 1);
 }

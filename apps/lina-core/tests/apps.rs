@@ -106,15 +106,6 @@ impl World {
         chat
     }
 
-    fn presses(&self, id: i64, data: &str) {
-        self.telegram.update(
-            id,
-            &format!(
-                r#""callback_query":{{"id":"{id}","from":{{"id":{OWNER}}},"message":{{"message_id":1,"chat":{{"id":{OWNER}}}}},"data":"{data}"}}"#
-            ),
-        );
-    }
-
     /// The update is stored: Telegram may forget it, on the wire and on disk.
     fn passes(&self, id: i64) {
         self.telegram.passes(id);
@@ -159,11 +150,9 @@ impl World {
 
 /// The callback data of the approve and the reject button.
 fn buttons(message: &Json) -> [String; 2] {
-    let rows = message.get("reply_markup").unwrap();
-    let row = rows.get("inline_keyboard").unwrap().list()[0].list();
-    assert_eq!(row[0].text_at(&["text"]), Some("Approve"));
-    assert_eq!(row[1].text_at(&["text"]), Some("Reject"));
-    [0, 1].map(|i| row[i].text_at(&["callback_data"]).unwrap().to_owned())
+    let [(approve, yes), (reject, no)] = common::buttons(message);
+    assert_eq!((&*approve, &*reject), ("Approve", "Reject"));
+    [yes, no]
 }
 
 #[test]
@@ -183,9 +172,9 @@ fn telegram_and_the_terminal_share_one_conversation_and_one_approval() {
     chat.read("Something waits for your approval");
     let (request, _) = world.telegram.shown("see you at nine");
     let [approve, reject] = buttons(&request);
-    world.presses(11, &approve);
-    world.presses(12, &reject);
-    world.presses(13, &approve);
+    world.telegram.presses(11, &approve);
+    world.telegram.presses(12, &reject);
+    world.telegram.presses(13, &approve);
     world.passes(13);
     wait("the answers to the presses", || {
         world.telegram.seen().notices.len() == 3
@@ -200,8 +189,8 @@ fn telegram_and_the_terminal_share_one_conversation_and_one_approval() {
     chat.read("Something waits for your approval");
     let (request, _) = world.telegram.shown("\n\nno thanks");
     let [approve, reject] = buttons(&request);
-    world.presses(15, &reject);
-    world.presses(16, &approve);
+    world.telegram.presses(15, &reject);
+    world.telegram.presses(16, &approve);
     world.passes(16);
     wait("the answers to the presses", || {
         world.telegram.seen().notices.len() == 5
@@ -388,11 +377,9 @@ fn without_a_language_the_owner_reads_korean_but_the_agent_is_not_translated() {
         .telegram
         .shown("[local demo] I need your approval to send this.");
     let (request, _) = world.telegram.shown("보낼까요?");
-    let row = request.get("reply_markup").unwrap();
-    let row = row.get("inline_keyboard").unwrap().list()[0].list();
-    let words = [0, 1].map(|i| row[i].text_at(&["text"]).unwrap());
-    assert_eq!(words, ["승인", "거절"]);
-    world.presses(53, row[0].text_at(&["callback_data"]).unwrap());
+    let [(approve, press), (reject, _)] = common::buttons(&request);
+    assert_eq!((&*approve, &*reject), ("승인", "거절"));
+    world.telegram.presses(53, &press);
     wait("the answer to the press", || {
         world.telegram.seen().notices == ["승인했고, 보냈어요."]
     });

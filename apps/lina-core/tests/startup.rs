@@ -177,3 +177,48 @@ fn a_bad_section_names_its_line_before_anything_starts() {
     fs::set_permissions(&bot, fs::Permissions::from_mode(0o600)).unwrap();
     rejected(telegram, "empty");
 }
+
+#[test]
+fn mail_needs_a_permission_and_a_private_account_file_before_anything_starts() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("invalid-mail");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let account = dir.join("mail.json");
+    let host = r#"{"host": "127.0.0.1", "port": 9, "tls": "none"}"#;
+    let good = format!(
+        r#"{{"sender": "owner@example.com", "username": "owner", "password": "abcd efgh", "smtp": {host}, "imap": {host}}}"#
+    );
+    let config = dir.join("core.conf");
+    let rejected = |settings: &str, text: &str, mode: u32, reason: &str| {
+        fs::write(&account, text).unwrap();
+        fs::set_permissions(&account, fs::Permissions::from_mode(mode)).unwrap();
+        let settings =
+            format!("listen = 127.0.0.1:0\ntoken_file = state/token\n[mail]\n{settings}");
+        fs::write(&config, settings).unwrap();
+        let output = run_lina_core(&["up", "--config", config.to_str().unwrap()]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{reason}");
+        assert!(stderr.contains(reason), "{reason}: {stderr}");
+        assert!(!stderr.contains("efgh"), "{stderr}");
+        assert!(output.stdout.is_empty() && !dir.join("state").exists());
+    };
+    let named = "account_file = mail.json";
+    let allowed = "account_file = mail.json\ntrial = allow";
+    for (settings, reason) in [
+        (named, "core.conf:3: "),
+        (named, "trial = allow"),
+        (named, "twice after a restart"),
+        ("account_file = mail.json\ntrial = yes", "core.conf:5: "),
+        ("account_file = mail.json\ntrial = Allow", "core.conf:5: "),
+        ("trial = allow", "missing account_file"),
+        ("trial = allow\npassword = efgh", "core.conf:5: "),
+    ] {
+        rejected(settings, &good, 0o600, reason);
+    }
+    rejected(allowed, &good, 0o644, "0644");
+    rejected(allowed, &good[..good.len() - 1], 0o600, "mail.json");
+}

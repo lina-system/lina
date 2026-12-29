@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
-//! `lina-core up`: the local demo with the Telegram bridge and the collectors of its config.
+//! `lina-core up`: the local demo with the Telegram bridge, the mail account and the collectors of its config.
 
 use std::io::{self, Read};
 use std::os::unix::net::UnixStream;
 
 use lina_api::backend::{ChannelStore, MemoryChannels};
 use lina_api::{Collectors, Secrets};
+use lina_mail::{Limits, MailAccount};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::low_level::pipe;
 
@@ -18,6 +19,12 @@ pub fn run(config: Config) -> Result<(), String> {
         .as_ref()
         .map(|telegram| token::read_secret(&telegram.bot_token_file))
         .transpose()?;
+    let mail = config
+        .mail
+        .map(|file| MailAccount::open(&file, Limits::default()))
+        .transpose()?;
+    let secrets = mail.iter().flat_map(MailAccount::secrets);
+    let secrets = Secrets::new(secrets.chain(bot_token.clone()));
     let mut channels = MemoryChannels::default();
     for exclusion in config.excluded {
         channels
@@ -31,8 +38,9 @@ pub fn run(config: Config) -> Result<(), String> {
     let server = demo::start(
         &config.listen,
         &config.token_file,
-        Secrets::new(bot_token.clone()),
+        secrets,
         channels.clone(),
+        mail,
     )?;
     let core = format!("http://{}/api/lina", server.addr());
     let _bridge = config

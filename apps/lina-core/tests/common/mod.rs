@@ -93,6 +93,15 @@ impl Telegram {
         );
     }
 
+    pub fn presses(&self, id: i64, data: &str) {
+        self.update(
+            id,
+            &format!(
+                r#""callback_query":{{"id":"{id}","from":{{"id":{OWNER}}},"message":{{"message_id":1,"chat":{{"id":{OWNER}}}}},"data":"{data}"}}"#
+            ),
+        );
+    }
+
     /// The core has the update and the bridge saved that, so Telegram may forget it.
     pub fn passes(&self, id: i64) {
         wait("the offset to move", || self.seen().offset == Some(id + 1));
@@ -113,6 +122,16 @@ impl Telegram {
         wait(text, || find().is_some());
         find().unwrap()
     }
+}
+
+/// The text and the callback data of the approve and the reject button.
+pub fn buttons(message: &Json) -> [(String, String); 2] {
+    let rows = message.get("reply_markup").unwrap();
+    let row = rows.get("inline_keyboard").unwrap().list()[0].list();
+    [0, 1].map(|i| {
+        let field = |name| row[i].text_at(&[name]).unwrap().to_owned();
+        (field("text"), field("callback_data"))
+    })
 }
 
 pub fn int(value: Option<&Json>) -> Option<i64> {

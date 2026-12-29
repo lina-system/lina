@@ -575,6 +575,7 @@ version = "0.0.1"
 dependencies = [
  "lina-api",
  "lina-channels",
+ "lina-mail",
  "lina-psyche-bridge",
  "signal-hook",
 ]

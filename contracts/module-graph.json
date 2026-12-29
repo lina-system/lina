@@ -134,7 +134,8 @@
       "lina-capture",
       "lina-permissions",
       "lina-vault",
-      "lina-api"
+      "lina-api",
+      "lina-mail"
     ],
     "apps/lina-node": [
       "lina-contract"

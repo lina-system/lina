@@ -268,13 +268,7 @@ fn list_approvals(body: &Json) -> Vec<Approval> {
             id: id.to_owned(),
             target: approval(&["target"]).to_owned(),
         });
-        say(&format!(
-            "{}. Send from {} to {}\n   \"{}\"",
-            listed.len(),
-            approval(&["data", "account"]),
-            approval(&["target"]),
-            approval(&["data", "body"]),
-        ));
+        say(&format!("{}. {}", listed.len(), describe(item)));
     }
     if listed.is_empty() {
         say("Nothing waits for your approval.");
@@ -282,9 +276,38 @@ fn list_approvals(body: &Json) -> Vec<Approval> {
     listed
 }
 
+/// Whether the item asks if an earlier message went out. Nothing is sent, whatever the answer.
+fn is_question(item: &Json) -> bool {
+    item.text_at(&["todo", "approval", "data", "body"])
+        .is_none()
+}
+
+/// All that the person has to read before they approve.
+fn describe(item: &Json) -> String {
+    let approval = |path: &[&str]| item.text_at(&[&["todo", "approval"], path].concat());
+    if is_question(item) {
+        let title = item.text_at(&["title"]).unwrap_or_default();
+        let text = approval(&["words", "text"]).unwrap_or_default();
+        return format!("{title}\n   {text}");
+    }
+    let field = |path: &[&str]| approval(path).unwrap_or_default();
+    let mut shown = format!(
+        "Send from {} to {}\n",
+        field(&["data", "account"]),
+        field(&["target"])
+    );
+    if let Some(subject) = approval(&["data", "subject"]) {
+        shown.push_str(&format!("   Subject: {subject}\n"));
+    }
+    shown + &format!("   \"{}\"", field(&["data", "body"]))
+}
+
 fn show_answer(body: &Json) {
     let item = body.get("items").and_then(|items| items.list().first());
     let field = |path: &[&str]| item.and_then(|item| item.text_at(path)).unwrap_or_default();
+    if item.is_some_and(is_question) {
+        return say("Your answer is kept. Nothing was sent now.");
+    }
     match (field(&["todo", "answer"]), field(&["line"])) {
         ("reject", _) => say("Rejected. Nothing was sent."),
         (_, "") => say("Approved and sent."),
@@ -367,5 +390,21 @@ fn follow(client: &Client) {
         }
         lost = true;
         thread::sleep(PAUSE);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_question_about_a_lost_answer_does_not_look_like_a_new_send() {
+        let question = r#"{"title": "Was the message to mail: a@example.org sent?",
+            "todo": {"approval": {"target": "mail: a@example.org", "words": {"text": "Approve only if you found it."}}}}"#;
+        let shown = describe(&Json::parse(question).unwrap());
+        assert_eq!(
+            shown,
+            "Was the message to mail: a@example.org sent?\n   Approve only if you found it."
+        );
     }
 }
