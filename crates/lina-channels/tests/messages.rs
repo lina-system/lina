@@ -438,6 +438,23 @@ mod process {
     }
 
     #[test]
+    fn a_timeout_keeps_what_arrived_and_ends_the_programs_a_plugin_started() {
+        // The subprocess holds the output open after the shell is gone.
+        let mark = std::env::temp_dir().join(format!("lina-plugin-{}", std::process::id()));
+        let script = format!(
+            "echo '{HEADER}'; echo '{}'; (sleep 2; echo late > '{}'); :",
+            line("a", "1", 10, "hello"),
+            mark.display()
+        );
+        let begun = std::time::Instant::now();
+        let batch = collect(&script, Duration::from_secs(1));
+        assert_eq!(batch.status, PassStatus::Partial(PassCode::TimedOut));
+        assert_eq!(batch.messages.len(), 1);
+        std::thread::sleep(Duration::from_secs(3).saturating_sub(begun.elapsed()));
+        assert!(!mark.exists());
+    }
+
+    #[test]
     fn a_plugin_that_hangs_or_cannot_start_is_a_failed_pass() {
         let hanging = format!(
             "echo '{HEADER}'; echo '{}'; exec sleep 60",

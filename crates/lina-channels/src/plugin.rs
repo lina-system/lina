@@ -353,7 +353,10 @@ impl<'a> Collected<'a> {
         let status = match status {
             PassStatus::Failed(code) if !nothing_read => PassStatus::Partial(code),
             PassStatus::Partial(
-                code @ (PassCode::Truncated | PassCode::TooLarge | PassCode::Malformed),
+                code @ (PassCode::Truncated
+                | PassCode::TimedOut
+                | PassCode::TooLarge
+                | PassCode::Malformed),
             ) if nothing_read => PassStatus::Failed(code),
             status => status,
         };
@@ -428,7 +431,10 @@ impl<R: BufRead> Lines<R> {
             .by_ref()
             .take(limit as u64)
             .read_until(b'\n', bytes)
-            .map_err(|_: io::Error| PassCode::Truncated)?;
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::TimedOut => PassCode::TimedOut,
+                _ => PassCode::Truncated,
+            })?;
         self.left = self.left.checked_sub(read).ok_or(PassCode::TooLarge)?;
         Ok(read)
     }
