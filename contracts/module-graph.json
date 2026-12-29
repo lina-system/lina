@@ -121,6 +121,9 @@
       "lina-permissions",
       "lina-vault"
     ],
+    "crates/lina-mail": [
+      "lina-api"
+    ],
     "apps/lina-core": [
       "lina-contract",
       "lina-psyche-bridge",
@@ -141,6 +144,16 @@
     ]
   },
   "rust_external": {
+    "crates/lina-mail": [
+      "async-imap",
+      "futures-util",
+      "lettre",
+      "mail-parser",
+      "rustls",
+      "tokio",
+      "tokio-rustls",
+      "webpki-roots"
+    ],
     "apps/lina-node": [],
     "apps/lina-telegram": [
       "rustls",

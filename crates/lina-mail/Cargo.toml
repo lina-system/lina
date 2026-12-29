@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
+[package]
+name = "lina-mail"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+lina-api = { path = "../lina-api" }
+async-imap = { version = "0.12.0", default-features = false, features = ["runtime-tokio"] }
+futures-util = { version = "0.3.34", default-features = false }
+# Of the TLS providers, only `aws-lc-rs`. `ring` stays out (deny.toml).
+lettre = { version = "0.11.27", default-features = false, features = ["aws-lc-rs", "builder", "rustls", "smtp-transport", "tokio1-rustls", "webpki-roots"] }
+mail-parser = { version = "0.11.9", default-features = false }
+rustls = { version = "0.23.49", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std", "tls12"] }
+tokio = { version = "1.55.1", default-features = false, features = ["net", "rt", "time"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws-lc-rs", "tls12"] }
+webpki-roots = "1.0.12"
