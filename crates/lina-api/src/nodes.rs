@@ -2,6 +2,7 @@
 //! Work that a node runs, over the routes of `contracts/openapi/platform-node.yaml` that `apps/lina-node`
 //! uses. The core keeps only the hash of a claim. Whoever shows another one is out of date.
 
+use std::sync::MutexGuard;
 use std::time::{Duration, Instant};
 
 use lina_goals::sdk::{GoalStatus, Outputs, StepState};
@@ -144,7 +145,8 @@ impl Core {
                 job.state = State::Started(claim);
                 job.until = Instant::now() + lease;
             }
-            (State::Claimed(_), JobStep::Released) | (State::Started(_), JobStep::Lost) => {}
+            (State::Claimed(_), JobStep::Released)
+            | (State::Claimed(_) | State::Started(_), JobStep::Lost) => {}
             (State::Started(claim), JobStep::Ended(end)) => {
                 let StepState::Running(run) = work.goal.state(job.draft.step) else {
                     return Err("the step was not running");
@@ -283,9 +285,22 @@ impl JobEnd {
 }
 
 impl Engine {
-    pub(crate) fn node_poll(&self, node: &str, poll: Poll) -> Result<Json, Refusal> {
+    /// The core without the claims whose lease has ended. Nothing may renew or use one first.
+    fn leased(&self) -> Result<MutexGuard<'_, Core>, Refusal> {
         let mut core = self.core();
         core.ready()?;
+        for job in 0..core.jobs.len() {
+            let row = &core.jobs[job];
+            if row.live().is_some() && row.until <= Instant::now() {
+                core.record_job(job, JobStep::Lost)?;
+                self.notify();
+            }
+        }
+        Ok(core)
+    }
+
+    pub(crate) fn node_poll(&self, node: &str, poll: Poll) -> Result<Json, Refusal> {
+        let mut core = self.leased()?;
         if !poll.current && poll.claims.is_empty() {
             return Err(Refusal::new(
                 426,
@@ -298,12 +313,6 @@ impl Engine {
             match core.held(*run, &Claim::new(node, *claim)) {
                 Some(job) => core.jobs[job].until = Instant::now() + core.config.node_lease,
                 None => stop.push(*run),
-            }
-        }
-        for job in 0..core.jobs.len() {
-            let row = &core.jobs[job];
-            if matches!(row.state, State::Started(_)) && row.until <= Instant::now() {
-                core.record_job(job, JobStep::Lost)?;
             }
         }
         core.empty_polls.remove(node);
@@ -343,8 +352,7 @@ impl Engine {
         claim: Uuid,
         setup: Option<&str>,
     ) -> Result<Json, Refusal> {
-        let mut core = self.core();
-        core.ready()?;
+        let mut core = self.leased()?;
         let Some(job) = core.held(run, &Claim::new(node, claim)) else {
             return Ok(core.poll_answer(Json::Null, vec![run]));
         };
@@ -373,8 +381,7 @@ impl Engine {
     }
 
     pub(crate) fn node_release(&self, node: &str, run: Uuid, claim: Uuid) -> Result<Json, Refusal> {
-        let mut core = self.core();
-        core.ready()?;
+        let mut core = self.leased()?;
         if let Some(job) = core.held(run, &Claim::new(node, claim))
             && matches!(core.jobs[job].state, State::Claimed(_))
         {
@@ -411,8 +418,7 @@ impl Engine {
 
     /// Takes a result once. The same bytes again only confirm it.
     pub(crate) fn node_end(&self, run: Uuid, claim: &Claim, end: JobEnd) -> Result<(), Refusal> {
-        let mut core = self.core();
-        core.ready()?;
+        let mut core = self.leased()?;
         let job = core.jobs.iter().position(|job| job.id == run);
         let job = job.ok_or_else(stale)?;
         match &core.jobs[job].state {

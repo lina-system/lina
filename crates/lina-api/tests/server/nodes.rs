@@ -181,6 +181,40 @@ fn a_silent_node_loses_its_claim_to_a_new_one() {
 }
 
 #[test]
+fn a_claim_ends_with_its_lease_though_no_other_node_asks() {
+    let lease = Duration::from_secs(1);
+    let held = |started: bool| {
+        let host = open(&MemoryStore::default(), &Script::default(), lease);
+        host.say("work slowly");
+        let held = host.offer("a").unwrap();
+        if started {
+            assert_ne!(host.begin("a", &held).get("run"), Some(&Json::Null));
+        }
+        thread::sleep(lease + Duration::from_millis(200));
+        (host, held)
+    };
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let (host, old) = held(true);
+            assert!(host.stops("a", &old), "too late to renew");
+            let new = host.offer("a").unwrap();
+            assert_eq!(old.0, new.0);
+            assert_ne!(old.1, new.1);
+        });
+        scope.spawn(|| {
+            let (host, old) = held(true);
+            let (status, body) = host.end("a", &old, "0", "late");
+            assert_eq!((status, code(&body)), (409, Some("stale_claim")));
+            assert_eq!(host.answers().len(), 1);
+        });
+        scope.spawn(|| {
+            let (host, old) = held(false);
+            assert_eq!(host.begin("a", &old).get("run"), Some(&Json::Null));
+        });
+    });
+}
+
+#[test]
 fn a_result_under_the_hash_of_an_old_claim_is_refused() {
     let (store, script) = (MemoryStore::default(), Script::default());
     let host = open(&store, &script, Duration::from_secs(15));
