@@ -10,7 +10,7 @@ Each record explains a choice that a future contributor might otherwise reverse 
 | --- | --- | --- |
 | [0001](0001-agent-identity.md) | Keep an agent's identity independent of its assignments | Accepted |
 | [0002](0002-shared-day-private-interpretation.md) | Agents share the person's day but remember it individually | Accepted |
-| [0003](0003-forget-originals-keep-later-understanding.md) | Forgetting removes the original and its direct copies, and does not rewind what followed | Accepted |
+| [0003](0003-forget-originals-keep-later-understanding.md) | Forgetting removes the original and its direct copies, and does not rewind what followed | Accepted, amended |
 | [0004](0004-corrections-keep-both-times.md) | A correction keeps the old value and rechecks only what used it | Accepted |
 | [0005](0005-sources-before-summaries.md) | Memory keeps who said it and is built from originals | Accepted |
 | [0006](0006-three-time-perspectives.md) | Past, present and future run separately over one record | Accepted |
