@@ -9,4 +9,6 @@ publish.workspace = true
 
 [dependencies]
 lina-api = { path = "../../crates/lina-api" }
+lina-channels = { path = "../../crates/lina-channels" }
 lina-psyche-bridge = { path = "../../crates/lina-psyche-bridge" }
+signal-hook = { version = "0.4.7", default-features = false }

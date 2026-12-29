@@ -93,6 +93,11 @@ impl Telegram {
         );
     }
 
+    /// The core has the update and the bridge saved that, so Telegram may forget it.
+    pub fn passes(&self, id: i64) {
+        wait("the offset to move", || self.seen().offset == Some(id + 1));
+    }
+
     /// Waits for the message with `text` and returns it with how many had that text.
     pub fn shown(&self, text: &str) -> (Json, usize) {
         let find = || {

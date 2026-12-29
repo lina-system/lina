@@ -117,9 +117,7 @@ impl World {
 
     /// The update is stored: Telegram may forget it, on the wire and on disk.
     fn passes(&self, id: i64) {
-        wait("the offset to move", || {
-            self.telegram.seen().offset == Some(id + 1)
-        });
+        self.telegram.passes(id);
         let saved = fs::read_to_string(self.folder.join("offset")).unwrap();
         assert_eq!(saved.split(' ').nth(1), Some(&*(id + 1).to_string()));
     }

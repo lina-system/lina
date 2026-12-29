@@ -12,7 +12,7 @@ use lina_api::backend::{
     SearchQuery, SendDraft, Step, StepResult, Stop, TargetId,
 };
 use lina_api::client::Client;
-use lina_api::{Config, NodeAccess, Server};
+use lina_api::{Config, NodeAccess, Secrets, Server};
 
 use crate::token::Token;
 
@@ -161,6 +161,18 @@ fn wait_until_ready(server: &Server, token: &str) -> std::io::Result<()> {
 }
 
 pub fn serve(listen: &str, token_file: &Path) -> Result<(), String> {
+    let channels = MemoryChannels::default();
+    start(listen, token_file, Secrets::default(), channels)?.wait();
+    Ok(())
+}
+
+/// Returns once the demo is ready and its tokens are on disk.
+pub fn start(
+    listen: &str,
+    token_file: &Path,
+    secrets: Secrets,
+    channels: MemoryChannels,
+) -> Result<Server, String> {
     let mut node_file = token_file.as_os_str().to_owned();
     node_file.push(".node");
     let token = Token::prepare(token_file)?;
@@ -175,6 +187,7 @@ pub fn serve(listen: &str, token_file: &Path) -> Result<(), String> {
         }],
         // The node is on this machine, so silence soon means that it is gone.
         node_lease: Duration::from_secs(6),
+        secrets,
         ..Config::default()
     };
     let server = Server::start(
@@ -182,7 +195,7 @@ pub fn serve(listen: &str, token_file: &Path) -> Result<(), String> {
         token.value.clone(),
         config,
         Box::new(MemoryStore::default()),
-        Box::new(MemoryChannels::default()),
+        Box::new(channels),
         Box::new(DemoRuntime),
     )
     .map_err(|error| format!("cannot serve on {listen}: {error}"))?;
@@ -200,6 +213,5 @@ pub fn serve(listen: &str, token_file: &Path) -> Result<(), String> {
         "A lina-node joins as {NODE} with the tool {TOOL} and the token in {}",
         Path::new(&node_file).display()
     );
-    server.wait();
-    Ok(())
+    Ok(server)
 }

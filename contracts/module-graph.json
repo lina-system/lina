@@ -141,6 +141,9 @@
     ]
   },
   "rust_external": {
+    "apps/lina-core": [
+      "signal-hook"
+    ],
     "apps/lina-node": [],
     "apps/lina-telegram": [
       "rustls",
