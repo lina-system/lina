@@ -9,8 +9,7 @@ use lettre::message::{Attachment, Body, Mailbox, Message, MultiPart, SinglePart}
 use lina_api::backend::{
     AccountId, ApprovedSend, Fault, Finding, MailFile, ReceiverRecord, RecipientId,
 };
-use mail_parser::decoders::{base64::base64_decode, quoted_printable::quoted_printable_decode};
-use mail_parser::{Encoding, MessageParser, MessagePart, MimeHeaders, PartType};
+use mail_parser::{MessageParser, MessagePart, PartRole};
 
 use crate::account::{MailAccount, address};
 use crate::refused;
@@ -90,7 +89,7 @@ pub(crate) fn read(
         .all_to()
         .chain(mail.all_cc())
         .chain(mail.all_bcc())
-        .flat_map(|list| list.iter())
+        .flat_map(|list| list.mailboxes())
         .map(|entry| {
             let address = entry.address().unwrap_or_default();
             let mut approved = send.act.recipients.iter();
@@ -103,16 +102,20 @@ pub(crate) fn read(
         .collect();
     let mut body = String::new();
     let mut attachments = vec![];
-    for (id, part) in mail.parts.iter().enumerate() {
-        if mail.attachments.contains(&(id as u32)) {
-            attachments.push(MailFile {
-                name: part.attachment_name().unwrap_or_default().into(),
-                mime: kind(part),
-                bytes: decoded(part, bytes)?.into(),
-            });
-        } else if let PartType::Text(text) | PartType::Html(text) = &part.body {
+    for part in mail.root().parts() {
+        match part.role() {
+            PartRole::Container => {}
             // Every part that is shown counts, also one that a server added.
-            body.push_str(text);
+            PartRole::TextBody | PartRole::HtmlBody | PartRole::CopiedBody => {
+                body.push_str(&part.text()?);
+            }
+            PartRole::MediaBody | PartRole::Attachment | PartRole::Dropped => {
+                attachments.push(MailFile {
+                    name: part.attachment_name().unwrap_or_default().into(),
+                    mime: kind(&part),
+                    bytes: part.decoded().into(),
+                });
+            }
         }
     }
     Some(ReceiverRecord {
@@ -144,14 +147,4 @@ fn kind(part: &MessagePart<'_>) -> String {
             kind.subtype().unwrap_or("octet-stream")
         )
     })
-}
-
-/// The bytes of a file. The parser itself turns the characters of a text file into UTF-8.
-fn decoded(part: &MessagePart<'_>, mail: &[u8]) -> Option<Vec<u8>> {
-    let raw = mail.get(part.raw_body_offset() as usize..part.raw_end_offset() as usize)?;
-    match part.encoding {
-        Encoding::None => Some(raw.to_vec()),
-        Encoding::Base64 => base64_decode(raw),
-        Encoding::QuotedPrintable => quoted_printable_decode(raw),
-    }
 }
