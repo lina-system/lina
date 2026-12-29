@@ -7,8 +7,6 @@ use std::str::FromStr;
 
 /// Telegram's limit for one message, in UTF-16 units.
 const MAX_MESSAGE: usize = 4096;
-/// How the core starts to ask for an approval.
-pub(crate) const QUESTION: &str = "Send this from ";
 const DAY: i32 = 24 * 60;
 
 /// English stays the default until the integration tests of `apps/lina-core` no longer expect it.
@@ -357,7 +355,7 @@ fn place(name: &str) -> String {
 /// The Korean words are no longer than the English ones, so a full message still fits.
 fn question(text: &str) -> Option<String> {
     let (head, body) = text.split_once("?\n\n")?;
-    let names = head.strip_prefix(QUESTION)?;
+    let names = head.strip_prefix("Send this from ")?;
     let (from, to) = names.split_once(" to ")?;
     // With a second " to " it is unclear where the account ends. Approving must not rest on a guess.
     (!to.contains(" to ")).then(|| format!("보낼까요?\n계정: {from}\n받는 곳: {to}\n\n{body}"))

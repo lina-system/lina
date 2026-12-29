@@ -21,6 +21,8 @@ lina-telegram --bot-api http://127.0.0.1:8081 --bot-token-file <file> \
 - Only the owner's private chat counts. Updates from anyone else are dropped.
 - `--language ko` shows approvals, notices and command answers in Korean ([list](src/words.rs)). The default is `en`.
   Alerts such as a failed reply stay in English, because the core does not mark which texts are its own.
+  An approval longer than one message is first shown in English and changed to Korean before its buttons appear, unless
+  the bridge restarts in between.
   What the agent, you or other people wrote is never translated.
 - `--utc-offset` sets the time zone of the times in command answers. The default is `+09:00`, Korean time. It does not
   follow daylight saving time.

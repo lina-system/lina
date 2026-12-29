@@ -16,14 +16,13 @@
 //!
 //! It also uses routes of the app API. `/stop` reads `agents/lina/talk` and posts to its `stop`, `/goals` reads
 //! `goals/items`, and after a pressed button `goals/items/<approval>` tells whether the approval is closed.
-//! For Korean, the open `goals/items` show whether a long text is the start of an approval.
 
 use crate::button::{Button, LongIds};
 use crate::commands::{self, AGENT, Command, encode};
 use crate::http::{CallError, Endpoint, Reply};
 use crate::json::Json;
 use crate::offset::{Offset, beside, replace};
-use crate::words::{Language, QUESTION, Words, split};
+use crate::words::{Words, split};
 use lina_contract::{ApprovalId, OnceKey};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
@@ -142,13 +141,14 @@ impl Bridge {
         let (pressed, presses) = mpsc::sync_channel(MAX_ANSWERS);
         let (shown, texts) = mpsc::sync_channel(MAX_ANSWERS);
         let waiting = Waiting { pressed, shown };
-        let sender = Outbound {
+        let mut sender = Outbound {
             telegram: self.telegram.clone(),
             core: self.core.clone(),
             bot: self.bot,
             owner: self.owner,
             long_ids: self.long_ids.clone(),
             words: self.words,
+            first: None,
         };
         let (telegram, owner) = (self.telegram.clone(), self.owner);
         let chat = telegram.clone();
@@ -566,10 +566,18 @@ struct Outbound {
     owner: i64,
     long_ids: LongIds,
     words: Words,
+    /// The last text that went out as the first part of an alert.
+    first: Option<First>,
+}
+
+struct First {
+    alert: String,
+    message: i64,
+    text: String,
 }
 
 impl Outbound {
-    fn work(&self) {
+    fn work(&mut self) {
         let claim = Json::object([("bot", self.bot.into())]);
         loop {
             // A lost answer may have reserved a send. The core keeps it as `outcome_unknown`, never due again by itself.
@@ -594,7 +602,8 @@ impl Outbound {
     }
 
     /// Tries the reserved send once and reports what is known. Returns how long to hold the next one back.
-    fn deliver(&self, due: &Json) -> Option<Duration> {
+    fn deliver(&mut self, due: &Json) -> Option<Duration> {
+        self.translate_first(due);
         let sent = match self.message(due) {
             Ok(message) => call(&self.telegram, "sendMessage", &message, CALL).and_then(|sent| {
                 sent.get("message_id")
@@ -607,6 +616,18 @@ impl Outbound {
                 wait: None,
             }),
         };
+        if let Ok(message) = &sent
+            && let Some(alert) = due
+                .get("key")
+                .as_str()
+                .and_then(|key| key.strip_suffix(":0"))
+        {
+            self.first = Some(First {
+                alert: alert.to_owned(),
+                message: *message,
+                text: due.get("text").as_str().unwrap_or_default().to_owned(),
+            });
+        }
         let (outcome, detail) = match &sent {
             Ok(message) => ("received", ("message_id", (*message).into())),
             Err(Failure::Refused { code, .. }) => (
@@ -627,27 +648,30 @@ impl Outbound {
         Some(failure.wait())
     }
 
-    /// Whether `text` is the start of a long approval, which comes without its buttons. Only an open approval with
-    /// exactly this content tells it from an agent's reply. Without an answer the text just stays in English.
-    fn asks(&self, text: &str) -> bool {
-        if self.words.language == Language::English || !text.starts_with(QUESTION) {
-            return false;
+    /// The first part of a long approval looks like any other text. Only the last part, `<alert>:<number>`, says that it
+    /// is an approval, so the question is put into Korean then, before its buttons are shown. This is tried once, and
+    /// after a restart the question stays in English.
+    fn translate_first(&mut self, due: &Json) {
+        let key = due.get("key").as_str().unwrap_or_default();
+        let alert = key.rsplit_once(':').map(|(alert, _)| alert);
+        if due.get("approval") == &Json::Null || key.ends_with(":0") {
+            return;
         }
-        let open = self
-            .core
-            .get("goals/items?kind=todo&on_person=true&limit=500", CALL);
-        let Ok(open) = open else {
-            return false;
+        let Some(first) = self.first.take_if(|first| Some(&*first.alert) == alert) else {
+            return;
         };
-        let items = open.body.get("items").as_list().unwrap_or_default();
-        items.iter().any(|item| {
-            let approval = item.get("todo").get("approval");
-            let data = approval.get("data");
-            let field = |value: &Json| value.as_str().unwrap_or_default().to_owned();
-            let (from, body) = (field(data.get("account")), field(data.get("body")));
-            let to = field(approval.get("target"));
-            format!("{QUESTION}{from} to {to}?\n\n{body}").starts_with(text)
-        })
+        let text = self.words.question(&first.text);
+        if text == first.text {
+            return;
+        }
+        let body = Json::object([
+            ("chat_id", self.owner.into()),
+            ("message_id", first.message.into()),
+            ("text", text.as_str().into()),
+        ]);
+        if let Err(failure) = call(&self.telegram, "editMessageText", &body, CALL) {
+            log("editMessageText", &failure);
+        }
     }
 
     fn message(&self, due: &Json) -> Result<Json, String> {
@@ -660,7 +684,7 @@ impl Outbound {
         let approval = due.get("approval");
         // The core does not say whether other texts are its own or the agent's, so they stay as they are. The question
         // of an approval is the core's, and only the first part of a long one, `<alert>:0`, starts with it.
-        let text = if key.ends_with(":0") && (approval != &Json::Null || self.asks(text)) {
+        let text = if approval != &Json::Null && key.ends_with(":0") {
             self.words.question(text)
         } else {
             text.to_owned()
