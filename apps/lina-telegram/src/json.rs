@@ -62,7 +62,10 @@ impl Json {
     }
 
     pub fn as_u64(&self) -> Option<u64> {
-        self.as_i64().and_then(|number| number.try_into().ok())
+        match self {
+            Self::Number(number) => number.parse().ok(),
+            _ => None,
+        }
     }
 
     pub fn as_list(&self) -> Option<&[Json]> {

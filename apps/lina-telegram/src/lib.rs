@@ -2,6 +2,7 @@
 //! Telegram delivery for reports that the core has marked due, and the live bridge that carries it.
 
 mod bridge;
+mod button;
 mod http;
 mod json;
 mod offset;

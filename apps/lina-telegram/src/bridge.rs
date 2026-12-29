@@ -9,11 +9,13 @@
 //!   `outcome_unknown` and answers `{"send": {"key", "attempt", "text", "approval"?} | null}`. An approval
 //!   carries `id`, `version` and the button words `approve` and `decline`.
 //! - `telegram/outbox/receipt` takes the `outcome` of one attempt: `received`, `not_received` or `outcome_unknown`.
-//!   Only `not_received` lets the core hand the same key out again.
+//!   Only `not_received` lets the core hand the same key out again. Its `error_code` is Telegram's, so the core can
+//!   give up on a send that Telegram will never take.
 
+use crate::button::{Button, LongIds};
 use crate::http::{CallError, Endpoint, Reply};
 use crate::json::Json;
-use crate::offset::Offset;
+use crate::offset::{Offset, beside};
 use lina_contract::{ApprovalId, OnceKey};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
@@ -35,6 +37,7 @@ pub struct Bridge {
     bot: i64,
     owner: i64,
     offset: Offset,
+    long_ids: LongIds,
 }
 
 /// Parts of the bridge that work alone, so a send that hangs holds back neither the owner's messages nor a button.
@@ -104,6 +107,7 @@ impl Bridge {
                 .header("x-lina-client", "telegram"),
             bot,
             owner,
+            long_ids: LongIds::new(beside(offset, ".approvals")),
             offset: Offset::load(offset, bot)
                 .map_err(|error| format!("cannot read the offset file: {error}"))?,
         })
@@ -118,6 +122,7 @@ impl Bridge {
             core: self.core.clone(),
             bot: self.bot,
             owner: self.owner,
+            long_ids: self.long_ids.clone(),
         };
         let (telegram, owner) = (self.telegram.clone(), self.owner);
         start(Worker::Receive, &ended, move || self.receive(&answers));
@@ -234,7 +239,11 @@ impl Bridge {
             return None;
         }
         let callback = pressed.get("id").as_str()?.to_owned();
-        let button = Button::read(pressed.get("data").as_str()?)?;
+        let data = pressed.get("data").as_str()?;
+        let Some(button) = Button::read(data, &self.long_ids) else {
+            log("a pressed button names no known approval", &data);
+            return None;
+        };
         // Both buttons share the key. Whichever the core stores first uses the approval up.
         let key = OnceKey::new(format!(
             "telegram:{}:approval:{}:{}",
@@ -281,38 +290,6 @@ fn shorten(text: &str) -> String {
             units <= MAX_NOTICE
         })
         .collect()
-}
-
-/// The decision a button carries. Telegram keeps at most 64 bytes with it.
-#[derive(Debug, PartialEq, Eq)]
-struct Button {
-    approve: bool,
-    version: u64,
-    approval: ApprovalId,
-}
-
-impl Button {
-    fn decision(&self) -> &'static str {
-        if self.approve { "approve" } else { "decline" }
-    }
-
-    fn write(&self) -> String {
-        let decision = if self.approve { 'a' } else { 'd' };
-        format!("{decision}:{}:{}", self.version, self.approval)
-    }
-
-    fn read(data: &str) -> Option<Self> {
-        let mut fields = data.splitn(3, ':');
-        Some(Self {
-            approve: match fields.next()? {
-                "a" => true,
-                "d" => false,
-                _ => return None,
-            },
-            version: fields.next()?.parse().ok()?,
-            approval: ApprovalId::new(fields.next()?).ok()?,
-        })
-    }
 }
 
 /// Why a Bot API call gave no result.
@@ -405,6 +382,7 @@ struct Outbound {
     core: Endpoint,
     bot: i64,
     owner: i64,
+    long_ids: LongIds,
 }
 
 impl Outbound {
@@ -435,14 +413,14 @@ impl Outbound {
     /// Tries the reserved send once and reports what is known. Returns how long to hold the next one back.
     fn deliver(&self, due: &Json) -> Option<Duration> {
         let sent = match self.message(due) {
-            Some(message) => call(&self.telegram, "sendMessage", &message, CALL).and_then(|sent| {
+            Ok(message) => call(&self.telegram, "sendMessage", &message, CALL).and_then(|sent| {
                 sent.get("message_id")
                     .as_i64()
                     .ok_or_else(|| Failure::Unknown("no message id".into()))
             }),
-            None => Err(Failure::Refused {
+            Err(reason) => Err(Failure::Refused {
                 code: None,
-                reason: "the core's send is incomplete".into(),
+                reason,
                 wait: None,
             }),
         };
@@ -466,33 +444,44 @@ impl Outbound {
         Some(failure.wait())
     }
 
-    fn message(&self, due: &Json) -> Option<Json> {
-        OnceKey::new(due.get("key").as_str()?).ok()?;
-        due.get("attempt").as_u64()?;
+    fn message(&self, due: &Json) -> Result<Json, String> {
+        let incomplete = || "the core's send is incomplete".to_owned();
+        // Without both, no receipt could name this attempt.
+        let key = due.get("key").as_str().ok_or_else(incomplete)?;
+        OnceKey::new(key).map_err(|error| error.to_string())?;
+        due.get("attempt").as_u64().ok_or_else(incomplete)?;
+        let text = due.get("text").as_str().ok_or_else(incomplete)?;
         let mut message = vec![
             ("chat_id".to_owned(), self.owner.into()),
-            ("text".to_owned(), due.get("text").as_str()?.into()),
+            ("text".to_owned(), text.into()),
         ];
         let approval = due.get("approval");
         if approval != &Json::Null {
-            let button = |approve, words: &str| {
-                let data = Button {
+            let id = approval.get("id").as_str().ok_or_else(incomplete)?;
+            let id = ApprovalId::new(id).map_err(|error| error.to_string())?;
+            let version = approval.get("version").as_u64().ok_or_else(incomplete)?;
+            let mut row = Vec::new();
+            for (approve, words) in [(true, "approve"), (false, "decline")] {
+                let words = approval.get(words).as_str().ok_or_else(incomplete)?;
+                let button = Button {
                     approve,
-                    version: approval.get("version").as_u64()?,
-                    approval: ApprovalId::new(approval.get("id").as_str()?).ok()?,
+                    version,
+                    approval: id.clone(),
                 };
-                Some(Json::object([
-                    ("text", approval.get(words).as_str()?.into()),
-                    ("callback_data", data.write().as_str().into()),
-                ]))
-            };
-            let row = Json::List(vec![button(true, "approve")?, button(false, "decline")?]);
+                let data = button
+                    .write(&self.long_ids)
+                    .map_err(|error| format!("cannot keep the approval id: {error}"))?;
+                row.push(Json::object([
+                    ("text", words.into()),
+                    ("callback_data", data.as_str().into()),
+                ]));
+            }
             message.push((
                 "reply_markup".to_owned(),
-                Json::object([("inline_keyboard", Json::List(vec![row]))]),
+                Json::object([("inline_keyboard", Json::List(vec![Json::List(row)]))]),
             ));
         }
-        Some(Json::Object(message))
+        Ok(Json::Object(message))
     }
 
     /// Repeats a receipt until the core has it. A second one for the same attempt changes nothing.
@@ -516,21 +505,6 @@ impl Outbound {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_button_returns_the_exact_approval_and_rejects_other_data() {
-        for approve in [true, false] {
-            let button = Button {
-                approve,
-                version: u64::MAX,
-                approval: ApprovalId::new("goal:7:send").unwrap(),
-            };
-            assert_eq!(Button::read(&button.write()), Some(button));
-        }
-        for data in ["", "a", "a:1", "a:1:", "a:x:id", "b:1:id", "a:-1:id"] {
-            assert_eq!(Button::read(data), None, "{data}");
-        }
-    }
 
     #[test]
     fn a_long_notice_is_cut_between_characters() {

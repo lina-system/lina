@@ -129,6 +129,18 @@ fn telegram(state: &Mutex<Telegram>, route: &str, body: &Json) -> Answer {
             ok(Json::List(updates))
         }
         "sendMessage" => {
+            let rows = body.get("reply_markup").get("inline_keyboard").as_list();
+            for button in rows
+                .into_iter()
+                .flatten()
+                .flat_map(|row| row.as_list().unwrap())
+            {
+                if button.get("callback_data").as_str().unwrap().len() > 64 {
+                    let refusal =
+                        r#"{"ok":false,"error_code":400,"description":"BUTTON_DATA_INVALID"}"#;
+                    return Some((400, Json::parse(refusal).unwrap()));
+                }
+            }
             let mut held = lock(state);
             match held.sending {
                 Sending::Works => {
@@ -439,12 +451,21 @@ fn the_offset_moves_only_after_the_core_stored_the_message_even_across_a_crash()
 
 #[test]
 fn a_pressed_button_uses_the_approval_once_through_lost_answers_and_second_presses() {
-    let mut world = World::new("approval");
-    let approval = r#"{"id":"goal:7","version":3,"approve":"승인","decline":"거절"}"#;
+    press_twice("approval", "goal:7");
+}
+
+#[test]
+fn an_approval_id_longer_than_a_button_allows_works_the_same_after_a_restart() {
+    press_twice("long-approval", &"goal:7/".repeat(30));
+}
+
+fn press_twice(name: &str, id: &str) {
+    let mut world = World::new(name);
+    let approval = format!(r#"{{"id":"{id}","version":3,"approve":"승인","decline":"거절"}}"#);
     world
         .core()
         .due
-        .push((report("ask"), Json::parse(approval).unwrap()));
+        .push((report("ask"), Json::parse(&approval).unwrap()));
     world.start();
     wait("the request", || !world.telegram().shown.is_empty());
     let shown = world.telegram().shown[0].clone();
@@ -472,7 +493,7 @@ fn a_pressed_button_uses_the_approval_once_through_lost_answers_and_second_press
     let core = world.core();
     assert_eq!(core.stored.len(), 1, "one key for both buttons");
     assert_eq!(core.executed.len(), 1);
-    assert_eq!(core.executed[0].get("approval").as_str(), Some("goal:7"));
+    assert_eq!(core.executed[0].get("approval").as_str(), Some(id));
     assert_eq!(core.executed[0].get("version").as_u64(), Some(3));
     for (notice, press) in world
         .telegram()

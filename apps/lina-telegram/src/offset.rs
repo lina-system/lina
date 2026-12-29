@@ -62,8 +62,16 @@ fn seconds(time: SystemTime) -> u64 {
         .as_secs()
 }
 
-fn replace(path: &Path, text: &str) -> io::Result<()> {
-    let tmp = path.with_extension("tmp");
+/// `path` with `end` added. Replacing an extension could give two files the same name.
+pub fn beside(path: &Path, end: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(end);
+    name.into()
+}
+
+/// Puts `text` in place of the file in one step.
+pub fn replace(path: &Path, text: &str) -> io::Result<()> {
+    let tmp = beside(path, ".tmp");
     let mut open = OpenOptions::new();
     open.write(true).create(true).truncate(true);
     #[cfg(unix)]
