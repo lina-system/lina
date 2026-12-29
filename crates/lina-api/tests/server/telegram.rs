@@ -326,6 +326,11 @@ fn the_mark_on_finished_work_hides_secrets_before_it_is_cut() {
     assert_eq!(detail, "x".repeat(4090) + " [red…");
     assert!(!send.to_string().contains(TOKEN));
 
+    // The whole text hides everything after a key that has no end. The result alone does not look like one.
+    let send = work("work -----BEGIN RSA PRIVATE KEY-----", "0", "MIIEabc");
+    assert_eq!(text(&send, &["text"]), "Finished \"work [redacted]");
+    assert_eq!(send.get("own"), None);
+
     let send = work("work hard", "3", "");
     assert_eq!(
         send.get("own").unwrap().to_string(),
