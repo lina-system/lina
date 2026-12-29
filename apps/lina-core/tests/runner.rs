@@ -4,7 +4,7 @@
 mod common;
 
 use std::fs::{self, File};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -352,14 +352,10 @@ fn a_helper_that_cannot_be_reached_only_gives_a_warning() {
     };
     warned();
 
-    let script = |text: &str| {
-        fs::write(
-            &helper,
-            format!("#!/bin/sh\n[ \"$*\" = status ] || exit 0\n{text}\n"),
-        )
-        .unwrap();
-        fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
-    };
+    // `lina-helperctl status` is then a shell that runs the file `status`. Linux may refuse to
+    // start a program that a test has just written.
+    symlink("/bin/sh", &helper).unwrap();
+    let script = |text: &str| fs::write(home.folder.join("status"), text).unwrap();
     script("exit 1");
     warned();
     script("while :; do sleep 1; done");
