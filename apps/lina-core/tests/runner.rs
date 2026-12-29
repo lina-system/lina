@@ -244,9 +244,10 @@ fn the_bridge_never_runs_with_a_token_that_the_core_does_not_hide() {
     let home = Home::new("other-token");
     home.configure("");
     let _core = home.up();
+    let first = home.bridge();
     let bot = home.folder.join("bot");
     fs::write(&bot, "7:another-secret").unwrap();
-    signal("KILL", &home.bridge());
+    signal("KILL", &first);
     wait("the changed token to be refused", || {
         home.errors().contains("the bot token changed")
     });
