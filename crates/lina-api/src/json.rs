@@ -87,6 +87,11 @@ impl From<bool> for Json {
         Self::Bool(value)
     }
 }
+impl From<i64> for Json {
+    fn from(value: i64) -> Self {
+        Self::Int(value)
+    }
+}
 impl From<usize> for Json {
     fn from(value: usize) -> Self {
         Self::Int(value as i64)

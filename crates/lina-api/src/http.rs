@@ -124,6 +124,22 @@ impl Request {
         })
     }
 
+    /// The request a program in this process makes, without a connection.
+    pub(crate) fn local(method: &str, target: &str) -> Option<Self> {
+        Self::parse(&format!("{method} {target} HTTP/1.1"), vec![])
+    }
+
+    pub(crate) fn expect(&self, method: &str) -> Result<(), Refusal> {
+        if self.method == method {
+            return Ok(());
+        }
+        Err(Refusal::new(
+            405,
+            "method_not_allowed",
+            format!("use {method}"),
+        ))
+    }
+
     pub(crate) fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
@@ -148,6 +164,14 @@ impl Request {
         reader: &mut BufReader<TcpStream>,
         limit: usize,
     ) -> Result<String, Refusal> {
+        String::from_utf8(self.bytes(reader, limit)?).map_err(|_| bad("the body is not UTF-8"))
+    }
+
+    pub(crate) fn bytes(
+        &self,
+        reader: &mut BufReader<TcpStream>,
+        limit: usize,
+    ) -> Result<Vec<u8>, Refusal> {
         if self.header("transfer-encoding").is_some() {
             return Err(Refusal::new(411, "length_required", "send Content-Length"));
         }
@@ -163,7 +187,7 @@ impl Request {
         reader
             .read_exact(&mut bytes)
             .map_err(|_| bad("the body is cut off"))?;
-        String::from_utf8(bytes).map_err(|_| bad("the body is not UTF-8"))
+        Ok(bytes)
     }
 }
 

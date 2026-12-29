@@ -43,6 +43,12 @@ impl ChannelExclusionPolicy {
         self.allows_source(&room.source) && !self.rooms.contains(room)
     }
 
+    /// Whole sources first, then rooms.
+    pub fn exclusions(&self) -> impl Iterator<Item = Exclusion> {
+        let sources = self.sources.iter().cloned().map(Exclusion::Source);
+        sources.chain(self.rooms.iter().cloned().map(Exclusion::Room))
+    }
+
     pub(crate) fn rooms_of(&self, source: &SourceId) -> impl Iterator<Item = &RoomId> {
         self.rooms
             .iter()

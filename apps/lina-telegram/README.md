@@ -20,6 +20,21 @@ lina-telegram --bot-api http://127.0.0.1:8081 --bot-token-file <file> \
 - Only the owner's private chat counts. Updates from anyone else are dropped.
 - `lina-telegram --self-check` tests the delivery rules without a connection.
 
+## Messenger commands
+
+The core answers these itself, without the agent:
+
+| Command | |
+| --- | --- |
+| `/rooms [TEXT]` | Lists the messenger rooms, or those with `TEXT` in the name. |
+| `/search WORDS` | Finds messages with all of these words. |
+| `/context N` | Shows what was written around number `N` of that search. |
+| `/exclude N` | No longer reads or shows room `N` of `/rooms`. `/exclude source N` does it for the whole account. |
+| `/excluded`, `/allow N` | Lists what is excluded, and takes number `N` back. |
+
+The answer goes to Telegram once, without link previews, and is not kept in the conversation. It also comes with
+alerts off. If it gets lost, send the command again.
+
 ## Guarantees
 
 - The offset moves on disk after the core confirms an update by returning its key. Until then the bridge asks again,
@@ -27,7 +42,7 @@ lina-telegram --bot-api http://127.0.0.1:8081 --bot-token-file <file> \
 - Both buttons of one approval version share a once key, so only the first press the core stores counts.
 - The core reserves a send as `outcome_unknown` before handing it out. The bridge tries it once and reports
   `received`, `not_received` or `outcome_unknown`. The core may hand out only `not_received` again.
-- Receiving, sending and button answers each have a thread, so a hanging send delays neither messages nor buttons.
+- Receiving, sending, button answers and command answers each have a thread, so a hanging send delays neither messages nor buttons.
 
 The [bridge module](src/bridge.rs) describes the three core routes. The [tests](tests/bridge.rs) run the built program
 against a local Bot API and core.

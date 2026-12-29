@@ -490,3 +490,88 @@ fn the_node_works_for_the_conversation_and_an_old_claim_changes_nothing() {
             .is_some_and(|text| text.contains("hold"))
     }));
 }
+
+#[test]
+fn the_terminal_and_telegram_search_messengers_and_an_exclusion_holds_in_both() {
+    // The answer to a command is no alert, so it comes with alerts off too.
+    let world = World::new("messengers", &["--telegram-alerts", "off"]);
+    let _bridge = world.bridge();
+    let mut chat = world.chat();
+    let row = |id: &str, room: &str, at: i64, text: &str| {
+        format!(
+            r#"{{"guid":"{id}","chat_guid":"{room}","display_name":"{room} chat","handle":"mina","date":{at},"text":"{text}"}}"#
+        )
+    };
+    let export = [
+        row("1", "family", 730_900_800, "dinner at seven"),
+        row("2", "family", 730_900_860, "bring https://example.com/once"),
+        row("3", "team", 730_900_920, "team dinner on Friday"),
+    ]
+    .join("\n");
+    let collect = || {
+        let mut stream = TcpStream::connect(&world.address).unwrap();
+        write!(
+            stream,
+            "POST /api/lina/channels/batches?source=imessage%2Fowner&format=imessage HTTP/1.1\r\nX-Lina-Token: {}\r\nContent-Length: {}\r\n\r\n{export}",
+            fs::read_to_string(world.folder.join("token")).unwrap(),
+            export.len()
+        )
+        .unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        Json::parse(answer.split_once("\r\n\r\n").unwrap().1).unwrap()
+    };
+    assert_eq!(int(collect().get("stored")), Some(3));
+
+    chat.enter("/context 1");
+    chat.read("Use a number from /search.");
+    chat.enter("/search DINNER");
+    chat.read("1. 2024-02-29 12:02 UTC, team chat (imessage/owner)");
+    chat.read("mina: team dinner on Friday");
+    chat.read("2. 2024-02-29 12:00 UTC, family chat (imessage/owner)");
+    chat.enter("/context 2");
+    chat.read("> 2024-02-29 12:00 UTC mina: dinner at seven");
+    chat.read("bring https://example.com/once");
+
+    world.says(40, "/search@lina_bot dinner");
+    let (found, _) = world.shown("team dinner on Friday");
+    let preview = found.get("link_preview_options").unwrap();
+    assert_eq!(preview.get("is_disabled"), Some(&true.into()));
+    assert!(
+        found
+            .text_at(&["text"])
+            .unwrap()
+            .contains("dinner at seven")
+    );
+    world.says(41, "/context 2");
+    world.shown("bring https://example.com/once");
+    world.says(42, "/rooms family");
+    world.shown("1. family chat (imessage/owner), 2 messages");
+    world.says(43, "/exclude 1");
+    world.shown("Excluded: family chat (imessage/owner).");
+
+    // Excluded in Telegram, gone in the terminal, also for the number it still shows.
+    chat.enter("/context 2");
+    chat.read("no such message");
+    chat.enter("/search dinner");
+    chat.read("team dinner on Friday");
+    chat.enter("/search seven");
+    assert_eq!(chat.read("No messages found."), "No messages found.");
+    assert_eq!(int(collect().get("excluded")), Some(2));
+    chat.enter("/excluded");
+    chat.read("1. family (imessage/owner)");
+    chat.enter("/allow 1");
+    chat.read("Allowed again: family (imessage/owner).");
+    chat.enter("/search seven");
+    chat.read("dinner at seven");
+    chat.enter("/rooms");
+    chat.read("1. team chat");
+    chat.enter("/exclude source 1");
+    chat.read("Excluded: everything from imessage/owner.");
+    chat.enter("/rooms");
+    chat.read("No rooms.");
+
+    // What others wrote did not become part of the conversation with Lina.
+    chat.enter("/history");
+    chat.read("No messages yet.");
+}

@@ -4,6 +4,57 @@
  */
 
 export interface paths {
+    "/channels/allow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Takes back one exclusion. A room stays excluded while its source is. */
+        post: operations["allowChannel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/channels/batches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description One pass of a collector over one source, in JSON Lines of at most 64 MiB. Sending a message again stores it once. Messages of an excluded room or source are dropped. A pass that failed or is incomplete is answered with 200 and says so in `status`. The caller keeps `cursor` for the next pass. */
+        post: operations["storeChannelBatch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/channels/context": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The messages around one message in its own room, older to newer. A message of an excluded room or source is answered like an unknown one. */
+        get: operations["getChannelContext"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/channels/coverage": {
         parameters: {
             query?: never;
@@ -13,6 +64,40 @@ export interface paths {
         };
         /** @description An authenticated owner device can read sync progress for enabled, configured mail and calendar readers. Excluded calendars are omitted. An empty pass alone cannot establish that a period contained no events or messages. */
         get: operations["getChannelCoverage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/channels/exclude": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Excludes a room, or a whole source without `room`. From the answer on, no batch stores and no read shows its messages. What was stored stays and appears again once it is allowed. */
+        post: operations["excludeChannel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/channels/exclusions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description What the owner excluded, whole sources first. Everything else is read and shown. */
+        get: operations["listChannelExclusions"];
         put?: never;
         post?: never;
         delete?: never;
@@ -56,6 +141,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/channels/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Messages that match every given filter, newest first. Messages of an excluded room or source are absent. */
+        get: operations["searchChannelMessages"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/channels/rooms": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Rooms with messages, the most recently active first. An excluded room is absent. */
+        get: operations["listChannelRooms"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -84,11 +203,53 @@ export interface components {
             kind: string;
             name: string;
         };
+        ChannelAuthor: {
+            id: string;
+            name: string | null;
+        };
+        ChannelBatchResult: {
+            /** @description Why the pass is not complete. */
+            code: string | null;
+            cursor: string | null;
+            duplicate: number;
+            excluded: number;
+            /** @description Broken lines and messages with an impossible time. */
+            rejected: number;
+            /** @description Stored messages replaced by a later edit. */
+            revised: number;
+            source: string;
+            /** @enum {string} */
+            status: "complete" | "partial" | "failed";
+            stored: number;
+        };
+        ChannelContext: {
+            after: components["schemas"]["StoredChannelMessage"][];
+            before: components["schemas"]["StoredChannelMessage"][];
+            message: components["schemas"]["StoredChannelMessage"];
+        };
         ChannelCoverage: {
             channels: {
                 calendar?: components["schemas"]["UnverifiedChannel"] | components["schemas"]["CalendarCoverage"];
                 mail?: components["schemas"]["UnverifiedChannel"] | components["schemas"]["MailCoverage"];
             };
+        };
+        /** @description Without `room`, or with null, it is the whole source. */
+        ChannelExclusion: {
+            room?: string | null;
+            source: string;
+        };
+        ChannelExclusionResult: {
+            changed: boolean;
+            /** @description Whether it is excluded now. */
+            excluded: boolean;
+        };
+        ChannelExclusions: {
+            exclusions: components["schemas"]["ChannelExclusion"][];
+        };
+        ChannelFile: {
+            kind: string | null;
+            name: string;
+            size: number | null;
         };
         ChannelIntakeFailed: {
             at: string;
@@ -137,11 +298,33 @@ export interface components {
             text: string;
             ts: string;
         };
+        ChannelMessages: {
+            incomplete: components["schemas"]["IncompleteChannel"][];
+            messages: components["schemas"]["StoredChannelMessage"][];
+            /** @description Whether the limit cut off older matches. */
+            more: boolean;
+        };
+        ChannelRoom: {
+            latest_us: number;
+            messages: number;
+            name: string | null;
+            room: string;
+            source: string;
+        };
+        ChannelRooms: {
+            incomplete: components["schemas"]["IncompleteChannel"][];
+            rooms: components["schemas"]["ChannelRoom"][];
+        };
         Error: {
             error: {
                 code: string;
                 message: string;
             };
+        };
+        /** @description A source whose last pass was not complete, so a missing message proves nothing. */
+        IncompleteChannel: {
+            code: string;
+            source: string;
         };
         MailCoverage: {
             /** @description Upper bound of the last completed mailbox scan in Unix seconds. */
@@ -160,6 +343,20 @@ export interface components {
             last_success: string;
             /** @enum {string} */
             status: "read";
+        };
+        StoredChannelMessage: {
+            attachments: components["schemas"]["ChannelFile"][];
+            author: components["schemas"]["ChannelAuthor"];
+            edited_us: number | null;
+            /** @description Names the message across all sources. */
+            id: string;
+            room: string;
+            room_name: string | null;
+            source: string;
+            /** @description Known forms of secrets are masked. */
+            text: string;
+            /** @description Microseconds since the Unix epoch. */
+            timestamp_us: number;
         };
         /** @description No successful pass is recorded, the connection cannot be verified, or a read failed without verified bounds. */
         UnverifiedChannel: {
@@ -185,6 +382,101 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    allowChannel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChannelExclusion"];
+            };
+        };
+        responses: {
+            /** @description Done. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChannelExclusionResult"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            411: components["responses"]["ErrorResponse"];
+            413: components["responses"]["ErrorResponse"];
+            503: components["responses"]["ErrorResponse"];
+        };
+    };
+    storeChannelBatch: {
+        parameters: {
+            query: {
+                /** @description `plugin` is the contract in crates/lina-channels/README.md, `discord` takes message objects of its REST API and `imessage` rows of the Messages store. */
+                format?: "plugin" | "discord" | "imessage";
+                /** @description The connected account, such as `example/owner`. A plugin has to name the same one. */
+                source: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/x-ndjson": string;
+            };
+        };
+        responses: {
+            /** @description Done. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChannelBatchResult"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            411: components["responses"]["ErrorResponse"];
+            413: components["responses"]["ErrorResponse"];
+            503: components["responses"]["ErrorResponse"];
+        };
+    };
+    getChannelContext: {
+        parameters: {
+            query: {
+                after?: number;
+                before?: number;
+                /** @description The `id` of a message. */
+                message: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Done. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChannelContext"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            503: components["responses"]["ErrorResponse"];
+        };
+    };
     getChannelCoverage: {
         parameters: {
             query?: never;
@@ -207,6 +499,59 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
+        };
+    };
+    excludeChannel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChannelExclusion"];
+            };
+        };
+        responses: {
+            /** @description Done. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChannelExclusionResult"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            411: components["responses"]["ErrorResponse"];
+            413: components["responses"]["ErrorResponse"];
+            503: components["responses"]["ErrorResponse"];
+        };
+    };
+    listChannelExclusions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Done. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChannelExclusions"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            503: components["responses"]["ErrorResponse"];
         };
     };
     ingestChannelPass: {
@@ -300,6 +645,66 @@ export interface operations {
             403: components["responses"]["ErrorResponse"];
             413: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
+        };
+    };
+    searchChannelMessages: {
+        parameters: {
+            query?: {
+                /** @description The sender's exact id, or a part of the name. */
+                author?: string;
+                limit?: number;
+                /** @description Needs `source`. */
+                room?: string;
+                /** @description Microseconds since the Unix epoch. */
+                since_us?: number;
+                source?: string;
+                /** @description Words that all occur in the text or a file name, in any order and letter case. */
+                text?: string;
+                /** @description Not included. */
+                until_us?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Done. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChannelMessages"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            503: components["responses"]["ErrorResponse"];
+        };
+    };
+    listChannelRooms: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Done. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChannelRooms"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            503: components["responses"]["ErrorResponse"];
         };
     };
 }

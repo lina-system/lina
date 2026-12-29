@@ -11,6 +11,7 @@ use std::time::Duration;
 use lina_api::backend::Uuid;
 use lina_api::client::{Client, Response, Sent};
 use lina_api::json::Json;
+use lina_api::{Commands, MESSENGER_HELP};
 
 const AGENT: &str = "lina";
 const PAUSE: Duration = Duration::from_secs(1);
@@ -24,7 +25,9 @@ const HELP: &str = "Type a message, or:
   /reject N     reject number N of that list
   /goals        show the active goals
   /history      show the latest messages, also those from Telegram
-  /quit         leave";
+  /quit         leave
+
+Messengers:";
 
 /// Text from a model or a message must not drive the terminal.
 fn say(text: &str) {
@@ -63,6 +66,7 @@ pub fn run(server: &str, token_file: &Path) -> Result<(), String> {
 
     let mut last: Option<String> = None;
     let mut approvals = vec![];
+    let mut messengers = Commands::default();
     let mut replies: Vec<JoinHandle<()>> = vec![];
     for line in io::stdin().lock().lines() {
         let line = line.map_err(|error| error.to_string())?;
@@ -72,7 +76,7 @@ pub fn run(server: &str, token_file: &Path) -> Result<(), String> {
         match command {
             "" => {}
             "/quit" => return Ok(()),
-            "/help" => say(HELP),
+            "/help" => say(&format!("{HELP}\n{MESSENGER_HELP}")),
             "/stop" => match &last {
                 Some(message) => report(client.stop(AGENT, message), |_| {
                     say("Asked Lina to stop.");
@@ -103,7 +107,16 @@ pub fn run(server: &str, token_file: &Path) -> Result<(), String> {
             }
             "/history" => report(client.history(AGENT), show_history),
             "/goals" => report(client.items("kind=goal&final=false"), show_goals),
-            _ if command.starts_with('/') => say("Unknown command. /help lists the commands."),
+            _ if command.starts_with('/') => {
+                let answer = messengers.run(line, |method, path, body| {
+                    match client.call(method, path, body) {
+                        Ok(response) if response.status < 300 => Ok(response.body),
+                        Ok(response) => Err(refused(&response)),
+                        Err(error) => Err(format!("! No answer from the server: {error}")),
+                    }
+                });
+                say(&answer.unwrap_or_else(|| "Unknown command. /help lists the commands.".into()));
+            }
             _ => last = send(&client, line, None, &mut replies).or(last),
         }
     }

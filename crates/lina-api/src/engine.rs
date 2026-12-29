@@ -15,6 +15,8 @@ use lina_permissions::sdk as permit;
 use lina_talk::sdk::{Thread, TurnId, TurnState};
 
 use crate::backend::*;
+use crate::channels::Messengers;
+use crate::commands::Commands;
 use crate::digest::sha256;
 use crate::feed::Feed;
 use crate::nodes::Job;
@@ -171,6 +173,8 @@ pub(crate) struct Core {
     /// As the journal has it, so that what came up while alerts were off stays muted.
     pub(crate) alerts_on: bool,
     alert_switches: u64,
+    /// The Telegram messages whose command changed the exclusions.
+    pub(crate) commanded: HashSet<Uuid>,
     /// The one run of this conversation, which can belong to a replaced turn.
     pub(crate) running: Option<(usize, Stop)>,
     pub(crate) feed: Feed,
@@ -182,6 +186,9 @@ pub(crate) struct Engine {
     core: Mutex<Core>,
     changed: Arc<Condvar>,
     runtime: Box<dyn RuntimeBackend>,
+    pub(crate) messengers: Messengers,
+    /// What each Telegram bot listed last.
+    pub(crate) commands: Mutex<HashMap<i64, Commands>>,
 }
 
 /// What a stream of one reply still has to tell.
@@ -260,6 +267,7 @@ impl Core {
             alerts: vec![],
             alerts_on: true,
             alert_switches: 0,
+            commanded: HashSet::new(),
             running: None,
             feed: Feed::new(Uuid::random()?),
             closing: false,
@@ -345,6 +353,10 @@ impl Core {
             Entry::TelegramAlerts { on, .. } => {
                 self.alert_switches += 1;
                 self.switch_alerts(on);
+                Ok(())
+            }
+            Entry::Commanded { .. } => {
+                self.commanded.insert(key.request_id);
                 Ok(())
             }
             Entry::Alerted { step, .. } => self.apply_alerted(key.request_id, step),
@@ -807,6 +819,7 @@ impl Engine {
     pub(crate) fn new(
         config: Config,
         store: Box<dyn StoreBackend>,
+        channels: Channels,
         runtime: Box<dyn RuntimeBackend>,
     ) -> io::Result<Self> {
         let changed = Arc::new(Condvar::new());
@@ -814,6 +827,8 @@ impl Engine {
             core: Mutex::new(Core::new(config, store, changed.clone())?),
             changed,
             runtime,
+            messengers: Messengers::new(channels),
+            commands: Mutex::default(),
         })
     }
 
