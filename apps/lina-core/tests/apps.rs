@@ -238,6 +238,10 @@ impl World {
     }
 
     fn bridge(&self) -> Process {
+        self.bridge_with(&["--language", "en"])
+    }
+
+    fn bridge_with(&self, options: &[&str]) -> Process {
         fs::write(self.folder.join("bot"), BOT_TOKEN).unwrap();
         Process::start(
             Command::new(program("lina-telegram"))
@@ -245,7 +249,8 @@ impl World {
                 .args(["--bot-api", &self.bot_api, "--bot-token-file", "bot"])
                 .args(["--core", &format!("http://{}/api/lina", self.address)])
                 .args(["--core-token-file", "token", "--offset-file", "offset"])
-                .args(["--owner", &OWNER.to_string()]),
+                .args(["--owner", &OWNER.to_string()])
+                .args(options),
         )
     }
 
@@ -583,4 +588,26 @@ fn the_terminal_and_telegram_search_messengers_and_an_exclusion_holds_in_both() 
     chat.enter("find dinner");
     chat.read("I found 2 messages.");
     chat.read("mina: team dinner on Friday");
+}
+
+#[test]
+fn without_a_language_the_owner_reads_korean() {
+    let world = World::new("korean");
+    let _bridge = world.bridge_with(&[]);
+    world.says(50, "/rooms");
+    world.shown("대화방이 없어요.");
+    world.says(51, "/goals");
+    world.shown("진행 중인 목표가 없어요.");
+
+    world.says(52, "send see you at nine");
+    world.shown("[local demo] I need your approval to send this.");
+    let (request, _) = world.shown("보낼까요?");
+    let row = request.get("reply_markup").unwrap();
+    let row = row.get("inline_keyboard").unwrap().list()[0].list();
+    let words = [0, 1].map(|i| row[i].text_at(&["text"]).unwrap());
+    assert_eq!(words, ["승인", "거절"]);
+    world.presses(53, row[0].text_at(&["callback_data"]).unwrap());
+    wait("the answer to the press", || {
+        world.telegram().notices == ["승인했고, 보냈어요."]
+    });
 }

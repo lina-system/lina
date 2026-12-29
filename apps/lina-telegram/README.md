@@ -19,7 +19,7 @@ lina-telegram --bot-api http://127.0.0.1:8081 --bot-token-file <file> \
   Use the [local Bot API server](https://core.telegram.org/bots/api), which speaks
   plain HTTP, or a local proxy that adds TLS. Let either one listen only on `127.0.0.1`.
 - Only the owner's private chat counts. Updates from anyone else are dropped.
-- `--language ko` shows approvals, notices and command answers in Korean ([list](src/words.rs)). The default is `en`.
+- Approvals, notices and command answers are in Korean ([list](src/words.rs)). `--language en` shows them in English.
   Alerts such as a failed reply stay in English, because the core does not mark which texts are its own.
   An approval longer than one message is first shown in English and changed to Korean before its buttons appear, unless
   the bridge restarts in between.

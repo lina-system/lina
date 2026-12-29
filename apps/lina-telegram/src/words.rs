@@ -9,11 +9,10 @@ use std::str::FromStr;
 const MAX_MESSAGE: usize = 4096;
 const DAY: i32 = 24 * 60;
 
-/// English stays the default until the integration tests of `apps/lina-core` no longer expect it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Language {
-    Korean,
     #[default]
+    Korean,
     English,
 }
 

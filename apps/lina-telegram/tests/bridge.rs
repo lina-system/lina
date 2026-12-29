@@ -750,7 +750,7 @@ fn the_owner_reads_korean_buttons_and_local_times() {
     let mut reply = report("reply");
     reply.text = "No rooms.".into();
     world.core().due.push((reply, Json::Null));
-    world.start_with(&["--language", "ko"]);
+    world.start();
     wait("the request and the reply", || {
         world.telegram().shown.len() == 2
     });
