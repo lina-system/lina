@@ -34,7 +34,7 @@ In a sandbox that blocks SwiftPM sandboxing, pass `SWIFT_FLAGS=--disable-sandbox
   - `observe`: `status`, `permissions`, `cua.status`, `screenshot` (`timeout_s: 15`), `ax.tree` (`max_depth: 8`, `max_nodes: 2000`).
   - `operate`: adds `cua.restart`, `cua.lease`, and `cua.release` (`app/Resources/PolicyProfiles.json`) and supervises the bundled `cua-driver` child.
   - `channels.read` (explicit read-only permission) lets the helper read a local copy of the macOS Messages store every 10 minutes. It sends new iMessage, RCS and SMS messages to `POST /api/lina/channels/intake`, including SMS sign-in codes even in chats where the owner never replied. Rooms the owner left out are skipped. The helper reports every pass, including empty passes and failures such as `grant_refused`. Granting `{"actions": {"channels.read": {}}}` alone leaves `screenshot`, `ax.tree` and `cua.*` disabled.
-  - `channels.pull` (explicit read-only permission) answers [the channel plugin](#channel-plugin). It is separate from `channels.read` because it returns message text to `lina-helperctl`, which any program of the same user can start.
+  - `channels.pull` (explicit read-only permission) answers [the Messages plugin](#messages-plugin). It is separate from `channels.read` because it returns message text to `lina-helperctl`, which any program of the same user can start.
   - `screen.next`, `screen.outline`, `screen.values`, `screen.text` (explicit permission, in no built-in profile): grants [reading the window in front](#reading-the-window-in-front). Grant all four with `{"actions": {"screen.next": {}, "screen.outline": {}, "screen.values": {}, "screen.text": {}}}`; this allows nothing else.
   - `capture.typed_text`, `capture.app_switches`, `capture.clicks`, `capture.clipboard` (explicit, one per stream): allow activity capture. Other callers can switch a stream off and use `capture.pause`; only the owner, in the menu bar item, can switch one on or end a pause. Nothing is collected until the core's capture transport is connected; see [docs/capture.md](docs/capture.md).
 - **Sockets.** `helper.sock`, `cua.sock` and `cua-daemon.sock` live in `$(getconf DARWIN_USER_CACHE_DIR)app.lina-os.helper`, a short per-user folder with mode `0700`. With `LINA_HELPER_HOME` set they live in its `run/` folder. macOS allows 103 bytes for a socket path; the helper and `lina-helperctl` fail with a message that says so when a path is longer. `lina-helperctl cua.status` prints the paths of `cua.sock` and `cua-daemon.sock`.
@@ -61,7 +61,7 @@ lina-helperctl cua.lease --json '{"holder":"worker-1","ttl_s":300}'
 lina-helperctl cua.release --json '{"holder":"worker-1"}'
 ```
 
-## Channel plugin
+## Messages plugin
 
 `lina-helperctl channel-plugin` is a [collector plugin](../../../crates/lina-channels/README.md#collector-plugins) for macOS Messages (iMessage, RCS and SMS). The core starts it for each pass, writes one request to its standard input and reads one batch. The core decides when to read, keeps the cursor and names the excluded rooms. The command relays the request to the helper app over the local socket, so only the signed app needs Full Disk Access. It needs no environment variables, and the policy `{"actions":{"channels.pull":{}}}`.
 
