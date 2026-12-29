@@ -2,6 +2,22 @@
 use std::num::NonZeroU64;
 use std::time::SystemTime;
 
+pub use crate::discord::read_discord_jsonl;
+pub use crate::exclusion::{ChannelExclusionPolicy, Exclusion};
+pub use crate::message::{
+    Attachment, Author, AuthorId, ChannelMessage, ChannelOriginalRef, InvalidId, MessageDraft,
+    MessageError, MessageUid, NativeId, RoomId, RoomKey, SourceId,
+};
+pub use crate::plugin::{
+    MAX_BATCH_BYTES, MAX_LINE_BYTES, MAX_MESSAGES, PassCode, PassStatus, PluginBatch,
+    PluginRequest, read_plugin_batch,
+};
+pub use crate::process::PluginCommand;
+pub use crate::store::{
+    ChannelStore, IngestReport, MemoryChannelStore, Page, RoomContext, RoomSummary, SearchQuery,
+    StoredMessage,
+};
+
 /// Which domain keeps an original (`docs/core/capture.md`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SourceOwner {

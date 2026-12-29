@@ -1,0 +1,4 @@
+{"type":"batch","version":1,"source":"example/owner"}
+{"type":"message","room":"team","room_name":"Team","native_id":"1","author":{"id":"mina","name":"Mina"},"timestamp_us":1700000000000000,"body":"The launch moved to Friday"}
+{"type":"message","room":"team","native_id":"2","author":{"id":"jo"},"timestamp_us":1700000060000000,"edited_us":1700000090000000,"body":"Here is the plan","attachments":[{"name":"plan.pdf","kind":"application/pdf","size":2048}]}
+{"type":"status","status":"ok","cursor":"2"}

@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::time::SystemTime;
+
+use crate::exclusion::{ChannelExclusionPolicy, Exclusion};
+use crate::message::{ChannelMessage, ChannelOriginalRef, MessageUid, RoomKey, SourceId};
+use crate::sdk::Holder;
+
+/// Keeps channel messages of one holder and answers reads over them.
+///
+/// The store owns the exclusion policy so that no read can go around it. An
+/// excluded message is as absent as one that was never collected: no list,
+/// count, page or context shows it, from the moment `exclude` returns. It stays
+/// stored, so taking the exclusion back shows it again.
+///
+/// Messages are ordered by time, then by native id with a shorter id first,
+/// which puts numeric ids in numeric order.
+pub trait ChannelStore {
+    type Error;
+
+    fn exclusions(&self) -> Result<ChannelExclusionPolicy, Self::Error>;
+
+    /// Returns whether this changed the policy.
+    fn exclude(&mut self, exclusion: Exclusion) -> Result<bool, Self::Error>;
+
+    fn include(&mut self, exclusion: &Exclusion) -> Result<bool, Self::Error>;
+
+    /// Stores each message once. A later edit replaces the text and a late
+    /// copy of an earlier version changes nothing.
+    fn ingest(
+        &mut self,
+        messages: Vec<ChannelMessage>,
+        received_at: SystemTime,
+    ) -> Result<IngestReport, Self::Error>;
+
+    /// Rooms with a message, the most recently active first.
+    fn list_rooms(&self) -> Result<Vec<RoomSummary>, Self::Error>;
+
+    /// Newest first.
+    fn search(&self, query: &SearchQuery) -> Result<Page, Self::Error>;
+
+    /// The messages around one message in its own room. `None` when the
+    /// message is unknown or excluded.
+    fn room_context(
+        &self,
+        uid: &MessageUid,
+        before: usize,
+        after: usize,
+    ) -> Result<Option<RoomContext>, Self::Error>;
+
+    /// Newest first, from one room or from all of them.
+    fn recent_messages(&self, room: Option<&RoomKey>, limit: usize) -> Result<Page, Self::Error> {
+        self.search(&SearchQuery {
+            room: room.cloned(),
+            limit,
+            ..SearchQuery::default()
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IngestReport {
+    pub stored: u64,
+    pub revised: u64,
+    pub duplicate: u64,
+    pub excluded: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomSummary {
+    pub key: RoomKey,
+    /// The name its newest named message gives.
+    pub name: Option<String>,
+    pub messages: u64,
+    pub latest_us: i64,
+}
+
+/// Every filter that is set must match.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchQuery {
+    /// Words that must all occur in the text or an attachment name, in any
+    /// order and letter case. Blank matches every message.
+    pub text: String,
+    pub source: Option<SourceId>,
+    pub room: Option<RoomKey>,
+    /// The sender's exact id, or a part of their name in any letter case.
+    pub author: Option<String>,
+    pub since_us: Option<i64>,
+    /// Not included.
+    pub until_us: Option<i64>,
+    pub limit: usize,
+}
+
+impl Default for SearchQuery {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            source: None,
+            room: None,
+            author: None,
+            since_us: None,
+            until_us: None,
+            limit: 20,
+        }
+    }
+}
+
+impl SearchQuery {
+    fn matches(&self, message: &ChannelMessage) -> bool {
+        let contains = |text: &str, word: &str| text.to_lowercase().contains(word);
+        self.source
+            .as_ref()
+            .is_none_or(|source| *source == message.room.source)
+            && self.room.as_ref().is_none_or(|room| *room == message.room)
+            && self.since_us.is_none_or(|at| message.timestamp_us >= at)
+            && self.until_us.is_none_or(|at| message.timestamp_us < at)
+            && self.author.as_ref().is_none_or(|author| {
+                let name = message.author.name.as_deref().unwrap_or_default();
+                message.author.id.as_str() == author
+                    || (!author.trim().is_empty()
+                        && contains(name, author.trim().to_lowercase().as_str()))
+            })
+            && self.text.to_lowercase().split_whitespace().all(|word| {
+                contains(&message.body, word)
+                    || message
+                        .attachments
+                        .iter()
+                        .any(|attachment| contains(&attachment.name, word))
+            })
+    }
+}
+
+/// A stored message and the original it answers for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredMessage {
+    pub message: ChannelMessage,
+    pub original: ChannelOriginalRef,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Page {
+    pub messages: Vec<StoredMessage>,
+    /// Whether the limit cut off further matches.
+    pub more: bool,
+}
+
+/// Both sides run from older to newer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomContext {
+    pub before: Vec<StoredMessage>,
+    pub message: StoredMessage,
+    pub after: Vec<StoredMessage>,
+}
+
+/// Loses everything on exit. For tests, until Psyche's storage is connected.
+#[derive(Clone, Debug)]
+pub struct MemoryChannelStore {
+    holder: Holder,
+    policy: ChannelExclusionPolicy,
+    messages: BTreeMap<MessageUid, StoredMessage>,
+}
+
+impl MemoryChannelStore {
+    pub fn new(holder: Holder) -> Self {
+        Self {
+            holder,
+            policy: ChannelExclusionPolicy::default(),
+            messages: BTreeMap::new(),
+        }
+    }
+
+    /// The only way to the messages for a read. Oldest first.
+    fn visible(&self) -> Vec<&StoredMessage> {
+        let mut messages: Vec<_> = self
+            .messages
+            .values()
+            .filter(|stored| self.policy.allows(&stored.message.room))
+            .collect();
+        messages.sort_by_key(|stored| {
+            let id = stored.message.native_id.as_str();
+            (
+                stored.message.timestamp_us,
+                id.len(),
+                id,
+                &stored.message.room,
+            )
+        });
+        messages
+    }
+}
+
+impl ChannelStore for MemoryChannelStore {
+    type Error = Infallible;
+
+    fn exclusions(&self) -> Result<ChannelExclusionPolicy, Infallible> {
+        Ok(self.policy.clone())
+    }
+
+    fn exclude(&mut self, exclusion: Exclusion) -> Result<bool, Infallible> {
+        Ok(self.policy.exclude(exclusion))
+    }
+
+    fn include(&mut self, exclusion: &Exclusion) -> Result<bool, Infallible> {
+        Ok(self.policy.include(exclusion))
+    }
+
+    fn ingest(
+        &mut self,
+        messages: Vec<ChannelMessage>,
+        received_at: SystemTime,
+    ) -> Result<IngestReport, Infallible> {
+        let mut report = IngestReport::default();
+        for message in messages {
+            // The owner may have excluded the room since the pass began.
+            if !self.policy.allows(&message.room) {
+                report.excluded += 1;
+                continue;
+            }
+            let uid = message.uid();
+            match self.messages.get(&uid) {
+                Some(kept) if kept.message.edited_us >= message.edited_us => {
+                    report.duplicate += 1;
+                    continue;
+                }
+                Some(_) => report.revised += 1,
+                None => report.stored += 1,
+            }
+            let original = message.original(self.holder.clone(), received_at);
+            self.messages
+                .insert(uid, StoredMessage { message, original });
+        }
+        Ok(report)
+    }
+
+    fn list_rooms(&self) -> Result<Vec<RoomSummary>, Infallible> {
+        let mut rooms = BTreeMap::<&RoomKey, RoomSummary>::new();
+        for StoredMessage { message, .. } in self.visible() {
+            let room = rooms.entry(&message.room).or_insert_with(|| RoomSummary {
+                key: message.room.clone(),
+                name: None,
+                messages: 0,
+                latest_us: message.timestamp_us,
+            });
+            room.messages += 1;
+            room.latest_us = message.timestamp_us;
+            if message.room_name.is_some() {
+                room.name.clone_from(&message.room_name);
+            }
+        }
+        let mut rooms: Vec<_> = rooms.into_values().collect();
+        rooms.sort_by_key(|room| Reverse(room.latest_us));
+        Ok(rooms)
+    }
+
+    fn search(&self, query: &SearchQuery) -> Result<Page, Infallible> {
+        let visible = self.visible();
+        let mut matches = visible
+            .into_iter()
+            .rev()
+            .filter(|stored| query.matches(&stored.message));
+        let messages = matches.by_ref().take(query.limit).cloned().collect();
+        Ok(Page {
+            messages,
+            more: matches.next().is_some(),
+        })
+    }
+
+    fn room_context(
+        &self,
+        uid: &MessageUid,
+        before: usize,
+        after: usize,
+    ) -> Result<Option<RoomContext>, Infallible> {
+        let mut room = self.visible();
+        room.retain(|stored| stored.message.room == uid.room);
+        let Some(at) = room
+            .iter()
+            .position(|stored| stored.message.native_id == uid.native_id)
+        else {
+            return Ok(None);
+        };
+        let copy = |part: &[&StoredMessage]| part.iter().copied().cloned().collect();
+        Ok(Some(RoomContext {
+            before: copy(&room[at.saturating_sub(before)..at]),
+            message: room[at].clone(),
+            after: copy(&room[at + 1..][..after.min(room.len() - at - 1)]),
+        }))
+    }
+}
