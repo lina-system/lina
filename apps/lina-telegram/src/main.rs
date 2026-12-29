@@ -14,7 +14,7 @@ use std::time::SystemTime;
 
 const BOT_API: &str = "https://api.telegram.org";
 
-const USAGE: &str = "usage: lina-telegram --bot-token-file <file> --core <http address on this machine> \
+const USAGE: &str = "usage: lina-telegram --bot-token-file <file, or - for the first line of standard input> --core <http address on this machine> \
 --core-token-file <file> --owner <Telegram user id> --offset-file <file> \
 [--bot-api <https address, or http address on this machine>] [--language <ko or en>] [--utc-offset <+09:00>] \
 [--exit-with-stdin]";
@@ -100,6 +100,18 @@ fn connect(args: &[String]) -> Result<Bridge, String> {
         language: language.map_or(Ok(Default::default()), str::parse)?,
         zone: offset_from_utc.map_or(Ok(Default::default()), str::parse)?,
     };
+    // Files, because arguments show in the process list.
+    let secret = |path: &str| {
+        let text = if path == "-" {
+            let mut line = String::new();
+            io::stdin().read_line(&mut line).map(|_| line)
+        } else {
+            std::fs::read_to_string(path)
+        };
+        text.map(|text| text.trim().to_owned())
+            .map_err(|error| format!("cannot read {path}: {error}"))
+    };
+    let bot_token = secret(bot_token)?;
     if ends_with_stdin {
         // The system closes the pipe also when the program that holds it is killed.
         thread::spawn(|| {
@@ -107,15 +119,9 @@ fn connect(args: &[String]) -> Result<Bridge, String> {
             process::exit(0);
         });
     }
-    // Files, because arguments show in the process list.
-    let secret = |path: &str| {
-        std::fs::read_to_string(path)
-            .map(|text| text.trim().to_owned())
-            .map_err(|error| format!("cannot read {}: {error}", path))
-    };
     Bridge::new(
         bot_api.unwrap_or(BOT_API),
-        &secret(bot_token)?,
+        &bot_token,
         core,
         &secret(core_token)?,
         owner.parse().map_err(|_| USAGE)?,

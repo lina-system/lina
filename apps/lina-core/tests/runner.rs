@@ -275,22 +275,17 @@ fn a_killed_bridge_comes_back_and_answers() {
 }
 
 #[test]
-fn the_bridge_never_runs_with_a_token_that_the_core_does_not_hide() {
+fn a_restarted_bridge_keeps_the_token_that_the_core_hides() {
     let home = Home::new("other-token");
     home.configure("");
     let _core = home.up();
     let first = home.bridge();
-    let bot = home.folder.join("bot");
-    fs::write(&bot, "7:another-secret").unwrap();
+    // The played Bot API takes only the first token.
+    fs::write(home.folder.join("bot"), "7:another-secret").unwrap();
     signal("KILL", &first);
-    wait("the changed token to be refused", || {
-        home.errors().contains("the bot token changed")
-    });
-    assert_eq!(home.running("bin/lina-telegram"), []);
-
-    fs::write(&bot, BOT_TOKEN).unwrap();
     home.telegram.says(25, "back again");
     home.telegram.shown("You said: back again");
+    assert_ne!(home.bridge(), first);
 }
 
 #[test]
@@ -453,6 +448,21 @@ fn a_mail_goes_out_once_and_only_after_the_approval() {
     ] {
         chat.enter(line);
         chat.read("mail ADDRESS SUBJECT / BODY");
+    }
+    // An approval would show them as hidden, and the mail would still carry them.
+    for hidden in [
+        PASSWORD,
+        &token,
+        BOT_TOKEN,
+        "ghp_0123456789abcdefghijABCDEFGHIJ456789",
+    ] {
+        for line in [
+            format!("mail team@example The guide / It is {hidden}"),
+            format!("mail team@example {hidden} / Here it is."),
+        ] {
+            chat.enter(&line);
+            chat.read("hides in every answer");
+        }
     }
     chat.enter("/goals");
     chat.read("No active goals.");

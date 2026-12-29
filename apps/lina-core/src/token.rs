@@ -70,6 +70,9 @@ pub fn read_secret(path: &Path) -> Result<String, String> {
         open_private(path)?.take(4096).read_to_string(&mut value)?;
         match value.trim() {
             "" => Err(io::Error::other("the token file is empty")),
+            value if value.contains(char::is_whitespace) => {
+                Err(io::Error::other("the token file holds more than a token"))
+            }
             value => Ok(value.to_owned()),
         }
     };
