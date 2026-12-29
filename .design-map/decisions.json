@@ -2,6 +2,59 @@
   "version": 1,
   "entries": [
     {
+      "id": "other-user-agent-connection-later",
+      "kind": "decided",
+      "date": "2026-12-30",
+      "title": "다른 사람의 리나(에이전트) 연결 시기",
+      "now": "0.1.0은 나와 내 에이전트들 사이의 협업과 동반자 경험에 집중한다. 지인이나 팀원의 리나와 직접 일정을 조율하거나 안부를 주고받는 타인 에이전트 연결은 장기(Later) 확장 가능성으로만 열어 둔다.",
+      "item_ids": [
+        "agents/team-and-voice"
+      ]
+    },
+    {
+      "id": "channels-proactive-prep",
+      "kind": "decided",
+      "date": "2026-12-30",
+      "title": "0.1.0 대화방 상주 동료의 능동 준비 범위",
+      "now": "0.1.0에서 상시 지켜보는 메신저·업무 대화방에 요청이나 약속이 올라오면 할 일·약속 추출에 그치지 않고, 필요한 자료 조사와 답장 초안까지 미리 준비해 둔다. 실제 외부 발송만 내 확인을 거친다.",
+      "item_ids": [
+        "core/channels-to-todos"
+      ]
+    },
+    {
+      "id": "tool-procedure-self-recovery",
+      "kind": "decided",
+      "date": "2026-12-30",
+      "title": "0.1.0 깨진 도구·절차(스킬) 자가 회복 방식",
+      "now": "사이트 화면이나 외부 환경 변화로 기존 작업 절차(스킬)가 실패하면 멈춰 묻지 않고 다른 수단으로 즉시 우회해 당장 맡긴 일을 끝낸다. 망가진 절차 자체는 사후에 수정안을 제안하고 확인을 거쳐 갱신한다.",
+      "item_ids": [
+        "services/device-browser-control",
+        "core/lost-access"
+      ]
+    },
+    {
+      "id": "proactive-checkin-rhythm",
+      "kind": "decided",
+      "date": "2026-12-30",
+      "title": "0.1.0 먼저 말 걸기 리듬과 계기",
+      "now": "0.1.0에서 리나는 내 일·약속·맥락에 챙길 변화가 생기면 바로 먼저 알리고, 별일이 없는 날에도 하루 1~2회 가벼운 안부나 떠오른 생각을 먼저 건넨다. 선언문의 먼저 움직이는 동반자 방향을 0.1.0 기본 리듬으로 확정한다.",
+      "item_ids": [
+        "core/routine-stop",
+        "agents/team-and-voice"
+      ]
+    },
+    {
+      "id": "autonomous-personal-space-scope",
+      "kind": "decided",
+      "date": "2026-12-30",
+      "title": "0.1.0 묻지 않고 먼저 처리하는 자율 행동 반경",
+      "now": "0.1.0에서 리나는 내 공간(일정 등록, 메모·할 일·파일 정리, 자료 조사와 답장 초안 준비)은 매번 허락을 구하지 않고 바로 실행해 끝내 둔다. 남에게 나가는 외부 발송이나 결제 같은 외부 경계 행동만 실행 직전에 확인한다.",
+      "item_ids": [
+        "core/routine-stop",
+        "core/channels-to-todos"
+      ]
+    },
+    {
       "id": "glasses-approval-deferred-lowest",
       "kind": "decided",
       "date": "2026-12-29",
