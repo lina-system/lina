@@ -130,7 +130,7 @@ fn a_record_completes_a_send_only_with_its_id_account_and_content() {
     let send = script.with(|state| state.sends[0].clone());
     assert_eq!(send.compare(&arrived(&send)), Finding::Accepted);
     type Change = fn(&mut ReceiverRecord);
-    let changes: [(&str, Finding, Change); 8] = [
+    let changes: [(&str, Finding, Change); 10] = [
         ("another id", Finding::Inconclusive, |r| {
             r.message_id = "<x@y>".into()
         }),
@@ -149,6 +149,13 @@ fn a_record_completes_a_send_only_with_its_id_account_and_content() {
         }),
         ("another file name", Finding::Altered, |r| {
             r.attachments[0].name = "x".into()
+        }),
+        ("another file type", Finding::Altered, |r| {
+            r.attachments[0].mime = "text/html".into()
+        }),
+        // A provider may write the same type in another way.
+        ("the same file type", Finding::Accepted, |r| {
+            r.attachments[0].mime = "Application/PDF; name=guide.pdf".into()
         }),
         ("no file", Finding::Altered, |r| r.attachments.clear()),
     ];

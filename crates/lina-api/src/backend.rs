@@ -463,10 +463,15 @@ impl ApprovedSend {
         // Mail servers fold long headers, change line ends and add a last one.
         let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
         let lines = |text: &str| text.replace("\r\n", "\n").trim_end_matches('\n').to_owned();
+        // Without parameters, which a provider adds or leaves out.
+        let kind = |mime: &str| {
+            let kind = mime.split(';').next().unwrap_or_default();
+            kind.trim().to_ascii_lowercase()
+        };
         let files = |files: &[MailFile]| {
             let mut files: Vec<_> = files
                 .iter()
-                .map(|file| (file.name.clone(), file.digest()))
+                .map(|file| (file.name.clone(), kind(&file.mime), file.digest()))
                 .collect();
             files.sort();
             files
