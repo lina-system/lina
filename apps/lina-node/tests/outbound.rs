@@ -83,6 +83,8 @@ impl Core {
         let until = Instant::now() + Duration::from_secs(6);
         let stream = loop {
             if let Ok((s, _)) = self.tcp.accept() {
+                // macOS passes the mode of the listener on.
+                s.set_nonblocking(false).unwrap();
                 break s;
             }
             assert_eq!(
