@@ -114,7 +114,6 @@ public struct ChannelPassReport: Codable, Equatable, Sendable {
 
 public enum ChannelReadError: Error, Equatable, Sendable {
     case grantRefused
-    case keyMismatch
     case storeMissing
     case storeUnreadable
     /// The core did not say which rooms are left out, so nothing was read.
@@ -123,7 +122,6 @@ public enum ChannelReadError: Error, Equatable, Sendable {
     public var passCode: String {
         switch self {
         case .grantRefused: return "grant_refused"
-        case .keyMismatch: return "key_mismatch"
         case .storeMissing: return "store_missing"
         case .storeUnreadable: return "store_unreadable"
         case .roomsUnknown: return "rooms_unknown"

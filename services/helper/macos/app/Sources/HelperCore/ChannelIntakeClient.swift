@@ -3,15 +3,13 @@ import SQLite3
 
 public protocol ChannelIntakeTransport: Sendable {
     func submit(_ report: ChannelPassReport) async throws
-    /// The rooms of a channel the owner left out, as the core stores them: masked where the mask changes an id.
-    func leftOutRooms(channel: String) async throws -> Set<ChannelRoom>
     /// Which of `rooms` the owner left out, in the form given. Only the core can match an id the mask changes.
     func leftOut(of rooms: [String], channel: String) async throws -> [String]
 }
 
 /// A room as the core knows it. Two ids are the same only byte for byte, as in the core and in SQLite. Swift would also
 /// hold two spellings of one character for equal, so no set or comparison here may use the strings themselves.
-public struct ChannelRoom: Hashable, Decodable, Sendable {
+public struct ChannelRoom: Hashable, Sendable {
     public let account: String
     public let room: String
     public init(account: String, room: String) {
@@ -63,19 +61,6 @@ public struct HTTPChannelIntakeClient: ChannelIntakeTransport {
         request.setValue(token, forHTTPHeaderField: "X-Lina-Token")
         request.httpBody = try JSONEncoder().encode(report)
         _ = try await answer(to: request, accepting: 200..<300)
-    }
-
-    public func leftOutRooms(channel: String) async throws -> Set<ChannelRoom> {
-        struct Answer: Decodable { let rooms: Set<ChannelRoom> }
-        guard var parts = URLComponents(url: leftOutEndpoint, resolvingAgainstBaseURL: false) else {
-            throw ChannelIntakeError.invalidEndpoint
-        }
-        parts.queryItems = [URLQueryItem(name: "channel", value: channel)]
-        guard let url = parts.url else { throw ChannelIntakeError.invalidEndpoint }
-        var request = URLRequest(
-            url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: Self.questionTimeout)
-        request.setValue(token, forHTTPHeaderField: "X-Lina-Token")
-        return try JSONDecoder().decode(Answer.self, from: try await answer(to: request, accepting: 200..<201)).rooms
     }
 
     private struct Question: Encodable {

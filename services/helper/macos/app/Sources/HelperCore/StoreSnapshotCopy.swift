@@ -9,7 +9,7 @@ public enum StoreSnapshotCopy {
     public static let defaultMaxAttempts = 4
     private static let defaultRetryDelayNanoseconds: UInt64 = 10_000_000
     // Bytes 0..<32 of the main SQLite file include the change counter (24..<28) and page count
-    // (28..<32), or the salt and leading encrypted header bytes for SQLCipher stores.
+    // (28..<32).
     private static let mainHeaderFingerprintBytes = 32
     // Bytes 0..<32 of a SQLite WAL file cover the full WAL header including checkpoint sequence
     // (12..<16) and salt-1/salt-2 (16..<24).

@@ -11,8 +11,6 @@ public struct Configuration: Sendable {
     public let channelIntakeURL: URL?
     public let channelIntakeToken: String?
     public let machineName: String
-    public let kakaoStorePath: String?
-    public let kakaoUserID: String?
     public let messagesStorePath: String
     public init(environment: [String: String] = ProcessInfo.processInfo.environment,
                 ownTeam: String? = PeerAuthorization.ownIdentity().team) {
@@ -28,8 +26,6 @@ public struct Configuration: Sendable {
         machineName = environment["LINA_HELPER_MACHINE"].flatMap { $0.isEmpty ? nil : $0 }
             ?? Host.current().localizedName
             ?? ProcessInfo.processInfo.hostName
-        kakaoStorePath = environment["LINA_KAKAO_STORE"].flatMap { $0.isEmpty ? nil : $0 }
-        kakaoUserID = environment["LINA_KAKAO_USER_ID"].flatMap { $0.isEmpty ? nil : $0 }
         messagesStorePath = environment["LINA_MESSAGES_STORE"].flatMap { $0.isEmpty ? nil : $0 }
             ?? userHome + "/Library/Messages/chat.db"
     }
