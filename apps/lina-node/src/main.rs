@@ -46,6 +46,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(self_check()?);
     }
     #[cfg(unix)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--supervise")) {
+        let program = std::env::args_os().nth(2).ok_or("missing worker")?;
+        std::process::exit(client::supervise(&program)?);
+    }
+    #[cfg(unix)]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--serve")) {
         return Ok(client::serve(
             &std::env::args().skip(2).collect::<Vec<_>>(),

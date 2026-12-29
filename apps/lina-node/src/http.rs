@@ -9,6 +9,8 @@ use std::{
 };
 
 const MAX_BODY: usize = 4 * 1024 * 1024;
+// Assignments can include multiple base64 predecessor files, skills and secrets.
+const MAX_POLL: usize = 128 * 1024 * 1024;
 
 pub struct Response {
     pub status: u16,
@@ -44,7 +46,8 @@ pub fn post(
         body
     );
     socket.write_all(request.as_bytes())?;
-    read_response(BufReader::new(Deadline(socket, deadline)))
+    let limit = if path == "/poll" { MAX_POLL } else { MAX_BODY };
+    read_response(BufReader::new(Deadline(socket, deadline)), limit)
 }
 
 struct Deadline(TcpStream, Instant);
@@ -59,7 +62,7 @@ impl Read for Deadline {
     }
 }
 
-fn read_response(mut reader: impl BufRead) -> io::Result<Response> {
+fn read_response(mut reader: impl BufRead, limit: usize) -> io::Result<Response> {
     let mut budget = 32768;
     let status_line = line(&mut reader, &mut budget)?;
     let mut parts = status_line.split_ascii_whitespace();
@@ -113,16 +116,16 @@ fn read_response(mut reader: impl BufRead) -> io::Result<Response> {
                 while !line(&mut reader, &mut budget)?.is_empty() {}
                 break;
             }
-            append(&mut reader, &mut bytes, n)?;
+            append(&mut reader, &mut bytes, n, limit)?;
             if !line(&mut reader, &mut budget)?.is_empty() {
                 return Err(invalid());
             }
         }
     } else if let Some(n) = length {
-        append(&mut reader, &mut bytes, n)?;
+        append(&mut reader, &mut bytes, n, limit)?;
     } else {
-        reader.take(MAX_BODY as u64 + 1).read_to_end(&mut bytes)?;
-        if bytes.len() > MAX_BODY {
+        reader.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() > limit {
             return Err(invalid());
         }
     }
@@ -145,13 +148,15 @@ fn line(reader: &mut impl BufRead, budget: &mut u64) -> io::Result<String> {
     Ok(text)
 }
 
-fn append(reader: &mut impl Read, bytes: &mut Vec<u8>, n: usize) -> io::Result<()> {
+fn append(reader: &mut impl Read, bytes: &mut Vec<u8>, n: usize, limit: usize) -> io::Result<()> {
     let pos = bytes.len();
-    if n > MAX_BODY - pos {
+    if n > limit - pos {
         return Err(invalid());
     }
-    bytes.resize(pos + n, 0);
-    reader.read_exact(&mut bytes[pos..])
+    if reader.take(n as u64).read_to_end(bytes)? != n {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(())
 }
 
 #[test]
@@ -162,11 +167,12 @@ fn a_partial_or_ambiguous_response_is_never_an_acknowledgement() {
         "Transfer-Encoding: chunked\r\n\r\n2\r\nok\r\n",
         "Transfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n0\r\n\r\n",
     ] {
-        assert!(read_response(format!("HTTP/1.1 200 OK\r\n{bad}").as_bytes()).is_err());
+        assert!(read_response(format!("HTTP/1.1 200 OK\r\n{bad}").as_bytes(), MAX_BODY).is_err());
     }
     assert_eq!(
         read_response(
-            &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n"[..]
+            &b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n"[..],
+            MAX_BODY
         )
         .unwrap()
         .body,

@@ -16,6 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+const SETUP: &str = "564be58e92faa41d64956988ca91783852539bd04ac602e4dcec7e149af6f050";
 const RUN: &str = "00112233-4455-6677-8899-aabbccddeeff";
 const CLAIM: &str = "01234567-89ab-cdef-0123-456789abcdef";
 const HASH: &str = "223e0a160af9da0a03e6dd2c4719c56f5d66a633cbe84e78aaa9f3735865522a";
@@ -121,11 +122,19 @@ impl Core {
     fn assign(&mut self, register: bool) {
         let (socket, body) = self.request("/poll");
         assert!(body.contains(r#""room":1"#));
+        self.give(socket, register);
+    }
+
+    fn give(&self, socket: TcpStream, register: bool) {
+        self.give_with_files(socket, register, "");
+    }
+
+    fn give_with_files(&self, socket: TcpStream, register: bool, files: &str) {
         reply(
             socket,
             200,
             &format!(
-                r#"{{"run":{{"run":"{RUN}","claim":"{CLAIM}","tool":"demo","supports_end_report":{register},"brief":"a\n\"b","task":"{RUN}","answers":[],"repo":null,"base":null,"skills":null,"secrets":[],"after":[],"gpu":null,"branch":null,"branch_pushed":false,"branch_at":null}},"lease":1.5,"notes":[],"stop":[]}}"#
+                r#"{{"run":{{"run":"{RUN}","claim":"{CLAIM}","tool":"demo","supports_end_report":{register},"brief":"a\n\"b","task":"{RUN}","answers":[],"repo":null,"base":null,"skills":null,"secrets":[],"after":[{files}],"gpu":null,"branch":null,"branch_pushed":false,"branch_at":null}},"lease":1.5,"notes":[],"stop":[]}}"#
             ),
         );
     }
@@ -305,5 +314,82 @@ fn a_stop_during_an_outage_discards_the_pending_output_across_restart() {
     reply(s, 200, r#"{"run":null,"stop":[],"notes":[],"lease":0.3}"#);
     let (_s, fresh) = core.request("/poll");
     assert!(fresh.contains(r#""exited":[]"#));
+    assert_eq!(core.starts(), "start\n");
+}
+
+fn prepare(socket: TcpStream, setup: &str) {
+    reply(
+        socket,
+        200,
+        &format!(
+            r#"{{"prepare":{{"run":"{RUN}","claim":"{CLAIM}","task":"{RUN}","goal":"{RUN}","tool":"demo","setup":"{setup}"}},"run":null,"stop":[],"notes":[],"lease":1.5}}"#
+        ),
+    );
+}
+
+#[test]
+fn preparation_requires_a_matching_start_before_running() {
+    let mut core = Core::new("cat");
+    core.start(&[]);
+    let (s, _) = core.request("/poll");
+    prepare(s, "wrong");
+    let (s, release) = core.request("/poll");
+    assert!(release.contains(r#""release":"#) && release.contains(CLAIM));
+    reply(s, 200, r#"{"run":null,"stop":[],"notes":[],"lease":1.5}"#);
+    let (s, _) = core.request("/poll");
+    prepare(s, SETUP);
+    let (s, start) = core.request("/poll");
+    assert!(start.contains(r#""start":"#) && start.contains(SETUP));
+    assert!(
+        start.contains(RUN) && start.contains(CLAIM) && start.contains(env!("CARGO_PKG_VERSION"))
+    );
+    assert!(!core.dir.join("starts").exists());
+    drop(s);
+    let (s, retry) = core.request("/poll");
+    assert_eq!(retry, start);
+    core.give(s, false);
+    let (_s, body) = core.request(&format!("/runs/{RUN}/end"));
+    assert!(body.contains(CLAIM));
+    assert_eq!(core.starts(), "start\n");
+}
+
+#[test]
+fn restart_reconciles_the_live_worker_before_offering_capacity() {
+    let mut core = Core::new("sleep 4");
+    core.start(&[]);
+    core.assign(false);
+    let (s, busy) = core.request("/poll");
+    assert!(busy.contains(CLAIM));
+    let pid = fs::read_to_string(core.dir.join("pid")).unwrap();
+    core.crash();
+    drop(s);
+    core.start(&[]);
+    let (s, interrupted) = core.request(&format!("/runs/{RUN}/end"));
+    assert!(interrupted.contains(CLAIM) && interrupted.contains(r#""cause":"stopped""#));
+    #[cfg(target_os = "linux")]
+    assert!(!PathBuf::from("/proc").join(pid.trim()).exists());
+    assert!(!pid.trim().is_empty());
+    reply(
+        s,
+        409,
+        r#"{"error":{"code":"stale_claim","message":"cancelled"}}"#,
+    );
+    let (_s, ready) = core.request("/poll");
+    assert!(ready.contains(r#""room":1"#) && ready.contains(HASH));
+    assert_eq!(core.starts(), "start\n");
+}
+
+#[test]
+fn a_large_poll_answer_reaches_the_worker() {
+    let mut core = Core::new("cat");
+    core.start(&[]);
+    let (s, _) = core.request("/poll");
+    let files = format!(
+        r#"{{"task":1,"name":"input","content":"{}"}}"#,
+        "AAAA".repeat(1024 * 1024)
+    );
+    core.give_with_files(s, false, &files);
+    let (_s, body) = core.request(&format!("/runs/{RUN}/end"));
+    assert!(body.contains(CLAIM));
     assert_eq!(core.starts(), "start\n");
 }

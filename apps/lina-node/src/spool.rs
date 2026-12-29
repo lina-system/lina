@@ -9,7 +9,7 @@ use crate::{
 use lina_contract::{NodeId, RunId, node::Claim};
 use std::{
     fs::{self, DirBuilder, File, OpenOptions},
-    io::{self, ErrorKind, Write},
+    io::{self, ErrorKind, Seek, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
@@ -61,6 +61,7 @@ pub enum Record {
 pub struct Spool {
     dir: PathBuf,
     lock: File,
+    output: File,
     node: NodeId,
     binding: String,
 }
@@ -78,11 +79,25 @@ impl Spool {
         }
         let lock = File::open(path)?;
         lock.try_lock()?;
-        // The temp file has never been sent. Finish a fully synced rename
-        // before the first network request on recovery.
+        // The supervisor and worker inherit this open file description on stdout.
+        // Recovery waits for both to close it, including a crash during spawn.
+        let output = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(path.join("worker-output"))?;
+        let metadata = fs::symlink_metadata(path.join("worker-output"))?;
+        if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
+            return Err(io::Error::other("expected a private worker output file"));
+        }
+        output.lock()?;
+        output.set_len(0)?;
         let spool = Self {
             dir: path.to_owned(),
             lock,
+            output,
             node,
             binding,
         };
@@ -96,6 +111,13 @@ impl Spool {
         let f = private(&path)?;
         fs::remove_file(path)?;
         Ok(f)
+    }
+
+    pub fn output(&self) -> io::Result<File> {
+        let mut output = self.output.try_clone()?;
+        output.set_len(0)?;
+        output.rewind()?;
+        Ok(output)
     }
 
     pub fn store(&self, record: &Record) -> io::Result<()> {
@@ -121,7 +143,8 @@ impl Spool {
         file.write_all(content.as_bytes())?;
         file.sync_all()?;
         fs::rename(tmp, self.dir.join("pending"))?;
-        self.lock.sync_all()
+        self.lock.sync_all()?;
+        self.output.set_len(0)
     }
 
     pub fn load(&self) -> io::Result<Option<Record>> {

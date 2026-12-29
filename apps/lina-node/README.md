@@ -20,7 +20,14 @@ Other output is reported as a failure. Use a dedicated account. This adapter
 does not sandbox a tool, mask secrets or prepare a project checkout.
 
 The node polls under `/api/lina/node` and waits only on an empty poll's queue
-epoch. It sends a saved report to `/runs/{run}/end`, registering at
+epoch. Poll responses have a five-minute timeout and a 128 MiB size limit.
+On a preparation offer it verifies the local tool and setup, releases
+unsupported offers, and waits for the matching start response before running.
+It saves the claim before launch. If the node dies during execution, a local
+supervisor stops and reaps the worker. The next node waits for that slot,
+then reports the interruption before it offers capacity.
+
+The node sends a saved report to `/runs/{run}/end`, registering at
 `/runs/{run}/end-report` first when requested. A lost acknowledgement retries
 the same bytes. A stop or a stale claim replaces the report with an exit receipt.
 The node retries that receipt until a successful poll.

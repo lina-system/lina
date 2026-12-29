@@ -14,12 +14,16 @@ use std::{
     fs::File,
     io::{self, Read, Seek, Write},
     net::SocketAddr,
+    os::fd::{AsFd, OwnedFd},
+    os::unix::{fs::PermissionsExt, net::UnixStream},
     path::Path,
     process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
+// Match the reference node. Assembling predecessor files alone can take 120s.
+const POLL_TIMEOUT: Duration = Duration::from_secs(300);
 const TIMEOUT: Duration = Duration::from_secs(15);
 const RETRY: Duration = Duration::from_millis(500);
 const MAX_OUTPUT: u64 = 128 * 1024;
@@ -123,12 +127,74 @@ impl Client {
                 self.spool.clear()?;
                 pending = None;
             }
+            let answer = if let Some(offer) = &answer.prepare {
+                let Some(started) = self.prepare(offer, &answer)? else {
+                    continue;
+                };
+                started
+            } else {
+                answer
+            };
             if let Some(job) = &answer.job {
                 let report = self.execute(job, &answer)?;
                 self.spool.store(&report)?;
                 pending = Some(report);
             } else {
                 self.wait(answer);
+            }
+        }
+    }
+
+    fn prepare(&self, offer: &Value, poll: &Answer) -> io::Result<Option<Answer>> {
+        let run = offer.field("run")?.text()?;
+        let key = offer.field("claim")?.text()?;
+        let held = Held::new(&self.node, run, key)?;
+        let task = offer.field("task")?.text()?;
+        uuid(task)?;
+        // The headless adapter can observe only a local tool with no checkout or kit.
+        // Hash the local runtime tuple just as the core does in goals::runtime::setup.
+        let inputs = format!("[{},null,null,null,null]", quote(&self.tool));
+        let setup = hex(&sha256(inputs.as_bytes()));
+        let available = !poll.stops(&held.claim)
+            && offer.field("tool").and_then(Value::text).ok() == Some(&self.tool)
+            && offer.field("setup")?.text()? == setup
+            && ["repo", "base", "branch", "kit", "gpu", "workspace_head"]
+                .iter()
+                .all(|field| matches!(offer.get(field), None | Some(Value::Null)))
+            && std::fs::metadata(&self.executable)
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+        let ids = format!(r#""run":"{run}","claim":"{key}""#);
+        let body = if available {
+            format!(
+                r#"{{"start":{{{ids},"observed":{{"node":"{}","setup":"{setup}"}}}}}}"#,
+                env!("CARGO_PKG_VERSION")
+            )
+        } else {
+            format!(r#"{{"release":{{{ids}}}}}"#)
+        };
+        // A lost start response may follow an accepted claim. Retry that exact
+        // request without offering capacity or executing any input twice.
+        loop {
+            match self.post("/poll", None, &body, POLL_TIMEOUT) {
+                Ok(r) if r.status == 200 => {
+                    if !available {
+                        return Ok(None);
+                    }
+                    let answer = Answer::decode(&r.body)?;
+                    let Some(job) = &answer.job else {
+                        return Ok(None);
+                    };
+                    if job.field("run")?.text()? != run
+                        || job.field("claim")?.text()? != key
+                        || job.field("task")?.text()? != task
+                        || job.field("tool")?.text()? != self.tool
+                    {
+                        return Err(invalid());
+                    }
+                    return Ok(Some(answer));
+                }
+                Ok(r) if r.status < 500 => return Err(invalid()),
+                _ => thread::sleep(RETRY),
             }
         }
     }
@@ -206,7 +272,7 @@ impl Client {
             env::consts::ARCH,
             thread::available_parallelism().map_or(1, usize::from)
         );
-        let r = self.post("/poll", None, &body, TIMEOUT)?;
+        let r = self.post("/poll", None, &body, POLL_TIMEOUT)?;
         if r.status != 200 {
             return Err(invalid());
         }
@@ -263,6 +329,7 @@ struct Answer {
     epoch: Option<String>,
     stop: Vec<String>,
     job: Option<Value>,
+    prepare: Option<Value>,
 }
 
 impl Answer {
@@ -293,6 +360,11 @@ impl Answer {
             Some(v @ Value::Object(_)) => Some(v),
             _ => return Err(invalid()),
         };
+        let prepare = match fields.remove("prepare") {
+            None | Some(Value::Null) => None,
+            Some(v @ Value::Object(_)) if job.is_none() => Some(v),
+            _ => return Err(invalid()),
+        };
         let epoch = match fields.remove("queue_epoch") {
             None | Some(Value::Null) => None,
             Some(Value::String(s)) => {
@@ -305,6 +377,7 @@ impl Answer {
             interval,
             epoch,
             stop,
+            prepare,
             job,
         })
     }
@@ -316,10 +389,41 @@ impl Answer {
     }
 }
 
+/// Keep the real Child handle in a small supervisor so even SIGKILL of the
+/// network client closes the control socket and causes a kill followed by wait.
+/// Never signal a PID read from disk, which could now identify another process.
+pub fn supervise(program: &std::ffi::OsStr) -> io::Result<i32> {
+    let mut control = UnixStream::from(io::stderr().as_fd().try_clone_to_owned()?);
+    control.set_nonblocking(true)?;
+    if !matches!(control.read(&mut [0]), Err(e) if e.kind()==io::ErrorKind::WouldBlock) {
+        return Ok(1);
+    }
+    let mut worker = Command::new(program)
+        .env_clear()
+        .stderr(Stdio::null())
+        .spawn()?;
+    loop {
+        if let Some(status) = worker.try_wait()? {
+            return Ok(status.code().unwrap_or(1));
+        }
+        match control.read(&mut [0]) {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(10))
+            }
+            _ => {
+                worker.kill()?;
+                worker.wait()?;
+                return Ok(1);
+            }
+        }
+    }
+}
+
 struct Worker {
     held: Held,
     register: bool,
     child: Child,
+    control: Option<UnixStream>,
     output: File,
 }
 
@@ -336,17 +440,31 @@ impl Worker {
         let mut input = client.spool.scratch()?;
         input.write_all(job.field("brief")?.text()?.as_bytes())?;
         input.rewind()?;
-        let output = client.spool.scratch()?;
-        let child = Command::new(&client.executable)
+        let output = client.spool.output()?;
+        let (control, monitor) = UnixStream::pair()?;
+        // Reserve the claim on disk before spawn. Only recovery can submit
+        // this stopped report. A normal exit replaces it with the final bytes.
+        client.spool.store(&Self::report(
+            &held,
+            register,
+            client.result_route,
+            None,
+            None,
+            "stopped",
+        ))?;
+        let child = Command::new(env::current_exe()?)
+            .arg("--supervise")
+            .arg(&client.executable)
             .env_clear()
             .stdin(input)
             .stdout(output.try_clone()?)
-            .stderr(Stdio::null())
+            .stderr(Stdio::from(OwnedFd::from(monitor)))
             .spawn()?;
         Ok(Self {
             held,
             register,
             child,
+            control: Some(control),
             output,
         })
     }
@@ -370,10 +488,27 @@ impl Worker {
         } else {
             status.code()
         };
+        Ok(Some(Self::report(
+            &self.held,
+            self.register,
+            result_route,
+            code,
+            result.as_deref(),
+            "exit",
+        )))
+    }
+
+    fn report(
+        h: &Held,
+        register: bool,
+        result_route: bool,
+        code: Option<i32>,
+        result: Option<&str>,
+        cause: &str,
+    ) -> Record {
         let code = code.map_or_else(|| "null".to_string(), |v| v.to_string());
-        let value = result.as_deref().map_or_else(|| "null".to_string(), quote);
-        let h = &self.held;
-        Ok(Some(if result_route {
+        let value = result.map_or_else(|| "null".to_string(), quote);
+        if result_route {
             let body = format!(
                 r#"{{"run":"{}","node":{},"claim_hash":"{}","result":{},"exit_code":{}}}"#,
                 h.claim.run,
@@ -385,15 +520,15 @@ impl Worker {
             Record::Result(h.clone(), body)
         } else {
             let body = format!(
-                r#"{{"claim":"{}","cause":"exit","exit_code":{},"result":{},"head":null}}"#,
+                r#"{{"claim":"{}","cause":"{cause}","exit_code":{},"result":{},"head":null}}"#,
                 h.key, code, value
             );
-            Record::End(h.clone(), body, self.register)
-        }))
+            Record::End(h.clone(), body, register)
+        }
     }
 
     fn stop(&mut self) -> io::Result<()> {
-        self.child.kill()?;
+        drop(self.control.take());
         self.child.wait()?;
         Ok(())
     }
