@@ -20,7 +20,7 @@ public enum SystemActions {
     }
 
     /// The OS permissions each action needs, in the order it asks for them. The action's own check and the machine
-    /// report both read this. `channels.read` has no check of its own and is listed for the report.
+    /// report both read this. The `channels.*` actions find out by reading and are listed for the report.
     static let permissions: KeyValuePairs<String, [String]> = [
         "ax.tree": ["accessibility"],
         "screen.next": ["accessibility"],
@@ -29,6 +29,7 @@ public enum SystemActions {
         "screenshot": ["screen_recording"],
         "screen.text": ["screen_recording", "accessibility"],
         "channels.read": ["full_disk_access"],
+        "channels.pull": ["full_disk_access"],
     ]
 
     /// The OS permissions this app holds now.
@@ -45,6 +46,7 @@ public enum SystemActions {
         outbox: Outbox? = nil,
         cua: CuaDriverSupervisor? = nil,
         channels: ChannelReaderScheduler? = nil,
+        messages: MessagesStoreConfig = MessagesStoreConfig(),
         apps: AppLookup = .system,
         capture: CaptureService? = nil,
         probe: @escaping @Sendable () -> [String: JSONValue] = SystemActions.grants,
@@ -118,6 +120,7 @@ public enum SystemActions {
                 }
                 return ["configured": .bool(true), "passes": .array(summaries)]
             },
+            "channels.pull": ChannelPlugin.action(messages: messages),
             "screenshot": ScreenshotAction.make(outbox: outbox, apps: apps, probe: probe),
             "ax.tree": AXTreeAction.make(apps: apps, probe: probe),
             "screen.next": screen.next,

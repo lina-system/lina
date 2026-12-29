@@ -59,6 +59,7 @@ public enum CLI {
     Actions: status, permissions, screenshot, ax.tree, cua.status, cua.restart, cua.lease, cua.release,
              screen.next, screen.outline, screen.values, screen.text
     Shortcut: policy (reports the active policy)
+    channel-plugin (reads one lina-channels request from stdin, writes a batch of macOS Messages to stdout)
     cua.lease --arg holder=NAME [--json '{"ttl_s":300}']
     cua.release --arg holder=NAME
     Holder: 1..64 characters [A-Za-z0-9_.:@-]; ttl_s: greater than 0, at most 300 (default 300).
@@ -70,6 +71,7 @@ public enum CLI {
             do { try FileHandle.standardOutput.write(contentsOf: Data((usage + "\n").utf8)); return 0 }
             catch { return 1 }
         }
+        if arguments == ["channel-plugin"] { return ChannelPlugin.run(environment: environment) }
         var id = ""
         do {
             let options = try CLIOptions.parse(arguments, environment: environment)

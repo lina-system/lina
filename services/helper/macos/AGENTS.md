@@ -16,6 +16,7 @@ A signed menu bar app that holds the macOS privacy grants and serves a small set
 | Which window an input may reach | `app/Sources/HelperCore/CuaTargetGuard.swift` |
 | Starting and checking the driver | `app/Sources/HelperCore/CuaDriverSupervisor.swift`, `app/Sources/HelperCore/CuaProcess.swift` |
 | Messages | `app/Sources/HelperCore/MessagesReader.swift` |
+| Messages for the core's plugin runner, with edits | `app/Sources/HelperCore/ChannelPlugin.swift`, `app/Sources/HelperCore/MessagesPull.swift` |
 | When Messages is read | `app/Sources/HelperCore/ChannelReaderScheduler.swift` |
 | Activity capture | [capture.md](docs/capture.md), `app/Sources/HelperCore/Capture*.swift` |
 | Signing, installing, rollback | [install.md](docs/install.md), `tools/sign.py`, `tools/install.py` |
@@ -37,6 +38,7 @@ A signed menu bar app that holds the macOS privacy grants and serves a small set
 - **Letting a new driver tool through because an upgrade added it.** `CuaAllowList` in the gate names what is allowed. On an upgrade, compare its lists, the gate's `windowNotes` texts and how the target guard reads a call with the new release.
 - **Falling back to a wider policy when the file is unsafe.** Only a missing file gives `observe`. A bad one leaves `status` and `permissions` (`PolicyProfileTests`).
 - **Opening the Messages database directly.** The reader uses the private copy from `app/Sources/HelperCore/StoreSnapshotCopy.swift`.
+- **Changing the plugin's lines without the core's parser.** `app/Sources/HelperCore/ChannelPlugin.swift` follows `crates/lina-channels/README.md`.
 - **Reading a secure field, even to drop it later.** Check the role before the value (`app/Sources/HelperCore/AccessibilityTree.swift`).
 - **Signing `cua-driver` again.** It keeps its upstream signature, which the helper checks before each start.
 

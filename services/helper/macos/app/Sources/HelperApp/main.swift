@@ -16,10 +16,10 @@ do {
     let outbox = Outbox(home: configuration.home)
     let cua = try CuaDriverSupervisor(configuration: configuration, audit: audit)
     defer { cua.shutdown() }
+    let messagesConfig = MessagesStoreConfig(storePath: configuration.messagesStorePath)
     let channels: ChannelReaderScheduler? = {
         guard let intakeURL = configuration.channelIntakeURL,
               let intakeToken = configuration.channelIntakeToken else { return nil }
-        let messagesConfig = MessagesStoreConfig(storePath: configuration.messagesStorePath)
         let settings = ChannelReaderSettings(
             machine: configuration.machineName,
             messages: messagesConfig
@@ -48,7 +48,8 @@ do {
                                  decisions: nil, sink: nil)
     defer { capture.stop() }
     let dispatcher = ActionDispatcher(actions: SystemActions.registry(home: configuration.home, outbox: outbox, cua: cua,
-                                                                      channels: channels, capture: capture))
+                                                                      channels: channels, messages: messagesConfig,
+                                                                      capture: capture))
     let server = HelperServer(configuration: configuration, dispatcher: dispatcher, audit: audit, outbox: outbox, cua: cua)
     try server.start()
     let delegate = LifecycleDelegate { capture.stop(); server.stop(); channels?.stop(); machine?.stop(); cua.shutdown() }

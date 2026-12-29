@@ -49,7 +49,7 @@ public enum MessagesReader {
         }
     }
 
-    private static func open(_ snapshot: StoreSnapshotCopy.Snapshot) throws -> OpaquePointer {
+    static func open(_ snapshot: StoreSnapshotCopy.Snapshot) throws -> OpaquePointer {
         var db: OpaquePointer?
         guard sqlite3_open_v2(snapshot.mainFile.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK,
               let db else {
@@ -59,10 +59,10 @@ public enum MessagesReader {
         return db
     }
 
-    private static let roomKey = "coalesce(nullif(c.guid, ''), 'chat-' || m.ROWID)"
+    static let roomKey = "coalesce(nullif(c.guid, ''), 'chat-' || m.ROWID)"
 
     /// The rows after the cursor that may be handed in. The list of rooms and the read share it, so they cannot differ.
-    private static let newRows = """
+    static let newRows = """
         FROM message AS m
         JOIN chat_message_join AS cmj ON cmj.message_id = m.ROWID
         JOIN chat AS c ON c.ROWID = cmj.chat_id
@@ -135,7 +135,7 @@ public enum MessagesReader {
             let isFromMe = sqlite3_column_int(stmt, 6) != 0
             let handleID = nonEmpty(sqliteText(stmt, 7))
             let rawDate = sqlite3_column_int64(stmt, 8)
-            let text = nonEmpty(sqliteText(stmt, 9)) ?? extractAttributedBody(stmt, 10) ?? ""
+            let text = nonEmpty(sqliteText(stmt, 9)) ?? sqliteBlob(stmt, 10).flatMap(attributedText) ?? ""
             let attachments = try loadAttachments(db: db, messageRowID: rowID)
 
             let sender = isFromMe ? account : (handleID ?? "unknown")
@@ -237,7 +237,7 @@ public enum MessagesReader {
         return raw
     }
 
-    private static func sqliteText(_ stmt: OpaquePointer, _ index: Int32) -> String? {
+    static func sqliteText(_ stmt: OpaquePointer, _ index: Int32) -> String? {
         guard sqlite3_column_type(stmt, index) != SQLITE_NULL,
               let ptr = sqlite3_column_text(stmt, index) else {
             return nil
@@ -245,47 +245,36 @@ public enum MessagesReader {
         return String(cString: ptr)
     }
 
-    /// Fallback extractor for macOS Messages `attributedBody` (typedstream NSAttributedString).
-    private static func extractAttributedBody(_ stmt: OpaquePointer, _ index: Int32) -> String? {
+    static func sqliteBlob(_ stmt: OpaquePointer, _ index: Int32) -> Data? {
         guard sqlite3_column_type(stmt, index) == SQLITE_BLOB,
               let ptr = sqlite3_column_blob(stmt, index) else {
             return nil
         }
         let count = Int(sqlite3_column_bytes(stmt, index))
-        guard count > 0 else { return nil }
-        let data = Data(bytes: ptr, count: count)
-        if let marker = "NSString".data(using: .utf8),
-           let range = data.range(of: marker) {
-            // Typedstream stores length prefix after NSString + control bytes; scan for "+" marker (0x2B).
-            let tail = data[range.upperBound...]
-            if let plusIdx = tail.firstIndex(of: 0x2B) {
-                let lenIdx = data.index(after: plusIdx)
-                if lenIdx < data.endIndex {
-                    let firstByte = data[lenIdx]
-                    let length: Int
-                    let strStart: Data.Index
-                    if firstByte == 0x81, data.distance(from: lenIdx, to: data.endIndex) >= 3 {
-                        let lo = Int(data[data.index(lenIdx, offsetBy: 1)])
-                        let hi = Int(data[data.index(lenIdx, offsetBy: 2)])
-                        length = lo | (hi << 8)
-                        strStart = data.index(lenIdx, offsetBy: 3)
-                    } else {
-                        length = Int(firstByte)
-                        strStart = data.index(after: lenIdx)
-                    }
-                    if length > 0, data.distance(from: strStart, to: data.endIndex) >= length {
-                        let slice = data[strStart..<data.index(strStart, offsetBy: length)]
-                        if let text = String(data: slice, encoding: .utf8), !text.isEmpty {
-                            return text
-                        }
-                    }
-                }
-            }
-        }
-        return nil
+        return count > 0 ? Data(bytes: ptr, count: count) : nil
     }
 
-    private static func nonEmpty(_ value: String?) -> String? {
+    /// The text of an `attributedBody`, a typedstream of an NSAttributedString. Nil when it cannot be decoded.
+    static func attributedText(_ data: Data) -> String? {
+        // The length follows "NSString", a few control bytes and a "+" (0x2B).
+        guard let marker = data.range(of: Data("NSString".utf8)),
+              let plus = data[marker.upperBound...].firstIndex(of: 0x2B) else { return nil }
+        var rest = data[data.index(after: plus)...]
+        guard let first = rest.popFirst() else { return nil }
+        let length: Int
+        // A longer text has its length in the 2 or 4 bytes after this mark, lowest first.
+        if let width = [0x81: 2, 0x82: 4][first] {
+            guard rest.count >= width else { return nil }
+            length = rest.prefix(width).reversed().reduce(0) { $0 << 8 | Int($1) }
+            rest = rest.dropFirst(width)
+        } else {
+            length = Int(first)
+        }
+        guard rest.count >= length else { return nil }
+        return String(data: rest.prefix(length), encoding: .utf8)
+    }
+
+    static func nonEmpty(_ value: String?) -> String? {
         guard let value, !value.isEmpty else { return nil }
         return value
     }
