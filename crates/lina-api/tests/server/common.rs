@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
+//! A runtime that does what a test tells it to, behind a real server on TCP.
+
+use std::collections::VecDeque;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use lina_api::backend::*;
+use lina_api::client::{Client, Response, Sent};
+use lina_api::json::Json;
+use lina_api::{Config, Server};
+
+pub const TOKEN: &str = "test-token";
+const LIMIT: Duration = Duration::from_secs(10);
+
+#[derive(Default)]
+pub struct State {
+    /// The text of every reply that was run.
+    pub runs: Vec<String>,
+    pub running: usize,
+    pub most_running: usize,
+    pub earlier: Vec<Exchange>,
+    pub sends: Vec<ApprovedSend>,
+    pub send_results: VecDeque<Result<String, Fault>>,
+    pub finding: Option<Finding>,
+    pub finds: usize,
+    /// Closed: a start, a stopped `hold` or a send waits.
+    pub start_shut: bool,
+    pub hold_shut: bool,
+    pub send_shut: bool,
+}
+
+/// Clones share the state, so it outlives a server.
+#[derive(Clone, Default)]
+pub struct Script(Arc<(Mutex<State>, Condvar)>);
+
+impl Script {
+    pub fn with<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
+        let result = change(&mut self.0.0.lock().unwrap());
+        self.0.1.notify_all();
+        result
+    }
+
+    pub fn until(&self, wanted: impl Fn(&State) -> bool) {
+        let state = self.0.0.lock().unwrap();
+        let (_state, timeout) = self
+            .0
+            .1
+            .wait_timeout_while(state, LIMIT, |state| !wanted(state))
+            .unwrap();
+        assert!(!timeout.timed_out(), "the runtime did not get there");
+    }
+}
+
+pub fn fault(kind: FaultKind) -> Fault {
+    Fault::new(kind, "scripted")
+}
+
+impl Accounts for Script {
+    fn controller(&self, account: &AccountId) -> Option<Controller> {
+        (account.as_str() == "owner@").then_some(Controller::Owner)
+    }
+}
+
+impl RuntimeBackend for Script {
+    fn start(&self) -> Result<(), Fault> {
+        self.until(|state| !state.start_shut);
+        Ok(())
+    }
+
+    fn reply(&self, ask: &Ask, log: &ReplyLog<'_>, stop: &Stop) -> Result<Reply, Fault> {
+        self.with(|state| {
+            state.runs.push(ask.text.clone());
+            state.earlier = ask.earlier.clone();
+            state.running += 1;
+            state.most_running = state.most_running.max(state.running);
+        });
+        let result = self.script(ask, log, stop);
+        self.with(|state| state.running -= 1);
+        result
+    }
+
+    fn send(&self, send: &ApprovedSend) -> Result<String, Fault> {
+        let result = self.with(|state| {
+            state.sends.push(send.clone());
+            state.send_results.pop_front()
+        });
+        self.until(|state| !state.send_shut);
+        result.unwrap_or_else(|| Ok("receipt".into()))
+    }
+
+    fn find(&self, _: &ApprovedSend) -> Result<Finding, Fault> {
+        self.with(|state| {
+            state.finds += 1;
+            state.finding.ok_or_else(|| fault(FaultKind::Transient))
+        })
+    }
+}
+
+impl Script {
+    fn script(&self, ask: &Ask, log: &ReplyLog<'_>, stop: &Stop) -> Result<Reply, Fault> {
+        let (command, rest) = ask.text.split_once(' ').unwrap_or((&ask.text, ""));
+        match command {
+            "hold" => {
+                log.write(1, "part")?;
+                while !stop.wait(Duration::from_secs(1)) {}
+                self.until(|state| !state.hold_shut);
+                Ok(Reply::Text("too late".into()))
+            }
+            "replay" => {
+                for _ in 0..2 {
+                    log.write(1, "one ")?;
+                    log.write(2, "two")?;
+                }
+                assert!(log.write(4, "a gap").is_err());
+                Ok(Reply::Text("one two".into()))
+            }
+            "refused" => Err(fault(FaultKind::Refused)),
+            "transient" => Err(fault(FaultKind::Transient)),
+            "down" => Err(fault(FaultKind::DependencyDown)),
+            "unknown" => Err(fault(FaultKind::OutcomeUnknown)),
+            "send" | "spoof" => Ok(Reply::Goal {
+                text: "I need your approval.".into(),
+                steps: vec![Step::new(1)],
+                sends: vec![SendDraft {
+                    step: 1,
+                    account: AccountId::new(if command == "send" {
+                        "owner@"
+                    } else {
+                        "other@"
+                    })
+                    .unwrap(),
+                    target: TargetId::new("mail").unwrap(),
+                    recipient: RecipientId::new("team").unwrap(),
+                    body: rest.into(),
+                }],
+            }),
+            _ => Ok(Reply::Text(format!("re: {}", ask.text))),
+        }
+    }
+}
+
+pub struct Host {
+    pub server: Server,
+    pub client: Client,
+}
+
+impl Host {
+    /// Returns before the core is ready.
+    pub fn open(store: impl StoreBackend + 'static, script: &Script, config: Config) -> Self {
+        let server = Server::start(
+            "127.0.0.1:0",
+            TOKEN.into(),
+            config,
+            Box::new(store),
+            Box::new(script.clone()),
+        )
+        .unwrap();
+        let client = Client::new(&format!("http://{}", server.addr()), TOKEN).unwrap();
+        Self { server, client }
+    }
+
+    pub fn start(store: &MemoryStore, script: &Script) -> Self {
+        let host = Self::open(store.clone(), script, Config::default());
+        eventually(|| host.get("/health/ready").status == 200);
+        host
+    }
+
+    pub fn get(&self, path: &str) -> Response {
+        self.client.call("GET", path, None).unwrap()
+    }
+
+    /// The names of the events, and the reply when there was one.
+    pub fn talk(&self, id: Uuid, text: &str, corrects: Option<Uuid>) -> Talk {
+        let mut talk = Talk::default();
+        let corrects = corrects.map(message_id);
+        let sent = self
+            .client
+            .talk(
+                "lina",
+                &id.to_string(),
+                text,
+                corrects.as_deref(),
+                |event, data| {
+                    talk.events.push(event.to_owned());
+                    let text = |name| data.text_at(&[name]).map(str::to_owned);
+                    match event {
+                        "talk.started" => talk.delivery = text("delivery"),
+                        "assistant.delta" => talk.deltas.push(text("delta").unwrap()),
+                        "assistant.completed" => talk.answer = text("content"),
+                        "error" => talk.fault = text("fault"),
+                        _ => {}
+                    }
+                },
+            )
+            .unwrap();
+        if let Sent::Refused(response) = sent {
+            talk.refused = Some((response.status, response.code().unwrap().to_owned()));
+        }
+        talk
+    }
+
+    pub fn say(&self, text: &str) -> (Uuid, Talk) {
+        let id = Uuid::random().unwrap();
+        (id, self.talk(id, text, None))
+    }
+
+    /// Role, state or empty, and content of every message.
+    pub fn history(&self) -> Vec<(String, String, String)> {
+        let history = self.client.history("lina").unwrap();
+        assert_eq!(history.status, 200);
+        let messages = history.body.get("messages").unwrap().list();
+        let text = |message: &Json, name| message.text_at(&[name]).unwrap_or("").to_owned();
+        messages
+            .iter()
+            .map(|m| (text(m, "role"), text(m, "state"), text(m, "content")))
+            .collect()
+    }
+
+    pub fn state(&self, content: &str) -> String {
+        let history = self.history();
+        let message = history
+            .iter()
+            .find(|(role, _, text)| role == "user" && text == content);
+        message.expect("the message is in the history").1.clone()
+    }
+
+    pub fn answers(&self) -> Vec<String> {
+        let history = self.history().into_iter();
+        history
+            .filter(|(role, ..)| role == "assistant")
+            .map(|(.., content)| content)
+            .collect()
+    }
+
+    pub fn open_cards(&self) -> Vec<String> {
+        let items = self.client.items("kind=todo&on_person=true").unwrap().body;
+        let ids = items.get("items").unwrap().list().iter();
+        ids.map(|item| item.text_at(&["id"]).unwrap().to_owned())
+            .collect()
+    }
+
+    pub fn answer(&self, card: &str, option: &str) -> Response {
+        self.client.answer(card, option, "mail: team").unwrap()
+    }
+
+    /// The state of the newest goal with its verified and planned steps.
+    pub fn goal(&self) -> (String, Json, Json) {
+        let items = self.client.items("kind=goal").unwrap().body;
+        let goal = &items.get("items").unwrap().list()[0];
+        let count = |name| goal.get("goal").unwrap().get(name).unwrap().clone();
+        (
+            goal.text_at(&["state"]).unwrap().to_owned(),
+            count("tasks_verified"),
+            count("tasks_planned"),
+        )
+    }
+
+    /// The bytes a peer gets that does not use the client.
+    pub fn raw(&self, request: &str) -> String {
+        let mut stream = TcpStream::connect(self.server.addr()).unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        answer
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Talk {
+    pub events: Vec<String>,
+    pub delivery: Option<String>,
+    pub deltas: Vec<String>,
+    pub answer: Option<String>,
+    pub fault: Option<String>,
+    pub refused: Option<(u16, String)>,
+}
+
+pub fn message_id(id: Uuid) -> String {
+    format!("agent:lina:{}", id.simple())
+}
+
+pub fn eventually(wanted: impl Fn() -> bool) {
+    let until = Instant::now() + LIMIT;
+    while !wanted() {
+        assert!(Instant::now() < until, "it did not happen in time");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}

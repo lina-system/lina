@@ -1,0 +1,224 @@
+"""Compare the answers of a running `lina-core --local-demo` with contracts/openapi/."""
+
+from __future__ import annotations
+
+import base64
+import http.client
+import json
+import re
+import socket
+import subprocess
+import uuid
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from ruamel.yaml import YAML
+
+ROOT = Path(__file__).resolve().parents[2]
+SPECS = {
+    name: YAML(typ="safe").load(ROOT / "contracts/openapi" / f"{name}.yaml") for name in ("talk", "goals", "platform")
+}
+TYPES = {"object": dict, "array": list, "string": str, "boolean": bool, "integer": int, "number": (int, float)}
+IGNORED = {"description", "discriminator", "default", "maxLength", "minLength"}
+
+
+def mismatch(spec: dict, schema: dict, value: Any, at: str = "$") -> str | None:
+    """The first way `value` breaks `schema`. An unknown keyword is an error, so that no rule is skipped silently."""
+    if "$ref" in schema:
+        target = spec
+        for part in schema["$ref"].removeprefix("#/").split("/"):
+            target = target[part]
+        return mismatch(spec, target, value, at)
+    unknown = schema.keys() - IGNORED - {
+        "type", "nullable", "enum", "oneOf", "allOf", "required", "properties", "additionalProperties", "items",
+        "minItems", "maxItems", "minimum", "maximum", "format", "pattern",
+    }  # fmt: skip
+    if unknown:
+        raise NotImplementedError(f"{at}: {unknown}")
+    if value is None and schema.get("nullable"):
+        return None
+    if "enum" in schema and value not in schema["enum"]:
+        return f"{at}: {value!r} is not in {schema['enum']}"
+    for part in schema.get("allOf", []):
+        if error := mismatch(spec, part, value, at):
+            return error
+    if "oneOf" in schema:
+        errors = [mismatch(spec, part, value, at) for part in schema["oneOf"]]
+        if errors.count(None) != 1:
+            return f"{at}: matches {errors.count(None)} of {errors}"
+    kind = schema.get("type")
+    if kind and (not isinstance(value, TYPES[kind]) or (isinstance(value, bool) and kind != "boolean")):
+        return f"{at}: {value!r} is not {kind}"
+    if isinstance(value, str):
+        if schema.get("format") == "uuid" and str(uuid.UUID(value)) != value:
+            return f"{at}: {value!r} is not a UUID"
+        if "pattern" in schema and not re.search(schema["pattern"], value):
+            return f"{at}: {value!r} does not match"
+    if isinstance(value, (int, float)) and not schema.get("minimum", value) <= value <= schema.get("maximum", value):
+        return f"{at}: {value} is out of range"
+    if isinstance(value, list):
+        if not schema.get("minItems", 0) <= len(value) <= schema.get("maxItems", len(value)):
+            return f"{at}: {len(value)} items"
+        for i, item in enumerate(value):
+            if error := mismatch(spec, schema.get("items", {}), item, f"{at}[{i}]"):
+                return error
+    if isinstance(value, dict):
+        known = schema.get("properties", {})
+        if missing := set(schema.get("required", [])) - value.keys():
+            return f"{at}: {missing} missing"
+        others = schema.get("additionalProperties", True)
+        for name, item in value.items():
+            if name not in known and others is False:
+                return f"{at}: {name} is not in the contract"
+            rule = known.get(name, others if isinstance(others, dict) else {})
+            if error := mismatch(spec, rule, item, f"{at}.{name}"):
+                return error
+    return None
+
+
+class Core:
+    def __init__(self, address: str, token: str) -> None:
+        self.address = address
+        self.headers = {"X-Lina-Token": token, "X-Lina-Client": "terminal"}
+
+    def call(self, spec: str, method: str, route: str, status: int, body: object = None, query: str = "", **path: str) -> Any:
+        """Ask one route of the contract, and check the status and the body against what it promises."""
+        document = SPECS[spec]
+        operation = document["paths"][route][method.lower()]
+        prefix = document["paths"][route].get("servers", document["servers"])[0]["url"].rstrip("/")
+        connection = http.client.HTTPConnection(self.address, timeout=20)
+        connection.request(method, prefix + route.format(**path) + query, body and json.dumps(body), self.headers)
+        response = connection.getresponse()
+        text = response.read().decode()
+        assert response.status == status, text
+        promised = operation["responses"][str(status)]
+        if "$ref" in promised:
+            promised = document["components"]["responses"][promised["$ref"].rsplit("/", 1)[1]]
+        if not promised.get("content"):
+            assert text == ""
+            return None
+        ((media, content),) = promised["content"].items()
+        assert response.headers["Content-Type"] == media
+        if media == "text/event-stream":
+            answer = [
+                {"event": event, "data": json.loads(data)}
+                for event, data in re.findall(r"event: (.+)\ndata: (.+)\n\n", text)
+            ]
+            assert answer[-1]["event"] == "done"
+            errors = [mismatch(document, content["schema"], event) for event in answer]
+        else:
+            answer = json.loads(text)
+            errors = [mismatch(document, content["schema"], answer)]
+        assert not any(errors), errors
+        return answer
+
+    def talk(self, text: str) -> str:
+        """Send a message and return its id."""
+        body = {"id": str(uuid.uuid4()), "parts": [{"type": "text", "text": text}]}
+        events = self.call("talk", "POST", "/agents/{agent}/talk", 200, body, agent="lina")
+        return events[0]["data"]["message_id"]
+
+    def items(self, query: str = "") -> list[dict]:
+        return self.call("goals", "GET", "/goals/items", 200, query=query)["items"]
+
+    def first_change(self, since: str = "") -> dict:
+        ticket = self.call("platform", "POST", "/events/ticket", 200)["ticket"]
+        host, port = self.address.split(":")
+        key = base64.b64encode(bytes(16)).decode()
+        with socket.create_connection((host, int(port)), timeout=20) as stream, stream.makefile("rb") as answer:
+            stream.sendall(
+                f"GET /api/lina/events?ticket={ticket}{since} HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\n"
+                f"Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n\r\n".encode()
+            )
+            assert b" 101 " in answer.readline()
+            while answer.readline() != b"\r\n":
+                pass
+            head, length = answer.read(2)
+            assert head == 0x81
+            if length == 126:
+                length = int.from_bytes(answer.read(2))
+            change = json.loads(answer.read(length))
+        platform = SPECS["platform"]
+        assert mismatch(platform, platform["components"]["schemas"]["ChangeMessage"], change) is None
+        return change
+
+
+@pytest.fixture(scope="module")
+def core(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Core]:
+    manifest = ROOT / "crates/Cargo.toml"
+    subprocess.run(["cargo", "build", "--locked", "--manifest-path", manifest, "-p", "lina-core"], check=True)
+    metadata = subprocess.check_output(
+        ["cargo", "metadata", "--no-deps", "--format-version=1", "--manifest-path", manifest]
+    )
+    binary = Path(json.loads(metadata)["target_directory"]) / "debug/lina-core"
+    token = tmp_path_factory.mktemp("core") / "token"
+    command = [binary, "--local-demo", "--listen", "127.0.0.1:0", "--token-file", token]
+    with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as process:
+        try:
+            assert process.stdout
+            lines = [process.stdout.readline() for _ in range(3)]
+            yield Core(lines[0].rsplit("/", 1)[1].strip(), token.read_text())
+        finally:
+            process.kill()
+
+
+def test_talk_answers_match_the_contract(core: Core) -> None:
+    core.call("platform", "GET", "/health/live", 200)
+    core.call("platform", "GET", "/health/ready", 200)
+    first = core.talk("hello")
+    body = {"id": str(uuid.uuid4()), "parts": [{"type": "text", "text": "goodbye"}]}
+    correct = "/agents/{agent}/talk/messages/{message}/correct"
+    core.call("talk", "POST", correct, 200, body, agent="lina", message=first)
+    core.call("talk", "POST", correct, 200, body, agent="lina", message=first)
+    late = {**body, "id": str(uuid.uuid4())}
+    core.call("talk", "POST", correct, 409, late, agent="lina", message=first)
+    core.call("talk", "POST", "/agents/{agent}/talk", 400, {"parts": []}, agent="lina")
+    core.call("talk", "POST", "/agents/{agent}/talk/stop", 204, agent="lina")
+    history = core.call("talk", "GET", "/agents/{agent}/talk", 200, agent="lina")
+    assert [message["content"] for message in history["messages"]] == ["hello", "goodbye", "[local demo] You said: goodbye"]
+    page = core.call("talk", "GET", "/agents/{agent}/talk", 200, agent="lina", query="?limit=1")
+    assert page["next_before"] == page["messages"][0]["id"]
+
+
+def test_goals_and_approvals_match_the_contract_in_every_state(core: Core) -> None:
+    core.talk("send approved")
+    (card,) = core.items("?kind=todo&on_person=true")
+    answer = "/goals/items/{id}/answer"
+    core.call("goals", "POST", answer, 400, {"text": "yes"}, id=card["id"])
+    core.call("goals", "POST", answer, 200, {"option": "approve"}, id=card["id"])
+    core.call("goals", "POST", answer, 409, {"option": "approve"}, id=card["id"])
+    core.talk("send rejected")
+    (card,) = core.items("?kind=todo&on_person=true")
+    core.call("goals", "POST", answer, 200, {"option": "reject"}, id=card["id"])
+    old = core.talk("send corrected")
+    body = {"id": str(uuid.uuid4()), "parts": [{"type": "text", "text": "never mind"}]}
+    core.call("talk", "POST", "/agents/{agent}/talk/messages/{message}/correct", 200, body, agent="lina", message=old)
+    core.talk("send open")
+    items = core.items()
+    states = sorted((item["kind"], item["state"]) for item in items)
+    goals = [("goal", "stopped"), ("goal", "stuck"), ("goal", "waiting"), ("goal", "waiting")]
+    assert states == [*goals, ("todo", "done"), ("todo", "done"), ("todo", "dropped"), ("todo", "waiting")]
+    for item in items:
+        assert core.call("goals", "GET", "/goals/items/{id}", 200, id=item["id"]) == item
+    core.call("goals", "GET", "/goals/items/{id}", 404, id=str(uuid.uuid4()))
+
+
+def test_changes_match_the_contract(core: Core) -> None:
+    start = core.first_change()
+    core.talk("news")
+    assert core.first_change(f"&since={start['cursor']}")["events"]
+    assert core.first_change("&since=unknown")["resync"] is True
+
+
+def test_the_comparison_catches_a_renamed_missing_or_wrong_field(core: Core) -> None:
+    goals = SPECS["goals"]
+    schema = goals["components"]["schemas"]["Item"]
+    core.talk("send check")
+    item = core.items("?kind=goal")[0]
+    assert mismatch(goals, schema, item) is None
+    renamed = {("name" if key == "title" else key): value for key, value in item.items()}
+    missing = {key: value for key, value in item.items() if key != "title"}
+    for broken in (renamed, missing, {**item, "extra": 1}, {**item, "since": "now"}, {**item, "state": "new"}):
+        assert mismatch(goals, schema, broken)

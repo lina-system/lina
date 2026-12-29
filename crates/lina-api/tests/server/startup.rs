@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
+use lina_api::backend::*;
+use lina_api::client::Client;
+use lina_api::{Config, Server};
+
+use crate::common::*;
+
+/// Fails with `fault` from the entry number `at` on.
+struct Broken {
+    inner: MemoryStore,
+    at: usize,
+    fault: FaultKind,
+}
+
+impl StoreBackend for Broken {
+    fn open(&mut self) -> Result<Vec<(LogKey, Entry)>, Fault> {
+        if self.at == 0 {
+            return Err(fault(self.fault));
+        }
+        self.inner.open()
+    }
+
+    fn append(&mut self, key: LogKey, entry: &Entry) -> Result<Appended, Fault> {
+        self.at -= 1;
+        if self.at == 0 {
+            self.at = 1;
+            return Err(fault(self.fault));
+        }
+        self.inner.append(key, entry)
+    }
+}
+
+#[test]
+fn a_starting_core_is_alive_but_takes_no_request() {
+    let script = Script::default();
+    script.with(|state| state.start_shut = true);
+    let host = Host::open(MemoryStore::default(), &script, Config::default());
+    assert_eq!(host.get("/health/live").status, 200);
+    let ready = host.get("/health/ready");
+    assert_eq!((ready.status, ready.code()), (503, Some("not_ready")));
+    assert_eq!(host.say("early").1.refused, Some((503, "not_ready".into())));
+    script.with(|state| state.start_shut = false);
+    eventually(|| host.get("/health/ready").status == 200);
+    assert!(host.history().is_empty());
+}
+
+#[test]
+fn a_journal_that_cannot_be_trusted_stops_requests_but_not_the_process() {
+    for kind in [FaultKind::DependencyDown, FaultKind::OutcomeUnknown] {
+        for at in [0, 1, 3] {
+            let script = Script::default();
+            let store = Broken {
+                inner: MemoryStore::default(),
+                at,
+                fault: kind,
+            };
+            let host = Host::open(store, &script, Config::default());
+            if at > 0 {
+                eventually(|| host.get("/health/ready").status == 200);
+                assert_eq!(host.say("replay").1.answer, None);
+            }
+            eventually(|| host.get("/health/ready").code() == Some("dependency_down"));
+            assert_eq!(host.get("/health/live").status, 200);
+            assert_eq!(
+                host.say("more").1.refused,
+                Some((503, "dependency_down".into()))
+            );
+        }
+    }
+}
+
+#[test]
+fn a_write_that_did_not_happen_can_be_sent_again() {
+    let script = Script::default();
+    let store = Broken {
+        inner: MemoryStore::default(),
+        at: 1,
+        fault: FaultKind::Transient,
+    };
+    let host = Host::open(store, &script, Config::default());
+    eventually(|| host.get("/health/ready").status == 200);
+    assert_eq!(host.say("hello").1.refused, Some((503, "transient".into())));
+    assert_eq!(host.get("/health/ready").status, 200);
+    assert!(host.history().is_empty());
+}
+
+#[test]
+fn only_the_token_or_an_unused_ticket_gets_in() {
+    let host = Host::start(&MemoryStore::default(), &Script::default());
+    let url = format!("http://{}", host.server.addr());
+    let stranger = Client::new(&url, "wrong-token").unwrap();
+    assert_eq!(
+        stranger.history("lina").unwrap().code(),
+        Some("unauthorized")
+    );
+    assert!(stranger.events(None).is_err());
+
+    let issued = host
+        .client
+        .call("POST", "/api/lina/events/ticket", None)
+        .unwrap();
+    let ticket = issued.body.text_at(&["ticket"]).unwrap();
+    let open = |path: &str| {
+        host.raw(&format!(
+            "GET /api/lina/{path}?ticket={ticket} HTTP/1.1\r\nHost: x\r\n\r\n"
+        ))
+    };
+    // A ticket opens the event stream and nothing else, and only once.
+    assert!(open("goals/items").starts_with("HTTP/1.1 401 "));
+    assert!(open("events").starts_with("HTTP/1.1 400 "));
+    assert!(open("events").starts_with("HTTP/1.1 401 "));
+}
+
+#[test]
+fn plain_http_is_served_on_loopback_only() {
+    let start = |listen: &str, token: &str| {
+        let (store, script) = (MemoryStore::default(), Script::default());
+        Server::start(
+            listen,
+            token.into(),
+            Config::default(),
+            Box::new(store),
+            Box::new(script),
+        )
+    };
+    assert!(start("0.0.0.0:0", TOKEN).is_err());
+    assert!(start("127.0.0.1:0", "").is_err());
+    assert!(Client::new("http://192.0.2.1:80", TOKEN).is_err());
+}
+
+#[test]
+fn broken_and_unsupported_requests_are_refused_without_a_message() {
+    let host = Host::start(&MemoryStore::default(), &Script::default());
+    let post = |headers: &str, body: &str| {
+        host.raw(&format!(
+            "POST /api/lina/agents/lina/talk HTTP/1.1\r\nX-Lina-Token: {TOKEN}\r\n{headers}\r\n{body}"
+        ))
+    };
+    let send = |body: &str| {
+        let length = body.len();
+        post(
+            &format!("X-Lina-Client: terminal\r\nContent-Length: {length}\r\n"),
+            body,
+        )
+    };
+    let long = format!(
+        r#"{{"parts":[{{"type":"text","text":"{}"}}]}}"#,
+        "x".repeat(4001)
+    );
+    for (answer, wanted) in [
+        (host.raw("nonsense\r\n\r\n"), "400"),
+        (
+            host.raw(&format!("GET /{} HTTP/1.1\r\n\r\n", "x".repeat(20_000))),
+            "400",
+        ),
+        (post("Content-Length: 2\r\n", "{}"), "400"),
+        (
+            post(
+                "X-Lina-Client: terminal\r\nTransfer-Encoding: chunked\r\n",
+                "0\r\n\r\n",
+            ),
+            "411",
+        ),
+        (
+            post(
+                "X-Lina-Client: terminal\r\nContent-Length: 99999999\r\n",
+                "",
+            ),
+            "413",
+        ),
+        (send("{"), "400"),
+        (send(r#"{"parts":[{"type":"text","text":" "}]}"#), "400"),
+        (
+            send(r#"{"id":"7","parts":[{"type":"text","text":"x"}]}"#),
+            "400",
+        ),
+        // Dropping a field that is not supported would change what was asked.
+        (
+            send(r#"{"after_this":true,"parts":[{"type":"text","text":"x"}]}"#),
+            "400",
+        ),
+        (send(r#"{"parts":[{"type":"image","url":"data:"}]}"#), "400"),
+        (send(&long), "413"),
+    ] {
+        assert!(
+            answer.starts_with(&format!("HTTP/1.1 {wanted} ")),
+            "{answer:.300}"
+        );
+    }
+    assert_eq!(
+        host.get("/api/lina/agents/nova/talk").code(),
+        Some("unknown_agent")
+    );
+    assert_eq!(host.get("/api/lina/agents/lina/talk/stop").status, 405);
+    assert_eq!(host.get("/api/lina/world").status, 404);
+    assert!(host.history().is_empty());
+}

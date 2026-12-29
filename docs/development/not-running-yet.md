@@ -9,6 +9,20 @@ From `crates/`, run `cargo check --locked` and `cargo test --locked`. These cove
 and the three entry points under `apps/lina-*`. Each executable exits with an error until it can
 start a real service. The table below describes the original sources and tests.
 
+`lina-core --local-demo` is the one exception, and it is not a server for anyone. It runs the new
+app API over a scripted runtime: no model answers, an exit loses everything and no message leaves
+the process. Talk to it from a second terminal:
+
+```sh
+cargo run --manifest-path crates/Cargo.toml -p lina-core -- --local-demo
+cargo run --manifest-path crates/Cargo.toml -p lina-core -- chat --server http://127.0.0.1:7420
+```
+
+`wait` keeps the demo replying until you stop it, and `send <text>` opens a goal that needs your
+approval. Connecting Psyche means implementing `RuntimeBackend` and `StoreBackend` in
+[lina-api](../../crates/lina-api/src/backend.rs).
+[A test](../../tests/ci/test_core_api_contract.py) compares the demo's answers with `contracts/openapi/`.
+
 This list follows the dependencies in `5075d9bb5`, before the split. When a check runs again,
 restore it in CI and remove its entry here in the same pull request.
 
