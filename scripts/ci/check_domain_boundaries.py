@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail when lina-core code crosses a core domain boundary that is not already listed as known debt.
+"""Fail when LINA code crosses a core domain boundary that is not already listed as known debt.
 
     python3 scripts/ci/check_domain_boundaries.py            # check the working tree
     python3 scripts/ci/check_domain_boundaries.py --shrink   # drop allowlist entries the code no longer has
@@ -10,6 +10,9 @@ ARCHITECTURE.md (Core domains) gives each domain its own code and schema.
   The node binary uses lina_core only through NODE_API.
 - read / write / call: production SQL anywhere under lina-core/src may name domain objects only from the
   owning module. Only the platform owner may name its listed public tables.
+- In crates/lina-*, check SQL files and production Rust literals against the seven product schemas.
+  A domain owns its lina_<domain> schema. The bridge may declare these names in schema.rs.
+  Check legacy qualified objects and unqualified SQL relation positions against the historical inventory.
 - In migrations, check the latest definition of each domain function, procedure or view. Other domains' functions
   and public objects are allowed. Identify the definition by migration path and qualified name.
 
@@ -64,7 +67,9 @@ from pathlib import Path
 
 from domain_rust import RustPaths, lex, test_items
 from domain_sql import DOMAINS, inventory, migration_findings, sql_references
-from domain_sql_tokens import sql_tokens
+from domain_sql_catalog import Definition
+from domain_sql_relations import Relations
+from domain_sql_tokens import sql_tokens, unquote
 
 ARROWS = {
     "talk": {"goals", "memory", "world", "permissions", "channels"},
@@ -173,9 +178,80 @@ def pinned_names() -> set[tuple[str, str]]:
     return {(schema, name) for schema, name in pairs}
 
 
+# LinaDomain in the bridge is the product registry. Infrastructure crates have no schema.
+PRODUCT_DOMAINS = {"identity", "talk", "goals", "channels", "capture", "permissions", "vault"}
+SCHEMAS = {"lina_" + domain: domain for domain in PRODUCT_DOMAINS}
+ALL_DOMAINS = PRODUCT_DOMAINS.union(DOMAINS)
+REGISTRY = "crates/lina-psyche-bridge/src/schema.rs"
+
+
+def workspace_references(text: str, owner: str, rel: str, objects: set[tuple[str, str]]) -> set[tuple[str, str]]:
+    tokens = sql_tokens(text)
+    found = set()
+    qualified = set()
+    for i, (kind, word) in enumerate(tokens):
+        if kind == "value" and any(t in tokens for t in (("name", "search_path"), ("name", "set_config"))):
+            for schema in unquote(word).split(","):
+                name = schema.strip().strip('"')
+                if name in SCHEMAS and SCHEMAS[name] != owner:
+                    found.add(("read", name))
+        if kind not in {"name", "quoted"}:
+            continue
+        domain = SCHEMAS.get(word, word)
+        if domain == owner or domain not in ALL_DOMAINS:
+            continue
+        if i + 2 < len(tokens) and tokens[i + 1] == ("other", ".") and tokens[i + 2][0] in {"name", "quoted"}:
+            qualified.add((word, tokens[i + 2][1]))
+        elif word in SCHEMAS and not (rel == REGISTRY and text == word):
+            found.add(("read", word))
+
+    # New tables may not exist in the migration inventory. A literal used as an
+    # identifier (without a SELECT or UPDATE) still belongs to the named schema.
+    found.update(sql_references(tokens, owner, qualified))
+    classified = {target for _, target in found}
+    for schema, name in qualified:
+        target = f"{schema}.{name}"
+        if target not in classified:
+            found.add(("read", target))
+
+    # Resolve bare relation names in query position only, respecting CTEs and
+    # preferring a local table where domains historically shared a name.
+    search = (owner, *sorted(set(DOMAINS) - {owner}), "public")
+    definition = Definition(rel, tokens, search, None, ())
+    for rule, schema, table in Relations(objects, definition).found:
+        if schema != owner and (schema, table) not in qualified:
+            found.add((rule, f"{schema}.{table}"))
+    return found
+
+
+def workspace_findings(repo: Path, objects: set[tuple[str, str]]) -> Counter:
+    found: Counter = Counter()
+    tables = objects.union(*PLATFORM.values())
+    for root in sorted((repo / "crates").glob("lina-*")):
+        owner = root.name.removeprefix("lina-")
+        for path in sorted(root.rglob("*")):
+            if path.suffix not in {".rs", ".sql"} or not path.is_file():
+                continue
+            if path.name == "tests.rs" or {"tests", "target"} & set(path.relative_to(root).parts[:-1]):
+                continue
+            rel = path.relative_to(repo).as_posix()
+            src = path.read_text(encoding="utf-8")
+            if path.suffix == ".sql":
+                literals = [(0, src)]
+                tests = []
+            else:
+                code, literals = lex(src)
+                tests = test_items(code)
+            for offset, text in literals:
+                if not any(start <= offset < end for start, end in tests):
+                    found.update((rel, rule, target) for rule, target in workspace_references(text, owner, rel, tables))
+    return found
+
+
 def findings(repo: Path) -> Counter:
     catalog = inventory(repo)
-    return rust_findings(repo, pinned_names() | catalog.names) + migration_findings(catalog)
+    objects = pinned_names() | catalog.names
+    return rust_findings(repo, objects) + workspace_findings(repo, objects) + migration_findings(catalog)
 
 
 def read_allowlist(path: Path) -> tuple[Counter, Counter]:

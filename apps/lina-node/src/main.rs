@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! Worker node using the shared core protocol.
 
+#[cfg(unix)]
+mod client;
+#[cfg(unix)]
+mod digest;
+#[cfg(unix)]
+mod http;
+#[cfg(unix)]
+mod json;
+#[cfg(unix)]
+mod spool;
+
 use lina_contract::{
     NodeId, RunId,
     node::{Claim, ExecutionSlot, NodeRuns, SlotKind},
@@ -30,9 +41,20 @@ fn self_check() -> Result<(), &'static str> {
     Ok(())
 }
 
-fn main() -> Result<(), &'static str> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args_os().skip(1).eq(["--self-check"]) {
-        return self_check();
+        return Ok(self_check()?);
     }
-    Err("lina-node is not connected yet")
+    #[cfg(unix)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--supervise")) {
+        let program = std::env::args_os().nth(2).ok_or("missing worker")?;
+        std::process::exit(client::supervise(&program)?);
+    }
+    #[cfg(unix)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--serve")) {
+        return Ok(client::serve(
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        )?);
+    }
+    Err("lina-node is not connected. Use --serve ADDR NODE DIR TOOL EXECUTABLE [--result] or --self-check".into())
 }
