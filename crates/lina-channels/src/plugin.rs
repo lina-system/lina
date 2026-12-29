@@ -97,6 +97,8 @@ pub struct PluginBatch {
     pub status: PassStatus,
     /// Where the plugin wants to go on. Store it only together with the messages.
     pub cursor: Option<String>,
+    /// Whether the plugin has more to read from `cursor` on. `None` when it does not say.
+    pub has_more: Option<bool>,
     /// Items refused as malformed or with an impossible time.
     pub rejected: u64,
     /// Items dropped unread because the owner excluded their room or source.
@@ -110,6 +112,7 @@ impl PluginBatch {
             messages: vec![],
             status: PassStatus::Failed(code),
             cursor: None,
+            has_more: None,
             rejected: 0,
             excluded: 0,
         }
@@ -226,7 +229,12 @@ pub fn read_plugin_batch(
                     Some("failed") => PassStatus::Failed(code),
                     _ => PassStatus::Partial(PassCode::Malformed),
                 };
-                return collected.finish(status, field("cursor").map(str::to_owned));
+                let mut batch = collected.finish(status, field("cursor").map(str::to_owned));
+                batch.has_more = match line.as_ref().and_then(|line| line.get("has_more")) {
+                    Some(Json::Bool(more)) => Some(*more),
+                    _ => None,
+                };
+                return batch;
             }
             _ => collected.rejected += 1,
         }
@@ -364,6 +372,7 @@ impl<'a> Collected<'a> {
             source: self.source.clone(),
             messages: self.messages,
             cursor,
+            has_more: None,
             status,
             rejected: self.rejected,
             excluded: self.excluded,

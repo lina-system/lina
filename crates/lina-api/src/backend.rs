@@ -472,7 +472,7 @@ impl StoreBackend for MemoryStore {
 /// outlive a restart, or the next pass collects what the owner excluded.
 pub type Channels = Box<dyn ChannelStore<Error = Fault> + Send>;
 
-/// Messenger messages that live as long as the process, like [`MemoryStore`].
+/// Messenger messages and cursors that live as long as the process, like [`MemoryStore`].
 #[derive(Clone)]
 pub struct MemoryChannels(Arc<Mutex<messenger::MemoryChannelStore>>);
 
@@ -514,6 +514,10 @@ impl ChannelStore for MemoryChannels {
         received_at: SystemTime,
     ) -> Result<messenger::IngestReport, Fault> {
         self.with(|store| store.ingest(messages, received_at))
+    }
+
+    fn cursor(&self, source: &messenger::SourceId) -> Result<Option<String>, Fault> {
+        self.with(|store| store.cursor(source))
     }
 
     fn store_batch(

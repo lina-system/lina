@@ -31,6 +31,7 @@ mod server;
 mod telegram;
 mod views;
 mod ws;
+pub use channels::{Collected, Collector, Collectors};
 pub use commands::{Commands, HELP as MESSENGER_HELP};
 pub use delivery::Delivery;
 pub use engine::{Config, NodeAccess};

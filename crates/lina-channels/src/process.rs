@@ -3,6 +3,7 @@ use std::ffi::OsString;
 use std::io::{self, BufRead, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -12,6 +13,8 @@ use crate::plugin::{MAX_BATCH_BYTES, PassCode, PluginBatch, PluginRequest, read_
 
 /// How long a plugin may take to exit after its output is read.
 const GRACE: Duration = Duration::from_secs(2);
+/// How often a waiting pass looks whether the host ends.
+const LOOK: Duration = Duration::from_millis(50);
 
 /// A collector that runs as a program of its own, once per pass.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,6 +36,18 @@ impl PluginCommand {
         request: &PluginRequest,
         policy: &ChannelExclusionPolicy,
         now_us: i64,
+    ) -> PluginBatch {
+        self.collect_until(request, policy, now_us, &AtomicBool::new(false))
+    }
+
+    /// Like `collect`, and ends the plugin soon after `ended` is set. The batch then
+    /// looks like one that ran out of time.
+    pub fn collect_until(
+        &self,
+        request: &PluginRequest,
+        policy: &ChannelExclusionPolicy,
+        now_us: i64,
+        ended: &AtomicBool,
     ) -> PluginBatch {
         let source = request.source().clone();
         let mut command = Command::new(&self.program);
@@ -73,9 +88,10 @@ impl PluginCommand {
             chunk: vec![],
             at: 0,
             deadline,
+            ended,
         };
         let batch = read_plugin_batch(output, &source, policy, now_us);
-        stop(&mut child, deadline.min(Instant::now() + GRACE));
+        stop(&mut child, deadline.min(Instant::now() + GRACE), ended);
         batch
     }
 }
@@ -93,27 +109,35 @@ fn forward(mut stdout: impl Read, send: &mpsc::SyncSender<Vec<u8>>) {
     }
 }
 
-/// A plugin's output that fails with `TimedOut` when the deadline passes.
-struct Output {
+/// A plugin's output that fails with `TimedOut` when the deadline passes or the host ends.
+struct Output<'a> {
     chunks: mpsc::Receiver<Vec<u8>>,
     chunk: Vec<u8>,
     at: usize,
     deadline: Instant,
+    ended: &'a AtomicBool,
 }
 
-impl BufRead for Output {
+impl BufRead for Output<'_> {
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
         if self.at == self.chunk.len() {
-            let left = self.deadline.saturating_duration_since(Instant::now());
             self.at = 0;
-            self.chunk = match self.chunks.recv_timeout(left) {
-                Ok(chunk) => chunk,
-                Err(mpsc::RecvTimeoutError::Disconnected) => vec![],
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    self.chunk.clear();
+            self.chunk.clear();
+            loop {
+                if self.ended.load(Ordering::SeqCst) {
                     return Err(io::ErrorKind::TimedOut.into());
                 }
-            };
+                let left = self.deadline.saturating_duration_since(Instant::now());
+                match self.chunks.recv_timeout(left.min(LOOK)) {
+                    Ok(chunk) => self.chunk = chunk,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {}
+                    Err(mpsc::RecvTimeoutError::Timeout) if left > LOOK => continue,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        return Err(io::ErrorKind::TimedOut.into());
+                    }
+                }
+                break;
+            }
         }
         Ok(&self.chunk[self.at..])
     }
@@ -123,7 +147,7 @@ impl BufRead for Output {
     }
 }
 
-impl Read for Output {
+impl Read for Output<'_> {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
         let read = self.fill_buf()?.read(into)?;
         self.consume(read);
@@ -131,10 +155,10 @@ impl Read for Output {
     }
 }
 
-/// Waits for the exit until `deadline`, then ends the plugin and the programs
+/// Waits for the exit until `deadline` or the host's end, then ends the plugin and the programs
 /// it started. Always reaps it.
-fn stop(child: &mut Child, deadline: Instant) {
-    while Instant::now() < deadline {
+fn stop(child: &mut Child, deadline: Instant, ended: &AtomicBool) {
+    while Instant::now() < deadline && !ended.load(Ordering::SeqCst) {
         if !matches!(child.try_wait(), Ok(None)) {
             return;
         }

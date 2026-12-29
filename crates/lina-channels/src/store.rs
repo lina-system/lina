@@ -36,7 +36,15 @@ pub trait ChannelStore {
         received_at: SystemTime,
     ) -> Result<IngestReport, Self::Error>;
 
-    /// Stores the messages of a pass together with how it went, both or neither.
+    /// Where the next pass over a source goes on. `None` before the first one.
+    /// Opaque: only the plugin that gave it can read it.
+    fn cursor(&self, source: &SourceId) -> Result<Option<String>, Self::Error>;
+
+    /// Stores the messages of a pass, how it went and its cursor, all or nothing.
+    /// A cursor without its messages would skip them for good.
+    ///
+    /// A batch without a cursor keeps the stored one. So does a batch of an excluded
+    /// source, whose messages are dropped and can be read once it is allowed again.
     fn store_batch(
         &mut self,
         batch: PluginBatch,
@@ -174,6 +182,7 @@ pub struct MemoryChannelStore {
     policy: ChannelExclusionPolicy,
     messages: BTreeMap<MessageUid, StoredMessage>,
     incomplete: BTreeMap<SourceId, PassCode>,
+    cursors: BTreeMap<SourceId, String>,
 }
 
 impl MemoryChannelStore {
@@ -183,6 +192,7 @@ impl MemoryChannelStore {
             policy: ChannelExclusionPolicy::default(),
             messages: BTreeMap::new(),
             incomplete: BTreeMap::new(),
+            cursors: BTreeMap::new(),
         }
     }
 
@@ -249,11 +259,20 @@ impl ChannelStore for MemoryChannelStore {
         Ok(report)
     }
 
+    fn cursor(&self, source: &SourceId) -> Result<Option<String>, Infallible> {
+        Ok(self.cursors.get(source).cloned())
+    }
+
     fn store_batch(
         &mut self,
         batch: PluginBatch,
         received_at: SystemTime,
     ) -> Result<IngestReport, Infallible> {
+        if let Some(cursor) = batch.cursor
+            && self.policy.allows_source(&batch.source)
+        {
+            self.cursors.insert(batch.source.clone(), cursor);
+        }
         match batch.status {
             PassStatus::Complete => self.incomplete.remove(&batch.source),
             PassStatus::Partial(code) | PassStatus::Failed(code) => {

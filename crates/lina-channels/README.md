@@ -37,10 +37,18 @@ The plugin answers on standard output in UTF-8, one JSON object per line
 
 `code` is `auth_expired`, `credential_missing`, `grant_refused`, `rate_limited` or `unavailable`.
 Any other value becomes `other`, so an error text cannot carry a secret into a log. `ok` and
-`partial` may give a `cursor`, which LINA stores together with the messages.
+`partial` may give a `cursor`, which LINA stores together with the messages. If storing fails, the
+next pass gets the old cursor again.
+
+A batch that is cut short gives a new `cursor` and `"has_more":true`, and LINA asks again at once from
+there. `"has_more":false` ends the pass. Without the field, LINA asks again while a batch brings
+messages and a new cursor. One pass ends after 100 batches or five minutes and the next one goes on.
+LINA does not ask again at once after one of the codes above.
 
 - **Identity.** A message is named by `source`, `room` and `native_id`, so sending it again is safe.
   Give an edited message its `edited_us`, or the edit counts as a copy.
+- **Unsent messages.** Send the message again with an empty `body`, no attachments and the time it was
+  unsent as `edited_us`. The stored text goes away and the message keeps its place in the room.
 - **Refused items.** A broken line, or a message whose time is more than five minutes ahead, is
   counted and skipped. An `ok` pass with refused items becomes `partial`.
 - **Limits.** 1 MiB per line, 64 MiB and 10,000 messages per batch. Send more in the next pass.
