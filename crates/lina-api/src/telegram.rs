@@ -52,7 +52,67 @@ pub(crate) struct Note {
     pub(crate) after: usize,
     pub(crate) at: u64,
     pub(crate) text: String,
+    /// What the text says, when it is about the end of work.
+    pub(crate) own: Option<Own>,
     pub(crate) origin: Origin,
+}
+
+/// Marks an alert as the core's own words, so the bridge can say it in the owner's language. An agent
+/// may write the same words, so the text alone proves nothing.
+#[derive(Clone)]
+pub(crate) struct Own {
+    code: &'static str,
+    /// The goal or the receiver it is about.
+    title: Option<String>,
+    /// What the core did not write itself: a fault or a result.
+    detail: Option<String>,
+    exit_code: Option<i64>,
+}
+
+impl Own {
+    fn new(code: &'static str) -> Self {
+        Self {
+            code,
+            title: None,
+            detail: None,
+            exit_code: None,
+        }
+    }
+
+    pub(crate) fn work(end: &JobEnd, title: &str) -> Self {
+        let result = end.result.as_deref().unwrap_or_default().trim();
+        Self {
+            title: Some(title.to_owned()),
+            detail: (!result.is_empty()).then(|| result.to_owned()),
+            exit_code: end.exit_code.filter(|_| !end.finished),
+            ..Self::new(if end.finished {
+                "work_finished"
+            } else {
+                "work_failed"
+            })
+        }
+    }
+
+    fn map(self, change: impl Fn(&str) -> String) -> Self {
+        Self {
+            title: self.title.as_deref().map(&change),
+            detail: self.detail.as_deref().map(&change),
+            ..self
+        }
+    }
+
+    fn json(self) -> Json {
+        let mut own = Json::object([("code", self.code.into())]);
+        for (name, text) in [("title", self.title), ("detail", self.detail)] {
+            if let Some(text) = text {
+                own = own.with(name, text);
+            }
+        }
+        match self.exit_code {
+            Some(code) => own.with("exit_code", Json::Int(code)),
+            None => own,
+        }
+    }
 }
 
 pub(crate) enum Origin {
@@ -134,6 +194,7 @@ impl Core {
             after: self.turns.len(),
             at,
             text,
+            own: None,
             origin,
         });
         self.push_alert(id, Source::Note(self.notes.len() - 1));
@@ -142,18 +203,23 @@ impl Core {
 
     /// Masked before it is cut or split, which could leave a part of a secret that nobody
     /// recognises. `None` when the alert no longer holds or belongs to another bot.
-    fn alert_text(&self, source: &Source, bot: i64) -> Option<String> {
-        let mask = |text: &str| self.config.secrets.mask(text);
-        let text = self.alert_words(source, bot)?;
+    fn alert_text(&self, source: &Source, bot: i64) -> Option<(String, Option<Own>)> {
         let is_note = matches!(source, Source::Note(_));
-        Some(if is_note {
-            cut(&mask(&text))
-        } else {
-            mask(&text)
-        })
+        let mask = |text: &str| self.config.secrets.mask(text);
+        let fit = |text: &str| if is_note { cut(text) } else { text.to_owned() };
+        let (text, own) = self.alert_words(source, bot)?;
+        let text = mask(&text);
+        // The words around a secret can be what gives it away, so the mark shows nothing that the whole text hides.
+        // Without the mark the bridge shows the text.
+        let own = own.map(|own| own.map(mask)).filter(|own| {
+            let mut parts = own.title.iter().chain(&own.detail);
+            parts.all(|part| text.contains(part.as_str()))
+        });
+        Some((fit(&text), own.map(|own| own.map(fit))))
     }
 
-    fn alert_words(&self, source: &Source, bot: i64) -> Option<String> {
+    fn alert_words(&self, source: &Source, bot: i64) -> Option<(String, Option<Own>)> {
+        let own = |code, text: &str| Some((text.to_owned(), Some(Own::new(code))));
         match *source {
             Source::Reply(turn) => {
                 let row = &self.turns[turn];
@@ -161,33 +227,65 @@ impl Core {
                     return None;
                 }
                 match (&self.thread.turns()[turn].state, &row.failure) {
-                    (TurnState::Answered(_), _) => self.answer(turn).map(str::to_owned),
-                    (TurnState::TimedOut, _) => Some("The reply took too long.".into()),
+                    (TurnState::Answered(_), _) => {
+                        self.answer(turn).map(|text| (text.to_owned(), None))
+                    }
+                    (TurnState::TimedOut, _) => own("reply_timed_out", "The reply took too long."),
                     (TurnState::Interrupted, Some(fault)) => {
-                        Some(format!("The reply failed: {}", fault.message))
+                        let own = Own {
+                            detail: Some(fault.message.clone()),
+                            ..Own::new("reply_failed")
+                        };
+                        Some((format!("The reply failed: {}", fault.message), Some(own)))
                     }
-                    (TurnState::Interrupted, None) => {
-                        Some("I restarted before I could reply. Send the message again.".into())
-                    }
+                    (TurnState::Interrupted, None) => own(
+                        "restarted",
+                        "I restarted before I could reply. Send the message again.",
+                    ),
                     _ => None,
                 }
             }
             Source::Card(card) => {
                 let card = &self.cards[card];
                 (card.state == CardState::Open).then(|| {
-                    format!(
+                    let question = format!(
                         "Send this from {} to {}?\n\n{}",
                         card.act.account,
                         card.target(),
                         card.body
-                    )
+                    );
+                    (question, None)
                 })
             }
-            Source::Note(note) => match &self.notes[note].origin {
-                Origin::Report => Some(self.notes[note].text.clone()),
-                Origin::Telegram { bot: from, .. } => (*from == bot).then(|| KEPT.into()),
-            },
+            Source::Note(note) => {
+                let note = &self.notes[note];
+                match &note.origin {
+                    Origin::Report => {
+                        let about = note.own.clone().or_else(|| self.send_report(note.id));
+                        Some((note.text.clone(), about))
+                    }
+                    Origin::Telegram { bot: from, .. } if *from == bot => own("kept", KEPT),
+                    Origin::Telegram { .. } => None,
+                }
+            }
         }
+    }
+
+    /// What a note says about a send. The note's id is derived from the card.
+    fn send_report(&self, note: Uuid) -> Option<Own> {
+        self.cards.iter().find_map(|card| {
+            let code = if card.question() == note {
+                "send_unknown"
+            } else if Uuid::derived("altered", card.id, 0) == note {
+                "send_altered"
+            } else {
+                return None;
+            };
+            Some(Own {
+                title: Some(card.target()),
+                ..Own::new(code)
+            })
+        })
     }
 
     pub(crate) fn apply_alerted(
@@ -378,15 +476,23 @@ impl Engine {
             (alert.state == State::Due)
                 .then(|| core.alert_text(&alert.source, *bot))
                 .flatten()
-                .map(|text| (index, text))
+                .map(|(text, own)| (index, text, own))
         });
-        let Some((index, text)) = due else {
+        let Some((index, text, own)) = due else {
             return Ok(Json::object([("send", Json::Null)]));
         };
         let part = core.alerts[index].part;
         let mut parts = parts(&text);
         let last = part + 1 == parts.len();
+        let rest = parts[part + 1..].concat();
         let text = parts.swap_remove(part);
+        // Only the first part has the core's words. What follows them there is the start of the detail.
+        let own = own.filter(|_| part == 0).and_then(|mut own| {
+            if let Some(detail) = &mut own.detail {
+                detail.truncate(detail.strip_suffix(&rest)?.len());
+            }
+            Some(own)
+        });
         core.record_alert(index, AlertStep::Attempted { last })?;
         let alert = &core.alerts[index];
         let mut send = Json::object([
@@ -394,6 +500,9 @@ impl Engine {
             ("attempt", Json::Int(alert.attempts as i64)),
             ("text", text.into()),
         ]);
+        if let Some(own) = own {
+            send = send.with("own", own.json());
+        }
         // Below the last part, so nobody approves what they have not been shown.
         if let (Source::Card(card), true) = (&alert.source, last) {
             let approval = Json::object([

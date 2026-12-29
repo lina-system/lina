@@ -213,6 +213,8 @@ struct Core {
     /// The approvals that were carried out.
     executed: Vec<Json>,
     due: Vec<(Report, Json)>,
+    /// The core's mark on a due text, by its key.
+    own: BTreeMap<&'static str, Json>,
     /// What the core says about a press and answers to a messenger command.
     notice: Option<&'static str>,
     answer: Vec<Json>,
@@ -327,6 +329,13 @@ impl Core {
                     ("attempt", number.into()),
                     ("text", text.as_str().into()),
                     ("approval", approval),
+                    (
+                        "own",
+                        self.own
+                            .get(attempt.key().as_str())
+                            .cloned()
+                            .unwrap_or(Json::Null),
+                    ),
                 ]);
                 self.attempts.insert(number, attempt);
                 return Some(send);
@@ -750,7 +759,7 @@ fn the_owner_reads_korean_buttons_and_local_times() {
     let mut reply = report("reply");
     reply.text = "No rooms.".into();
     world.core().due.push((reply, Json::Null));
-    world.start_with(&["--language", "ko"]);
+    world.start();
     wait("the request and the reply", || {
         world.telegram().shown.len() == 2
     });
@@ -815,4 +824,59 @@ fn a_long_approval_is_asked_in_korean_before_its_buttons_and_an_equal_reply_stay
     let korean = first.replace(question, "보낼까요?\n계정: me\n받는 곳: mail: mina");
     assert_eq!(edit.get("text").as_str(), Some(&*korean));
     assert!(korean.encode_utf16().count() <= 4096);
+}
+
+#[test]
+fn an_alert_is_korean_only_with_the_core_s_mark() {
+    let mut world = World::new("alerts");
+    let failed = "The reply failed: scripted";
+    let long = "\u{1f600}".repeat(2048);
+    let mark = |text: &str| Json::parse(text).unwrap();
+    let finished = mark(&format!(
+        r#"{{"code":"work_finished","title":"사진 정리","detail":"{long}"}}"#
+    ));
+    let alerts = [
+        ("agent", failed, None, failed),
+        (
+            "core",
+            failed,
+            Some(mark(r#"{"code":"reply_failed","detail":"scripted"}"#)),
+            "답변하지 못했어요: scripted",
+        ),
+        (
+            "cut-off",
+            "Could not finish.",
+            Some(mark(
+                r#"{"code":"work_failed","title":"a","detail":"b","exit_code":3}"#,
+            )),
+            "작업을 끝내지 못했어요 (종료 코드 3): \"a\"\nb",
+        ),
+        // What a newer core may send.
+        (
+            "newer",
+            "Something new.",
+            Some(mark(r#"{"code":"something_new"}"#)),
+            "Something new.",
+        ),
+    ];
+    for (key, text, own, _) in &alerts {
+        let mut alert = report(key);
+        alert.text = (*text).into();
+        let mut core = world.core();
+        core.due.push((alert, Json::Null));
+        core.own.extend(own.clone().map(|own| (*key, own)));
+    }
+    world.core().due.push((report("long"), Json::Null));
+    world.core().own.insert("long", finished);
+    world.start();
+    wait("the alerts", || world.telegram().shown.len() == 5);
+    let telegram = world.telegram();
+    let shown = |index: usize| telegram.shown[index].get("text").as_str().unwrap();
+    for (index, (key, .., wanted)) in alerts.iter().enumerate() {
+        assert_eq!(shown(index), *wanted, "{key}");
+    }
+    let long = shown(4);
+    assert!(long.starts_with("작업을 마쳤어요: \"사진 정리\"\n\u{1f600}"));
+    assert!(long.ends_with("\u{1f600}…"));
+    assert!((4095..=4096).contains(&long.encode_utf16().count()));
 }

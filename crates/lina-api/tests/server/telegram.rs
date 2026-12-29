@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! What the bridge can rely on. Its requests are written out here as it sends them.
 
+use std::time::Duration;
+
+use lina_api::Config;
 use lina_api::backend::*;
 use lina_api::json::Json;
 
 use crate::common::*;
+use crate::nodes::open;
 
 const BOT: i64 = 7;
 
@@ -236,4 +240,134 @@ fn only_the_bridge_gets_in_and_a_broken_request_is_not_accepted() {
         assert_eq!(host.telegram("inbound", body).0, 400, "{body}");
     }
     assert!(host.history().is_empty());
+}
+
+/// The next alert as its English text and the core's mark on it.
+fn marked(host: &Host) -> (String, String) {
+    let send = host.due();
+    assert_eq!(host.receipt(&send, "received", "null"), 200);
+    let own = send.get("own").map(Json::to_string).unwrap_or_default();
+    (text(&send, &["text"]), own)
+}
+
+#[test]
+fn the_core_marks_its_own_alerts_and_never_the_words_of_the_agent() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = Host::start(&store, &script);
+    let failed = "The reply failed: scripted";
+    host.receives(1, false, &format!(r#"{{"text":"says {failed}"}}"#));
+    assert_eq!(marked(&host), (failed.into(), String::new()));
+    host.receives(2, false, r#"{"text":"refused"}"#);
+    let own = r#"{"code":"reply_failed","detail":"scripted"}"#;
+    assert_eq!(marked(&host), (failed.into(), own.into()));
+    host.receives(3, true, r#"{"text":"send money"}"#);
+    let (kept, own) = marked(&host);
+    assert!(kept.contains("did not act on it"));
+    assert_eq!(own, r#"{"code":"kept"}"#);
+    host.receives(4, false, r#"{"text":"send the guide"}"#);
+    assert_eq!(marked(&host).1, "", "the reply");
+    let (question, own) = marked(&host);
+    assert!(question.starts_with("Send this from "));
+    assert_eq!(own, "");
+
+    // A long fault loses nothing: what follows the first part is the fault alone.
+    let fault = "가나다라".repeat(1500);
+    host.receives(5, false, &format!(r#"{{"text":"fails {fault}"}}"#));
+    let first = host.due();
+    host.receipt(&first, "received", "null");
+    let (rest, own) = marked(&host);
+    assert_eq!(own, "");
+    assert_eq!(text(&first, &["own", "code"]), "reply_failed");
+    assert_eq!(text(&first, &["own", "detail"]) + &rest, fault);
+}
+
+#[test]
+fn a_late_and_an_interrupted_reply_are_marked() {
+    let config = Config {
+        reply_limit: Duration::from_millis(50),
+        ..Config::default()
+    };
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = Host::open(store.clone(), &script, config);
+    eventually(|| host.get("/health/ready").status == 200);
+    host.receives(1, false, r#"{"text":"hold"}"#);
+    assert_eq!(marked(&host).1, r#"{"code":"reply_timed_out"}"#);
+    drop(host);
+
+    let host = Host::start(&store, &script);
+    host.receives(2, false, r#"{"text":"hold"}"#);
+    script.until(|state| state.running == 1);
+    drop(host);
+    let host = Host::start(&store, &script);
+    let (restarted, own) = marked(&host);
+    assert!(restarted.starts_with("I restarted "), "{restarted}");
+    assert_eq!(own, r#"{"code":"restarted"}"#);
+}
+
+#[test]
+fn the_mark_on_finished_work_hides_secrets_before_it_is_cut() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = open(&store, &script, Duration::from_secs(15));
+    let work = |request: &str, exit: &str, result: &str| {
+        host.say(request);
+        let held = host.offer("a").unwrap();
+        host.begin("a", &held);
+        assert_eq!(host.end("a", &held, exit, result).0, 204);
+        let send = host.due();
+        host.receipt(&send, "received", "null");
+        send
+    };
+    // Cut first, the start of the token would be left at the end of either text.
+    let long = "x".repeat(4090) + " " + TOKEN;
+    let send = work(&format!("work {TOKEN}"), "0", &long);
+    assert_eq!(text(&send, &["own", "code"]), "work_finished");
+    assert_eq!(text(&send, &["own", "title"]), "work [redacted]");
+    let detail = text(&send, &["own", "detail"]);
+    assert_eq!(detail, "x".repeat(4090) + " [red…");
+    assert!(!send.to_string().contains(TOKEN));
+
+    // The whole text hides everything after a key that has no end. The result alone does not look like one.
+    let send = work("work -----BEGIN RSA PRIVATE KEY-----", "0", "MIIEabc");
+    assert_eq!(text(&send, &["text"]), "Finished \"work [redacted]");
+    assert_eq!(send.get("own"), None);
+
+    let send = work("work hard", "3", "");
+    assert_eq!(
+        send.get("own").unwrap().to_string(),
+        r#"{"code":"work_failed","title":"work hard","exit_code":3}"#
+    );
+    assert_eq!(
+        text(&send, &["text"]),
+        "Could not finish \"work hard\": the work ended with exit code 3."
+    );
+}
+
+#[test]
+fn a_send_with_an_unknown_or_an_altered_outcome_is_marked_also_after_a_restart() {
+    for (finding, code) in [
+        (Finding::Inconclusive, "send_unknown"),
+        (Finding::Altered, "send_altered"),
+    ] {
+        let (store, script) = (MemoryStore::default(), Script::default());
+        script.with(|state| {
+            state.finding = Some(finding);
+            state.send_results = [Err(fault(FaultKind::OutcomeUnknown))].into();
+        });
+        let config = || Config {
+            lookup_pause: Duration::from_millis(20),
+            lookup_limit: Duration::ZERO,
+            ..Config::default()
+        };
+        let host = Host::open(store.clone(), &script, config());
+        eventually(|| host.get("/health/ready").status == 200);
+        host.say("send the guide");
+        let card = host.open_cards().remove(0);
+        assert_eq!(host.answer(&card, "approve").status, 200);
+        eventually(|| host.answers().len() == 2);
+        drop(host);
+        let host = Host::open(store, &script, config());
+        eventually(|| host.get("/health/ready").status == 200);
+        let own = format!(r#"{{"code":"{code}","title":"mail: team"}}"#);
+        assert_eq!(marked(&host).1, own);
+    }
 }
