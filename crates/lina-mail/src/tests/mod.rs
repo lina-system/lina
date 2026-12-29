@@ -276,14 +276,9 @@ fn another_mail_never_completes_a_send() {
         provider.with(|state| state.sent = vec![stored.into_bytes()]);
         assert_eq!(account.find(&send), Ok(Finding::Inconclusive), "{what}");
     }
-    // They do not hide the right one either.
-    provider.with(|state| {
-        state
-            .sent
-            .push(mail.replace(&id, &format!("{id}x")).into_bytes())
-    });
-    provider.with(|state| state.sent.push(mail.into_bytes()));
-    provider.with(|state| drop(state.sent.remove(0)));
+    // One that the search finds too does not hide the right one.
+    let longer = mail.replace(&id, &format!("x{id}"));
+    provider.with(|state| state.sent = vec![longer.into_bytes(), mail.into_bytes()]);
     assert_eq!(account.find(&send), Ok(Finding::Accepted));
 
     let mut elsewhere = send;
