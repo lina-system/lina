@@ -76,6 +76,10 @@ pub(crate) fn read(
     bytes: &[u8],
 ) -> Option<ReceiverRecord> {
     let mail = MessageParser::default().parse(bytes)?;
+    let headers = mail.root().headers();
+    if headers.all("Message-ID").count() != 1 {
+        return None;
+    }
     let message_id = format!("<{}>", mail.message_id()?);
     if message_id != send.message_id() {
         return None;
@@ -109,11 +113,12 @@ pub(crate) fn read(
     for part in mail.root().parts() {
         match part.role() {
             PartRole::Container => {}
-            // Every part that is shown counts, also one that a server added.
-            PartRole::TextBody | PartRole::HtmlBody | PartRole::CopiedBody => {
+            // Every part counts, also one that a server added. The approved body is plain text,
+            // so what is shown in another way, such as HTML, is something else.
+            PartRole::TextBody | PartRole::CopiedBody if kind(&part) == "text/plain" => {
                 body.push_str(&part.text()?);
             }
-            PartRole::MediaBody | PartRole::Attachment | PartRole::Dropped => {
+            _ => {
                 attachments.push(MailFile {
                     name: part.attachment_name().unwrap_or_default().into(),
                     mime: kind(&part),
@@ -126,7 +131,12 @@ pub(crate) fn read(
         message_id,
         account,
         recipients,
-        subject: mail.subject().unwrap_or_default().into(),
+        // A second one makes it another subject, whichever of them a reader shows.
+        subject: headers
+            .all("Subject")
+            .map(|subject| subject.value().as_text().unwrap_or_default().to_owned())
+            .collect::<Vec<_>>()
+            .join(" / "),
         body,
         attachments,
     })

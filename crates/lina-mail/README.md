@@ -41,7 +41,7 @@ Give `MailAccount::secrets` to `lina_api::Secrets`, so that no text that leaves 
 The core repeats the lookup of an unknown send. `find` answers:
 
 - **`Accepted`** when exactly one mail has the `Message-ID` of the attempt and the same sender, recipients, subject, body
-  and files (name, type and SHA-256).
+  and files (name, type and SHA-256). The body must still be plain text.
 - **`Altered`** when that one mail has other content. The core then neither repeats the send nor completes it.
 - **`Inconclusive`** when there is no such mail, more than one, or one from another sender. It never answers
   `NotAccepted`, because a provider can store a sent mail late or not at all.

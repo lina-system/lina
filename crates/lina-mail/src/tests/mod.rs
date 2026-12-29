@@ -353,6 +353,30 @@ fn a_part_that_a_server_added_is_altered_and_another_encoding_is_not() {
             format!("{head}Content-Transfer-Encoding: base64\r\n\r\nSGVyZSBpdCBpcy4=\r\n"),
             Finding::Accepted,
         ),
+        (
+            format!(
+                "{head}{}",
+                text.replace("text/plain", "TEXT/PLAIN; charset=utf-8")
+            ),
+            Finding::Accepted,
+        ),
+        // The same characters, but shown in another way.
+        (
+            format!("{head}{}", text.replace("text/plain", "text/html")),
+            Finding::Altered,
+        ),
+        (
+            format!("{head}{}", text.replace("text/plain", "text/enriched")),
+            Finding::Altered,
+        ),
+        (
+            format!("Subject: Another\r\n{head}{text}"),
+            Finding::Altered,
+        ),
+        (
+            format!("Message-ID: <x@example.com>\r\n{head}{text}"),
+            Finding::Inconclusive,
+        ),
         (two("alternative"), Finding::Altered),
         (two("mixed"), Finding::Altered),
         (format!("{head}\r\n"), Finding::Altered),
