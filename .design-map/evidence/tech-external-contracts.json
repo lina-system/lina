@@ -1,0 +1,10 @@
+{
+  "ref": "external",
+  "kind": "공식 문서 대조",
+  "date": "2026-12-29",
+  "finding": "GitHub는 지정한 sha가 PR의 최신 커밋과 다르면 409로 병합을 거절한다. 텔레그램은 더 큰 offset으로 getUpdates를 부르면 이전 소식을 확인된 것으로 본다. Stripe는 멱등 키로 재시도 중복을 막는다. EventSource에는 인증 헤더를 넣는 옵션이 없다.",
+  "takeaway": "승인한 sha를 병합 요청에 넣고, 저장한 뒤에 offset을 올리고, 헤더 대신 입장권으로 WebSocket을 인증한다.",
+  "avoid": "멱등 키를 지원하지 않는 메일이나 메신저에도 같은 보장이 있다고 가정한다.",
+  "limit": "공식 문서만 확인했다. 리나에서 실제 병합, 텔레그램 수신이나 결제 재시도를 시험하지 않았다. 텔레그램: https://core.telegram.org/bots/api#getupdates, Stripe: https://docs.stripe.com/api/idempotent_requests, EventSource: https://html.spec.whatwg.org/multipage/server-sent-events.html",
+  "url": "https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request"
+}
