@@ -19,7 +19,8 @@ lina-telegram --bot-api http://127.0.0.1:8081 --bot-token-file <file> \
   Use the [local Bot API server](https://core.telegram.org/bots/api), which speaks
   plain HTTP, or a local proxy that adds TLS. Let either one listen only on `127.0.0.1`.
 - Only the owner's private chat counts. Updates from anyone else are dropped.
-- `--language ko` shows the buttons and the core's fixed sentences in Korean ([list](src/words.rs)). The default is `en`.
+- `--language ko` shows approvals, notices and command answers in Korean ([list](src/words.rs)). The default is `en`.
+  Alerts such as a failed reply stay in English, because the core does not mark which texts are its own.
   What the agent, you or other people wrote is never translated.
 - `--utc-offset` sets the time zone of the times in command answers. The default is `+09:00`, Korean time. It does not
   follow daylight saving time.
@@ -46,6 +47,7 @@ The answer goes to Telegram once, without link previews, and is not kept in the 
 
 - The offset moves on disk after the core confirms an update by returning its key. Until then the bridge asks again,
   and later updates wait behind it.
+- The message that a `/stop` ends is kept in `<offset file>.stop` first, so a repeat never ends a newer reply.
 - Both buttons of one approval version share a once key, so only the first press the core stores counts.
 - The core reserves a send as `outcome_unknown` before handing it out. The bridge tries it once and reports
   `received`, `not_received` or `outcome_unknown`. The core may hand out only `not_received` again.

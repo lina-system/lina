@@ -644,11 +644,14 @@ fn stop_and_goals_are_carried_out_and_never_become_messages() {
     world.says(40, OWNER, "/stop@lina_bot");
     world.says(41, OWNER, "/goals");
     wait("both answers", || world.telegram().shown.len() == 2);
+    let kept = |world: &World| std::fs::read_to_string(world.folder.join("offset.stop"));
+    let first_stop = kept(&world).unwrap();
     world.core().history.clear();
     world.core().goals.clear();
     world.says(42, OWNER, "/stop");
     world.says(43, OWNER, "/goals");
     wait("two more answers", || world.telegram().shown.len() == 4);
+    let empty_stop = kept(&world).unwrap();
     let shown: Vec<_> = world
         .telegram()
         .shown
@@ -668,6 +671,23 @@ fn stop_and_goals_are_carried_out_and_never_become_messages() {
     assert_eq!(world.core().stopped, ["agent%3Alina%3A2"; 2]);
     assert!(world.core().stored.is_empty());
 
+    // The bridge ended before it saved the offset, and meanwhile a newer reply has started. The first repeat names the
+    // old message again, the second one had found nothing to stop.
+    for (id, kept) in [(40, &first_stop), (42, &empty_stop)] {
+        world.crash();
+        std::fs::remove_file(world.folder.join("offset")).unwrap();
+        std::fs::write(world.folder.join("offset.stop"), kept).unwrap();
+        world.core().history = vec![message("agent:lina:3", "running")];
+        world.telegram().updates.clear();
+        let before = world.telegram().shown.len();
+        world.says(id, OWNER, "/stop");
+        world.start();
+        wait("the repeated stop", || {
+            world.telegram().shown.len() > before
+        });
+        assert_eq!(world.core().stopped, ["agent%3Alina%3A2"; 3]);
+    }
+
     world.says(44, 666, "/stop");
     world.update(
         45,
@@ -678,7 +698,7 @@ fn stop_and_goals_are_carried_out_and_never_become_messages() {
     world.says(46, OWNER, "/stopping is hard");
     world.passes(47);
     assert_eq!(world.core().stored.len(), 2, "these are messages");
-    assert_eq!(world.core().stopped.len(), 2);
+    assert_eq!(world.core().stopped.len(), 3);
 }
 
 #[test]
@@ -718,8 +738,18 @@ fn the_owner_reads_korean_buttons_and_local_times() {
         .push((report("ask"), Json::parse(approval).unwrap()));
     world.core().answer =
         vec!["1. 2024-02-29 15:02 UTC, team (im/me)\n   mina: 2024-02-29 15:02 UTC".into()];
+    // An agent may write what the core also says. Its words stay.
+    let mut reply = report("reply");
+    reply.text = "No rooms.".into();
+    world.core().due.push((reply, Json::Null));
     world.start_with(&["--language", "ko"]);
-    wait("the request", || !world.telegram().shown.is_empty());
+    wait("the request and the reply", || {
+        world.telegram().shown.len() == 2
+    });
+    assert_eq!(
+        world.telegram().shown[1].get("text").as_str(),
+        Some("No rooms.")
+    );
     let request = world.telegram().shown[0].clone();
     let rows = request.get("reply_markup").get("inline_keyboard");
     let buttons = rows.as_list().unwrap()[0].as_list().unwrap();

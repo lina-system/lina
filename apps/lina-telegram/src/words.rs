@@ -137,7 +137,7 @@ pub struct Words {
 }
 
 /// The core's fixed sentences. A sentence is replaced only as a whole.
-const SENTENCES: [(&str, &str); 26] = [
+const SENTENCES: [(&str, &str); 23] = [
     ("Approve", "승인"),
     ("Reject", "거절"),
     (
@@ -181,18 +181,6 @@ const SENTENCES: [(&str, &str); 26] = [
     (
         "an earlier attempt may have gone out; check the receiver first",
         "앞선 시도가 이미 전달됐을 수 있어요. 받는 쪽을 먼저 확인해 주세요.",
-    ),
-    (
-        "I kept this in our conversation but did not act on it. I can only take text that you write yourself.",
-        "대화에는 남겼지만 실행하지는 않았어요. 직접 쓴 글만 요청으로 받을 수 있어요.",
-    ),
-    (
-        "The reply took too long.",
-        "답변이 너무 오래 걸려 멈췄어요.",
-    ),
-    (
-        "I restarted before I could reply. Send the message again.",
-        "답하기 전에 다시 시작됐어요. 메시지를 다시 보내 주세요.",
     ),
     (
         "I already took this command. /excluded shows what is excluded now.",
@@ -251,21 +239,14 @@ impl Words {
         }
     }
 
-    /// What the core sends on its own. Only an approval has the question about a send at its start.
-    pub(crate) fn alert(self, text: &str, approval: bool) -> String {
+    /// The question of an approval: `Send this from me to you?`, an empty line and what is sent.
+    pub(crate) fn question(self, text: &str) -> String {
         if self.language == Language::English {
             return text.to_owned();
         }
-        let korean = if approval {
-            question(text)
-        } else {
-            text.strip_prefix("The reply failed: ")
-                .map(|why| format!("답변하지 못했어요: {why}"))
-                .or_else(|| finished(text))
-        };
-        korean
+        question(text)
             .filter(|korean| korean.encode_utf16().count() <= MAX_MESSAGE)
-            .unwrap_or_else(|| self.sentence(text).to_owned())
+            .unwrap_or_else(|| text.to_owned())
     }
 
     /// The core's answer to a messenger command, in the parts Telegram takes.
@@ -373,7 +354,6 @@ fn place(name: &str) -> String {
     }
 }
 
-/// `Send this from me to you?`, an empty line and what is sent.
 fn question(text: &str) -> Option<String> {
     let (head, body) = text.split_once("?\n\n")?;
     let names = head.strip_prefix("Send this from ")?;
@@ -381,32 +361,6 @@ fn question(text: &str) -> Option<String> {
     // With a second " to " it is unclear where the account ends. Approving must not rest on a guess.
     (!to.contains(" to "))
         .then(|| format!("이대로 보낼까요?\n보내는 계정: {from}\n받는 곳: {to}\n\n{body}"))
-}
-
-/// The end of work, `Finished "title".`, and its result.
-fn finished(text: &str) -> Option<String> {
-    let (head, result) = match text.split_once('\n') {
-        Some((head, result)) => (head, format!("\n{result}")),
-        None => (text, String::new()),
-    };
-    if let Some(title) = head
-        .strip_prefix("Finished \"")
-        .and_then(|rest| rest.strip_suffix("\"."))
-    {
-        return Some(format!("\"{title}\" 작업을 마쳤어요.{result}"));
-    }
-    let rest = head
-        .strip_prefix("Could not finish \"")?
-        .strip_suffix('.')?;
-    let (title, why) = rest.rsplit_once("\": ")?;
-    let why = match why.strip_prefix("the work ended with exit code ") {
-        Some(code) => format!("종료 코드 {code}"),
-        None if why == "the work was cut off" => "도중에 끊김".into(),
-        None => return None,
-    };
-    Some(format!(
-        "\"{title}\" 작업을 마치지 못했어요: {why}.{result}"
-    ))
 }
 
 /// Cuts between characters, so each part fits in one message.
@@ -529,22 +483,11 @@ mod tests {
     #[test]
     fn an_approval_keeps_its_exact_account_receiver_and_text() {
         assert_eq!(
-            KOREAN.alert("Send this from me to mina?\n\nApprove?\n\nyes", true),
+            KOREAN.question("Send this from me to mina?\n\nApprove?\n\nyes"),
             "이대로 보낼까요?\n보내는 계정: me\n받는 곳: mina\n\nApprove?\n\nyes"
         );
         for unclear in ["Send this from a to b to c?\n\nx", "the end of a long text"] {
-            assert_eq!(KOREAN.alert(unclear, true), unclear);
+            assert_eq!(KOREAN.question(unclear), unclear);
         }
-        assert_eq!(
-            KOREAN.alert(
-                "Could not finish \"a\": the work ended with exit code 3.\nlog",
-                false
-            ),
-            "\"a\" 작업을 마치지 못했어요: 종료 코드 3.\nlog"
-        );
-        assert_eq!(
-            KOREAN.alert("I sent it. Approve", false),
-            "I sent it. Approve"
-        );
     }
 }

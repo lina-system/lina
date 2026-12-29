@@ -21,10 +21,10 @@ use crate::button::{Button, LongIds};
 use crate::commands::{self, AGENT, Command, encode};
 use crate::http::{CallError, Endpoint, Reply};
 use crate::json::Json;
-use crate::offset::{Offset, beside};
+use crate::offset::{Offset, beside, replace};
 use crate::words::{Words, split};
 use lina_contract::{ApprovalId, OnceKey};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread;
 use std::time::{Duration, SystemTime};
@@ -45,6 +45,8 @@ pub struct Bridge {
     bot: i64,
     owner: i64,
     offset: Offset,
+    /// Names the message that the last `/stop` was for.
+    stop: PathBuf,
     long_ids: LongIds,
     words: Words,
 }
@@ -126,6 +128,7 @@ impl Bridge {
             bot,
             owner,
             words,
+            stop: beside(offset, ".stop"),
             long_ids: LongIds::new(beside(offset, ".approvals")),
             offset: Offset::load(offset, bot)
                 .map_err(|error| format!("cannot read the offset file: {error}"))?,
@@ -190,7 +193,7 @@ impl Bridge {
                     break;
                 };
                 let stored = match self.command(update) {
-                    Some(command) => Some((None, split(&self.carry_out(command)))),
+                    Some((key, command)) => Some((None, split(&self.carry_out(&key, command)))),
                     None => self.inbound(update).map(|inbound| self.store(inbound)),
                 };
                 // Not written down, so this update and the ones after it are asked for again.
@@ -254,16 +257,22 @@ impl Bridge {
             && message.get("chat").get("id").as_i64() == Some(self.owner)
     }
 
+    fn message_key(&self, message: &Json) -> Option<OnceKey> {
+        let id = message.get("message_id").as_i64()?;
+        OnceKey::new(format!("telegram:{}:message:{id}", self.bot)).ok()
+    }
+
     /// A command that the owner typed. One in a forwarded message or a caption goes to the core like any other text.
-    fn command(&self, update: &Json) -> Option<Command> {
+    fn command(&self, update: &Json) -> Option<(OnceKey, Command)> {
         let message = update.get("message");
         let typed = self.owned(message.get("from"), message)
             && message.get("forward_origin") == &Json::Null;
-        typed.then(|| Command::read(message.get("text").as_str()?))?
+        let command = typed.then(|| Command::read(message.get("text").as_str()?))??;
+        Some((self.message_key(message)?, command))
     }
 
     /// Returns what the chat shows. The words do not become part of the conversation.
-    fn carry_out(&self, command: Command) -> String {
+    fn carry_out(&self, key: &OnceKey, command: Command) -> String {
         let refused = |status| {
             let korean = format!("코어가 이 명령을 받지 않았어요 (상태 {status}).");
             let english = format!("The core refused this command (status {status}).");
@@ -278,16 +287,15 @@ impl Bridge {
             }
             Command::Stop => {
                 let talk = format!("agents/{AGENT}/talk");
-                let history =
-                    match self.settled(|core| core.get(&format!("{talk}?limit=100"), CALL)) {
-                        Ok(history) => history,
-                        Err(status) => return refused(status),
-                    };
-                let Some(message) = commands::pending(&history) else {
+                let message = match self.target(key, &talk) {
+                    Ok(message) => message,
+                    Err(status) => return refused(status),
+                };
+                let Some(message) = message else {
                     let words = self.words.pick("멈출 답변이 없어요.", "Nothing to stop.");
                     return words.to_owned();
                 };
-                let stop = format!("{talk}/stop?message_id={}", encode(message));
+                let stop = format!("{talk}/stop?message_id={}", encode(&message));
                 match self.settled(|core| core.post(&stop, &Json::object([]), CALL)) {
                     Ok(_) => {
                         let words = ("답변을 멈추도록 했어요.", "Asked Lina to stop.");
@@ -297,6 +305,27 @@ impl Bridge {
                 }
             }
         }
+    }
+
+    /// The message that the `/stop` with this key ends, or `None` when nothing was pending. The choice is on disk before
+    /// anything is stopped, so the same update after a crash cannot end a newer reply.
+    fn target(&self, key: &OnceKey, talk: &str) -> Result<Option<String>, u16> {
+        let kept = std::fs::read_to_string(&self.stop).unwrap_or_default();
+        let kept = Json::parse(&kept).unwrap_or(Json::Null);
+        if kept.get("key").as_str() == Some(key.as_str()) {
+            return Ok(kept.get("message").as_str().map(str::to_owned));
+        }
+        let history = self.settled(|core| core.get(&format!("{talk}?limit=100"), CALL))?;
+        let message = commands::pending(&history);
+        let choice = Json::object([
+            ("key", key.as_str().into()),
+            ("message", message.map_or(Json::Null, Json::from)),
+        ]);
+        while let Err(error) = replace(&self.stop, &choice.to_string()) {
+            log("the message to stop", &error);
+            thread::sleep(RETRY);
+        }
+        Ok(message.map(str::to_owned))
     }
 
     /// Asks until the core answers, or gives the status with which it refuses. Asking again must be safe.
@@ -316,8 +345,7 @@ impl Bridge {
     fn inbound(&self, update: &Json) -> Option<Inbound> {
         let message = update.get("message");
         if self.owned(message.get("from"), message) {
-            let id = message.get("message_id").as_i64()?;
-            let key = OnceKey::new(format!("telegram:{}:message:{id}", self.bot)).ok()?;
+            let key = self.message_key(message)?;
             let text = match message.get("text") {
                 Json::Null => message.get("caption"),
                 text => text,
@@ -606,7 +634,13 @@ impl Outbound {
         due.get("attempt").as_u64().ok_or_else(incomplete)?;
         let text = due.get("text").as_str().ok_or_else(incomplete)?;
         let approval = due.get("approval");
-        let text = self.words.alert(text, approval != &Json::Null);
+        // The core does not say whether other texts are its own or the agent's, so they stay as they are. The question
+        // of an approval is the core's, and only the first part of a long one, `<alert>:0`, starts with it.
+        let text = if approval != &Json::Null && key.ends_with(":0") {
+            self.words.question(text)
+        } else {
+            text.to_owned()
+        };
         let mut message = vec![
             ("chat_id".to_owned(), self.owner.into()),
             ("text".to_owned(), Json::Text(text)),
