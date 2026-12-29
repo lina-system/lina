@@ -111,6 +111,21 @@ fn incomplete(answer: &Json) -> String {
         .collect()
 }
 
+/// The command without the name of the bot, which Telegram can add, and what follows it.
+fn split(command: &str) -> (&str, &str) {
+    let command = command.trim();
+    let (name, rest) = command
+        .split_once(char::is_whitespace)
+        .unwrap_or((command, ""));
+    let name = name.split_once('@').map_or(name, |(name, _)| name);
+    (name, rest.trim())
+}
+
+/// Whether `command` changes the exclusions. Every other one only reads.
+pub(crate) fn changes(command: &str) -> bool {
+    matches!(split(command).0, "/exclude" | "/allow")
+}
+
 impl Commands {
     /// Answers `command`, or `None` when it is no messenger command. `call` asks a route
     /// with a method, a path and a body, and gives the words for a refusal.
@@ -119,13 +134,7 @@ impl Commands {
         command: &str,
         mut call: impl FnMut(&str, &str, Option<&Json>) -> Result<Json, String>,
     ) -> Option<String> {
-        let command = command.trim();
-        let (name, rest) = command
-            .split_once(char::is_whitespace)
-            .unwrap_or((command, ""));
-        // Telegram can add the name of the bot.
-        let name = name.split_once('@').map_or(name, |(name, _)| name);
-        let rest = rest.trim();
+        let (name, rest) = split(command);
         let mut get = |path: String| call("GET", &format!("/api/lina/channels/{path}"), None);
         let result = match name {
             "/rooms" => get("rooms".into()).map(|answer| self.list_rooms(&answer, rest)),

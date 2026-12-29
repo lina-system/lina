@@ -124,6 +124,11 @@ pub enum Entry {
         step: JobStep,
         at: u64,
     },
+    /// A Telegram command that changes the exclusions was carried out. A repeat of its
+    /// message must not undo what the owner decided since.
+    Commanded {
+        at: u64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -425,6 +430,18 @@ impl ChannelStore for MemoryChannels {
         received_at: SystemTime,
     ) -> Result<messenger::IngestReport, Fault> {
         self.with(|store| store.ingest(messages, received_at))
+    }
+
+    fn store_batch(
+        &mut self,
+        batch: messenger::PluginBatch,
+        received_at: SystemTime,
+    ) -> Result<messenger::IngestReport, Fault> {
+        self.with(|store| store.store_batch(batch, received_at))
+    }
+
+    fn incomplete(&self) -> Result<Vec<(messenger::SourceId, messenger::PassCode)>, Fault> {
+        self.with(|store| store.incomplete())
     }
 
     fn list_rooms(&self) -> Result<Vec<messenger::RoomSummary>, Fault> {

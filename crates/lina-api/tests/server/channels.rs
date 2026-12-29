@@ -37,8 +37,12 @@ impl Host {
     }
 
     fn post(&self, path: &str, body: &str) -> (u16, Json) {
+        self.send(&format!("channels/{path}"), body)
+    }
+
+    fn send(&self, path: &str, body: &str) -> (u16, Json) {
         let answer = self.raw(&format!(
-            "POST /api/lina/channels/{path} HTTP/1.1\r\nX-Lina-Token: {TOKEN}\r\nContent-Length: {}\r\n\r\n{body}",
+            "POST /api/lina/{path} HTTP/1.1\r\nX-Lina-Token: {TOKEN}\r\nX-Lina-Client: telegram\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
         ));
         let (head, body) = answer.split_once("\r\n\r\n").unwrap();
@@ -144,16 +148,21 @@ fn a_room_excluded_before_its_first_message_is_never_stored() {
 
 #[test]
 fn a_stopped_collector_does_not_look_like_an_empty_room() {
-    let host = host(&MemoryChannels::default());
+    let channels = MemoryChannels::default();
+    let first = host(&channels);
     let source = "batches?source=example%2Fowner";
     let header = BATCH.lines().next().unwrap();
     let expired = r#"{"type":"status","status":"failed","code":"auth_expired"}"#;
-    let (status, answer) = host.post(source, &format!("{header}\n{expired}"));
+    let (status, answer) = first.post(source, &format!("{header}\n{expired}"));
     assert_eq!((status, answer.text_at(&["status"])), (200, Some("failed")));
-    for path in ["rooms", "messages?text=x"] {
-        let answer = host.ask(path).body;
-        let incomplete = answer.get("incomplete").unwrap().list();
-        assert_eq!(incomplete[0].text_at(&["code"]), Some("auth_expired"));
+    let host = host(&channels);
+    // A restart does not turn it into silence.
+    for host in [&first, &host] {
+        for path in ["rooms", "messages?text=x"] {
+            let answer = host.ask(path).body;
+            let incomplete = answer.get("incomplete").unwrap().list();
+            assert_eq!(incomplete[0].text_at(&["code"]), Some("auth_expired"));
+        }
     }
     host.collect();
     let answer = host.ask("rooms").body;
@@ -191,4 +200,38 @@ fn an_export_of_messages_is_taken_and_a_wrong_request_is_refused() {
     assert_eq!(host.rooms().len(), 1, "nothing was excluded");
     let stranger = host.raw("GET /api/lina/channels/rooms HTTP/1.1\r\n\r\n");
     assert!(stranger.starts_with("HTTP/1.1 401"), "{stranger}");
+}
+
+#[test]
+fn a_repeated_telegram_command_does_not_undo_a_newer_decision() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let channels = MemoryChannels::default();
+    let open = || {
+        let host = Host::with_channels(store.clone(), &channels, &script, Config::default());
+        eventually(|| host.get("/health/ready").status == 200);
+        host
+    };
+    let says = |host: &Host, id: i64, text: &str| {
+        let body = format!(
+            r#"{{"key":"telegram:7:message:{id}","kind":"message","text":"{text}","forwarded":false,"message":{{"text":"{text}"}}}}"#
+        );
+        let (status, answer) = host.send("telegram/inbound", &body);
+        assert_eq!(status, 200, "{answer}");
+        answer.get("answer").unwrap().list()[0]
+            .text()
+            .unwrap()
+            .to_owned()
+    };
+    let host = open();
+    host.collect();
+    says(&host, 1, "/rooms family");
+    assert!(says(&host, 2, "/exclude 1").starts_with("Excluded: Family"));
+    assert_eq!(host.rooms(), ["team"]);
+    host.post("allow", FAMILY);
+    assert!(says(&host, 2, "/exclude 1").contains("already"));
+    assert_eq!(host.rooms(), ["team", "family"]);
+    drop(host);
+    let host = open();
+    assert!(says(&host, 2, "/exclude 1").contains("already"));
+    assert_eq!(host.rooms(), ["team", "family"]);
 }

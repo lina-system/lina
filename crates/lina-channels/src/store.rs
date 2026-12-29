@@ -6,6 +6,7 @@ use std::time::SystemTime;
 
 use crate::exclusion::{ChannelExclusionPolicy, Exclusion};
 use crate::message::{ChannelMessage, ChannelOriginalRef, MessageUid, RoomKey, SourceId};
+use crate::plugin::{PassCode, PassStatus, PluginBatch};
 use crate::sdk::Holder;
 
 /// Keeps channel messages of one holder and answers reads over them.
@@ -34,6 +35,18 @@ pub trait ChannelStore {
         messages: Vec<ChannelMessage>,
         received_at: SystemTime,
     ) -> Result<IngestReport, Self::Error>;
+
+    /// Stores the messages of a pass together with how it went, both or neither.
+    fn store_batch(
+        &mut self,
+        batch: PluginBatch,
+        received_at: SystemTime,
+    ) -> Result<IngestReport, Self::Error>;
+
+    /// The sources whose last stored pass was not complete, without the excluded ones.
+    /// It outlives a restart like the messages, or a stopped collector would then look
+    /// like a room where nobody writes.
+    fn incomplete(&self) -> Result<Vec<(SourceId, PassCode)>, Self::Error>;
 
     /// Rooms with a message, the most recently active first.
     fn list_rooms(&self) -> Result<Vec<RoomSummary>, Self::Error>;
@@ -160,6 +173,7 @@ pub struct MemoryChannelStore {
     holder: Holder,
     policy: ChannelExclusionPolicy,
     messages: BTreeMap<MessageUid, StoredMessage>,
+    incomplete: BTreeMap<SourceId, PassCode>,
 }
 
 impl MemoryChannelStore {
@@ -168,6 +182,7 @@ impl MemoryChannelStore {
             holder,
             policy: ChannelExclusionPolicy::default(),
             messages: BTreeMap::new(),
+            incomplete: BTreeMap::new(),
         }
     }
 
@@ -232,6 +247,28 @@ impl ChannelStore for MemoryChannelStore {
                 .insert(uid, StoredMessage { message, original });
         }
         Ok(report)
+    }
+
+    fn store_batch(
+        &mut self,
+        batch: PluginBatch,
+        received_at: SystemTime,
+    ) -> Result<IngestReport, Infallible> {
+        match batch.status {
+            PassStatus::Complete => self.incomplete.remove(&batch.source),
+            PassStatus::Partial(code) | PassStatus::Failed(code) => {
+                self.incomplete.insert(batch.source, code)
+            }
+        };
+        self.ingest(batch.messages, received_at)
+    }
+
+    fn incomplete(&self) -> Result<Vec<(SourceId, PassCode)>, Infallible> {
+        let known = self.incomplete.iter();
+        Ok(known
+            .filter(|(source, _)| self.policy.allows_source(source))
+            .map(|(source, code)| (source.clone(), *code))
+            .collect())
     }
 
     fn list_rooms(&self) -> Result<Vec<RoomSummary>, Infallible> {

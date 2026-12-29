@@ -173,6 +173,8 @@ pub(crate) struct Core {
     /// As the journal has it, so that what came up while alerts were off stays muted.
     pub(crate) alerts_on: bool,
     alert_switches: u64,
+    /// The Telegram messages whose command changed the exclusions.
+    pub(crate) commanded: HashSet<Uuid>,
     /// The one run of this conversation, which can belong to a replaced turn.
     pub(crate) running: Option<(usize, Stop)>,
     pub(crate) feed: Feed,
@@ -265,6 +267,7 @@ impl Core {
             alerts: vec![],
             alerts_on: true,
             alert_switches: 0,
+            commanded: HashSet::new(),
             running: None,
             feed: Feed::new(Uuid::random()?),
             closing: false,
@@ -350,6 +353,10 @@ impl Core {
             Entry::TelegramAlerts { on, .. } => {
                 self.alert_switches += 1;
                 self.switch_alerts(on);
+                Ok(())
+            }
+            Entry::Commanded { .. } => {
+                self.commanded.insert(key.request_id);
                 Ok(())
             }
             Entry::Alerted { step, .. } => self.apply_alerted(key.request_id, step),

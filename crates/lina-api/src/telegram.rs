@@ -5,6 +5,7 @@
 use lina_talk::sdk::TurnState;
 
 use crate::backend::*;
+use crate::commands::changes;
 use crate::engine::{CardState, Core, Engine, Refusal, now};
 use crate::http::Request;
 use crate::json::Json;
@@ -14,6 +15,8 @@ const MESSAGE: usize = 4096;
 /// A card never changes. What replaces it is another card.
 const VERSION: i64 = 1;
 const KEPT: &str = "I kept this in our conversation but did not act on it. I can only take text that you write yourself.";
+
+const REPEATED: &str = "I already took this command. /excluded shows what is excluded now.";
 
 pub(crate) enum Source {
     Reply(usize),
@@ -270,11 +273,16 @@ impl Engine {
     }
 
     /// Returns the answer to a messenger command. It shows what others wrote, so it goes
-    /// to the chat only and stays out of the conversation and its journal. Doing the same
-    /// command again after a lost answer changes nothing more.
-    fn messenger_command(&self, bot: i64, text: &str) -> Option<String> {
+    /// to the chat only and stays out of the conversation and its journal. The journal only
+    /// learns that a change was made for message `id`, so a repeat reads again but changes nothing.
+    fn messenger_command(&self, bot: i64, id: Uuid, text: &str) -> Result<Option<String>, Refusal> {
+        // Held to the end, so a repeat waits until the first one is recorded.
         let mut commands = self.commands.lock().expect("messenger commands");
-        commands
+        let changes = changes(text);
+        if changes && self.core().commanded.contains(&id) {
+            return Ok(Some(REPEATED.into()));
+        }
+        let answer = commands
             .entry(bot)
             .or_default()
             .run(text, |method, path, body| {
@@ -288,7 +296,16 @@ impl Engine {
                 answer
                     .expect("a messenger route")
                     .map_err(|refusal| format!("! {} ({})", refusal.message, refusal.code))
-            })
+            });
+        if changes {
+            // After the change, because a crash in between may repeat an exclusion but not lose it.
+            let key = LogKey {
+                request_id: id,
+                log_seq: 0,
+            };
+            self.core().record(key, Entry::Commanded { at: now() })?;
+        }
+        Ok(answer)
     }
 
     fn telegram_message(&self, key: &str, body: &Json) -> Result<Option<String>, Refusal> {
@@ -305,7 +322,7 @@ impl Engine {
         let written = body.text_at(&["message", "text"]).is_some();
         if !forwarded && written && !text.trim().is_empty() {
             drop(core);
-            if let Some(answer) = self.messenger_command(bot, text) {
+            if let Some(answer) = self.messenger_command(bot, id, text)? {
                 return Ok(Some(answer));
             }
             return self.ask(id, text, None, Some(bot)).map(|_| None);

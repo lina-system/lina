@@ -2,7 +2,6 @@
 //! The messenger routes. The store applies the exclusions to every read and every
 //! batch, under one lock, so an exclusion holds for whatever comes after its answer.
 
-use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -17,14 +16,7 @@ const SEARCH: usize = 100;
 const AROUND: usize = 50;
 const EXCLUSION_BODY: usize = 64 * 1024;
 
-struct State {
-    store: Channels,
-    /// Why the last pass over a source is incomplete. Without it, a collector that
-    /// stopped would look like a room where nobody writes.
-    incomplete: BTreeMap<SourceId, PassCode>,
-}
-
-pub(crate) struct Messengers(Mutex<State>);
+pub(crate) struct Messengers(Mutex<Channels>);
 
 fn invalid(message: impl Into<String>) -> Refusal {
     Refusal::new(400, "invalid_query", message)
@@ -111,33 +103,23 @@ fn count(number: u64) -> Json {
     Json::Int(number as i64)
 }
 
-impl State {
-    fn incomplete(&self) -> Result<Json, Refusal> {
-        let policy = self.store.exclusions()?;
-        let sources: Vec<_> = self
-            .incomplete
-            .iter()
-            .filter(|(source, _)| policy.allows_source(source))
-            .map(|(source, code)| {
-                Json::object([
-                    ("source", source.as_str().into()),
-                    ("code", code.as_str().into()),
-                ])
-            })
-            .collect();
-        Ok(sources.into())
-    }
+/// Without it, a collector that stopped would look like a room where nobody writes.
+fn incomplete(store: &Channels) -> Result<Json, Refusal> {
+    let sources = store.incomplete()?.into_iter().map(|(source, code)| {
+        Json::object([
+            ("source", source.as_str().into()),
+            ("code", code.as_str().into()),
+        ])
+    });
+    Ok(sources.collect::<Vec<_>>().into())
 }
 
 impl Messengers {
     pub(crate) fn new(store: Channels) -> Self {
-        Self(Mutex::new(State {
-            store,
-            incomplete: BTreeMap::new(),
-        }))
+        Self(Mutex::new(store))
     }
 
-    fn state(&self) -> MutexGuard<'_, State> {
+    fn store(&self) -> MutexGuard<'_, Channels> {
         self.0.lock().expect("messengers")
     }
 
@@ -182,40 +164,35 @@ impl Messengers {
             .map_or(0, |since| since.as_micros() as i64);
         // Reading a large batch takes a while, so it does not hold the lock.
         // The store asks the policy again, which can have changed meanwhile.
-        let policy = self.state().store.exclusions()?;
+        let policy = self.store().exclusions()?;
         let batch = match format {
             "discord" => read_discord_jsonl(&*body, &source, &policy, now),
             "imessage" => read_imessage_jsonl(&*body, &source, &policy, now),
             _ => read_plugin_batch(&*body, &source, &policy, now),
         };
-        let mut state = self.state();
-        let report = state.store.ingest(batch.messages, received)?;
         let (status, code) = match batch.status {
             PassStatus::Complete => ("complete", None),
             PassStatus::Partial(code) => ("partial", Some(code)),
             PassStatus::Failed(code) => ("failed", Some(code)),
         };
-        match code {
-            None => state.incomplete.remove(&source),
-            Some(code) => state.incomplete.insert(source.clone(), code),
-        };
+        let (cursor, excluded, rejected) = (batch.cursor.clone(), batch.excluded, batch.rejected);
+        let report = self.store().store_batch(batch, received)?;
         Ok(Json::object([
             ("source", source.as_str().into()),
             ("status", status.into()),
             ("code", code.map(PassCode::as_str).into()),
-            ("cursor", batch.cursor.into()),
+            ("cursor", cursor.into()),
             ("stored", count(report.stored)),
             ("revised", count(report.revised)),
             ("duplicate", count(report.duplicate)),
-            ("excluded", count(batch.excluded + report.excluded)),
-            ("rejected", count(batch.rejected)),
+            ("excluded", count(excluded + report.excluded)),
+            ("rejected", count(rejected)),
         ]))
     }
 
     fn rooms(&self) -> Result<Json, Refusal> {
-        let state = self.state();
-        let rooms: Vec<_> = state
-            .store
+        let store = self.store();
+        let rooms: Vec<_> = store
             .list_rooms()?
             .into_iter()
             .map(|summary| {
@@ -231,7 +208,7 @@ impl Messengers {
             .collect();
         Ok(Json::object([
             ("rooms", rooms.into()),
-            ("incomplete", state.incomplete()?),
+            ("incomplete", incomplete(&store)?),
         ]))
     }
 
@@ -251,12 +228,12 @@ impl Messengers {
             until_us: time(request, "until_us")?,
             limit: number(request, "limit", SearchQuery::default().limit, SEARCH)?,
         };
-        let state = self.state();
-        let page = state.store.search(&query)?;
+        let store = self.store();
+        let page = store.search(&query)?;
         Ok(Json::object([
             ("messages", messages(&page.messages)),
             ("more", page.more.into()),
-            ("incomplete", state.incomplete()?),
+            ("incomplete", incomplete(&store)?),
         ]))
     }
 
@@ -267,7 +244,7 @@ impl Messengers {
             .map_err(|_| invalid("message is the id of a message"))?;
         let before = number(request, "before", 5, AROUND)?;
         let after = number(request, "after", 5, AROUND)?;
-        let context = self.state().store.room_context(&uid, before, after)?;
+        let context = self.store().room_context(&uid, before, after)?;
         // An excluded message is not told apart from one that was never there.
         let context =
             context.ok_or_else(|| Refusal::new(404, "unknown_message", "no such message"))?;
@@ -279,7 +256,7 @@ impl Messengers {
     }
 
     fn exclusions(&self) -> Result<Json, Refusal> {
-        let policy = self.state().store.exclusions()?;
+        let policy = self.store().exclusions()?;
         let exclusions: Vec<_> = policy
             .exclusions()
             .map(|exclusion| match exclusion {
@@ -316,13 +293,13 @@ impl Messengers {
             Some(room) => Exclusion::Room(RoomKey::new(source, room)),
             None => Exclusion::Source(source),
         };
-        let mut state = self.state();
+        let mut store = self.store();
         let changed = if exclude {
-            state.store.exclude(exclusion.clone())?
+            store.exclude(exclusion.clone())?
         } else {
-            state.store.include(&exclusion)?
+            store.include(&exclusion)?
         };
-        let policy = state.store.exclusions()?;
+        let policy = store.exclusions()?;
         let excluded = !match &exclusion {
             Exclusion::Source(source) => policy.allows_source(source),
             Exclusion::Room(room) => policy.allows(room),
