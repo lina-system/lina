@@ -19,7 +19,7 @@ use crate::receipt::{
 pub enum Blocked {
     /// This act happened. Its receipt is the result.
     AlreadyDone,
-    /// An attempt is running, or nobody has confirmed how it ended. Neither an approval nor a
+    /// An attempt is running, nobody has confirmed how it ended, or it arrived altered. Neither an approval nor a
     /// delegation changes that.
     OutcomeUnknown,
     /// The provider does not confirm that the account belongs to the sender the act names.

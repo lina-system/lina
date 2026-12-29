@@ -4,7 +4,8 @@
 use lina_goals::sdk::{Evidence, GoalStatus, StepState};
 use lina_talk::sdk::TurnState;
 
-use crate::engine::{Card, CardState, Core, GoalRow, Turn, cause};
+use crate::digest::hex;
+use crate::engine::{Card, CardState, Core, GoalRow, Lookup, Turn, cause};
 use crate::ids::Uuid;
 use crate::json::Json;
 use crate::mask::Pieces;
@@ -175,8 +176,14 @@ impl Core {
                 self.card_item(card),
             )
         });
+        let questions = self.cards.iter().filter_map(|card| {
+            let state = question_state(card);
+            let item = self.question_item(card, card.asked_at?);
+            Some((card.changed, "todo", state, state == "waiting", item))
+        });
         let mut items: Vec<_> = goals
             .chain(cards)
+            .chain(questions)
             .filter(|(_, kind, state, on_person, _)| {
                 let ended = matches!(*state, "done" | "stopped" | "dropped");
                 filter.kind.as_deref().is_none_or(|wanted| wanted == *kind)
@@ -195,6 +202,10 @@ impl Core {
     pub(crate) fn item(&self, wanted: Uuid) -> Option<Json> {
         if let Some(card) = self.card(wanted) {
             return Some(self.card_item(&self.cards[card]));
+        }
+        if let Some(card) = self.question(wanted) {
+            let card = &self.cards[card];
+            return Some(self.question_item(card, card.asked_at?));
         }
         let goal = self.goals.iter().position(|goal| goal.id == wanted)?;
         Some(self.goal_item(goal))
@@ -333,7 +344,14 @@ impl Core {
             .filter_map(|step| {
                 let card = self.cards_of(index).filter(|c| c.step == step.id).last();
                 if let Some(card) = card {
+                    if card.state == CardState::Unknown && card.lookup == Lookup::Asked {
+                        let question = ("todo", id(card.question()));
+                        return Some(Json::object([("kind", "owner".into()), question]));
+                    }
                     let (kind, why) = match card.state {
+                        CardState::Unknown if card.lookup == Lookup::Altered => {
+                            ("held", Some("what arrived is not what the owner approved"))
+                        }
                         CardState::Open => ("owner", None),
                         CardState::Sending => ("running", None),
                         CardState::Unknown => {
@@ -367,23 +385,20 @@ impl Core {
     fn card_item(&self, card: &Card) -> Json {
         let open = card.state == CardState::Open;
         let target = card.target();
-        let line = match card.state {
-            CardState::Unknown => "It may have been sent. The receiver has to be checked.",
-            CardState::NotSent => "It was approved but did not go out.",
-            CardState::Withdrawn => "The request behind it was corrected.",
+        let line = match (&card.state, card.lookup) {
+            (CardState::Unknown, Lookup::Altered) => {
+                "What arrived is not what you approved. It is not sent again."
+            }
+            (CardState::Unknown, _) => "It may have been sent. The receiver has to be checked.",
+            (CardState::NotSent, _) => "It was approved but did not go out.",
+            (CardState::Withdrawn, _) => "The request behind it was corrected.",
             _ => "",
         };
         let answer = match card.state {
-            CardState::Open | CardState::Withdrawn => Json::Null,
-            CardState::Rejected => "reject".into(),
-            _ => "approve".into(),
+            CardState::Open | CardState::Withdrawn => None,
+            CardState::Rejected => Some("reject"),
+            _ => Some("approve"),
         };
-        let answered_by = if answer == Json::Null {
-            Json::Null
-        } else {
-            "person".into()
-        };
-        let options = || Json::from(vec!["approve".into(), "reject".into()]);
         let words = Json::object([
             ("action", "Send a message".into()),
             ("about", target.as_str().into()),
@@ -398,48 +413,30 @@ impl Core {
                 .into(),
             ),
         ]);
-        let data = Json::object([
+        let mut data = Json::object([
             ("account", card.act.account.as_str().into()),
-            ("body", card.body.as_str().into()),
+            ("body", card.mail.send.body.as_str().into()),
         ]);
-        let todo = Json::object([
-            ("options", options()),
-            ("reason", "".into()),
-            ("material", card.body.as_str().into()),
-            ("answer", answer),
-            ("note", Json::Null),
-            ("answered_by", answered_by),
-            ("answer_source", Json::Null),
-            ("opened_by", "agent".into()),
-            ("judgement", false.into()),
-            ("shown", true.into()),
-            ("went_ahead", false.into()),
-            ("endable", false.into()),
-            ("assignedAgent", Json::Null),
-            ("prepared", Json::Null),
-            (
-                "accepts",
+        if !card.mail.subject.is_empty() {
+            data = data.with("subject", card.mail.subject.as_str());
+        }
+        if !card.mail.attachments.is_empty() {
+            let files = card.mail.attachments.iter().zip(&card.act.attachments);
+            let files = files.map(|(file, approved)| {
                 Json::object([
-                    ("options", if open { options() } else { vec![].into() }),
-                    ("reason", (!open).then_some("not_open").into()),
-                ]),
-            ),
-            (
-                "reopen",
-                Json::object([
-                    ("allowed", false.into()),
-                    ("reason", "not_reopenable".into()),
-                ]),
-            ),
-            (
-                "approval",
-                Json::object([
-                    ("target", target.as_str().into()),
-                    ("code", "message_send".into()),
-                    ("data", data),
-                    ("words", words),
-                ]),
-            ),
+                    ("name", file.name.as_str().into()),
+                    ("mime", file.mime.as_str().into()),
+                    ("size", Json::Int(file.bytes.len() as i64)),
+                    ("sha256", hex(&approved.digest.0).into()),
+                ])
+            });
+            data = data.with("attachments", files.collect::<Vec<_>>());
+        }
+        let approval = Json::object([
+            ("target", target.as_str().into()),
+            ("code", "message_send".into()),
+            ("data", data),
+            ("words", words),
         ]);
         let title = format!("Send to {target}");
         self.item_base(card.id, "todo", &title, card_state(card), open)
@@ -447,7 +444,39 @@ impl Core {
             .with("detail", vec![])
             .with("line", line)
             .with("goal_id", id(self.goals[card.goal].id))
-            .with("todo", todo)
+            .with("todo", todo(open, &card.body, answer, approval))
+    }
+
+    /// Asks the owner whether a send went out that the core could not find.
+    fn question_item(&self, card: &Card, asked_at: u64) -> Json {
+        let state = question_state(card);
+        let open = state == "waiting";
+        let target = card.target();
+        let text = format!(
+            "Approve only if you found the message from {} at {target}. Nothing is sent, whatever you answer. If you reject, it stays unknown and you are not asked again.",
+            card.act.account
+        );
+        let words = Json::object([
+            ("action", "Confirm that a message was sent".into()),
+            ("about", target.as_str().into()),
+            ("command", false.into()),
+            ("beside", vec![Json::from(card.body.as_str())].into()),
+            ("text", text.as_str().into()),
+        ]);
+        let approval = Json::object([("target", target.as_str().into()), ("words", words)]);
+        let answer = match card.lookup {
+            Lookup::Unconfirmed => Some("reject"),
+            _ if state == "done" => Some("approve"),
+            _ => None,
+        };
+        let title = format!("Was the message to {target} sent?");
+        let since = if open { asked_at } else { card.changed };
+        self.item_base(card.question(), "todo", &title, state, open)
+            .with("since", seconds(since))
+            .with("detail", vec![])
+            .with("line", if open { text.as_str() } else { "" })
+            .with("goal_id", id(self.goals[card.goal].id))
+            .with("todo", todo(open, &card.body, answer, approval))
     }
 
     fn item_base(&self, of: Uuid, kind: &str, title: &str, state: &str, on_person: bool) -> Json {
@@ -474,4 +503,50 @@ fn card_state(card: &Card) -> &'static str {
         CardState::Withdrawn => "dropped",
         CardState::Rejected | CardState::Sent | CardState::NotSent => "done",
     }
+}
+
+fn question_state(card: &Card) -> &'static str {
+    match (&card.state, card.lookup) {
+        (CardState::Unknown, Lookup::Asked) => "waiting",
+        (_, Lookup::Unconfirmed) => "done",
+        (CardState::Sent, _) if card.confirmed => "done",
+        // The receiver's record answered it.
+        _ => "dropped",
+    }
+}
+
+/// What a to-do has that is answered with approve or reject.
+fn todo(open: bool, material: &str, answer: Option<&'static str>, approval: Json) -> Json {
+    let options = || Json::from(vec!["approve".into(), "reject".into()]);
+    Json::object([
+        ("options", options()),
+        ("reason", "".into()),
+        ("material", material.into()),
+        ("answer", answer.into()),
+        ("note", Json::Null),
+        ("answered_by", answer.map(|_| "person").into()),
+        ("answer_source", Json::Null),
+        ("opened_by", "agent".into()),
+        ("judgement", false.into()),
+        ("shown", true.into()),
+        ("went_ahead", false.into()),
+        ("endable", false.into()),
+        ("assignedAgent", Json::Null),
+        ("prepared", Json::Null),
+        (
+            "accepts",
+            Json::object([
+                ("options", if open { options() } else { vec![].into() }),
+                ("reason", (!open).then_some("not_open").into()),
+            ]),
+        ),
+        (
+            "reopen",
+            Json::object([
+                ("allowed", false.into()),
+                ("reason", "not_reopenable".into()),
+            ]),
+        ),
+        ("approval", approval),
+    ])
 }

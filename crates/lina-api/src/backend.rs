@@ -3,7 +3,7 @@
 //! means implementing [`RuntimeBackend`], [`StoreBackend`] and the store behind
 //! [`Channels`]; nothing above these traits changes.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::convert::Infallible;
 use std::fmt;
 use std::sync::{Arc, Condvar, Mutex};
@@ -11,12 +11,15 @@ use std::time::{Duration, Instant, SystemTime};
 
 use lina_channels::sdk as messenger;
 
+use crate::digest::sha256;
+
 /// The domain types in these traits, so an adapter needs only this crate.
 pub use crate::ids::Uuid;
 pub use lina_channels::sdk::{ChannelMessage, ChannelStore, SearchQuery, SourceId};
 pub use lina_goals::sdk::{Evidence, Step, StepId};
 pub use lina_permissions::sdk::{
-    AccountId, Accounts, Controller, Finding, OutwardAct, RecipientId, TargetId,
+    AccountId, Accounts, Attachment, ContentDigest, Controller, Finding, OutwardAct, RecipientId,
+    TargetId,
 };
 
 /// The four ways a backend call can go wrong. Each asks for another reaction.
@@ -111,6 +114,15 @@ pub enum Entry {
         result: SendResult,
         at: u64,
     },
+    /// The core stopped looking for a send whose outcome is unknown and asks the owner. Once.
+    OutcomeAsked {
+        at: u64,
+    },
+    /// The owner's answer: the send did go out, or they cannot confirm it.
+    OutcomeAnswered {
+        sent: bool,
+        at: u64,
+    },
     Alerted {
         step: AlertStep,
         at: u64,
@@ -154,6 +166,8 @@ pub enum SendResult {
     Accepted(String),
     NotSent,
     Unknown,
+    /// The receiver has it, but not as it was approved.
+    Altered,
 }
 
 /// What became of one alert to the owner's Telegram chat.
@@ -281,13 +295,59 @@ pub enum Reply {
         /// Steps that a node runs.
         jobs: Vec<JobDraft>,
     },
+    /// A [`Reply::Goal`] whose sends have a subject or files.
+    Mail {
+        text: String,
+        revises: Option<Uuid>,
+        steps: Vec<Step>,
+        sends: Vec<MailDraft>,
+        jobs: Vec<JobDraft>,
+    },
+}
+
+/// The work of a reply that is more than text.
+#[derive(Clone)]
+pub(crate) struct Plan {
+    pub(crate) revises: Option<Uuid>,
+    pub(crate) steps: Vec<Step>,
+    pub(crate) sends: Vec<MailDraft>,
+    pub(crate) jobs: Vec<JobDraft>,
 }
 
 impl Reply {
     pub fn text(&self) -> &str {
         match self {
-            Self::Text(text) | Self::Goal { text, .. } => text,
+            Self::Text(text) | Self::Goal { text, .. } | Self::Mail { text, .. } => text,
         }
+    }
+
+    pub(crate) fn into_plan(self) -> Option<Plan> {
+        let (revises, steps, sends, jobs) = match self {
+            Self::Text(_) => return None,
+            Self::Goal {
+                revises,
+                steps,
+                sends,
+                jobs,
+                ..
+            } => {
+                let sends = sends.into_iter().map(MailDraft::from).collect();
+                (revises, steps, sends, jobs)
+            }
+            Self::Mail {
+                revises,
+                steps,
+                sends,
+                jobs,
+                ..
+            } => (revises, steps, sends, jobs),
+        };
+        Some(Plan {
+            revises,
+            steps,
+            sends,
+            jobs,
+        })
     }
 }
 
@@ -301,6 +361,54 @@ pub struct SendDraft {
     pub body: String,
 }
 
+/// A send with a subject and files. Both are empty for a plain message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MailDraft {
+    pub send: SendDraft,
+    pub subject: String,
+    pub attachments: Vec<MailFile>,
+}
+
+impl From<SendDraft> for MailDraft {
+    fn from(send: SendDraft) -> Self {
+        Self {
+            send,
+            subject: String::new(),
+            attachments: vec![],
+        }
+    }
+}
+
+/// A copy of a file. What happens to the original later changes nothing about it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct MailFile {
+    pub name: String,
+    /// The media type, such as `application/pdf`.
+    pub mime: String,
+    pub bytes: Arc<[u8]>,
+}
+
+impl MailFile {
+    pub(crate) fn digest(&self) -> ContentDigest {
+        ContentDigest(sha256(&self.bytes))
+    }
+
+    pub(crate) fn approved(&self) -> Attachment {
+        Attachment {
+            name: self.name.clone(),
+            mime: self.mime.clone(),
+            digest: self.digest(),
+        }
+    }
+}
+
+impl fmt::Debug for MailFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { name, mime, bytes } = self;
+        write!(f, "MailFile({name:?}, {mime:?}, {} bytes)", bytes.len())
+    }
+}
+
 /// The step must declare no outputs, since a node returns only text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobDraft {
@@ -311,13 +419,73 @@ pub struct JobDraft {
     pub brief: String,
 }
 
-/// Exactly what the owner approved. The body matches the digest in the act.
+/// Exactly what the owner approved. The subject is in the act, and the body and the files match
+/// the digests there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApprovedSend {
     /// Stable for this attempt. Give it to a receiver that supports idempotency keys.
     pub id: Uuid,
     pub act: OutwardAct,
+    pub subject: String,
     pub body: String,
+    pub attachments: Vec<MailFile>,
+    /// When this attempt began. A receiver's record that ends before then proves nothing.
+    pub started_at: u64,
+}
+
+/// What a receiver has on record, such as a mail in the folder of sent mail.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceiverRecord {
+    pub message_id: String,
+    /// The account the record was read under.
+    pub account: AccountId,
+    pub recipients: BTreeSet<RecipientId>,
+    pub subject: String,
+    pub body: String,
+    pub attachments: Vec<MailFile>,
+}
+
+impl ApprovedSend {
+    /// The `Message-ID` this attempt goes out with, which [`ApprovedSend::compare`] looks for.
+    pub fn message_id(&self) -> String {
+        format!("<{}@lina.local>", self.id)
+    }
+
+    /// What `record` says about this attempt. Only the message id identifies it, and only the
+    /// approved content completes it. [`RuntimeBackend::find`] uses this for what it reads.
+    pub fn compare(&self, record: &ReceiverRecord) -> Finding {
+        let bare = |id: &str| id.trim().trim_matches(['<', '>']).to_owned();
+        if bare(&record.message_id) != bare(&self.message_id())
+            || record.account != self.act.account
+        {
+            return Finding::Inconclusive;
+        }
+        // Mail servers fold long headers, change line ends and add a last one.
+        let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let lines = |text: &str| text.replace("\r\n", "\n").trim_end_matches('\n').to_owned();
+        // Without parameters, which a provider adds or leaves out.
+        let kind = |mime: &str| {
+            let kind = mime.split(';').next().unwrap_or_default();
+            kind.trim().to_ascii_lowercase()
+        };
+        let files = |files: &[MailFile]| {
+            let mut files: Vec<_> = files
+                .iter()
+                .map(|file| (file.name.clone(), kind(&file.mime), file.digest()))
+                .collect();
+            files.sort();
+            files
+        };
+        let same = record.recipients == self.act.recipients
+            && words(&record.subject) == words(&self.subject)
+            && lines(&record.body) == lines(&self.body)
+            && files(&record.attachments) == files(&self.attachments);
+        if same {
+            Finding::Accepted
+        } else {
+            Finding::Altered
+        }
+    }
 }
 
 /// A goal whose steps have all reported.
@@ -343,7 +511,9 @@ pub enum StepResult {
     Send {
         step: StepId,
         target: String,
+        subject: String,
         body: String,
+        attachments: Vec<Attachment>,
     },
 }
 
@@ -363,7 +533,9 @@ pub trait RuntimeBackend: Accounts + Send + Sync {
     /// promises that nothing went out.
     fn send(&self, send: &ApprovedSend) -> Result<String, Fault>;
 
-    /// Read the receiver's record of a send whose outcome was lost. This sends nothing.
+    /// Read the receiver's record of a send whose outcome was lost. This sends nothing. The core
+    /// asks again at growing intervals and waits for each answer, so give up in good time.
+    /// `NotAccepted` allows another attempt, so it needs a complete record since `started_at`.
     fn find(&self, send: &ApprovedSend) -> Result<Finding, Fault>;
 
     /// Check the result itself, such as the files it names. What the worker says about it is no

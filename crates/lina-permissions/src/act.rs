@@ -12,6 +12,8 @@ pub struct ContentDigest(pub [u8; 32]);
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Attachment {
     pub name: String,
+    /// The media type, such as `application/pdf`.
+    pub mime: String,
     pub digest: ContentDigest,
 }
 
@@ -53,6 +55,8 @@ pub struct OutwardAct {
     pub account: AccountId,
     pub target: TargetId,
     pub recipients: BTreeSet<RecipientId>,
+    /// Empty for a message without one.
+    pub subject: String,
     /// Covers everything the person reads on the card, an amount included.
     pub body: ContentDigest,
     pub attachments: Vec<Attachment>,

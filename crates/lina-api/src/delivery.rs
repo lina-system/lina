@@ -79,6 +79,21 @@ impl LinaCoreService {
         self.apply_receipt(work, delivery, outputs)
     }
 
+    /// The owner says that a send with an unknown outcome went out.
+    pub fn confirm_send(
+        &mut self,
+        work: &mut Work,
+        delivery: &Delivery,
+        by: &Asker,
+        outputs: Outputs,
+    ) -> Result<(), WorkError> {
+        delivery.verify_run(work)?;
+        self.outbox
+            .confirm_done(by, &delivery.key, delivery.attempt)
+            .map_err(WorkError::Receipt)?;
+        self.apply_receipt(work, delivery, outputs)
+    }
+
     fn apply_receipt(
         &self,
         work: &mut Work,
@@ -102,7 +117,9 @@ impl LinaCoreService {
         let confirmed = match receipt.state() {
             ReceiptState::Done => Some(outputs),
             ReceiptState::Failed => None,
-            ReceiptState::Started | ReceiptState::Unknown => return Ok(()),
+            ReceiptState::Started | ReceiptState::Unknown | ReceiptState::Altered => {
+                return Ok(());
+            }
         };
         work.goal
             .settle(delivery.run, confirmed)
