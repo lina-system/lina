@@ -14,7 +14,7 @@ from scripts.ci import check_module_graph as mod
 
 ROOT = Path(__file__).resolve().parents[2]
 
-LIBRARIES = ("contract", "psyche-bridge", "identity", "talk", "goals", "channels", "capture", "permissions", "vault", "api")
+LIBRARIES = ("contract", "psyche-bridge", "identity", "talk", "goals", "channels", "capture", "permissions", "vault", "api", "mail")
 BINARIES = ("core", "node", "telegram")
 
 
