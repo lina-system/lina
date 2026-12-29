@@ -148,6 +148,21 @@
     "apps/lina-core": [
       "signal-hook"
     ],
+    "crates/lina-psyche-bridge": [
+      "psys-cognition",
+      "psys-contract",
+      "psys-kit",
+      "psys-model",
+      "psys-outlets",
+      "psys-permission",
+      "psys-record",
+      "psys-runtime",
+      "psys-seat-pg",
+      "psys-storage",
+      "psys-tools",
+      "psys-types",
+      "tempfile"
+    ],
     "crates/lina-mail": [
       "async-imap",
       "futures-util",

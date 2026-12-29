@@ -5,3 +5,26 @@ version.workspace = true
 edition.workspace = true
 license-file.workspace = true
 publish.workspace = true
+
+[dependencies]
+# Psyche at one checked commit. Move every `rev` and `version` together with `PSYCHE_VERSION` and `made_for` in
+# agents/product/product.yaml. No other LINA crate may link Psyche (contracts/module-graph.json).
+psys-cognition = { git = "https://github.com/thisisjun786/psyche", rev = "eb775ba4c8323247a3445e61165b89d6907c0ce1", version = "=0.0.1-alpha.1" }
+psys-contract = { git = "https://github.com/thisisjun786/psyche", rev = "eb775ba4c8323247a3445e61165b89d6907c0ce1", version = "=0.0.1-alpha.1" }
+psys-kit = { git = "https://github.com/thisisjun786/psyche", rev = "eb775ba4c8323247a3445e61165b89d6907c0ce1", version = "=0.0.1-alpha.1" }
+psys-model = { git = "https://github.com/thisisjun786/psyche", rev = "eb775ba4c8323247a3445e61165b89d6907c0ce1", version = "=0.0.1-alpha.1" }
+psys-outlets = { git = "https://github.com/thisisjun786/psyche", rev = "eb775ba4c8323247a3445e61165b89d6907c0ce1", version = "=0.0.1-alpha.1" }
+psys-permission = { git = "https://github.com/thisisjun786/psyche", rev = "eb775ba4c8323247a3445e61165b89d6907c0ce1", version = "=0.0.1-alpha.1" }
+psys-record = { git = "https://github.com/thisisjun786/psyche", rev = "eb775ba4c8323247a3445e61165b89d6907c0ce1", version = "=0.0.1-alpha.1" }
+psys-runtime = { git = "https://github.com/thisisjun786/psyche", rev = "eb775ba4c8323247a3445e61165b89d6907c0ce1", version = "=0.0.1-alpha.1" }
+psys-seat-pg = { git = "https://github.com/thisisjun786/psyche", rev = "eb775ba4c8323247a3445e61165b89d6907c0ce1", version = "=0.0.1-alpha.1" }
+psys-storage = { git = "https://github.com/thisisjun786/psyche", rev = "eb775ba4c8323247a3445e61165b89d6907c0ce1", version = "=0.0.1-alpha.1" }
+psys-tools = { git = "https://github.com/thisisjun786/psyche", rev = "eb775ba4c8323247a3445e61165b89d6907c0ce1", version = "=0.0.1-alpha.1" }
+psys-types = { git = "https://github.com/thisisjun786/psyche", rev = "eb775ba4c8323247a3445e61165b89d6907c0ce1", version = "=0.0.1-alpha.1" }
+
+[dev-dependencies]
+tempfile = "3"
+
+# Storage, the runtime and the research worker use the remaining engines in the next changes (#3110).
+[lints.cargo]
+unused_dependencies = "allow"
