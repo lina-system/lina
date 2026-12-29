@@ -6,8 +6,9 @@ server. A green app check says nothing about a conversation with a real server.
 
 The [replacement workspace](../../crates/Cargo.toml) builds separately from the root workspace.
 From `crates/`, run `cargo check --locked` and `cargo test --locked`. These cover the ten libraries
-and the three entry points under `apps/lina-*`. Each executable exits with an error until it can
-start a real service. The table below describes the original sources and tests.
+and the three entry points under `apps/lina-*`. `lina-core` and `lina-node` exit with an error
+until they can start a real service. [`lina-telegram`](../../apps/lina-telegram/README.md) runs, but no core
+offers its routes yet. The table below describes the original sources and tests.
 
 This list follows the dependencies in `5075d9bb5`, before the split. When a check runs again,
 restore it in CI and remove its entry here in the same pull request.

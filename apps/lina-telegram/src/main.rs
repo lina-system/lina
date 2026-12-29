@@ -5,8 +5,13 @@ use lina_contract::{
     AgentId, ConversationId, OnceKey,
     delivery::{DeliveryLedger, NotificationSettings, Receipt, Report, Status},
 };
-use lina_telegram::dispatch_due;
+use lina_telegram::{Bridge, dispatch_due};
+use std::path::Path;
+use std::process::ExitCode;
 use std::time::SystemTime;
+
+const USAGE: &str = "usage: lina-telegram --bot-api <http address on this machine> --bot-token-file <file> \
+--core <http address on this machine> --core-token-file <file> --owner <Telegram user id> --offset-file <file>";
 
 fn self_check() -> Result<(), &'static str> {
     let mut ledger = DeliveryLedger::default();
@@ -42,9 +47,65 @@ fn self_check() -> Result<(), &'static str> {
     Ok(())
 }
 
-fn main() -> Result<(), &'static str> {
-    if std::env::args_os().skip(1).eq(["--self-check"]) {
-        return self_check();
+fn connect(args: &[String]) -> Result<Bridge, String> {
+    let mut values = [const { None }; 6];
+    let flags = [
+        "--bot-api",
+        "--bot-token-file",
+        "--core",
+        "--core-token-file",
+        "--owner",
+        "--offset-file",
+    ];
+    for pair in args.chunks(2) {
+        let place = flags.iter().position(|flag| *flag == pair[0]);
+        match (place, pair) {
+            (Some(place), [_, value]) if values[place].is_none() => {
+                values[place] = Some(value.as_str());
+            }
+            _ => return Err(USAGE.into()),
+        }
     }
-    Err("lina-telegram is not connected yet")
+    let [
+        Some(bot_api),
+        Some(bot_token),
+        Some(core),
+        Some(core_token),
+        Some(owner),
+        Some(offset),
+    ] = values
+    else {
+        return Err(USAGE.into());
+    };
+    // Files, because arguments show in the process list.
+    let secret = |path: &str| {
+        std::fs::read_to_string(path)
+            .map(|text| text.trim().to_owned())
+            .map_err(|error| format!("cannot read {}: {error}", path))
+    };
+    Bridge::new(
+        bot_api,
+        &secret(bot_token)?,
+        core,
+        &secret(core_token)?,
+        owner.parse().map_err(|_| USAGE)?,
+        Path::new(offset),
+    )
+}
+
+fn main() -> ExitCode {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let error = if args == ["--self-check"] {
+        match self_check() {
+            Ok(()) => return ExitCode::SUCCESS,
+            Err(error) => error.to_owned(),
+        }
+    } else {
+        match connect(&args) {
+            Ok(bridge) => bridge.run().to_owned(),
+            Err(error) => format!("not connected: {error}"),
+        }
+    };
+    eprintln!("lina-telegram: {error}");
+    ExitCode::FAILURE
 }

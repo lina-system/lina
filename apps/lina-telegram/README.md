@@ -1,0 +1,33 @@
+# lina-telegram
+
+Carries one Telegram bot's messages and approval buttons between its owner and the core.
+The core keeps the ledger, the schedule, the approvals and all wording. The replacement core
+[does not offer the bridge's routes yet](../../docs/development/not-running-yet.md), so only the tests use it end to end.
+
+## Run
+
+```sh
+lina-telegram --bot-api http://127.0.0.1:8081 --bot-token-file <file> \
+  --core http://127.0.0.1:<port>/api/lina --core-token-file <file> \
+  --owner <Telegram user id> --offset-file <file>
+```
+
+- Run one process per bot, each with its own offset file. Approval ids too long for a button are kept beside it in
+  `<offset file>.approvals`. Buttons already sent need that file.
+- The bridge has no TLS and refuses an address outside this machine. It cannot call `https://api.telegram.org`.
+  Use the [local Bot API server](https://core.telegram.org/bots/api#using-a-local-bot-api-server), which speaks
+  plain HTTP, or a local proxy that adds TLS. Let either one listen only on `127.0.0.1`.
+- Only the owner's private chat counts. Updates from anyone else are dropped.
+- `lina-telegram --self-check` tests the delivery rules without a connection.
+
+## Guarantees
+
+- The offset moves on disk after the core confirms an update by returning its key. Until then the bridge asks again,
+  and later updates wait behind it.
+- Both buttons of one approval version share a once key, so only the first press the core stores counts.
+- The core reserves a send as `outcome_unknown` before handing it out. The bridge tries it once and reports
+  `received`, `not_received` or `outcome_unknown`. The core may hand out only `not_received` again.
+- Receiving, sending and button answers each have a thread, so a hanging send delays neither messages nor buttons.
+
+The [bridge module](src/bridge.rs) describes the three core routes. The [tests](tests/bridge.rs) run the built program
+against a local Bot API and core.
