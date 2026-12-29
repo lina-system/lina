@@ -72,6 +72,8 @@ pub struct Goal {
     sequence: usize,
     plans: Vec<PlanVersion>,
     runs: Vec<Run>,
+    /// Accepted reports in the order they arrived. Runs are in queue order.
+    reports: Vec<RunId>,
     states: BTreeMap<StepId, StepState>,
     incidents: BTreeMap<Access, Incident>,
     evidence: Vec<(usize, Evidence)>,
@@ -81,6 +83,7 @@ pub struct Goal {
     approvals: Vec<Approval>,
     wrong: Vec<WrongValue>,
     absorbed: Vec<u64>,
+    corrects: Option<u64>,
 }
 
 impl Goal {
@@ -104,6 +107,7 @@ impl Goal {
             sequence: 0,
             plans: vec![],
             runs: vec![],
+            reports: vec![],
             states: BTreeMap::new(),
             incidents: BTreeMap::new(),
             evidence: vec![],
@@ -113,6 +117,7 @@ impl Goal {
             approvals: vec![],
             wrong: vec![],
             absorbed: vec![],
+            corrects: None,
         };
         goal.revise(steps)?;
         Ok(goal)

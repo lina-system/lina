@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 use std::collections::BTreeMap;
 
-use crate::{Error, Goal, ending::Ending, execution::*, plan::StepId};
+use crate::{Error, Goal, GoalStatus, ending::Ending, execution::*, plan::StepId, review::*};
 
 /// All goals, including ended ones. No goal's state limits what another may do.
 #[derive(Default)]
@@ -25,11 +25,64 @@ impl Goals {
     }
 
     /// The goal that carries the work now. A correction sent to a merged goal lands here.
-    pub fn current(&mut self, mut id: u64) -> Option<&mut Goal> {
-        while let Some(Ending::Merged { into }) = self.goals.get(&id)?.ending() {
-            id = *into;
-        }
+    pub fn current(&mut self, id: u64) -> Option<&mut Goal> {
+        let id = self.survivor(id)?.id;
         self.goals.get_mut(&id)
+    }
+
+    fn survivor(&self, id: u64) -> Option<&Goal> {
+        let mut goal = self.goals.get(&id)?;
+        while let Some(Ending::Merged { into }) = goal.ending() {
+            goal = self.goals.get(into)?;
+        }
+        Some(goal)
+    }
+
+    /// Wrong values behind a finished result that no finished copy has corrected yet.
+    pub fn needs_recheck(&self, id: u64) -> impl Iterator<Item = &WrongValue> {
+        let goal = self.goals.get(&id);
+        goal.filter(|goal| goal.status() == GoalStatus::Done)
+            .into_iter()
+            .flat_map(|goal| &goal.wrong)
+            .filter(|wrong| self.copy_status(wrong) != Some(GoalStatus::Done))
+    }
+
+    fn copy_status(&self, wrong: &WrongValue) -> Option<GoalStatus> {
+        self.survivor(wrong.copy?).map(Goal::status)
+    }
+
+    /// Opens goal `copy` to correct a finished goal beside the original, which
+    /// stays as it is. Results that do not rest on a wrong value carry over.
+    pub fn correct(&mut self, agent: &str, id: u64, copy: u64) -> Result<(), Error> {
+        let original = self.goals.get(&id).ok_or(Error::UnknownGoal)?;
+        if agent != original.agent {
+            return Err(Error::WrongAgent);
+        }
+        if self.goals.contains_key(&copy) {
+            return Err(Error::DuplicateGoal);
+        }
+        if self.needs_recheck(id).next().is_none()
+            || original
+                .wrong
+                .iter()
+                .any(|w| self.copy_status(w) == Some(GoalStatus::Open))
+        {
+            return Err(Error::NotReady);
+        }
+        let open: Vec<bool> = original
+            .wrong
+            .iter()
+            .map(|w| self.copy_status(w) != Some(GoalStatus::Done))
+            .collect();
+        let corrected = original.corrected_copy(copy);
+        self.goals.insert(copy, corrected);
+        let original = self.goals.get_mut(&id).expect("found above");
+        for (wrong, open) in original.wrong.iter_mut().zip(open) {
+            if open {
+                wrong.copy = Some(copy);
+            }
+        }
+        Ok(())
     }
 
     /// Every step that can start now, whatever the other goals wait for.
@@ -77,5 +130,50 @@ impl Goal {
     /// Goals folded into this one. `Goals::get` still has their requests and history.
     pub fn absorbed(&self) -> &[u64] {
         &self.absorbed
+    }
+
+    /// The finished goal whose result this one corrects.
+    pub fn corrects(&self) -> Option<u64> {
+        self.corrects
+    }
+
+    fn corrected_copy(&self, id: u64) -> Self {
+        let own = |run: RunId| RunId { goal: id, ..run };
+        let mut runs = self.runs.clone();
+        for run in &mut runs {
+            run.id = own(run.id);
+            run.inputs
+                .values_mut()
+                .for_each(|input| *input = own(*input));
+        }
+        let mut wrong = self.wrong.clone();
+        for value in &mut wrong {
+            value.run = own(value.run);
+            value.copy = None;
+        }
+        let mut copy = Self {
+            id,
+            owner: self.owner.clone(),
+            agent: self.agent.clone(),
+            expected: self.expected.clone(),
+            ending: None,
+            offer: None,
+            sequence: 0,
+            plans: self.plans.clone(),
+            runs,
+            reports: self.reports.iter().copied().map(own).collect(),
+            states: BTreeMap::new(),
+            incidents: BTreeMap::new(),
+            evidence: vec![],
+            judgments: vec![],
+            review_start: 0,
+            deliveries: vec![],
+            approvals: vec![],
+            wrong,
+            absorbed: vec![],
+            corrects: Some(self.id),
+        };
+        copy.next_revision();
+        copy
     }
 }

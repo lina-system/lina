@@ -5,11 +5,11 @@ use crate::{Error, Goal, plan::*};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RunId {
-    goal: u64,
+    pub(crate) goal: u64,
     pub(crate) index: usize,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunState {
     Queued,
     Running,
@@ -21,7 +21,7 @@ pub enum RunState {
     Cancelled { started: bool },
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Run {
     pub id: RunId,
     pub step: StepId,
@@ -118,6 +118,19 @@ impl Goal {
     pub fn revise(&mut self, steps: Vec<Step>) -> Result<(), Error> {
         self.ensure_open()?;
         let next = PlanVersion::build(&self.plans, steps)?;
+        // A corrected copy works with the access the finished goal already had.
+        if self.corrects.is_some() {
+            let steps = self.plans.iter().flat_map(|p| &p.steps);
+            let held: BTreeSet<_> = steps.flat_map(|s| &s.needs).collect();
+            if next
+                .steps
+                .iter()
+                .flat_map(|s| &s.needs)
+                .any(|a| !held.contains(a))
+            {
+                return Err(Error::WrongAccess);
+            }
+        }
         for run in &self.runs {
             if run.state == RunState::Unknown && next.step(run.step).is_none() {
                 return Err(Error::NotReady);
@@ -137,7 +150,7 @@ impl Goal {
         Ok(())
     }
 
-    fn outputs(&self, id: RunId) -> &Outputs {
+    pub(crate) fn outputs(&self, id: RunId) -> &Outputs {
         let RunState::Reported(values) = &self.runs[id.index].state else {
             unreachable!()
         };
@@ -294,6 +307,7 @@ impl Goal {
             return Err(Error::InvalidOutput);
         }
         self.runs[id.index].state = if valid {
+            self.reports.push(id);
             RunState::Reported(outputs)
         } else {
             RunState::InvalidOutput

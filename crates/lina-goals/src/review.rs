@@ -56,7 +56,7 @@ pub struct Progress {
     pub planned: usize,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WrongValue {
     /// The revision that used the value.
     pub version: usize,
@@ -65,6 +65,8 @@ pub struct WrongValue {
     pub proof: String,
     /// Steps whose results rest on the value, starting with its own.
     pub affected: Vec<StepId>,
+    /// The goal that makes the corrected copy of a finished result.
+    pub copy: Option<u64>,
 }
 
 impl Goal {
@@ -148,7 +150,7 @@ impl Goal {
     }
 
     /// Only the owner approves, and only the current revision. A refusal keeps
-    /// that revision from completing and takes back a completion.
+    /// that revision from completing, but never reopens a finished goal.
     pub fn approve(&mut self, owner: &str, version: usize, accepted: bool) -> Result<(), Error> {
         if self.status() == GoalStatus::Stopped {
             return Err(Error::Closed);
@@ -158,10 +160,8 @@ impl Goal {
             return Err(Error::WrongAgent);
         }
         self.approvals.push(Approval { version, accepted });
-        if accepted {
+        if self.ending.is_none() {
             self.check_completion();
-        } else {
-            self.ending = None;
         }
         Ok(())
     }
@@ -201,9 +201,9 @@ impl Goal {
         }
     }
 
-    /// A value behind the current result proved wrong. A finished goal no longer
-    /// counts as done. The next revision has to redo the affected steps and pass
-    /// both checks again, and the old outputs and records stay as they were.
+    /// A value behind the current result proved wrong. An open goal redoes the
+    /// affected steps in a new revision. A finished goal stays finished and only
+    /// marks those results: `Goals::correct` makes the corrected copy.
     pub fn value_proved_wrong(
         &mut self,
         run: RunId,
@@ -221,6 +221,10 @@ impl Goal {
         if !outputs.contains_key(field) || self.state(source.step) != StepState::Reported(run) {
             return Err(Error::NotReady);
         }
+        let known = |w: &WrongValue| w.run == run && w.field == field;
+        if self.wrong.iter().any(known) {
+            return Err(Error::NotReady);
+        }
         let proof = proof.reference().ok_or(Error::Unproven)?.into();
         let tainted = self.resting_on(|id| id == run);
         let affected = self.plan().steps.iter().map(|step| step.id);
@@ -233,18 +237,18 @@ impl Goal {
             field: field.into(),
             proof,
             affected,
+            copy: None,
         });
-        self.ending = None;
-        self.plans.push(self.plan().clone());
-        self.advance();
+        if self.ending.is_none() {
+            self.next_revision();
+        }
         Ok(())
     }
 
-    /// Why the goal has to be checked again. None once a later revision is done.
-    pub fn recheck(&self) -> Option<&WrongValue> {
-        self.wrong
-            .last()
-            .filter(|_| self.status() == GoalStatus::Open)
+    /// The same plan again. Records of the last revision do not count for it.
+    pub(crate) fn next_revision(&mut self) {
+        self.plans.push(self.plan().clone());
+        self.advance();
     }
 
     pub(crate) fn is_wrong(&self, run: RunId) -> bool {

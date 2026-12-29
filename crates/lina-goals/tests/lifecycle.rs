@@ -112,6 +112,19 @@ fn an_impossible_goal_ends_with_its_proof_and_last_usable_draft() {
 }
 
 #[test]
+fn the_draft_is_the_last_one_reported_not_the_last_one_queued() {
+    let mut g = goal(1, vec![text_step(1, &[]), text_step(2, &[])]);
+    finish(&mut g, 2, text("earlier"));
+    let last = finish(&mut g, 1, text("later"));
+    g.end_unattainable("lina", "cancelled", &verified("notice"), vec![])
+        .unwrap();
+    let Some(Ending::Unattainable(end)) = g.ending() else {
+        panic!("{:?}", g.ending())
+    };
+    assert_eq!(end.draft, Some(last));
+}
+
+#[test]
 fn an_unknown_send_keeps_a_goal_from_ending_as_impossible() {
     let mut g = goal(1, vec![Step::new(1)]);
     let send = g.start(1).unwrap();
@@ -209,8 +222,10 @@ fn each_revision_keeps_its_own_delivery_verification_review_and_approval() {
     assert_eq!(g.status(), GoalStatus::Open);
     g.approve("jun", 2, true).unwrap();
     assert_eq!(g.status(), GoalStatus::Done);
+    // A later refusal is recorded without reopening the goal.
     g.approve("jun", 2, false).unwrap();
-    assert_eq!(g.status(), GoalStatus::Open);
+    assert_eq!(g.status(), GoalStatus::Done);
+    assert!(!g.record(2).approval.unwrap().accepted);
 
     let first = g.record(1);
     assert_eq!(first.delivery.unwrap().recipient, "venue");
@@ -218,57 +233,124 @@ fn each_revision_keeps_its_own_delivery_verification_review_and_approval() {
     assert!(first.review.is_none() && first.approval.unwrap().accepted);
 }
 
+/// Everything a person can already have seen of a goal.
+fn seen(goal: &Goal) -> String {
+    let steps = &goal.plan_versions().last().unwrap().steps;
+    let states: Vec<_> = steps.iter().map(|step| goal.state(step.id)).collect();
+    format!(
+        "{:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+        goal.ending(),
+        goal.plan_versions(),
+        goal.runs(),
+        states,
+        goal.record(1),
+        goal.progress(),
+        goal.judgments(),
+    )
+}
+
 #[test]
-fn a_wrong_value_sends_a_done_goal_back_for_a_new_check() {
-    let mut g = goal(1, vec![text_step(1, &[]), text_step(2, &[1]), Step::new(3)]);
+fn a_wrong_value_gets_a_corrected_copy_and_never_reopens_the_finished_goal() {
+    let need = Access::Login("shop".into());
+    let mut source = text_step(1, &[]);
+    source.needs.push(need.clone());
+    let mut g = goal(
+        1,
+        vec![source.clone(), text_step(2, &[1]), text_step(3, &[])],
+    );
     let price = finish(&mut g, 1, text("10"));
-    let guide = finish(&mut g, 2, text("costs 10"));
-    let unrelated = finish(&mut g, 3, Outputs::new());
+    finish(&mut g, 2, text("costs 10"));
+    finish(&mut g, 3, text("map"));
     complete(&mut g);
-    for proof in [Evidence::Missing, Evidence::Unreadable] {
+    g.record_delivery(1, "venue", verified("receipt")).unwrap();
+    let before = seen(&g);
+    let mut goals = Goals::default();
+    goals.open(g).unwrap();
+    let mut unrelated = goal(2, vec![Step::new(1)]);
+    finish(&mut unrelated, 1, Outputs::new());
+    complete(&mut unrelated);
+    let unrelated_before = seen(&unrelated);
+    goals.open(unrelated).unwrap();
+
+    assert_eq!(goals.correct("lina", 1, 5), Err(Error::NotReady));
+    let original = goals.current(1).unwrap();
+    for (field, proof, error) in [
+        ("text", Evidence::Missing, Error::Unproven),
+        ("text", Evidence::Unreadable, Error::Unproven),
+        ("other", verified("price list"), Error::NotReady),
+    ] {
         assert_eq!(
-            g.value_proved_wrong(price, "text", &proof),
-            Err(Error::Unproven)
+            original.value_proved_wrong(price, field, &proof),
+            Err(error)
         );
     }
+    original
+        .value_proved_wrong(price, "text", &verified("price list"))
+        .unwrap();
     assert!(
-        g.value_proved_wrong(price, "other", &verified("list"))
+        original
+            .value_proved_wrong(price, "text", &verified("again"))
             .is_err()
     );
-    assert_eq!(g.status(), GoalStatus::Done);
+    assert_eq!(original.revise(vec![source.clone()]), Err(Error::Closed));
+    let marked: Vec<_> = goals.needs_recheck(1).collect();
+    assert_eq!(marked.len(), 1);
+    assert_eq!((marked[0].version, marked[0].run), (1, price));
+    assert_eq!(marked[0].proof, "price list");
+    assert_eq!(marked[0].affected, [1, 2]);
+    assert!(goals.needs_recheck(2).next().is_none());
 
+    assert_eq!(goals.correct("worker", 1, 5), Err(Error::WrongAgent));
+    assert_eq!(goals.correct("lina", 1, 2), Err(Error::DuplicateGoal));
+    goals.correct("lina", 1, 5).unwrap();
+    assert_eq!(goals.correct("lina", 1, 6), Err(Error::NotReady));
+
+    // Only the affected steps run again, on request and with the access already held.
+    let copy = goals.current(5).unwrap();
+    assert_eq!(
+        (copy.corrects(), copy.status()),
+        (Some(1), GoalStatus::Open)
+    );
+    assert!(matches!(copy.state(3), StepState::Reported(_)));
+    assert_eq!(copy.judge("lina", 2, true), Err(Error::NotReviewable));
+    assert_eq!(copy.retry(1, Retry::Automatic), Err(Error::NotReady));
+    let mut wider = Step::new(9);
+    wider.needs.push(Access::Login("bank".into()));
+    let mut steps = vec![source, text_step(2, &[1]), text_step(3, &[]), wider];
+    assert_eq!(copy.revise(steps.clone()), Err(Error::WrongAccess));
+    steps[3].needs = vec![need];
+    copy.revise(steps).unwrap();
+    finish(copy, 9, Outputs::new());
+    copy.retry(1, Retry::Requested).unwrap();
+    finish(copy, 1, text("12"));
+    assert_eq!(copy.state(2), StepState::NeedsReview);
+    copy.retry(2, Retry::Requested).unwrap();
+    finish(copy, 2, text("costs 12"));
+    assert_eq!(copy.status(), GoalStatus::Open);
+    assert_eq!(goals.needs_recheck(1).count(), 1);
+    complete(goals.current(5).unwrap());
+    assert_eq!(goals.get(5).unwrap().status(), GoalStatus::Done);
+
+    assert!(goals.needs_recheck(1).next().is_none());
+    let original = goals.get(1).unwrap();
+    assert_eq!(original.status(), GoalStatus::Done);
+    assert_eq!(original.wrong_values()[0].copy, Some(5));
+    assert_eq!(seen(original), before);
+    assert_eq!(seen(goals.get(2).unwrap()), unrelated_before);
+}
+
+#[test]
+fn a_wrong_value_in_an_open_goal_needs_a_new_revision() {
+    let mut g = goal(1, vec![text_step(1, &[])]);
+    let price = finish(&mut g, 1, text("10"));
+    g.record_evidence(1, verified("file check")).unwrap();
     g.value_proved_wrong(price, "text", &verified("price list"))
         .unwrap();
-    assert_eq!(g.status(), GoalStatus::Open);
-    let found = g.recheck().unwrap();
-    assert_eq!((found.version, found.run), (1, price));
-    assert_eq!(
-        (found.proof.as_str(), &found.affected[..]),
-        ("price list", &[1, 2][..])
-    );
-    assert_eq!(g.progress().verified, 0);
-    assert_eq!(g.state(3), StepState::Reported(unrelated));
-    assert_eq!(g.judge("lina", 2, true), Err(Error::NotReviewable));
-
-    // Nothing repeats without a request, and the old output stays beside the new one.
-    assert_eq!(g.state(1), StepState::NeedsReview);
-    assert_eq!(g.retry(1, Retry::Automatic), Err(Error::NotReady));
+    assert_eq!(g.judge("lina", 1, true), Err(Error::NotReviewable));
     g.retry(1, Retry::Requested).unwrap();
     finish(&mut g, 1, text("12"));
-    assert_eq!(g.state(2), StepState::NeedsReview);
-    g.retry(2, Retry::Requested).unwrap();
-    finish(&mut g, 2, text("costs 12"));
-    assert_eq!(
-        g.run(guide).unwrap().state,
-        RunState::Reported(text("costs 10"))
-    );
+    g.judge("lina", 2, true).unwrap();
     assert_eq!(g.status(), GoalStatus::Open);
-    complete(&mut g);
+    g.record_evidence(2, verified("file check")).unwrap();
     assert_eq!(g.status(), GoalStatus::Done);
-    assert!(g.recheck().is_none());
-    assert_eq!(g.wrong_values().len(), 1);
-    assert_eq!(
-        g.value_proved_wrong(price, "text", &verified("again")),
-        Err(Error::NotReady)
-    );
 }

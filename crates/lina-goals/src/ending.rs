@@ -63,14 +63,15 @@ impl Goal {
             return Err(Error::NotReady);
         }
         let unusable = self.resting_on(|id| self.is_wrong(id));
-        let draft = self.runs.iter().rev().find(|r| {
-            matches!(&r.state, RunState::Reported(o) if !o.is_empty()) && !unusable[r.id.index]
-        });
+        let draft = self.reports.iter().rev().copied();
+        let draft = draft
+            .filter(|id| !unusable[id.index])
+            .find(|&id| !self.outputs(id).is_empty());
         self.close(Ending::Unattainable(Unattainable {
             reason: reason.into(),
             proof: proof.into(),
             alternatives,
-            draft: draft.map(|r| r.id),
+            draft,
         }));
         Ok(())
     }
