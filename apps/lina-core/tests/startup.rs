@@ -190,7 +190,7 @@ fn mail_needs_a_permission_and_a_private_account_file_before_anything_starts() {
     let account = dir.join("mail.json");
     let host = r#"{"host": "127.0.0.1", "port": 9, "tls": "none"}"#;
     let good = format!(
-        r#"{{"sender": "owner@example.com", "username": "owner", "password": "abcd efgh", "smtp": {host}, "imap": {host}}}"#
+        r#"{{"sender": "owner@example", "username": "owner", "password": "abcd efgh", "smtp": {host}, "imap": {host}}}"#
     );
     let config = dir.join("core.conf");
     let rejected = |settings: &str, text: &str, mode: u32, reason: &str| {

@@ -399,12 +399,12 @@ mod tests {
 
     #[test]
     fn a_question_about_a_lost_answer_does_not_look_like_a_new_send() {
-        let question = r#"{"title": "Was the message to mail: a@example.org sent?",
-            "todo": {"approval": {"target": "mail: a@example.org", "words": {"text": "Approve only if you found it."}}}}"#;
+        let question = r#"{"title": "Was the message to mail: a@example sent?",
+            "todo": {"approval": {"target": "mail: a@example", "words": {"text": "Approve only if you found it."}}}}"#;
         let shown = describe(&Json::parse(question).unwrap());
         assert_eq!(
             shown,
-            "Was the message to mail: a@example.org sent?\n   Approve only if you found it."
+            "Was the message to mail: a@example sent?\n   Approve only if you found it."
         );
     }
 }

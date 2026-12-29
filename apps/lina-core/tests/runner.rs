@@ -81,7 +81,7 @@ impl Home {
         let account = self.folder.join("mail.json");
         let host = |port| format!(r#"{{"host":"127.0.0.1","port":{port},"tls":"none"}}"#);
         let text = format!(
-            r#"{{"sender":"owner@example.com","username":"owner","password":"{}","smtp":{},"imap":{}}}"#,
+            r#"{{"sender":"owner@example","username":"owner","password":"{}","smtp":{},"imap":{}}}"#,
             PASSWORD.replace('"', "\\\""),
             host(provider.smtp),
             host(provider.imap),
@@ -440,16 +440,16 @@ fn a_mail_goes_out_once_and_only_after_the_approval() {
     let home = Home::new("mail");
     let provider = home.mail();
     let core = home.up();
-    let warning = core.process.read("owner@example.com");
+    let warning = core.process.read("owner@example");
     assert!(warning.contains("twice after a restart"), "{warning}");
     let token = home.token();
     let mut chat = home.chat(&core);
 
     for line in [
-        "mail team@example.org",
-        "mail team@example.org The guide",
+        "mail team@example",
+        "mail team@example The guide",
         "mail nobody The guide / Here it is.",
-        "mail team@example.org / Here it is.",
+        "mail team@example / Here it is.",
     ] {
         chat.enter(line);
         chat.read("mail ADDRESS SUBJECT / BODY");
@@ -458,10 +458,10 @@ fn a_mail_goes_out_once_and_only_after_the_approval() {
     chat.read("No active goals.");
 
     // Asked in the terminal, approved in Telegram.
-    chat.enter("mail team@example.org The guide / Here it is / as promised.");
+    chat.enter("mail team@example The guide / Here it is / as promised.");
     chat.read("Something waits for your approval");
     chat.enter("/approvals");
-    chat.read("1. Send from owner@example.com to mail: team@example.org");
+    chat.read("1. Send from owner@example to mail: team@example");
     chat.read("Subject: The guide");
     chat.read("\"Here it is / as promised.\"");
     let (request, _) = home.telegram.shown("Subject: The guide");
@@ -470,29 +470,25 @@ fn a_mail_goes_out_once_and_only_after_the_approval() {
     home.telegram.presses(60, &approve);
     home.telegram.presses(61, &approve);
     home.telegram.passes(61);
-    let title = "mail team@example.org The guide / Here it is / as promised.";
+    let title = "mail team@example The guide / Here it is / as promised.";
     core.goal(&token, title, "done");
     wait("the answers to both presses", || {
         home.telegram.seen().notices.len() == 2
     });
     provider.with(|state| {
-        assert_eq!(state.recipients, ["RCPT TO:<team@example.org>"]);
+        assert_eq!(state.recipients, ["RCPT TO:<team@example>"]);
         let mail = String::from_utf8(state.received[0].clone()).unwrap();
         assert!(mail.contains("Subject: The guide\r\n"), "{mail}");
         assert!(mail.contains("\r\n\r\nHere it is / as promised."), "{mail}");
     });
 
-    chat.enter("mail team@example.org Another / No thanks.");
+    chat.enter("mail team@example Another / No thanks.");
     chat.read("Something waits for your approval");
     chat.enter("/approvals");
     chat.read("Subject: Another");
     chat.enter("/reject 1");
     chat.read("Rejected. Nothing was sent.");
-    core.goal(
-        &token,
-        "mail team@example.org Another / No thanks.",
-        "stuck",
-    );
+    core.goal(&token, "mail team@example Another / No thanks.", "stuck");
 
     // The account of the demo still sends nothing real.
     chat.enter("send see you at nine");
@@ -520,7 +516,7 @@ fn a_mail_whose_answer_was_lost_stays_unknown_and_is_not_sent_again() {
     let core = home.up();
     let token = home.token();
     let mut chat = home.chat(&core);
-    let line = "mail team@example.org The guide / Here it is.";
+    let line = "mail team@example The guide / Here it is.";
     chat.enter(line);
     chat.read("Something waits for your approval");
     chat.enter("/approvals");

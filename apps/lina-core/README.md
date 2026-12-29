@@ -82,7 +82,7 @@ Connects one mail account, so that an approved mail really goes out. Without thi
 goes out twice. Look into your folder of sent mail first. The start prints this warning too.
 
 Write `mail ADDRESS SUBJECT / BODY` in the terminal or in Telegram, for example
-`mail team@example.org The guide / Here it is.` It waits for your approval, which shows the sender, the recipient, the
+`mail team@example The guide / Here it is.` It waits for your approval, which shows the sender, the recipient, the
 subject and the body. When the answer of the server is lost, the outcome stays unknown. The core then does not send
 again but looks in the folder of sent mail for ten minutes and after that asks you
 ([what a result means](../../crates/lina-mail/README.md#what-a-result-means)). `send TEXT` stays a pretended send.
