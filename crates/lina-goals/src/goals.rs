@@ -44,7 +44,14 @@ impl Goals {
         goal.filter(|goal| goal.status() == GoalStatus::Done)
             .into_iter()
             .flat_map(|goal| &goal.wrong)
-            .filter(|wrong| self.copy_status(wrong) != Some(GoalStatus::Done))
+            .filter(move |wrong| goal.is_some_and(|goal| self.is_uncorrected(goal, wrong)))
+    }
+
+    /// The result still uses the value. A rerun in the goal itself or a finished copy ends that.
+    fn is_uncorrected(&self, goal: &Goal, wrong: &WrongValue) -> bool {
+        let used = goal.runs[wrong.run.index].step;
+        goal.state(used) == StepState::Reported(wrong.run)
+            && self.copy_status(wrong) != Some(GoalStatus::Done)
     }
 
     fn copy_status(&self, wrong: &WrongValue) -> Option<GoalStatus> {
@@ -72,7 +79,7 @@ impl Goals {
         let open: Vec<bool> = original
             .wrong
             .iter()
-            .map(|w| self.copy_status(w) != Some(GoalStatus::Done))
+            .map(|w| self.is_uncorrected(original, w))
             .collect();
         let corrected = original.corrected_copy(copy);
         self.goals.insert(copy, corrected);

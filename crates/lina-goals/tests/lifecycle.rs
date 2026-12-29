@@ -331,7 +331,10 @@ fn a_wrong_value_gets_a_corrected_copy_and_never_reopens_the_finished_goal() {
     complete(goals.current(5).unwrap());
     assert_eq!(goals.get(5).unwrap().status(), GoalStatus::Done);
 
-    assert!(goals.needs_recheck(1).next().is_none());
+    for id in [1, 5] {
+        assert!(goals.needs_recheck(id).next().is_none());
+        assert_eq!(goals.correct("lina", id, 7), Err(Error::NotReady));
+    }
     let original = goals.get(1).unwrap();
     assert_eq!(original.status(), GoalStatus::Done);
     assert_eq!(original.wrong_values()[0].copy, Some(5));
@@ -353,4 +356,7 @@ fn a_wrong_value_in_an_open_goal_needs_a_new_revision() {
     assert_eq!(g.status(), GoalStatus::Open);
     g.record_evidence(2, verified("file check")).unwrap();
     assert_eq!(g.status(), GoalStatus::Done);
+    let mut goals = Goals::default();
+    goals.open(g).unwrap();
+    assert!(goals.needs_recheck(1).next().is_none());
 }
