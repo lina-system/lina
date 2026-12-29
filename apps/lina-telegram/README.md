@@ -7,7 +7,7 @@ offers the bridge's routes only in its [local demo](../../docs/development/not-r
 ## Run
 
 ```sh
-lina-telegram --bot-api http://127.0.0.1:8081 --bot-token-file <file> \
+lina-telegram --bot-token-file <file> \
   --core http://127.0.0.1:<port>/api/lina --core-token-file <file> \
   --owner <Telegram user id> --offset-file <file> \
   --language ko --utc-offset +09:00
@@ -15,9 +15,10 @@ lina-telegram --bot-api http://127.0.0.1:8081 --bot-token-file <file> \
 
 - Run one process per bot, each with its own offset file. Approval ids too long for a button are kept beside it in
   `<offset file>.approvals`. Buttons already sent need that file.
-- The bridge has no TLS and refuses an address outside this machine. It cannot call `https://api.telegram.org`.
-  Use the [local Bot API server](https://core.telegram.org/bots/api), which speaks
-  plain HTTP, or a local proxy that adds TLS. Let either one listen only on `127.0.0.1`.
+- The bridge calls `https://api.telegram.org` directly and checks its certificate against the root certificates built
+  into the program. It looks the name up for each connection, so it can start offline.
+- `--bot-api` names another server, such as a [local Bot API server](https://core.telegram.org/bots/api#using-a-local-bot-api-server).
+  An `http://` address must be on this machine. The core's address must be `http://` on this machine.
 - Only the owner's private chat counts. Updates from anyone else are dropped.
 - Approvals, notices, command answers and the core's own alerts, such as a failed reply or finished work, are in Korean
   ([list](src/words.rs)). `--language en` shows them in English.
@@ -53,6 +54,8 @@ The answer goes to Telegram once, without link previews, and is not kept in the 
 - Both buttons of one approval version share a once key, so only the first press the core stores counts.
 - The core reserves a send as `outcome_unknown` before handing it out. The bridge tries it once and reports
   `received`, `not_received` or `outcome_unknown`. The core may hand out only `not_received` again.
+- A send that fails before the TLS connection is verified is `not_received`. Once the request began to leave, a cut or
+  a timeout is `outcome_unknown`, so nothing is sent twice.
 - The buttons go away only after the core says that the approval is closed. They stay when it is still open or the
   core does not answer.
 - The bridge sends every message that the core hands out. Silence it with the notification settings of Telegram or your device.
