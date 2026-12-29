@@ -175,13 +175,14 @@
       "id": "first-release",
       "version": "0.0.1",
       "label": "첫 출시",
-      "note": "0.0.1에 필요한 일. 출시 관문 네 단계(#3028~#3031)가 완료를 확인한다.",
+      "note": "0.0.1 웹 없는 첫 실구동(리나 1명 · 텔레그램 + 터미널). 대화·기억·목표·전용 승인 버튼·알림에 집중한다.",
       "github_milestone": "First release"
     },
     {
       "id": "next",
+      "version": "0.1.0",
       "label": "다음",
-      "note": "첫 출시에 이어서 하는 일. 버전은 정하지 않았다.",
+      "note": "0.1.0 정식 출시. 웹 앱·웹 푸시, 아홉 에이전트, 자기 수리, 컨테이너 격리, 데스크 도구와 관문 네 단계(#3028~#3031)를 포함한다.",
       "github_milestone": "Next"
     },
     {
@@ -214,7 +215,7 @@
       ],
       "status": "in_progress",
       "dialogue": "aligned",
-      "scene": "빈 저장소에서 서버를 시작하고 앱으로 보낸 첫 질문과 답을 다시 연 대화에서 확인한다.",
+      "scene": "빈 저장소에서 서버를 시작하고 터미널로 보낸 첫 질문과 답을 다시 연 대화에서 확인한다.",
       "must_keep": [
         "프시케의 정해진 버전에 실행과 기억, 세계, 저장과 마스킹을 맡긴다.",
         "리나 코어가 사람과 에이전트를 식별하고 작업을 허가하며 확인한 결과를 기록한다.",
@@ -245,7 +246,7 @@
       ],
       "ignore_paths": [],
       "done_when": [
-        "빈 데이터베이스에서 리나 코어가 시작되고 웹에서 보낸 질문에 답이 한 번 표시된다. (test)",
+        "빈 데이터베이스에서 리나 코어가 시작되고 텔레그램이나 터미널에서 보낸 질문에 답이 한 번 표시된다. (test)",
         "서버를 다시 시작하고 같은 대화를 열면 질문과 답이 한 쌍만 남아 있다. (test)"
       ],
       "issues": [
@@ -830,10 +831,10 @@
     {
       "id": "core/correction-and-forget",
       "kind": "mechanism",
-      "tier": "P0",
+      "tier": "P1",
       "engine": "work",
       "title": "정정과 잊기가 딸린 일까지 닿기",
-      "milestone": "first-release",
+      "milestone": "next",
       "refs": [
         "paper"
       ],
@@ -842,18 +843,18 @@
         "0004"
       ],
       "status": "in_progress",
-      "dialogue": "needed",
-      "scene": "마감이 18일에서 21일로 바뀌었다고 말하면 묶인 할 일과 알림만 한 번 옮겨진다. 잊어 달라고 한 말은 할 일과 장부에서도 사라진다.",
+      "dialogue": "aligned",
+      "scene": "마감이 18일에서 21일로 바뀌었다고 말하면 묶인 할 일과 알림만 한 번 옮겨진다. 잊어 달라고 하면 모델이 관련 기록을 찾아 정리한다.",
       "must_keep": [
         "정정은 묶인 일만 옮기고 사용자가 따로 고친 값은 지킨다.",
-        "잊기는 원문이 있는 영역에서 시작해 리나의 할 일, 장부, 메모까지 한 번에 지운다.",
+        "잊기는 시스템 강제 연쇄 삭제 대신 모델이 관련 기억과 항목을 적절히 찾아 지우는 수준으로 처리한다.",
         "정정이 여러 목표에 닿으면 목표마다 실제 상태를 보인다. 이미 보낸 보고는 덮어쓰지 않는다."
       ],
       "not_enough": [
-        "대화에서만 지우고 할 일이나 장부에 같은 말이 남아 있는데 잊었다고 답한다.",
+        "잊어 달라는 요청을 받고도 모델이 아무 기록도 정리하지 않고 지웠다고 답한다.",
         "날짜를 정정하면서 사용자가 따로 고친 할 일까지 덮어쓴다."
       ],
-      "current_gap": "새 규칙은 잊은 수집 원문에 근거한 승인만 메모리에서 철회한다. 할 일, 요청 장부와 분류 메모에는 잊은 말이 남는다. 날짜를 정정해도 묶인 할 일과 알림을 옮기지 않는다.",
+      "current_gap": "강제 연쇄 삭제 규칙은 제품 전체에서 격하했다. 날짜 정정 시 묶인 할 일·알림 이동과 모델의 관련 기록 정리 흐름 연결이 남았다.",
       "evidence": [
         "paper-v01-correction",
         "tech-psyche-storage"
@@ -869,7 +870,7 @@
       ],
       "ignore_paths": [],
       "done_when": [
-        "잊은 문장을 할 일, 요청 장부, 숨은 메모와 검색에서 찾으면 한 건도 없다. (test)",
+        "잊어 달라고 요청하면 모델이 관련 기억과 항목을 찾아 정리하고 결과를 답한다. (test)",
         "날짜를 정정하면 묶인 할 일과 알림이 한 번 옮겨지고 옛 알림은 어느 경로로도 나가지 않는다. (test)"
       ],
       "issues": [
@@ -1082,7 +1083,7 @@
       "tier": "P0",
       "engine": "work",
       "title": "리나가 고친 코드를 GitHub에 합치기",
-      "milestone": "first-release",
+      "milestone": "next",
       "refs": [],
       "adrs": [
         "0013",
@@ -1183,7 +1184,7 @@
       "tier": "P1",
       "engine": "agents",
       "title": "아홉 에이전트의 담당과 말투",
-      "milestone": "first-release",
+      "milestone": "next",
       "refs": [
         "paper"
       ],
@@ -1246,7 +1247,7 @@
       "tier": "P1",
       "engine": "apps",
       "title": "다시 열어도 남는 내 초안",
-      "milestone": "first-release",
+      "milestone": "next",
       "refs": [
         "paper"
       ],
@@ -1350,7 +1351,7 @@
       "tier": "P1",
       "engine": "apps",
       "title": "휴대폰에서 ‘나’와 ‘설정’의 자리",
-      "milestone": "first-release",
+      "milestone": "next",
       "refs": [
         "paper"
       ],
@@ -1594,7 +1595,7 @@
       "tier": "P1",
       "engine": "apps",
       "title": "기다리는 일과 화면 여정",
-      "milestone": "first-release",
+      "milestone": "next",
       "refs": [
         "paper"
       ],
@@ -1662,7 +1663,7 @@
       "tier": "P2",
       "engine": "apps",
       "title": "데스크의 도구와 함께 보는 자료",
-      "milestone": "first-release",
+      "milestone": "next",
       "refs": [
         "paper"
       ],
@@ -1933,7 +1934,7 @@
       "tier": "P1",
       "engine": "services",
       "title": "작업에 맞는 실행 공간과 격리",
-      "milestone": "first-release",
+      "milestone": "next",
       "refs": [
         "paper"
       ],
@@ -2290,7 +2291,7 @@
       "tier": "P0",
       "engine": "pillars",
       "title": "0.1.0 출시 관문 네 단계",
-      "milestone": "first-release",
+      "milestone": "next",
       "refs": [],
       "adrs": [
         "0031"

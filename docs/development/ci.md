@@ -198,7 +198,13 @@ the local crates it may use, including build, test, optional and platform-specif
 The node and Telegram bridge depend only on `lina-contract`. Each domain exposes its SDK to
 `lina-api` and cannot import another domain. The core assembles the API and the Psyche bridge.
 
-`scripts/ci/check_domain_boundaries.py` checks production code under `core/src/<domain>` against the [architecture](../ARCHITECTURE.md#shared-contracts).
+`scripts/ci/check_domain_boundaries.py` checks SQL files and Rust string literals in the replacement
+crates. Only the owning crate may name a `lina_<domain>` schema. The bridge can declare the names in
+`crates/lina-psyche-bridge/src/schema.rs`. Queries there still follow the same ownership rules.
+The checker also looks up unqualified table names in the historical inventory, preferring local
+tables and respecting names defined by a query's `WITH` clause.
+
+The same script checks production code under `core/src/<domain>` against the [architecture](../ARCHITECTURE.md#shared-contracts).
 
 - **Directions.** Direct `crate::<domain>` references follow the allowed arrows. `talk` uses `goals`, `memory`, `world`, `permissions` and `channels`. `goals` uses `memory`, `world` and `permissions`. `memory` uses `permissions`, `channels` and `capture`. `world` uses `permissions` because every risky call passes `permissions` first. `channels` uses `talk`, `memory` and `permissions`. `capture` uses `memory` and `permissions`.
 - **Imports.** Memory may also use `talk::records` and goals may use `talk::goals`. Node code can use only the `lina_core` paths in `NODE_API`.
