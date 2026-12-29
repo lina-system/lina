@@ -105,6 +105,7 @@ public enum Transport {
         switch action {
         case "screen.next": return 30
         case "screenshot", "screen.text": return 18
+        case ChannelPlugin.actionName: return ChannelPlugin.actionTimeout + 3
         default: return 13
         }
     }

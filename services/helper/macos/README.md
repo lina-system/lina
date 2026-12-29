@@ -34,6 +34,7 @@ In a sandbox that blocks SwiftPM sandboxing, pass `SWIFT_FLAGS=--disable-sandbox
   - `observe`: `status`, `permissions`, `cua.status`, `screenshot` (`timeout_s: 15`), `ax.tree` (`max_depth: 8`, `max_nodes: 2000`).
   - `operate`: adds `cua.restart`, `cua.lease`, and `cua.release` (`app/Resources/PolicyProfiles.json`) and supervises the bundled `cua-driver` child.
   - `channels.read` (explicit read-only permission) lets the helper read a local copy of the macOS Messages store every 10 minutes. It sends new iMessage, RCS and SMS messages to `POST /api/lina/channels/intake`, including SMS sign-in codes even in chats where the owner never replied. Rooms the owner left out are skipped. The helper reports every pass, including empty passes and failures such as `grant_refused`. Granting `{"actions": {"channels.read": {}}}` alone leaves `screenshot`, `ax.tree` and `cua.*` disabled.
+  - `channels.pull` (explicit read-only permission) answers [the channel plugin](#channel-plugin). It is separate from `channels.read` because it returns message text to `lina-helperctl`, which any program of the same user can start.
   - `screen.next`, `screen.outline`, `screen.values`, `screen.text` (explicit permission, in no built-in profile): grants [reading the window in front](#reading-the-window-in-front). Grant all four with `{"actions": {"screen.next": {}, "screen.outline": {}, "screen.values": {}, "screen.text": {}}}`; this allows nothing else.
   - `capture.typed_text`, `capture.app_switches`, `capture.clicks`, `capture.clipboard` (explicit, one per stream): allow activity capture. Other callers can switch a stream off and use `capture.pause`; only the owner, in the menu bar item, can switch one on or end a pause. Nothing is collected until the core's capture transport is connected; see [docs/capture.md](docs/capture.md).
 - **Sockets.** `helper.sock`, `cua.sock` and `cua-daemon.sock` live in `$(getconf DARWIN_USER_CACHE_DIR)app.lina-os.helper`, a short per-user folder with mode `0700`. With `LINA_HELPER_HOME` set they live in its `run/` folder. macOS allows 103 bytes for a socket path; the helper and `lina-helperctl` fail with a message that says so when a path is longer. `lina-helperctl cua.status` prints the paths of `cua.sock` and `cua-daemon.sock`.
@@ -59,6 +60,25 @@ lina-helperctl cua.status
 lina-helperctl cua.lease --json '{"holder":"worker-1","ttl_s":300}'
 lina-helperctl cua.release --json '{"holder":"worker-1"}'
 ```
+
+## Channel plugin
+
+`lina-helperctl channel-plugin` is a [collector plugin](../../../crates/lina-channels/README.md#collector-plugins) for macOS Messages (iMessage, RCS and SMS). The core starts it for each pass, writes one request to its standard input and reads one batch. The core decides when to read, keeps the cursor and names the excluded rooms. The command relays the request to the helper app over the local socket, so only the signed app needs Full Disk Access. It needs no environment variables, and the policy `{"actions":{"channels.pull":{}}}`.
+
+- **Cursor.** Treat it as opaque. Store it only together with the messages of its batch. The helper keeps no state for these reads.
+- **Edits and unsent messages.** They come again with `edited_us`, once per change. An unsent message has an empty `body`. A change that reaches this Mac more than 7 days after it was made is missed. So is a late change when more than 256 newer ones were read since.
+- **Limits.** A batch ends after about 8 MiB or 5,000 messages, and the next pass goes on from the cursor. A message that would exceed the 1 MiB of a line is cut and ends in `... [truncated]`. The request has to fit in the 64 KiB of the socket, excluded rooms included. A longer one fails and nothing is read.
+- **Excluded rooms.** They are left out in the query. After a room is let in again, only what arrives from then on is read.
+- **Left out.** Reactions, votes and group events, because version 1 of the contract has no field for them.
+
+| `status` | `code` | Reason |
+| --- | --- | --- |
+| `partial` | `unreadable` | A message without text the helper can decode was skipped. |
+| `failed` | `grant_refused` | The policy lacks `channels.pull`, the app lacks Full Disk Access, or the app refused the command's signature. |
+| `failed` | `unavailable` | The helper does not run, is busy or took over 60 s, or the store is missing or cannot be read. |
+| `failed` | `bad_request` | The cursor is not one of this version, or the request is too long. |
+
+A request that is not version 1 or names no `excluded_rooms` gets no batch, only an error on standard error and exit code 1.
 
 ## Bundled `cua-driver`
 
