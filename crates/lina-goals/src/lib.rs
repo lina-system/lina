@@ -1,20 +1,28 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! Goals, recurring work and routines.
 
+mod ending;
 mod execution;
+mod goals;
 mod plan;
+mod review;
 mod routines;
 
 /// Public operations available to the app API.
 pub mod sdk {
+    pub use crate::ending::*;
     pub use crate::execution::*;
+    pub use crate::goals::*;
     pub use crate::plan::*;
+    pub use crate::review::*;
     pub use crate::routines::*;
-    pub use crate::{Error, Evidence, Goal, GoalStatus, Handoff, Judgment};
+    pub use crate::{Error, Goal, GoalStatus, Handoff};
 }
 
+use ending::*;
 use execution::*;
 use plan::*;
+use review::*;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,9 +35,16 @@ pub enum Error {
     StaleHandoff,
     WrongAgent,
     NotReviewable,
+    /// The core has not confirmed the claim. A missing or unreadable source proves nothing.
+    Unproven,
+    UnknownGoal,
+    DuplicateGoal,
+    /// Both goals already dispatched work, so folding one could repeat it.
+    BothStarted,
     Closed,
 }
 
+/// The coarse state. `Goal::ending` tells the reasons for stopping apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GoalStatus {
     Open,
@@ -47,26 +62,12 @@ pub struct Handoff {
     sequence: usize,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum Evidence {
-    Verified(String),
-    Missing,
-    Unreadable,
-}
-
-#[derive(Debug)]
-pub struct Judgment {
-    pub version: usize,
-    pub agent: String,
-    pub accepted: bool,
-}
-
 pub struct Goal {
     id: u64,
     owner: String,
     agent: String,
     expected: String,
-    status: GoalStatus,
+    ending: Option<Ending>,
     offer: Option<Handoff>,
     sequence: usize,
     plans: Vec<PlanVersion>,
@@ -76,6 +77,10 @@ pub struct Goal {
     evidence: Vec<(usize, Evidence)>,
     judgments: Vec<Judgment>,
     review_start: usize,
+    deliveries: Vec<Delivered>,
+    approvals: Vec<Approval>,
+    wrong: Vec<WrongValue>,
+    absorbed: Vec<u64>,
 }
 
 impl Goal {
@@ -94,7 +99,7 @@ impl Goal {
             owner: owner.into(),
             agent: agent.into(),
             expected: expected.into(),
-            status: GoalStatus::Open,
+            ending: None,
             offer: None,
             sequence: 0,
             plans: vec![],
@@ -104,13 +109,17 @@ impl Goal {
             evidence: vec![],
             judgments: vec![],
             review_start: 0,
+            deliveries: vec![],
+            approvals: vec![],
+            wrong: vec![],
+            absorbed: vec![],
         };
         goal.revise(steps)?;
         Ok(goal)
     }
 
-    pub fn status(&self) -> GoalStatus {
-        self.status
+    pub fn id(&self) -> u64 {
+        self.id
     }
     pub fn agent(&self) -> &str {
         &self.agent
@@ -118,15 +127,9 @@ impl Goal {
     pub fn plan_versions(&self) -> &[PlanVersion] {
         &self.plans
     }
-    pub fn evidence(&self) -> &[(usize, Evidence)] {
-        &self.evidence
-    }
-    pub fn judgments(&self) -> &[Judgment] {
-        &self.judgments
-    }
 
     fn ensure_open(&self) -> Result<(), Error> {
-        if self.status == GoalStatus::Open {
+        if self.ending.is_none() {
             Ok(())
         } else {
             Err(Error::Closed)
@@ -160,53 +163,5 @@ impl Goal {
         self.offer = None;
         self.review_start = self.judgments.len();
         Ok(())
-    }
-
-    fn reviewable(&self, version: usize) -> Result<(), Error> {
-        self.ensure_open()?;
-        if self.plans.len() != version
-            || self.states.is_empty()
-            || !self
-                .states
-                .values()
-                .all(|s| matches!(s, StepState::Reported(_) | StepState::Skipped(_)))
-        {
-            return Err(Error::NotReviewable);
-        }
-        Ok(())
-    }
-
-    /// The trusted core supplies the outcome of checking the current result.
-    pub fn record_evidence(&mut self, version: usize, proof: Evidence) -> Result<(), Error> {
-        self.reviewable(version)?;
-        self.evidence.push((version, proof));
-        self.check_completion();
-        Ok(())
-    }
-
-    pub fn judge(&mut self, agent: &str, version: usize, accepted: bool) -> Result<(), Error> {
-        self.reviewable(version)?;
-        if agent != self.agent {
-            return Err(Error::WrongAgent);
-        }
-        self.judgments.push(Judgment {
-            version,
-            agent: agent.into(),
-            accepted,
-        });
-        self.check_completion();
-        Ok(())
-    }
-
-    fn check_completion(&mut self) {
-        self.offer = None;
-        let verified = matches!(self.evidence.last(), Some((v, Evidence::Verified(reference))) if *v == self.plans.len() && !reference.trim().is_empty());
-        if verified
-            && self.judgments[self.review_start..]
-                .last()
-                .is_some_and(|j| j.version == self.plans.len() && j.accepted)
-        {
-            self.status = GoalStatus::Done;
-        }
     }
 }

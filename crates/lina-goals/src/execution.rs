@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{Error, Goal, GoalStatus, plan::*};
+use crate::{Error, Goal, plan::*};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RunId {
     goal: u64,
-    index: usize,
+    pub(crate) index: usize,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -32,7 +32,7 @@ pub struct Run {
 }
 
 impl Run {
-    fn cancel(&mut self) {
+    pub(crate) fn cancel(&mut self) {
         if matches!(self.state, RunState::Queued | RunState::Running) {
             self.state = RunState::Cancelled {
                 started: self.state == RunState::Running,
@@ -40,7 +40,7 @@ impl Run {
         }
     }
 
-    fn started(&self) -> bool {
+    pub(crate) fn started(&self) -> bool {
         !matches!(
             self.state,
             RunState::Queued | RunState::Cancelled { started: false }
@@ -110,7 +110,7 @@ impl Goal {
             .unwrap_or(StepState::Removed)
     }
 
-    fn plan(&self) -> &PlanVersion {
+    pub(crate) fn plan(&self) -> &PlanVersion {
         self.plans.last().unwrap()
     }
 
@@ -189,7 +189,7 @@ impl Goal {
 
     // Every mutation that can affect dispatch runs this pass. Earlier dependencies
     // are already current, including skips that disappeared after a correction.
-    fn advance(&mut self) {
+    pub(crate) fn advance(&mut self) {
         self.offer = None;
         self.states.clear();
         for i in 0..self.plan().steps.len() {
@@ -227,6 +227,8 @@ impl Goal {
         {
             match r.state {
                 RunState::Running => return StepState::Running(r.id),
+                // Only a requested retry replaces it: the step may have acted outside.
+                RunState::Reported(_) if self.is_wrong(r.id) => return StepState::NeedsReview,
                 RunState::Reported(_) => return StepState::Reported(r.id),
                 _ => {}
             }
@@ -384,24 +386,5 @@ impl Goal {
         self.incidents.remove(&prompt.access);
         self.advance();
         Ok(())
-    }
-
-    pub fn stop(&mut self) {
-        if self.status != GoalStatus::Open {
-            return;
-        }
-        self.status = GoalStatus::Stopped;
-        self.incidents.clear();
-        for run in &mut self.runs {
-            run.cancel();
-        }
-        for state in self.states.values_mut() {
-            if !matches!(
-                state,
-                StepState::Reported(_) | StepState::Skipped(_) | StepState::Unknown
-            ) {
-                *state = StepState::Stopped;
-            }
-        }
     }
 }
