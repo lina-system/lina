@@ -3,6 +3,7 @@
 
 mod approvals;
 mod channels;
+mod collectors;
 mod common;
 mod events;
 mod nodes;
