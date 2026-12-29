@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use lina_api::client::Client;
 use lina_api::json::Json;
 
 const OWNER: i64 = 42;
@@ -213,7 +214,7 @@ struct World {
 }
 
 impl World {
-    fn new(name: &str, options: &[&str]) -> Self {
+    fn new(name: &str) -> Self {
         let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("apps-{name}"));
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder).unwrap();
@@ -221,8 +222,7 @@ impl World {
             Command::new(env!("CARGO_BIN_EXE_lina-core"))
                 .current_dir(&folder)
                 .args(["--local-demo", "--listen", "127.0.0.1:0"])
-                .args(["--token-file", "token"])
-                .args(options),
+                .args(["--token-file", "token"]),
         );
         let line = core.read("LOCAL DEMO on ");
         let address = line.split_once("http://").unwrap().1.to_owned();
@@ -337,6 +337,23 @@ impl World {
         find().unwrap()
     }
 
+    /// The goal is done, with every step verified.
+    fn completes(&self, title: &str) {
+        let token = fs::read_to_string(self.folder.join("token")).unwrap();
+        let client = Client::new(&format!("http://{}", self.address), &token).unwrap();
+        wait("the goal to complete", || {
+            let items = client.items("kind=goal&final=true").unwrap().body;
+            let goals = items.get("items").unwrap().list().iter();
+            goals
+                .filter(|item| item.text_at(&["title"]) == Some(title))
+                .any(|item| {
+                    let count = |name| int(item.get("goal").unwrap().get(name));
+                    item.text_at(&["state"]) == Some("done")
+                        && (count("tasks_verified"), count("tasks_planned")) == (Some(1), Some(1))
+                })
+        });
+    }
+
     /// What a node sends that speaks the protocol by hand.
     fn as_node(&self, route: &str, body: &str) -> (u16, Json) {
         let mut stream = TcpStream::connect(&self.address).unwrap();
@@ -366,7 +383,7 @@ fn buttons(message: &Json) -> [String; 2] {
 
 #[test]
 fn telegram_and_the_terminal_share_one_conversation_and_one_approval() {
-    let world = World::new("telegram", &[]);
+    let world = World::new("telegram");
     let bridge = world.bridge();
     let mut chat = world.chat();
     world.says(10, "hello");
@@ -391,8 +408,7 @@ fn telegram_and_the_terminal_share_one_conversation_and_one_approval() {
     assert_eq!(world.telegram().notices, ["Approved and sent."; 3]);
     chat.enter("/approvals");
     chat.read("Nothing waits for your approval.");
-    chat.enter("/goals");
-    chat.read("1/1 steps verified");
+    world.completes("send see you at nine");
 
     // Asked in Telegram, rejected there, and the terminal hears of it over its cursor.
     world.says(14, "send no thanks");
@@ -422,26 +438,8 @@ fn telegram_and_the_terminal_share_one_conversation_and_one_approval() {
 }
 
 #[test]
-fn with_alerts_off_the_reply_is_only_in_the_conversation() {
-    let world = World::new("muted", &["--telegram-alerts", "off"]);
-    let _bridge = world.bridge();
-    world.says(20, "quiet please");
-    world.passes(20);
-    let mut chat = world.chat();
-    wait("the reply", || {
-        chat.enter("/history");
-        chat.read("[you] quiet please");
-        let next = chat.lines.recv_timeout(Duration::from_millis(200));
-        next.is_ok_and(|line| line == "[lina] [local demo] You said: quiet please")
-    });
-    // The bridge asks for the next send every second.
-    thread::sleep(Duration::from_millis(2500));
-    assert!(world.telegram().shown.is_empty());
-}
-
-#[test]
 fn the_node_works_for_the_conversation_and_an_old_claim_changes_nothing() {
-    let world = World::new("node", &[]);
+    let world = World::new("node");
     let _bridge = world.bridge();
     let mut chat = world.chat();
     world.says(30, "work sort the photos");
@@ -475,8 +473,9 @@ fn the_node_works_for_the_conversation_and_an_old_claim_changes_nothing() {
     chat.enter("/history");
     chat.read("[lina] Finished \"work sort the photos\".");
     chat.read("result of sort the photos");
-    chat.enter("/goals");
-    chat.read("work sort the photos [waiting] 0/1");
+    world.completes("work sort the photos");
+    chat.enter("report");
+    chat.read("The latest report: Finished \"work sort the photos\".");
 
     // Work that is no longer wanted is ended on the node, which is then free again.
     chat.enter("work hold");
@@ -493,8 +492,7 @@ fn the_node_works_for_the_conversation_and_an_old_claim_changes_nothing() {
 
 #[test]
 fn the_terminal_and_telegram_search_messengers_and_an_exclusion_holds_in_both() {
-    // The answer to a command is no alert, so it comes with alerts off too.
-    let world = World::new("messengers", &["--telegram-alerts", "off"]);
+    let world = World::new("messengers");
     let _bridge = world.bridge();
     let mut chat = world.chat();
     let row = |id: &str, room: &str, at: i64, text: &str| {
@@ -571,7 +569,18 @@ fn the_terminal_and_telegram_search_messengers_and_an_exclusion_holds_in_both() 
     chat.enter("/rooms");
     chat.read("No rooms.");
 
-    // What others wrote did not become part of the conversation with Lina.
+    // What a command shows does not become part of the conversation with Lina.
     chat.enter("/history");
     chat.read("No messages yet.");
+
+    // The conversation itself reaches the messages too, under the same exclusions.
+    chat.enter("/excluded");
+    chat.read("everything from imessage/owner");
+    chat.enter("find dinner");
+    chat.read("I found 0 messages.");
+    chat.enter("/allow 1");
+    chat.read("Allowed again: everything from imessage/owner.");
+    chat.enter("find dinner");
+    chat.read("I found 2 messages.");
+    chat.read("mina: team dinner on Friday");
 }

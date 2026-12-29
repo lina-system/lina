@@ -80,7 +80,8 @@ fn a_stopped_reply_runs_until_its_work_has_ended_and_the_next_one_waits() {
         assert!(!held.is_finished());
 
         let next = scope.spawn(|| host.say("next").1);
-        eventually(|| host.history().len() == 2);
+        // The stopped message, what was written for it, and this one.
+        eventually(|| host.history().len() == 3);
         assert_eq!(host.state("next"), "queued");
         script.with(|state| state.hold_shut = false);
         let events = held.join().unwrap();
@@ -90,7 +91,7 @@ fn a_stopped_reply_runs_until_its_work_has_ended_and_the_next_one_waits() {
         assert_eq!(next.answer.as_deref(), Some("re: next"));
     });
     assert_eq!(host.state("hold"), "interrupted");
-    assert_eq!(host.answers(), ["re: next"]);
+    assert_eq!(host.answers(), ["a part", "re: next"]);
     script.with(|state| assert_eq!(state.most_running, 1));
 }
 
@@ -107,8 +108,9 @@ fn a_correction_removes_the_old_answer_and_only_the_latest_message_takes_one() {
         let replaced = Exchange {
             request: "dinner for two".into(),
             answer: None,
+            stopped: false,
         };
-        assert_eq!(state.earlier, [replaced]);
+        assert_eq!(state.asks.last().unwrap().earlier, [replaced]);
     });
     // The repeat of an accepted correction is a duplicate and not a late edit.
     let again = host.talk(fixed, "dinner for three", Some(first));
@@ -168,6 +170,10 @@ fn a_failed_reply_names_its_class_and_a_slow_one_times_out() {
         ("hold", "transient"),
         // Its plan has an empty message, which is refused before it is written.
         ("send", "refused"),
+        // It names a goal that waits for no plan.
+        ("refuse", "refused"),
+        // Its plan has no step, so nothing could ever show that it is done.
+        ("nothing", "refused"),
     ] {
         let (_, talk) = host.say(text);
         assert_eq!(talk.fault.as_deref(), Some(fault), "{text}");

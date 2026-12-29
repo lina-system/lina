@@ -14,7 +14,7 @@ use crate::common::*;
 const SETUP: &str = "564be58e92faa41d64956988ca91783852539bd04ac602e4dcec7e149af6f050";
 const IDLE: &str = r#""build":"0.0.1","tools":["demo"],"room":1,"claims":[],"facts":{}"#;
 
-fn open(store: &MemoryStore, script: &Script, lease: Duration) -> Host {
+pub fn open(store: &MemoryStore, script: &Script, lease: Duration) -> Host {
     let node = |id: &str| NodeAccess {
         id: id.into(),
         token: format!("{id}-token"),
@@ -39,7 +39,7 @@ fn field(value: &Json, name: &str) -> String {
 
 /// A run and the claim on it.
 #[derive(Clone)]
-struct Held(String, String);
+pub struct Held(String, String);
 
 impl Held {
     fn json(&self) -> String {
@@ -64,7 +64,7 @@ impl Host {
         answer
     }
 
-    fn offer(&self, node: &str) -> Option<Held> {
+    pub fn offer(&self, node: &str) -> Option<Held> {
         let answer = self.poll(node, IDLE);
         let offer = answer.get("prepare")?;
         assert_eq!(offer.text_at(&["setup"]), Some(SETUP));
@@ -72,7 +72,7 @@ impl Host {
         Some(Held(field(offer, "run"), field(offer, "claim")))
     }
 
-    fn begin(&self, node: &str, held: &Held) -> Json {
+    pub fn begin(&self, node: &str, held: &Held) -> Json {
         self.poll(
             node,
             &format!(
@@ -82,7 +82,7 @@ impl Host {
         )
     }
 
-    fn end(&self, node: &str, held: &Held, exit: &str, result: &str) -> (u16, Json) {
+    pub fn end(&self, node: &str, held: &Held, exit: &str, result: &str) -> (u16, Json) {
         let body = format!(
             r#"{{"claim":"{}","cause":"exit","exit_code":{exit},"result":"{result}","head":null}}"#,
             held.1
@@ -145,9 +145,7 @@ fn a_job_runs_under_one_claim_and_its_result_counts_once() {
     let answers = host.answers();
     assert_eq!(answers.len(), 2);
     assert!(answers[1].ends_with("42 photos"));
-    // A result is no proof. Only a receipt verifies a step.
-    let (state, verified, _) = host.goal();
-    assert_eq!((&*state, verified), ("waiting", Json::Int(0)));
+    eventually(|| host.goal().0 == "done");
     assert!(host.offer("a").is_none());
 }
 

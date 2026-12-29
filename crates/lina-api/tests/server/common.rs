@@ -21,11 +21,16 @@ pub struct State {
     pub runs: Vec<String>,
     pub running: usize,
     pub most_running: usize,
-    pub earlier: Vec<Exchange>,
+    pub asks: Vec<Ask>,
     pub sends: Vec<ApprovedSend>,
     pub send_results: VecDeque<Result<String, Fault>>,
     pub finding: Option<Finding>,
     pub finds: usize,
+    /// What the core's check and the agent say next about finished work. Empty: it is fine.
+    pub proofs: VecDeque<Result<Evidence, Fault>>,
+    pub judgments: VecDeque<Result<bool, Fault>>,
+    pub checked: Vec<Finished>,
+    pub judged: usize,
     /// Closed: a start, a stopped `hold` or a send waits.
     pub start_shut: bool,
     pub hold_shut: bool,
@@ -70,10 +75,18 @@ impl RuntimeBackend for Script {
         Ok(())
     }
 
+    fn search(&self, ask: &Ask, _: &Stop) -> Result<Option<SearchQuery>, Fault> {
+        let words = ask.text.strip_prefix("who wrote about ");
+        Ok(words.map(|words| SearchQuery {
+            text: words.into(),
+            ..SearchQuery::default()
+        }))
+    }
+
     fn reply(&self, ask: &Ask, log: &ReplyLog<'_>, stop: &Stop) -> Result<Reply, Fault> {
         self.with(|state| {
             state.runs.push(ask.text.clone());
-            state.earlier = ask.earlier.clone();
+            state.asks.push(ask.clone());
             state.running += 1;
             state.most_running = state.most_running.max(state.running);
         });
@@ -97,6 +110,21 @@ impl RuntimeBackend for Script {
             state.finding.ok_or_else(|| fault(FaultKind::Transient))
         })
     }
+
+    fn verify(&self, work: &Finished, _: &Stop) -> Result<Evidence, Fault> {
+        self.with(|state| {
+            state.checked.push(work.clone());
+            let next = state.proofs.pop_front();
+            next.unwrap_or_else(|| Ok(Evidence::Verified("checked".into())))
+        })
+    }
+
+    fn judge(&self, _: &Finished, _: &Stop) -> Result<bool, Fault> {
+        self.with(|state| {
+            state.judged += 1;
+            state.judgments.pop_front().unwrap_or(Ok(true))
+        })
+    }
 }
 
 impl Script {
@@ -104,7 +132,7 @@ impl Script {
         let (command, rest) = ask.text.split_once(' ').unwrap_or((&ask.text, ""));
         match command {
             "hold" => {
-                log.write(1, "part")?;
+                log.write(1, "a part")?;
                 while !stop.wait(Duration::from_secs(1)) {}
                 self.until(|state| !state.hold_shut);
                 Ok(Reply::Text("too late".into()))
@@ -123,6 +151,7 @@ impl Script {
             "unknown" => Err(fault(FaultKind::OutcomeUnknown)),
             "send" | "spoof" => Ok(Reply::Goal {
                 text: "I need your approval.".into(),
+                revises: None,
                 steps: vec![Step::new(1)],
                 sends: vec![SendDraft {
                     step: 1,
@@ -138,8 +167,46 @@ impl Script {
                 }],
                 jobs: vec![],
             }),
+            "refuse" => Ok(Reply::Goal {
+                text: "I started on it.".into(),
+                revises: Some(Uuid::random().unwrap()),
+                steps: vec![Step::new(1)],
+                sends: vec![],
+                jobs: vec![],
+            }),
+            "nothing" => Ok(Reply::Goal {
+                text: "I started on it.".into(),
+                revises: None,
+                steps: vec![],
+                sends: vec![],
+                jobs: vec![],
+            }),
+            // A node writes it and then it is sent.
+            "both" => {
+                let mut send = Step::new(2);
+                send.after.push(1);
+                Ok(Reply::Goal {
+                    text: "I need your approval later.".into(),
+                    revises: None,
+                    steps: vec![Step::new(1), send],
+                    sends: vec![SendDraft {
+                        step: 2,
+                        account: AccountId::new("owner@").unwrap(),
+                        target: TargetId::new("mail").unwrap(),
+                        recipient: RecipientId::new("team").unwrap(),
+                        body: rest.into(),
+                    }],
+                    jobs: vec![JobDraft {
+                        step: 1,
+                        tool: "demo".into(),
+                        brief: rest.into(),
+                    }],
+                })
+            }
+            // Names the goal that waits, as a model does that also answers the correction.
             "work" => Ok(Reply::Goal {
                 text: "I started on it.".into(),
+                revises: ask.corrected.first().map(|corrected| corrected.goal),
                 steps: vec![Step::new(1)],
                 sends: vec![],
                 jobs: vec![JobDraft {

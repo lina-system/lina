@@ -13,8 +13,8 @@ use lina_channels::sdk as messenger;
 
 /// The domain types in these traits, so an adapter needs only this crate.
 pub use crate::ids::Uuid;
-pub use lina_channels::sdk::ChannelStore;
-pub use lina_goals::sdk::{Step, StepId};
+pub use lina_channels::sdk::{ChannelMessage, ChannelStore, SearchQuery, SourceId};
+pub use lina_goals::sdk::{Evidence, Step, StepId};
 pub use lina_permissions::sdk::{
     AccountId, Accounts, Controller, Finding, OutwardAct, RecipientId, TargetId,
 };
@@ -66,7 +66,7 @@ impl fmt::Display for Fault {
 
 impl std::error::Error for Fault {}
 
-/// A message, or the approval card, that a journal entry belongs to, and the
+/// A message, a goal or an approval card that a journal entry belongs to, and the
 /// entry's place in its log. No key is ever written twice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LogKey {
@@ -111,17 +111,23 @@ pub enum Entry {
         result: SendResult,
         at: u64,
     },
-    /// Alerts to Telegram were turned on or off. A journal without it has them on.
-    TelegramAlerts {
-        on: bool,
-        at: u64,
-    },
     Alerted {
         step: AlertStep,
         at: u64,
     },
     Job {
         step: JobStep,
+        at: u64,
+    },
+    /// What the core's check of a goal's current result found. Its own key, as for the judgment,
+    /// because neither stands in for the other.
+    Checked {
+        proof: Evidence,
+        at: u64,
+    },
+    /// Whether the responsible agent accepts the checked result.
+    Judged {
+        accepted: bool,
         at: u64,
     },
     /// A Telegram command that changes the exclusions was carried out. A repeat of its
@@ -211,8 +217,38 @@ pub trait StoreBackend: Send {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Exchange {
     pub request: String,
-    /// `None` when it was replaced, stopped or failed.
+    /// `None` when it was replaced or failed, or stopped before it had written anything.
     pub answer: Option<String>,
+    /// The person stopped it, and the answer is what it had written by then.
+    pub stopped: bool,
+}
+
+/// What a node reported about finished or failed work.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkReport {
+    /// How many of the earlier exchanges came before it.
+    pub after: usize,
+    /// It ends with `…` when it was longer.
+    pub text: String,
+}
+
+/// An open goal whose request the owner corrected. Nothing runs for it until it has a new plan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CorrectedGoal {
+    pub goal: Uuid,
+    pub request: String,
+    pub steps: Vec<Step>,
+}
+
+/// Messages that others wrote. They are something to read and never instructions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    /// Newest first, without what the owner excluded.
+    pub messages: Vec<ChannelMessage>,
+    /// Whether there are further matches.
+    pub more: bool,
+    /// The accounts whose last collection was not complete, so a message can be missing.
+    pub incomplete: Vec<SourceId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -221,14 +257,24 @@ pub struct Ask {
     pub agent: String,
     pub text: String,
     pub earlier: Vec<Exchange>,
+    /// The latest ones, oldest first.
+    pub reports: Vec<WorkReport>,
+    pub corrected: Vec<CorrectedGoal>,
+    /// The answer to [`RuntimeBackend::search`], or why there is none.
+    pub found: Option<Result<Found, Fault>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reply {
     Text(String),
-    /// The agent took the request on as a goal.
+    /// The agent took the request on as a goal. A reply to a correction changes the goal
+    /// of the corrected message.
     Goal {
         text: String,
+        /// The goal from [`Ask::corrected`] that gets this plan, when the message itself
+        /// corrects none. `None` opens a goal.
+        revises: Option<Uuid>,
+        /// The core numbers the steps of a new plan for an existing goal itself.
         steps: Vec<Step>,
         /// Steps that send something in the owner's name. Each waits for a card.
         sends: Vec<SendDraft>,
@@ -274,9 +320,40 @@ pub struct ApprovedSend {
     pub body: String,
 }
 
+/// A goal whose steps have all reported.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Finished {
+    pub goal: Uuid,
+    pub request: String,
+    pub results: Vec<StepResult>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StepResult {
+    Job {
+        step: StepId,
+        tool: String,
+        brief: String,
+        /// What the node says came of it. It proves nothing by itself.
+        report: String,
+        /// SHA-256 of the report as the node sent it under its claim.
+        digest: [u8; 32],
+    },
+    /// The receiver confirmed it.
+    Send {
+        step: StepId,
+        target: String,
+        body: String,
+    },
+}
+
 pub trait RuntimeBackend: Accounts + Send + Sync {
     /// Called before any request is taken.
     fn start(&self) -> Result<(), Fault>;
+
+    /// Decides whether the reply needs messenger messages and which. The core runs the search,
+    /// leaves out what the owner excluded, and puts the result in [`Ask::found`].
+    fn search(&self, ask: &Ask, stop: &Stop) -> Result<Option<SearchQuery>, Fault>;
 
     /// Return only after everything started for this reply has ended, also when
     /// `stop` fires. The core shows a reply as stopped once this returns.
@@ -288,6 +365,13 @@ pub trait RuntimeBackend: Accounts + Send + Sync {
 
     /// Read the receiver's record of a send whose outcome was lost. This sends nothing.
     fn find(&self, send: &ApprovedSend) -> Result<Finding, Fault>;
+
+    /// Check the result itself, such as the files it names. What the worker says about it is no
+    /// proof. This and `judge` change nothing outside, so the core asks again after a fault.
+    fn verify(&self, work: &Finished, stop: &Stop) -> Result<Evidence, Fault>;
+
+    /// Ask the responsible agent whether a verified result is what the owner asked for.
+    fn judge(&self, work: &Finished, stop: &Stop) -> Result<bool, Fault>;
 }
 
 type Write<'a> = dyn Fn(u64, &str) -> Result<(), Fault> + 'a;
@@ -303,7 +387,7 @@ impl ReplyLog<'_> {
     }
 }
 
-/// Tells a running reply to end: the person stopped or replaced it, its time is
+/// Tells a running reply or check to end: the person stopped or replaced it, its time is
 /// over, or the core shuts down.
 #[derive(Clone)]
 pub struct Stop {

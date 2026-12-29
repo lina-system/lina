@@ -108,7 +108,10 @@ fn a_person_talks_corrects_stops_and_approves_in_the_terminal() {
     chat.enter("wait");
     chat.read("Lina is replying");
     chat.enter("/stop");
+    chat.read("lina> [local demo] Waiting until you stop me.");
     chat.read("(stopped)");
+    chat.enter("/history");
+    chat.read("[lina] [local demo] Waiting until you stop me.");
 
     chat.enter("/goals");
     chat.read("No active goals.");
@@ -125,8 +128,13 @@ fn a_person_talks_corrects_stops_and_approves_in_the_terminal() {
     chat.read("Approved and sent.");
     chat.enter("/approve 1");
     chat.read("(not_open)");
-    chat.enter("/goals");
-    chat.read("1/1 steps verified");
+    // It is judged a moment later. Then it is no longer an active goal.
+    loop {
+        chat.enter("/goals");
+        if chat.read("").contains("No active goals.") {
+            break;
+        }
+    }
 
     chat.enter("send something else");
     chat.read("Something waits for your approval");
@@ -164,6 +172,7 @@ fn the_demo_and_the_client_refuse_what_they_cannot_do() {
     };
     assert!(failing(&["--local-demo", "--listen"]).contains("usage"));
     assert!(failing(&["--local-demo", "serve"]).contains("usage"));
+    assert!(failing(&["--local-demo", "--telegram-alerts", "off"]).contains("usage"));
     assert!(failing(&["serve", "--local-demo"]).contains("not connected yet"));
     assert!(failing(&["chat"]).contains("usage"));
     let token = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("refused-token");

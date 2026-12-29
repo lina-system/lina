@@ -150,6 +150,17 @@ impl Goal {
         Ok(())
     }
 
+    /// The owner corrected what they asked for. The goal goes on with the new request
+    /// and plan, and keeps its history.
+    pub fn correct_request(&mut self, expected: &str, steps: Vec<Step>) -> Result<(), Error> {
+        if expected.trim().is_empty() {
+            return Err(Error::InvalidPlan);
+        }
+        self.revise(steps)?;
+        self.expected = expected.into();
+        Ok(())
+    }
+
     pub(crate) fn outputs(&self, id: RunId) -> &Outputs {
         let RunState::Reported(values) = &self.runs[id.index].state else {
             unreachable!()

@@ -166,6 +166,7 @@ fn converse(client: &Client, id: &str, text: &str, corrects: Option<&str>, taken
     let mut problem = String::new();
     for _ in 0..TRIES {
         let mut duplicate = false;
+        let mut written = String::new();
         let sent = client.talk(AGENT, id, text, corrects, |event, data| match event {
             "talk.started" => {
                 duplicate = data.text_at(&["delivery"]) == Some("duplicate");
@@ -173,13 +174,21 @@ fn converse(client: &Client, id: &str, text: &str, corrects: Option<&str>, taken
                 let _ = taken.send(());
             }
             "run.started" => say("(Lina is replying. /stop ends it.)"),
+            "assistant.delta" => {
+                written.push_str(data.text_at(&["delta"]).unwrap_or_default());
+            }
             "assistant.completed" => {
                 say(&format!(
                     "lina> {}",
                     data.text_at(&["content"]).unwrap_or_default()
                 ));
             }
-            "run.cancelled" => say("(stopped)"),
+            "run.cancelled" => {
+                if !written.trim().is_empty() {
+                    say(&format!("lina> {written}"));
+                }
+                say("(stopped)");
+            }
             "error" => say(&format!(
                 "! The reply failed: {} ({})",
                 data.text_at(&["message"]).unwrap_or("no reason given"),

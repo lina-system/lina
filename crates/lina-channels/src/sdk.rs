@@ -14,6 +14,7 @@ pub use crate::plugin::{
     PluginRequest, read_plugin_batch,
 };
 pub use crate::process::PluginCommand;
+pub use crate::redact::redact;
 pub use crate::store::{
     ChannelStore, IngestReport, MemoryChannelStore, Page, RoomContext, RoomSummary, SearchQuery,
     StoredMessage,

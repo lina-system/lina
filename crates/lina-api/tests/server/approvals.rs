@@ -29,14 +29,14 @@ fn one_approval_sends_once_and_the_receipt_verifies_the_step() {
         script.with(|state| state.send_shut = false);
         assert_eq!(first.join().unwrap().status, 200);
     });
-    assert_eq!(host.goal(), verified("waiting", 1));
+    eventually(|| host.goal() == verified("done", 1));
     script.with(|state| {
         assert_eq!(state.sends.len(), 1);
         assert_eq!(state.sends[0].body, "the guide");
     });
     drop(host);
     let host = Host::start(&store, &script);
-    assert_eq!(host.goal(), verified("waiting", 1));
+    eventually(|| host.goal() == verified("done", 1));
     assert_eq!(host.answer(card, "approve").code(), Some("not_open"));
     script.with(|state| assert_eq!((state.sends.len(), state.finds), (1, 0)));
 }
@@ -101,7 +101,7 @@ fn a_send_with_an_unknown_outcome_is_checked_and_never_repeated() {
 
     script.with(|state| state.finding = Some(Finding::Accepted));
     let host = Host::start(&store, &script);
-    assert_eq!(host.goal(), verified("waiting", 1));
+    eventually(|| host.goal() == verified("done", 1));
     script.with(|state| assert_eq!(state.sends.len(), 2));
 }
 
@@ -136,5 +136,5 @@ fn a_send_that_did_not_go_out_asks_again_with_a_new_card() {
     let next = host.open_cards().remove(0);
     assert_eq!(host.answer(&card, "approve").code(), Some("not_open"));
     assert_eq!(host.answer(&next, "approve").status, 200);
-    assert_eq!(host.goal(), verified("waiting", 1));
+    eventually(|| host.goal() == verified("done", 1));
 }
