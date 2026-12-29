@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use lina_talk::sdk::STARTED_EVENT;
+
 use crate::backend::{RuntimeBackend, StoreBackend, Uuid};
 use crate::engine::{Accepted, Config, Core, End, Engine, Phase, Refusal, now};
 use crate::http::{self, Request};
@@ -539,7 +541,7 @@ fn follow(engine: &Engine, accepted: &Accepted, out: &mut TcpStream) -> io::Resu
         session,
         seq: 0,
     };
-    frames.send("talk.started", started)?;
+    frames.send(STARTED_EVENT, started)?;
     if accepted.duplicate {
         return frames.run_event("done", &[]);
     }
