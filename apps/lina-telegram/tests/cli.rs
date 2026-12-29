@@ -55,3 +55,42 @@ fn no_arguments_fail_as_unconnected() {
     assert!(stderr.contains("not connected"), "stderr: {stderr}");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "");
 }
+
+#[test]
+fn only_the_bot_api_may_be_outside_this_machine_and_only_over_tls() {
+    let folder = std::env::temp_dir().join(format!("lina-telegram-cli-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("bot"), "1:token").unwrap();
+    std::fs::write(folder.join("core"), "token").unwrap();
+    let local = "http://127.0.0.1:9";
+    for (options, reason) in [
+        (
+            vec!["--core", "http://192.0.2.1"],
+            "core 192.0.2.1 is not on this machine",
+        ),
+        (
+            vec!["--core", "https://127.0.0.1"],
+            "core address must start with http://",
+        ),
+        (
+            vec!["--core", "https://192.0.2.1"],
+            "core address must start with http://",
+        ),
+        (
+            vec!["--core", local, "--bot-api", "http://192.0.2.1"],
+            "Bot API 192.0.2.1 is not on this machine",
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_lina-telegram"))
+            .current_dir(&folder)
+            .args(["--bot-token-file", "bot", "--core-token-file", "core"])
+            .args(["--owner", "7", "--offset-file", "offset"])
+            .args(&options)
+            .output()
+            .expect("run lina-telegram");
+        assert!(!output.status.success(), "{options:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(reason), "{options:?}: {stderr}");
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+}

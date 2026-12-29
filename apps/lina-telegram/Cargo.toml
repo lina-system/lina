@@ -9,3 +9,6 @@ publish.workspace = true
 
 [dependencies]
 lina-contract = { path = "../../crates/lina-contract" }
+# `ring` stays out (deny.toml).
+rustls = { version = "0.23.49", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std", "tls12"] }
+webpki-roots = "1.0.12"
