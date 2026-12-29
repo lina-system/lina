@@ -451,6 +451,14 @@ impl ApprovedSend {
         format!("<{}@lina.local>", self.id)
     }
 
+    /// Whether the content still is what the owner approved. An adapter asks right before it sends.
+    pub fn is_as_approved(&self) -> bool {
+        let files: Vec<_> = self.attachments.iter().map(MailFile::approved).collect();
+        self.subject == self.act.subject
+            && ContentDigest(sha256(self.body.as_bytes())) == self.act.body
+            && files == self.act.attachments
+    }
+
     /// What `record` says about this attempt. Only the message id identifies it, and only the
     /// approved content completes it. [`RuntimeBackend::find`] uses this for what it reads.
     pub fn compare(&self, record: &ReceiverRecord) -> Finding {

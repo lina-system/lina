@@ -5,7 +5,7 @@ LINA is keeping its conversations, goals, app API and device services for a new 
 server. A green app check says nothing about a conversation with a real server.
 
 The [replacement workspace](../../crates/Cargo.toml) builds separately from the root workspace.
-From `crates/`, run `cargo check --locked` and `cargo test --locked`. These cover the ten libraries
+From `crates/`, run `cargo check --locked` and `cargo test --locked`. These cover the eleven libraries
 and the three entry points under `apps/lina-*`. `lina-core` exits with an error
 until it can start a real service. [`lina-telegram`](../../apps/lina-telegram/README.md) and
 [`lina-node`](../../apps/lina-node/README.md) run, but only the demo below offers
@@ -45,6 +45,9 @@ curl --data-binary @crates/lina-channels/tests/fixtures/imessage.jsonl \
 ```
 
 [A test](../../apps/lina-core/tests/apps.rs) runs the four programs together.
+
+[`lina-mail`](../../crates/lina-mail/README.md) sends an approved mail and checks it in the folder of sent mail.
+No program uses it yet, so the demo sends nothing.
 
 Connecting Psyche means implementing `RuntimeBackend`, `StoreBackend` and the messenger store `ChannelStore` for
 [lina-api](../../crates/lina-api/src/backend.rs).

@@ -35,6 +35,9 @@ skip = [
     "wasi",
     # 2026-12-24: tokio 1.55 needs 0.101, parking_lot_core and windows-sys 0.61 still need 0.2. Windows only.
     "windows-link",
+    # 2026-12-30: async-imap 0.12 needs a newer version than its own stop-token 0.7 does (#3284).
+    "async-channel",
+    "event-listener",
 ]
 
 [sources]
