@@ -10,7 +10,7 @@ and the three entry points under `apps/lina-*`. `lina-core` and `lina-node` exit
 until they can start a real service. [`lina-telegram`](../../apps/lina-telegram/README.md) runs, but no core
 offers its routes yet. The table below describes the original sources and tests.
 
-`lina-core --local-demo` is the one exception, and it is not a server for anyone. It runs the new
+`lina-core --local-demo` runs too, but it is not a server for anyone. It runs the new
 app API over a scripted runtime: no model answers, an exit loses everything and no message leaves
 the process. Talk to it from a second terminal:
 
