@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
+use std::sync::mpsc::channel;
+use std::thread;
+use std::time::Duration;
+
 use lina_api::backend::*;
 use lina_api::client::Client;
 use lina_api::{Config, Server};
@@ -194,4 +198,36 @@ fn broken_and_unsupported_requests_are_refused_without_a_message() {
     assert_eq!(host.get("/api/lina/agents/lina/talk/stop").status, 405);
     assert_eq!(host.get("/api/lina/world").status, 404);
     assert!(host.history().is_empty());
+}
+
+#[test]
+fn a_journal_that_fails_ends_the_reply_that_is_still_open() {
+    let script = Script::default();
+    // The message and its first piece are written. The next message is not.
+    let store = Broken {
+        inner: MemoryStore::default(),
+        at: 3,
+        fault: FaultKind::DependencyDown,
+    };
+    let host = Host::open(store, &script, Config::default());
+    eventually(|| host.get("/health/ready").status == 200);
+    let (client, (sender, faults)) = (host.client.clone(), channel());
+    thread::spawn(move || {
+        let id = Uuid::random().unwrap().to_string();
+        client.talk("lina", &id, "hold", None, |event, data| {
+            if event == "error" {
+                let _ = sender.send(data.text_at(&["fault"]).map(str::to_owned));
+            }
+        })
+    });
+    eventually(|| {
+        let history = host.client.history("lina").unwrap().body;
+        let reply = history.get("reply").and_then(|reply| reply.list().first());
+        reply.is_some_and(|reply| reply.text_at(&["content"]) == Some("part"))
+    });
+    assert!(host.say("next").1.refused.is_some());
+    let fault = faults.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(fault.as_deref(), Some("dependency_down"));
+    // Its work is told to end as well, since no outcome can be written.
+    script.until(|state| state.running == 0);
 }

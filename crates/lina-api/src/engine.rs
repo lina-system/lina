@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use lina_goals::sdk::{Evidence, Goal, GoalStatus, Outputs, Step, StepId, StepKind, StepState};
@@ -143,11 +143,12 @@ pub(crate) struct Core {
     pub(crate) running: Option<(usize, Stop)>,
     pub(crate) feed: Feed,
     pub(crate) closing: bool,
+    changed: Arc<Condvar>,
 }
 
 pub(crate) struct Engine {
     core: Mutex<Core>,
-    changed: Condvar,
+    changed: Arc<Condvar>,
     runtime: Box<dyn RuntimeBackend>,
 }
 
@@ -188,7 +189,11 @@ pub(crate) fn now() -> u64 {
 }
 
 impl Core {
-    fn new(config: Config, store: Box<dyn StoreBackend>) -> io::Result<Self> {
+    fn new(
+        config: Config,
+        store: Box<dyn StoreBackend>,
+        changed: Arc<Condvar>,
+    ) -> io::Result<Self> {
         let mut service = LinaCoreService::default();
         service
             .agents
@@ -208,6 +213,7 @@ impl Core {
             running: None,
             feed: Feed::new(Uuid::random()?),
             closing: false,
+            changed,
         })
     }
 
@@ -220,6 +226,15 @@ impl Core {
         }
     }
 
+    /// Nothing can be recorded any more: end the open reply and tell its readers.
+    fn fail(&mut self, fault: Fault) {
+        self.phase = Phase::Down(fault);
+        if let Some((_, stop)) = &self.running {
+            stop.fire();
+        }
+        self.changed.notify_all();
+    }
+
     fn append(&mut self, key: LogKey, entry: &Entry) -> Result<(), Fault> {
         let fault = match self.store.append(key, entry) {
             Ok(Appended::New) => return Ok(()),
@@ -230,7 +245,7 @@ impl Core {
             Err(fault) => fault,
         };
         if fault.kind != FaultKind::Transient {
-            self.phase = Phase::Down(fault.clone());
+            self.fail(fault.clone());
         }
         Err(fault)
     }
@@ -246,7 +261,7 @@ impl Core {
             result = self.append(key, entry);
         }
         if let Err(fault) = &result {
-            self.phase = Phase::Down(fault.clone());
+            self.fail(fault.clone());
         }
         result
     }
@@ -622,7 +637,7 @@ impl Core {
                 FaultKind::DependencyDown,
                 format!("the journal does not add up: {reason}"),
             );
-            self.phase = Phase::Down(fault.clone());
+            self.fail(fault.clone());
             fault
         })
     }
@@ -675,9 +690,10 @@ impl Engine {
         store: Box<dyn StoreBackend>,
         runtime: Box<dyn RuntimeBackend>,
     ) -> io::Result<Self> {
+        let changed = Arc::new(Condvar::new());
         Ok(Self {
-            core: Mutex::new(Core::new(config, store)?),
-            changed: Condvar::new(),
+            core: Mutex::new(Core::new(config, store, changed.clone())?),
+            changed,
             runtime,
         })
     }
@@ -808,7 +824,7 @@ impl Engine {
         // A start that is repeated after a transient fault builds everything again.
         let config = core.config.clone();
         let closing = core.closing;
-        *core = Core::new(config, store)
+        *core = Core::new(config, store, self.changed.clone())
             .map_err(|error| Fault::new(FaultKind::DependencyDown, error.to_string()))?;
         core.closing = closing;
         for (key, entry) in entries {
