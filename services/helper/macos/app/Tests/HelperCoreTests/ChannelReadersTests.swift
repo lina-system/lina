@@ -893,7 +893,7 @@ final class ChannelReadersTests: XCTestCase {
         XCTAssertEqual(fromA, fromB)
     }
 
-    func testSchedulerOrderEmptyPassesFailureReportingAndCursorSafety() async throws {
+    func testSchedulerReportsOnlyMessagesIncludingEmptyPassesAndFailures() async throws {
         let dir = try makeTempDir()
         let home = dir.appendingPathComponent("helper-home").path
         let kakaoURL = try buildEncryptedKakaoStore(
@@ -922,22 +922,16 @@ final class ChannelReadersTests: XCTestCase {
             now: { Date(timeIntervalSince1970: 1_797_240_000) }
         )
 
-        // First pass: KakaoTalk first, then Messages.
         let first = await scheduler.runPass()
-        XCTAssertEqual(first.map(\.channel), ["kakao", "messages"])
-        XCTAssertEqual(first[0].status, "ok")
-        XCTAssertEqual(first[0].messages?.count, 1)
-        XCTAssertEqual(first[1].status, "ok")
-        XCTAssertEqual(first[1].messages?.count, 5)
+        XCTAssertEqual(first.map(\.channel), ["messages"])
+        XCTAssertEqual(first.first?.status, "ok")
+        XCTAssertEqual(first.first?.messages?.count, 5)
 
-        // Second pass: nothing new, still reported to core with 0 messages.
         let second = await scheduler.runPass()
-        XCTAssertEqual(second.map(\.channel), ["kakao", "messages"])
-        XCTAssertEqual(second[0].status, "ok")
-        XCTAssertEqual(second[0].messages, [])
-        XCTAssertEqual(second[1].status, "ok")
-        XCTAssertEqual(second[1].messages, [])
-        XCTAssertEqual(transport.reports.count, 4)
+        XCTAssertEqual(second.map(\.channel), ["messages"])
+        XCTAssertEqual(second.first?.status, "ok")
+        XCTAssertEqual(second.first?.messages, [])
+        XCTAssertEqual(transport.reports.map(\.channel), ["messages", "messages"])
 
         // Failure reporting: wrong KakaoTalk key + unreadable Messages store (chmod 000).
         XCTAssertEqual(chmod(messagesURL.path, 0o000), 0)
