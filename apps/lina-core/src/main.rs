@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! The core cannot serve anyone until Psyche is connected: Psyche owns migration
-//! execution, the live registry and the runtime. `--local-demo` shows the app API
+//! execution, the live registry and the runtime. `up --config FILE` and `--local-demo` show the app API
 //! over a scripted runtime, and `chat` is a terminal client for it.
 
 mod chat;
 mod demo;
+mod token;
 
 use lina_psyche_bridge::{LinaDomain, ProductSchemaRegistry, product_schemas};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Default)]
 struct OfflineRegistry {
@@ -39,6 +40,7 @@ impl ProductSchemaRegistry for OfflineRegistry {
 
 const NOT_CONNECTED: &str = "lina-core is not connected yet. Psyche is required to serve requests. Use --self-check for offline diagnostics or --local-demo to try the app API without a model.";
 const DEMO_USAGE: &str = "usage: lina-core --local-demo [--listen ADDRESS] [--token-file PATH]";
+const UP_USAGE: &str = "usage: lina-core up --config FILE (local demo without Psyche). Use one setting per line: listen=127.0.0.1:7420 and token_file=state/token";
 const CHAT_USAGE: &str = "usage: lina-core chat --server URL [--token-file PATH]";
 
 #[derive(Default)]
@@ -70,6 +72,46 @@ impl Options {
         Ok(options)
     }
 
+    fn from_config(path: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        let mut options = Self::default();
+        for (index, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let invalid = || {
+                format!(
+                    "{}:{}: invalid or repeated setting. {UP_USAGE}",
+                    path.display(),
+                    index + 1
+                )
+            };
+            let (name, value) = line.split_once('=').ok_or_else(invalid)?;
+            let value = value.trim();
+            if value.is_empty() {
+                return Err(invalid());
+            }
+            match name.trim() {
+                "listen" if options.address.is_none() => options.address = Some(value.into()),
+                "token_file" if options.token_file.is_none() => {
+                    options.token_file = Some(path.parent().unwrap_or(Path::new("")).join(value));
+                }
+                _ => return Err(invalid()),
+            }
+        }
+        if options.token_file.is_none() {
+            return Err(format!("missing token_file. {UP_USAGE}"));
+        }
+        Ok(options)
+    }
+
+    fn serve(self) -> Result<(), String> {
+        let listen = self.address.as_deref().unwrap_or("127.0.0.1:7420");
+        demo::serve(listen, &self.token_file()?)
+    }
+
     fn token_file(&self) -> Result<PathBuf, String> {
         self.token_file
             .clone()
@@ -81,11 +123,11 @@ fn main() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match args.first().and_then(|arg| arg.to_str()) {
         Some("--self-check") if args.len() == 1 => self_check().map_err(Into::into),
-        Some("--local-demo") => {
-            let options = Options::parse(&args[1..], "--listen", DEMO_USAGE)?;
-            let listen = options.address.as_deref().unwrap_or("127.0.0.1:7420");
-            demo::serve(listen, &options.token_file()?)
-        }
+        Some("up") => match &args[1..] {
+            [flag, path] if flag == "--config" => Options::from_config(Path::new(path))?.serve(),
+            _ => Err(UP_USAGE.into()),
+        },
+        Some("--local-demo") => Options::parse(&args[1..], "--listen", DEMO_USAGE)?.serve(),
         Some("chat") => {
             let options = Options::parse(&args[1..], "--server", CHAT_USAGE)?;
             let server = options.address.as_deref().ok_or(CHAT_USAGE)?;

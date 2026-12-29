@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! The local demo: the real transport and domains over a scripted runtime.
-//! No model answers and nothing is stored. Only a bridge or node that connects gets anything.
+//! No model answers. Only the access tokens persist.
 
 use std::env;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -14,7 +11,9 @@ use lina_api::backend::{
     Finished, JobDraft, MemoryChannels, MemoryStore, RecipientId, Reply, ReplyLog, RuntimeBackend,
     SearchQuery, SendDraft, Step, StepResult, Stop, TargetId,
 };
-use lina_api::{Config, NodeAccess, Server, random_token};
+use lina_api::{Config, NodeAccess, Server};
+
+use crate::token::Token;
 
 const ACCOUNT: &str = "local-demo-account";
 const NODE: &str = "local-demo-node";
@@ -144,38 +143,18 @@ pub fn default_token_file() -> Result<PathBuf, String> {
         .ok_or_else(|| "HOME is not set. Use --token-file.".into())
 }
 
-/// A new file each time, so permissions or a link left at the path do not apply.
-fn write_token(path: &Path, token: &str) -> io::Result<()> {
-    if let Some(folder) = path
-        .parent()
-        .filter(|folder| !folder.as_os_str().is_empty())
-    {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(folder)?;
-    }
-    match fs::remove_file(path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)?
-        .write_all(token.as_bytes())
-}
-
 pub fn serve(listen: &str, token_file: &Path) -> Result<(), String> {
-    let token = random_token().map_err(|error| error.to_string())?;
-    let node_token = random_token().map_err(|error| error.to_string())?;
     let mut node_file = token_file.as_os_str().to_owned();
     node_file.push(".node");
+    let token = Token::prepare(token_file)?;
+    let node_token = Token::prepare(Path::new(&node_file))?;
+    if token.value == node_token.value {
+        return Err("the demo and node need distinct tokens".into());
+    }
     let config = Config {
         nodes: vec![NodeAccess {
             id: NODE.into(),
-            token: node_token.clone(),
+            token: node_token.value.clone(),
         }],
         // The node is on this machine, so silence soon means that it is gone.
         node_lease: Duration::from_secs(6),
@@ -183,19 +162,17 @@ pub fn serve(listen: &str, token_file: &Path) -> Result<(), String> {
     };
     let server = Server::start(
         listen,
-        token.clone(),
+        token.value.clone(),
         config,
         Box::new(MemoryStore::default()),
         Box::new(MemoryChannels::default()),
         Box::new(DemoRuntime),
     )
     .map_err(|error| format!("cannot serve on {listen}: {error}"))?;
-    for (path, token) in [(token_file, &token), (Path::new(&node_file), &node_token)] {
-        write_token(path, token)
-            .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
-    }
+    token.publish()?;
+    node_token.publish()?;
     println!("lina-core LOCAL DEMO on http://{}", server.addr());
-    println!("No model answers and nothing is stored. An approved message goes nowhere.");
+    println!("Psyche is not connected. Only tokens persist. No model answers or real sends.");
     println!(
         "Connect with: lina-core chat --server http://{} --token-file {}",
         server.addr(),
