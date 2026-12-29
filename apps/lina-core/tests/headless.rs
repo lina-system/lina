@@ -193,3 +193,58 @@ fn the_demo_and_the_client_refuse_what_they_cannot_do() {
     assert!(error.contains("unauthorized"), "{error}");
     fs::remove_file(&token).unwrap();
 }
+
+#[test]
+fn restarting_the_demo_preserves_both_private_tokens() {
+    let (first, _, token) = demo("restart");
+    let node = token.with_file_name("token.node");
+    let app_key = fs::read(&token).unwrap();
+    let node_key = fs::read(&node).unwrap();
+    assert!(!app_key.is_empty() && !node_key.is_empty() && app_key != node_key);
+    drop(first);
+
+    let (_second, url, _) = demo("restart");
+    for (path, original) in [(&token, app_key), (&node, node_key)] {
+        assert_eq!(
+            fs::metadata(path).unwrap().permissions().mode() & 0o7777,
+            0o600
+        );
+        assert!(fs::read(path).unwrap() == original);
+    }
+    let _client = chat(&url, &token);
+}
+
+#[test]
+fn up_restarts_the_demo_with_paths_relative_to_its_config() {
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("configured-demo");
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    let config = folder.join("core.conf");
+    fs::write(
+        &config,
+        "# Local only\nlisten = 127.0.0.1:0\ntoken_file = state/token\n",
+    )
+    .unwrap();
+    let args = ["up", "--config", config.to_str().unwrap()];
+    let first = Process::start(&args);
+    first.read("LOCAL DEMO on ");
+    first.read("Psyche is not connected");
+    let token = folder.join("state/token");
+    let node = folder.join("state/token.node");
+    let saved = fs::read(&token).unwrap();
+    let saved_node = fs::read(&node).unwrap();
+    drop(first);
+
+    let second = Process::start(&args);
+    let line = second.read("LOCAL DEMO on ");
+    let url = line.split_once(" on ").unwrap().1;
+    assert!(url.starts_with("http://127.0.0.1:"));
+    let client = lina_api::client::Client::new(url, std::str::from_utf8(&saved).unwrap()).unwrap();
+    assert_eq!(
+        client.call("GET", "/health/ready", None).unwrap().status,
+        200
+    );
+    assert!(fs::read(&token).unwrap() == saved);
+    assert!(fs::read(&node).unwrap() == saved_node);
+    let _client = chat(url, &token);
+}

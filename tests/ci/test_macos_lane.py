@@ -56,3 +56,15 @@ def test_helper_tool_failure_blocks_the_pr(tmp_path):
     result = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], cwd=tmp_path,
                             capture_output=True, text=True, timeout=15)
     assert result.returncode == 1 and "AssertionError: tool failed" in result.stderr
+
+
+def test_workspace_check_blocks_macos_on_failure(tmp_path):
+    import subprocess
+
+    job = YAML(typ="safe").load(_REPO / ".github/workflows/ci.yml")["jobs"]["helper-macos"]
+    [step] = [s for s in job["steps"] if "cargo check" in s.get("run", "")]
+    assert not step.get("if") and not step.get("continue-on-error")
+    script = 'cargo() { echo "$*"; return 7; }\n' + step["run"]
+    result = subprocess.run(["bash", "-ec", script], cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == 7
+    assert result.stdout.strip() == "check --manifest-path crates/Cargo.toml --workspace --tests --locked"

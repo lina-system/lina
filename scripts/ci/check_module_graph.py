@@ -16,6 +16,7 @@ import tomllib
 from pathlib import Path
 
 GRAPH_PATH = "contracts/module-graph.json"
+NODE_PATH = "apps/lina-node"
 EXTERNAL_MODULES = frozenset({"agent-runtime", "cognition-engine", "storage", "toolbox", "world-engine"})
 EXPECTED_MODULES = frozenset({
     "core",
@@ -111,12 +112,30 @@ def _iter_cargo_path_deps(data: object) -> list[str]:
     return paths
 
 
-def _check_rust_workspace(repo: Path, crates: object) -> list[str]:
+def _check_external_rules(crates: dict, external: object) -> list[str]:
+    if not isinstance(external, dict):
+        return [f"{GRAPH_PATH}: 'rust_external' must map package paths to allowed external packages"]
+    errors: list[str] = []
+    for path, names in external.items():
+        if path not in crates:
+            errors.append(f"{GRAPH_PATH}: rust_external names {path}, which is not in rust_crates")
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+            errors.append(f"{GRAPH_PATH}: rust_external for {path} must list package names")
+        elif any(n.startswith("lina-") for n in names):
+            errors.append(f"{GRAPH_PATH}: rust_external for {path} lists a local crate; use rust_crates")
+    if external.get(NODE_PATH) != []:
+        errors.append(f"{GRAPH_PATH}: rust_external must keep {NODE_PATH} as an empty list")
+    return errors
+
+
+def _check_rust_workspace(repo: Path, crates: object, external: object) -> list[str]:
     """Check the replacement workspace separately from the ten product modules."""
     if not isinstance(crates, dict) or not crates:
         return [f"{GRAPH_PATH}: 'rust_crates' must map package paths to allowed dependencies"]
 
-    errors: list[str] = []
+    errors = _check_external_rules(crates, external)
+    if errors:
+        return errors
     allowed: dict[str, list[str]] = {}
     for path, deps in crates.items():
         if not isinstance(deps, list) or not all(isinstance(d, str) for d in deps):
@@ -146,14 +165,16 @@ def _check_rust_workspace(repo: Path, crates: object) -> list[str]:
     for package in packages:
         owner = package["name"]
         manifest = Path(os.path.relpath(package["manifest_path"], repo))
-        if manifest.parent.as_posix() not in crates:
+        member = manifest.parent.as_posix()
+        if member not in crates:
             errors.append(f"{manifest}: declare {owner} in {GRAPH_PATH} under rust_crates")
         for dep in package["dependencies"]:
             target = dep["name"]
-            external = "path" not in dep and not target.startswith("lina-")
-            if external and owner not in ("lina-node", "lina-telegram"):
-                continue
-            if target not in allowed.get(owner, ()) or dep.get("path") != str(paths.get(target)):
+            if "path" not in dep and not target.startswith("lina-"):
+                permitted = target in external.get(member, ())
+            else:
+                permitted = target in allowed.get(owner, ()) and dep.get("path") == str(paths.get(target))
+            if not permitted:
                 errors.append(f"{manifest}: undeclared or forbidden dependency {owner} -> {target}")
     return errors
 
@@ -171,7 +192,7 @@ def check_repo(repo: Path) -> list[str]:
     if not isinstance(modules, dict):
         return [f"{GRAPH_PATH}: 'modules' must be an object"]
 
-    errors = _check_rust_workspace(repo.resolve(), data.get("rust_crates"))
+    errors = _check_rust_workspace(repo.resolve(), data.get("rust_crates"), data.get("rust_external"))
     actual_names = frozenset(modules.keys())
     if actual_names != EXPECTED_MODULES:
         missing = sorted(EXPECTED_MODULES - actual_names)
