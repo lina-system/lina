@@ -309,6 +309,9 @@ jobs:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # untagged (actions/checkout#2537)
         with: *checkout
 
+      - name: Check Rust workspace and tests on macOS
+        run: cargo check --manifest-path crates/Cargo.toml --workspace --tests --locked
+
       - name: Helper tool tests
         working-directory: services/helper/macos
         run: python3 -m unittest discover -s tools/tests -v

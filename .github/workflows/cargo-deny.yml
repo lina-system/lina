@@ -2,7 +2,7 @@ name: Rust dependency policy
 
 # The Rust dependency check (docs/development/ci.md; rules in deny.toml). A pull request always gets the
 # `Rust dependency policy` check: bans and sources when a Cargo.toml, Cargo.lock, deny.toml
-# or this file changed, advisories too when Cargo.lock or deny.toml changed. Advisories do not
+# or this file changed, advisories for each changed lockfile or both for deny.toml. Advisories do not
 # run on every pull request: a newly published one would turn every open pull request red.
 # Once a day on the default branch they run alone and open one issue per hit.
 
@@ -48,12 +48,13 @@ jobs:
           set -euo pipefail
           changed=$(git diff --name-only HEAD^1 HEAD)
           rules='^(deny\.toml|\.github/workflows/cargo-deny\.yml)$'
-          manifests=false; lock=false
+          manifests=false; lock=false; crates_lock=false
           if grep -Eq "(^|/)Cargo\.(toml|lock)\$|$rules" <<< "$changed"; then manifests=true; fi
-          if grep -Eq "^(Cargo\.lock|deny\.toml)\$" <<< "$changed"; then lock=true; fi
+          if grep -Eq '^(Cargo\.lock|deny\.toml)$' <<< "$changed"; then lock=true; fi
+          if grep -Eq '^(crates/Cargo\.lock|deny\.toml)$' <<< "$changed"; then crates_lock=true; fi
           echo "manifests=$manifests" >> "$GITHUB_OUTPUT"
           echo "lock=$lock" >> "$GITHUB_OUTPUT"
-          echo "Rust manifests or rules changed: $manifests; Cargo.lock or deny.toml changed: $lock"
+          echo "crates_lock=$crates_lock" >> "$GITHUB_OUTPUT"
 
       - name: Install cargo-deny
         if: steps.changed.outputs.manifests == 'true'
@@ -69,11 +70,17 @@ jobs:
 
       - name: Bans and sources
         if: steps.changed.outputs.manifests == 'true'
-        run: cargo-deny --locked check bans sources
+        run: |
+          cargo-deny --locked --manifest-path Cargo.toml --config deny.toml check bans sources
+          cargo-deny --locked --manifest-path crates/Cargo.toml --config deny.toml check bans sources
 
       - name: Advisories
         if: steps.changed.outputs.lock == 'true'
-        run: cargo-deny --locked check advisories
+        run: cargo-deny --locked --manifest-path Cargo.toml --config deny.toml check advisories
+
+      - name: Replacement workspace advisories
+        if: steps.changed.outputs.crates_lock == 'true'
+        run: cargo-deny --locked --manifest-path crates/Cargo.toml --config deny.toml check advisories
 
   daily:
     name: Rust dependency advisories (default branch)
@@ -109,7 +116,10 @@ jobs:
         run: |
           set -euo pipefail
           status=0
-          cargo-deny --format json --locked check advisories 2> "$RUNNER_TEMP/deny.jsonl" || status=$?
+          for manifest in Cargo.toml crates/Cargo.toml; do
+            cargo-deny --format json --locked --manifest-path "$manifest" --config deny.toml check advisories ||
+              { code=$?; if (( status == 0 )); then status=$code; fi; }
+          done 2> "$RUNNER_TEMP/deny.jsonl"
           # An open issue already naming the advisory id is enough; a closed one with the hit still
           # present gets a new one.
           jq -rR 'fromjson? | select(.type == "diagnostic" and .fields.severity == "error" and .fields.advisory != null)
