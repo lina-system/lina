@@ -15,7 +15,7 @@ lina-telegram --bot-api http://127.0.0.1:8081 --bot-token-file <file> \
 - Run one process per bot, each with its own offset file. Approval ids too long for a button are kept beside it in
   `<offset file>.approvals`. Buttons already sent need that file.
 - The bridge has no TLS and refuses an address outside this machine. It cannot call `https://api.telegram.org`.
-  Use the [local Bot API server](https://core.telegram.org/bots/api#using-a-local-bot-api-server), which speaks
+  Use the [local Bot API server](https://core.telegram.org/bots/api), which speaks
   plain HTTP, or a local proxy that adds TLS. Let either one listen only on `127.0.0.1`.
 - Only the owner's private chat counts. Updates from anyone else are dropped.
 - `lina-telegram --self-check` tests the delivery rules without a connection.
