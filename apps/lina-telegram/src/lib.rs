@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
-//! Telegram delivery for reports that the core has marked due.
+//! Telegram delivery for reports that the core has marked due, and the live bridge that carries it.
+
+mod bridge;
+mod http;
+mod json;
+mod offset;
+
+pub use bridge::Bridge;
+pub use json::Json;
 
 use lina_contract::delivery::{DeliveryLedger, Notification, NotificationSettings, Report};
 
