@@ -7,6 +7,7 @@ use lina_talk::sdk::TurnState;
 use crate::engine::{Card, CardState, Core, GoalRow, Turn, cause};
 use crate::ids::Uuid;
 use crate::json::Json;
+use crate::telegram::Origin;
 
 fn seconds(at: u64) -> Json {
     Json::Int((at / 1000) as i64)
@@ -49,6 +50,7 @@ impl Core {
     /// The newest `limit` messages before the message `before`.
     pub(crate) fn history(&self, limit: Option<usize>, before: Option<&str>) -> Option<Json> {
         let mut messages = vec![];
+        self.push_notes(0, &mut messages);
         for (index, turn) in self.turns.iter().enumerate() {
             let message = self.message_id(turn.request);
             let state = self.turn_state(index);
@@ -80,6 +82,7 @@ impl Core {
                 ]);
                 messages.push((reply, answered));
             }
+            self.push_notes(index + 1, &mut messages);
         }
         if let Some(before) = before {
             let end = messages.iter().position(|(id, _)| id == before)?;
@@ -114,6 +117,39 @@ impl Core {
             view = view.with("reply", vec![partial]);
         }
         Some(view)
+    }
+
+    fn push_notes(&self, after: usize, messages: &mut Vec<(String, Json)>) {
+        for note in self.notes.iter().filter(|note| note.after == after) {
+            let message = self.message_id(note.id);
+            let (role, content, from) = match &note.origin {
+                Origin::Report => ("assistant", note.text.clone(), None),
+                Origin::Telegram {
+                    forwarded_from: Some(from),
+                    ..
+                } => (
+                    "user",
+                    format!("> {}", note.text.replace('\n', "\n> ")),
+                    Some(from),
+                ),
+                Origin::Telegram { .. } => ("user", note.text.clone(), None),
+            };
+            let mut view = Json::object([
+                ("id", message.as_str().into()),
+                ("role", role.into()),
+                ("content", content.into()),
+                ("timestamp", seconds(note.at)),
+            ]);
+            if let Some(from) = from {
+                let piece = Json::object([
+                    ("from", from.as_str().into()),
+                    ("date", Json::Null),
+                    ("text", note.text.as_str().into()),
+                ]);
+                view = view.with("forwarded", vec![piece]);
+            }
+            messages.push((message, view));
+        }
     }
 
     pub(crate) fn items(&self, filter: &ItemFilter) -> Vec<Json> {
@@ -174,13 +210,24 @@ impl Core {
             GoalStatus::Open => {}
         }
         let any = |state: CardState| self.cards_of(index).any(|card| card.state == state);
-        if any(CardState::Unknown) || any(CardState::Rejected) {
+        let steps = &goal
+            .plan_versions()
+            .last()
+            .expect("a goal has a plan")
+            .steps;
+        let failed = steps
+            .iter()
+            .any(|step| self.job_failure(index, step.id).is_some());
+        let reported = steps
+            .iter()
+            .any(|step| matches!(goal.state(step.id), StepState::Reported(_)));
+        if failed || any(CardState::Unknown) || any(CardState::Rejected) {
             ("stuck", true)
-        } else if any(CardState::Sending) {
+        } else if any(CardState::Sending) || self.job_running(index) {
             ("running", false)
         } else if any(CardState::Open) {
             ("waiting", true)
-        } else if any(CardState::Sent) {
+        } else if reported {
             ("waiting", false)
         } else {
             ("not_started", false)
@@ -265,6 +312,9 @@ impl Core {
                     }
                     return Some(wait);
                 }
+                if let Some(why) = self.job_failure(index, step.id) {
+                    return Some(Json::object([("kind", "held".into()), ("why", why.into())]));
+                }
                 let kind = match goal.state(step.id) {
                     StepState::Queued(_) => "to_start",
                     StepState::Running(_) => "running",
@@ -279,13 +329,7 @@ impl Core {
 
     fn card_item(&self, card: &Card) -> Json {
         let open = card.state == CardState::Open;
-        let recipients: Vec<_> = card
-            .act
-            .recipients
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        let target = format!("{}: {}", card.act.target, recipients.join(", "));
+        let target = card.target();
         let line = match card.state {
             CardState::Unknown => "It may have been sent. The receiver has to be checked.",
             CardState::NotSent => "It was approved but did not go out.",

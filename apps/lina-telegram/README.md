@@ -2,7 +2,7 @@
 
 Carries one Telegram bot's messages and approval buttons between its owner and the core.
 The core keeps the ledger, the schedule, the approvals and all wording. The replacement core
-[does not offer the bridge's routes yet](../../docs/development/not-running-yet.md), so only the tests use it end to end.
+offers the bridge's routes only in its [local demo](../../docs/development/not-running-yet.md).
 
 ## Run
 

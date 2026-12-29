@@ -12,11 +12,13 @@ use std::time::{Duration, Instant};
 
 use lina_talk::sdk::STARTED_EVENT;
 
-use crate::backend::{RuntimeBackend, StoreBackend, Uuid};
+use crate::backend::{JobEnd, RuntimeBackend, StoreBackend, Uuid};
+use crate::digest::{sha256, unhex};
 use crate::engine::{Accepted, Config, Core, End, Engine, Phase, Refusal, now};
 use crate::http::{self, Request};
 use crate::ids::random_token;
 use crate::json::Json;
+use crate::nodes::{Claim, Poll, stale};
 use crate::views::ItemFilter;
 use crate::ws::{self, Frame};
 
@@ -27,6 +29,9 @@ const IDLE: Duration = Duration::from_secs(3);
 /// Changes close together go out in one batch.
 const GAP: Duration = Duration::from_millis(50);
 const TEXT_LIMIT: usize = 4000;
+/// A Telegram message carries its text twice and what it replies to. A node's result has
+/// up to 128 KiB, and escaping can make each byte six.
+const LARGE_BODY: usize = 1024 * 1024;
 
 struct Shared {
     engine: Engine,
@@ -54,8 +59,11 @@ impl Server {
         runtime: Box<dyn RuntimeBackend>,
     ) -> io::Result<Self> {
         let invalid = |message| io::Error::new(io::ErrorKind::InvalidInput, message);
-        if token.is_empty() {
+        if token.is_empty() || config.nodes.iter().any(|node| node.token.is_empty()) {
             return Err(invalid("a token is required"));
+        }
+        if config.node_lease.is_zero() {
+            return Err(invalid("a node needs a lease"));
         }
         let addrs: Vec<_> = listen.to_socket_addrs()?.collect();
         if addrs.is_empty() || !addrs.iter().all(|addr| addr.ip().is_loopback()) {
@@ -201,6 +209,9 @@ fn route(
     let ["api", "lina", path @ ..] = &path[..] else {
         return Err(not_found());
     };
+    if let ["node", path @ ..] = path {
+        return node(shared, request, path, reader);
+    }
     let admitted = request
         .header("x-lina-token")
         .is_some_and(|given| same(given, &shared.token))
@@ -247,7 +258,150 @@ fn route(
             let body = request.body(reader)?;
             answer(shared, item_id(item)?, &body).map(Answer::Json)
         }
+        ["telegram", path @ ..] => {
+            let take = match path {
+                ["inbound"] => Engine::telegram_inbound,
+                ["outbox", "claim"] => Engine::telegram_claim,
+                ["outbox", "receipt"] => Engine::telegram_receipt,
+                _ => return Err(not_found()),
+            };
+            method(request, "POST")?;
+            if request.header("x-lina-client") != Some("telegram") {
+                return Err(Refusal::new(
+                    400,
+                    "invalid_client",
+                    "only the Telegram bridge uses this route",
+                ));
+            }
+            let body = json(&request.text(reader, LARGE_BODY)?)?;
+            take(&shared.engine, &body).map(Answer::Json)
+        }
         _ => Err(not_found()),
+    }
+}
+
+fn json(text: &str) -> Result<Json, Refusal> {
+    Json::parse(text).ok_or_else(|| Refusal::new(400, "invalid_request", "the body is not JSON"))
+}
+
+/// The routes of a joined node. Its token names it.
+fn node(
+    shared: &Shared,
+    request: &Request,
+    path: &[&str],
+    reader: &mut BufReader<TcpStream>,
+) -> Result<Answer, Refusal> {
+    let engine = &shared.engine;
+    let given = request
+        .header("authorization")
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .unwrap_or_default();
+    let node = {
+        let core = engine.core();
+        let mut nodes = core.config.nodes.iter();
+        nodes
+            .find(|node| same(given, &node.token))
+            .map(|node| node.id.clone())
+    }
+    .ok_or_else(|| Refusal::new(401, "unauthorized", "a valid node token is required"))?;
+    engine.core().ready()?;
+    if !matches!(path, ["poll" | "wait" | "result"] | ["runs", _, "end"]) {
+        return Err(not_found());
+    }
+    method(request, "POST")?;
+    let text = request.text(reader, LARGE_BODY)?;
+    let body = json(&text)?;
+    let invalid = |message: &str| Refusal::new(422, "invalid_node_body", message);
+    let uuid = |body: &Json, name: &str| {
+        body.text_at(&[name])
+            .and_then(Uuid::parse)
+            .ok_or_else(|| invalid(&format!("{name} is not a UUID")))
+    };
+    let end = |finished| {
+        let exit_code = match body.get("exit_code") {
+            Some(Json::Int(code)) => Some(*code),
+            Some(Json::Null) => None,
+            _ => return Err(invalid("exit_code is a number or null")),
+        };
+        let result = match body.get("result") {
+            Some(Json::Text(text)) => Some(text.clone()),
+            Some(Json::Null) => None,
+            _ => return Err(invalid("result is text or null")),
+        };
+        Ok(JobEnd {
+            digest: sha256(text.as_bytes()),
+            finished: finished && exit_code == Some(0) && result.is_some(),
+            exit_code,
+            result,
+        })
+    };
+    match path {
+        ["poll"] => {
+            let Json::Object(fields) = &body else {
+                return Err(invalid("an object is required"));
+            };
+            let answer = match &fields[..] {
+                [(name, held)] if name == "start" => {
+                    let setup = held.text_at(&["observed", "setup"]);
+                    engine.node_start(&node, uuid(held, "run")?, uuid(held, "claim")?, setup)?
+                }
+                [(name, held), ..] if name == "release" || name == "disk_refused" => {
+                    engine.node_release(&node, uuid(held, "run")?, uuid(held, "claim")?)?
+                }
+                _ => {
+                    let (Some(Json::List(tools)), Some(Json::List(claims))) =
+                        (body.get("tools"), body.get("claims"))
+                    else {
+                        return Err(invalid("a poll has tools and claims"));
+                    };
+                    let poll = Poll {
+                        current: body.text_at(&["build"]) == Some(env!("CARGO_PKG_VERSION")),
+                        room: matches!(body.get("room"), Some(Json::Int(1..))),
+                        waits: body.get("accepts_wait") == Some(&Json::Bool(true)),
+                        tools: tools
+                            .iter()
+                            .filter_map(Json::text)
+                            .map(str::to_owned)
+                            .collect(),
+                        claims: claims
+                            .iter()
+                            .map(|held| Ok((uuid(held, "run")?, uuid(held, "claim")?)))
+                            .collect::<Result<_, Refusal>>()?,
+                    };
+                    engine.node_poll(&node, poll)?
+                }
+            };
+            Ok(Answer::Json(answer))
+        }
+        ["wait"] => {
+            let epoch = body.text().and_then(Uuid::parse);
+            let epoch = epoch.ok_or_else(|| invalid("an epoch is a UUID"))?;
+            engine.node_wait(&node, epoch).map(Answer::Json)
+        }
+        ["runs", run, "end"] => {
+            let run = Uuid::parse(run).ok_or_else(stale)?;
+            let claim = uuid(&body, "claim")?;
+            if request
+                .header("x-lina-claim")
+                .is_some_and(|header| Uuid::parse(header) != Some(claim))
+            {
+                return Err(invalid("the header names another claim"));
+            }
+            let end = end(body.text_at(&["cause"]) == Some("exit"))?;
+            engine.node_end(run, &Claim::new(&node, claim), end)?;
+            Ok(Answer::Empty)
+        }
+        // For `lina-node --result`, which shows the hash of its claim and not the claim.
+        _ => {
+            let hash = body.text_at(&["claim_hash"]).and_then(unhex);
+            let hash = hash.ok_or_else(|| invalid("claim_hash is not a SHA-256"))?;
+            if body.text_at(&["node"]) != Some(&node) {
+                return Err(stale());
+            }
+            let claim = Claim::hashed(&node, hash);
+            engine.node_end(uuid(&body, "run")?, &claim, end(true)?)?;
+            Ok(Answer::Empty)
+        }
     }
 }
 
@@ -317,7 +471,7 @@ fn talk(
                 None => Uuid::random()
                     .map_err(|error| Refusal::new(503, "transient", error.to_string()))?,
             };
-            let accepted = engine.ask(id, &text, None)?;
+            let accepted = engine.ask(id, &text, None, None)?;
             stream(engine, &accepted, out);
             Ok(Answer::Streamed)
         }
@@ -327,7 +481,7 @@ fn talk(
             let body = request.body(reader)?;
             let (id, text) = message(&body, &["id", "parts"])?;
             let id = id.ok_or_else(|| invalid_talk("a correction needs an id"))?;
-            let accepted = engine.ask(id, &text, Some(old))?;
+            let accepted = engine.ask(id, &text, Some(old), None)?;
             stream(engine, &accepted, out);
             Ok(Answer::Streamed)
         }

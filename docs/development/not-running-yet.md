@@ -6,13 +6,14 @@ server. A green app check says nothing about a conversation with a real server.
 
 The [replacement workspace](../../crates/Cargo.toml) builds separately from the root workspace.
 From `crates/`, run `cargo check --locked` and `cargo test --locked`. These cover the ten libraries
-and the three entry points under `apps/lina-*`. `lina-core` and `lina-node` exit with an error
-until they can start a real service. [`lina-telegram`](../../apps/lina-telegram/README.md) runs, but no core
-offers its routes yet. The table below describes the original sources and tests.
+and the three entry points under `apps/lina-*`. `lina-core` exits with an error
+until it can start a real service. [`lina-telegram`](../../apps/lina-telegram/README.md) and
+[`lina-node`](../../apps/lina-node/README.md) run, but only the demo below offers
+their routes. The table below describes the original sources and tests.
 
 `lina-core --local-demo` runs too, but it is not a server for anyone. It runs the new
-app API over a scripted runtime: no model answers, an exit loses everything and no message leaves
-the process. Talk to it from a second terminal:
+app API over a scripted runtime: no model answers, an exit loses everything and an approved
+message goes nowhere. Talk to it from a second terminal:
 
 ```sh
 cargo run --manifest-path crates/Cargo.toml -p lina-core -- --local-demo
@@ -20,7 +21,20 @@ cargo run --manifest-path crates/Cargo.toml -p lina-core -- chat --server http:/
 ```
 
 `wait` keeps the demo replying until you stop it, and `send <text>` opens a goal that needs your
-approval. Connecting Psyche means implementing `RuntimeBackend` and `StoreBackend` in
+approval. `work <text>` gives the text to a node as a job for the tool `demo`. The demo writes the token
+of its one node, `local-demo-node`, beside its own token file with the ending `.node`:
+
+```sh
+LINA_NODE_TOKEN=$(cat ~/.lina/local-demo.token.node) cargo run --manifest-path crates/Cargo.toml -p lina-node -- \
+  --serve 127.0.0.1:7420 local-demo-node <state folder> demo /absolute/path/to/worker
+```
+
+`lina-telegram` connects with `--core http://127.0.0.1:7420/api/lina` and the demo's own token file.
+Then replies to Telegram messages, approval requests and finished work go to Telegram. With
+`--telegram-alerts off` they stay in the conversation, which `/history` shows in the terminal.
+[A test](../../apps/lina-core/tests/apps.rs) runs the four programs together.
+
+Connecting Psyche means implementing `RuntimeBackend` and `StoreBackend` in
 [lina-api](../../crates/lina-api/src/backend.rs).
 [A test](../../tests/ci/test_core_api_contract.py) compares the demo's answers with `contracts/openapi/`.
 

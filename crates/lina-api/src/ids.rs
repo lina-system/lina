@@ -45,6 +45,11 @@ impl Uuid {
             .map(Self)
     }
 
+    /// In network order, as a claim is hashed.
+    pub(crate) fn bytes(self) -> [u8; 16] {
+        self.0.to_be_bytes()
+    }
+
     /// 32 lowercase hex digits, as message ids carry it.
     pub fn simple(self) -> String {
         format!("{:032x}", self.0)

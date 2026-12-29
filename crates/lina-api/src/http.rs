@@ -139,6 +139,15 @@ impl Request {
     }
 
     pub(crate) fn body(&self, reader: &mut BufReader<TcpStream>) -> Result<Json, Refusal> {
+        let text = self.text(reader, BODY)?;
+        Json::parse(&text).ok_or_else(|| bad("the body is not JSON"))
+    }
+
+    pub(crate) fn text(
+        &self,
+        reader: &mut BufReader<TcpStream>,
+        limit: usize,
+    ) -> Result<String, Refusal> {
         if self.header("transfer-encoding").is_some() {
             return Err(Refusal::new(411, "length_required", "send Content-Length"));
         }
@@ -147,17 +156,14 @@ impl Request {
             .unwrap_or("0")
             .parse()
             .map_err(|_| bad("a broken Content-Length"))?;
-        if length > BODY {
+        if length > limit {
             return Err(Refusal::new(413, "too_large", "the body is too large"));
         }
         let mut bytes = vec![0; length];
         reader
             .read_exact(&mut bytes)
             .map_err(|_| bad("the body is cut off"))?;
-        String::from_utf8(bytes)
-            .ok()
-            .and_then(|text| Json::parse(&text))
-            .ok_or_else(|| bad("the body is not JSON"))
+        String::from_utf8(bytes).map_err(|_| bad("the body is not UTF-8"))
     }
 }
 
@@ -179,6 +185,7 @@ fn reason(status: u16) -> &'static str {
         411 => "Length Required",
         413 => "Content Too Large",
         422 => "Unprocessable Content",
+        426 => "Upgrade Required",
         503 => "Service Unavailable",
         _ => "Error",
     }

@@ -3,7 +3,7 @@
 //! The journal is written first and memory follows it, so a restart that reads
 //! the journal arrives at the same state.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -17,9 +17,24 @@ use lina_talk::sdk::{Thread, TurnId, TurnState};
 use crate::backend::*;
 use crate::digest::sha256;
 use crate::feed::Feed;
+use crate::nodes::Job;
+use crate::telegram::{Alert, Note, Origin, Source};
 use crate::{Delivery, LinaCoreService, Review, Work};
 
 const RETRY: Duration = Duration::from_secs(1);
+
+/// A joined node. Its token opens the node routes and nothing else.
+#[derive(Clone)]
+pub struct NodeAccess {
+    pub id: String,
+    pub token: String,
+}
+
+impl std::fmt::Debug for NodeAccess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "NodeAccess({})", self.id)
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -28,6 +43,11 @@ pub struct Config {
     pub owner: PersonId,
     /// How long one reply may take.
     pub reply_limit: Duration,
+    pub nodes: Vec<NodeAccess>,
+    /// How long a node may be silent before its work is given out again.
+    pub node_lease: Duration,
+    /// Off: replies, approvals and reports stay in the conversation and are not sent to Telegram.
+    pub telegram_alerts: bool,
 }
 
 impl Default for Config {
@@ -37,6 +57,9 @@ impl Default for Config {
             agent_name: "Lina".into(),
             owner: PersonId::new("owner").expect("valid person id"),
             reply_limit: Duration::from_secs(600),
+            nodes: vec![],
+            node_lease: Duration::from_secs(15),
+            telegram_alerts: true,
         }
     }
 }
@@ -87,6 +110,7 @@ pub(crate) struct Turn {
     pub(crate) deltas: Vec<String>,
     pub(crate) answer: Option<String>,
     pub(crate) failure: Option<Fault>,
+    pub(crate) telegram: Option<i64>,
     id: TurnId,
     started: bool,
     /// Nothing runs for it any more.
@@ -139,6 +163,11 @@ pub(crate) struct Core {
     by_request: HashMap<Uuid, usize>,
     pub(crate) goals: Vec<GoalRow>,
     pub(crate) cards: Vec<Card>,
+    pub(crate) jobs: Vec<Job>,
+    /// The last poll of each node that found no work, with the tools it offered.
+    pub(crate) empty_polls: HashMap<String, (Uuid, Vec<String>)>,
+    pub(crate) notes: Vec<Note>,
+    pub(crate) alerts: Vec<Alert>,
     /// The one run of this conversation, which can belong to a replaced turn.
     pub(crate) running: Option<(usize, Stop)>,
     pub(crate) feed: Feed,
@@ -188,6 +217,18 @@ pub(crate) fn now() -> u64 {
         .as_millis() as u64
 }
 
+impl Card {
+    pub(crate) fn target(&self) -> String {
+        let recipients: Vec<_> = self
+            .act
+            .recipients
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        format!("{}: {}", self.act.target, recipients.join(", "))
+    }
+}
+
 impl Core {
     fn new(
         config: Config,
@@ -210,6 +251,10 @@ impl Core {
             by_request: HashMap::new(),
             goals: vec![],
             cards: vec![],
+            jobs: vec![],
+            empty_polls: HashMap::new(),
+            notes: vec![],
+            alerts: vec![],
             running: None,
             feed: Feed::new(Uuid::random()?),
             closing: false,
@@ -273,7 +318,27 @@ impl Core {
                 corrects,
                 at,
                 deadline,
-            } => self.apply_asked(key.request_id, text, corrects, at, deadline),
+                telegram,
+            } => {
+                self.apply_asked(key.request_id, text, corrects, at, deadline)?;
+                self.turns.last_mut().expect("the new turn").telegram = telegram;
+                Ok(())
+            }
+            Entry::Kept {
+                text,
+                forwarded_from,
+                bot,
+                at,
+            } => {
+                let origin = Origin::Telegram {
+                    bot,
+                    forwarded_from,
+                };
+                self.push_note(key.request_id, text, origin, at);
+                Ok(())
+            }
+            Entry::Alerted { step, .. } => self.apply_alerted(key.request_id, step),
+            Entry::Job { step, at } => self.apply_job(key.request_id, step, at),
             Entry::Delta(text) => {
                 let turn = *self.by_request.get(&key.request_id).ok_or("no such turn")?;
                 self.turns[turn].deltas.push(text);
@@ -330,6 +395,7 @@ impl Core {
             deltas: vec![],
             answer: None,
             failure: None,
+            telegram: None,
             id,
             started: false,
             over: false,
@@ -348,6 +414,7 @@ impl Core {
             goal.work.goal.stop();
             goal.changed = at;
             let mut changed = vec![goal.id];
+            self.stop_jobs(index);
             for card in &mut self.cards {
                 if card.goal == index && card.state == CardState::Open {
                     card.state = CardState::Withdrawn;
@@ -364,6 +431,10 @@ impl Core {
     fn apply_ended(&mut self, turn: usize, outcome: Outcome, at: u64) -> Result<(), &'static str> {
         const LATE: &str = "the turn had ended";
         let id = self.turns[turn].id;
+        // Ahead of the approvals that the reply speaks of.
+        if self.turns[turn].telegram.is_some() && outcome != Outcome::Stopped {
+            self.push_alert(self.turns[turn].request, Source::Reply(turn));
+        }
         match outcome {
             Outcome::Reply(reply) => {
                 let text = reply.text().to_owned();
@@ -373,7 +444,9 @@ impl Core {
                             return Err(LATE);
                         }
                     }
-                    Reply::Goal { steps, sends, .. } => self.open_goal(turn, steps, sends, at)?,
+                    Reply::Goal {
+                        steps, sends, jobs, ..
+                    } => self.open_goal(turn, steps, sends, jobs, at)?,
                 }
                 self.turns[turn].answer = Some(text);
             }
@@ -402,6 +475,7 @@ impl Core {
         turn: usize,
         steps: Vec<Step>,
         sends: Vec<SendDraft>,
+        jobs: Vec<JobDraft>,
         at: u64,
     ) -> Result<(), &'static str> {
         let work = self
@@ -425,6 +499,9 @@ impl Core {
             at,
             changed: at,
         });
+        for job in jobs {
+            self.push_job(self.goals.len() - 1, job);
+        }
         self.offer_cards(self.goals.len() - 1, at);
         self.feed.push("goals", "item", id.to_string(), at);
         Ok(())
@@ -432,11 +509,12 @@ impl Core {
 
     /// A send gets a card when its step is ready, and a new one after an attempt
     /// that did not go out. A rejected step gets none.
-    fn offer_cards(&mut self, goal: usize, at: u64) {
+    pub(crate) fn offer_cards(&mut self, goal: usize, at: u64) {
         let row = &self.goals[goal];
         if row.work.goal.status() != GoalStatus::Open {
             return;
         }
+        let mut offered = vec![];
         for draft in &row.sends {
             let earlier = self
                 .cards
@@ -474,6 +552,10 @@ impl Core {
                 delivery: None,
                 next_seq: 0,
             });
+            offered.push((id, self.cards.len() - 1));
+        }
+        for (id, card) in offered {
+            self.push_alert(id, Source::Card(card));
             self.feed.push("goals", "item", id.to_string(), at);
         }
     }
@@ -578,14 +660,18 @@ impl Core {
         let row = &mut self.cards[card];
         row.next_seq += 1;
         row.changed = at;
-        let goal = &mut self.goals[row.goal];
-        goal.changed = at;
-        for id in [row.id, goal.id] {
-            self.feed.push("goals", "item", id.to_string(), at);
-        }
+        let (id, goal) = (row.id, row.goal);
+        self.feed.push("goals", "item", id.to_string(), at);
+        self.goal_changed(goal, at);
     }
 
-    fn talk_changed(&mut self, at: u64) {
+    pub(crate) fn goal_changed(&mut self, goal: usize, at: u64) {
+        let row = &mut self.goals[goal];
+        row.changed = at;
+        self.feed.push("goals", "item", row.id.to_string(), at);
+    }
+
+    pub(crate) fn talk_changed(&mut self, at: u64) {
         let agent = self.config.agent.as_str().to_owned();
         self.feed.push("talk", "message", agent, at);
     }
@@ -630,6 +716,16 @@ impl Core {
         self.commit(key, entry)
     }
 
+    /// For a request that its sender repeats after a fault.
+    pub(crate) fn record(&mut self, key: LogKey, entry: Entry) -> Result<(), Fault> {
+        self.append(key, &entry)?;
+        self.commit(key, entry)
+    }
+
+    pub(crate) fn knows(&self, request: Uuid) -> bool {
+        self.by_request.contains_key(&request)
+    }
+
     /// Memory that disagrees with the written journal must not serve anyone.
     fn commit(&mut self, key: LogKey, entry: Entry) -> Result<(), Fault> {
         self.apply(key, entry).map_err(|reason| {
@@ -666,19 +762,32 @@ fn check(reply: &Reply) -> Result<(), &'static str> {
     if reply.text().trim().is_empty() {
         return Err("the reply is empty");
     }
-    let Reply::Goal { steps, sends, .. } = reply else {
+    let Reply::Goal {
+        steps, sends, jobs, ..
+    } = reply
+    else {
         return Ok(());
     };
     Goal::new(0, "owner", "agent", "request", steps.clone()).map_err(|_| "the plan is invalid")?;
-    for (i, send) in sends.iter().enumerate() {
-        let fits = steps.iter().any(|step| {
-            step.id == send.step && step.outputs.is_empty() && step.kind == StepKind::Worker
-        });
-        if !fits
-            || sends[..i].iter().any(|other| other.step == send.step)
-            || send.body.trim().is_empty()
-        {
+    let mut taken = HashSet::new();
+    let mut fits = |id: StepId| {
+        taken.insert(id)
+            && steps.iter().any(|step| {
+                step.id == id && step.outputs.is_empty() && step.kind == StepKind::Worker
+            })
+    };
+    for send in sends {
+        if !fits(send.step) || send.body.trim().is_empty() {
             return Err("a send does not fit the plan");
+        }
+    }
+    for job in jobs {
+        if !fits(job.step)
+            || job.brief.trim().is_empty()
+            || job.tool.trim().is_empty()
+            || job.tool.contains(char::is_control)
+        {
+            return Err("a job does not fit the plan");
         }
     }
     Ok(())
@@ -712,6 +821,10 @@ impl Engine {
             .wait_timeout(core, limit)
             .expect("core state")
             .0
+    }
+
+    pub(crate) fn notify(&self) {
+        self.changed.notify_all();
     }
 
     pub(crate) fn close(&self) {
@@ -888,12 +1001,14 @@ impl Engine {
         result
     }
 
-    /// Takes a message once. `corrects` names the message it replaces.
+    /// Takes a message once. `corrects` names the message it replaces, and `telegram`
+    /// the bot it came through.
     pub(crate) fn ask(
         &self,
         id: Uuid,
         text: &str,
         corrects: Option<&str>,
+        telegram: Option<i64>,
     ) -> Result<Accepted, Refusal> {
         let mut core = self.core();
         core.ready()?;
@@ -938,6 +1053,7 @@ impl Engine {
             corrects,
             at,
             deadline: at.saturating_add(core.config.reply_limit.as_millis() as u64),
+            telegram,
         };
         core.append(key, &entry)?;
         core.commit(key, entry)?;
