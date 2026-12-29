@@ -747,3 +747,45 @@ def test_a_listed_read_of_the_registry_does_not_admit_a_write(tmp_path: Path) ->
     repo = tree(tmp_path, {GOALS: 'const Q: &str = "UPDATE public.nodes SET id = 1";\n'}, listed)
     code, out = run(repo)
     assert code == 1 and f"new crossing: {GOALS} write public.nodes" in out, out
+
+
+def test_workspace_checks_foreign_schemas_and_relations(tmp_path: Path) -> None:
+    repo = tree(tmp_path, {
+        "crates/lina-talk/src/query.rs": '''
+            const SQL: &str = r#"INSERT INTO "lina_goals" . "fresh_table" SELECT * FROM tasks"#;
+            const OTHER: &str = "lina_identity";
+            const OLD: &str = "permissions.grants";
+            const PATH: &str = "SET search_path TO lina_vault";
+        ''',
+        "crates/lina-vault/sql/users.sql": "SET search_path TO 'lina_identity'",
+        "crates/lina-api/src/nested/load.sql": "SELECT * FROM lina_capture.recordings",
+        "crates/lina-psyche-bridge/src/other.rs": 'const N: &str = "lina_talk";',
+        "crates/lina-psyche-bridge/src/schema.rs": 'const Q: &str = "DELETE FROM lina_talk.turns";',
+        "crates/lina-goals/src/lib.rs": 'const SQL: &str = "UPDATE talk.messages SET id=1";',
+    })
+    status, out = run(repo)
+    assert status == 1, out
+    for crossing in (
+        "query.rs write lina_goals.fresh_table", "query.rs read goals.tasks",
+        "query.rs read lina_identity", "query.rs read permissions.grants", "query.rs read lina_vault",
+        "users.sql read lina_identity", "load.sql read lina_capture.recordings", "other.rs read lina_talk", "schema.rs write lina_talk.turns",
+        "lib.rs write talk.messages",
+    ):
+        assert crossing in out
+
+
+def test_workspace_allows_owner_ctes_and_only_bridge_schema_declarations(tmp_path: Path) -> None:
+    repo = tree(tmp_path, {
+        "crates/lina-psyche-bridge/src/schema.rs": 'const N: &str = "lina_talk";',
+        "crates/lina-goals/src/lib.rs": '''
+            use lina_talk::sdk;
+            // "SELECT * FROM lina_talk.messages"
+            const Q: &str = "WITH messages AS (SELECT * FROM lina_goals.tasks) SELECT * FROM messages";
+            const B: &str = "SELECT * FROM tasks /* JOIN lina_vault.items */";
+            const OWN: &str = "lina_goals";
+            #[cfg(test)] mod cases { const OTHER: &str = "lina_channels"; }
+        ''',
+        "crates/lina-talk/src/read.sql": "SELECT * FROM messages JOIN lina_talk.turns USING (id)",
+        "crates/lina-talk/tests/query.rs": 'const N: &str = "lina_goals";',
+    })
+    assert run(repo) == (0, "check_domain_boundaries: 0 known crossing(s), 0 new, 0 gone\n")
