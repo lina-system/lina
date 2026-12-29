@@ -42,9 +42,11 @@ pub fn guide() -> OutwardAct {
         account: AccountId::new("lina@").unwrap(),
         target: TargetId::new("mail").unwrap(),
         recipients: recipients(&["team"]),
+        subject: "The guide".into(),
         body: ContentDigest([1; 32]),
         attachments: vec![Attachment {
             name: "guide.pdf".into(),
+            mime: "application/pdf".into(),
             digest: ContentDigest([2; 32]),
         }],
         material: Some(Material {

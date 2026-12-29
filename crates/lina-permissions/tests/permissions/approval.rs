@@ -9,6 +9,10 @@ fn any_change_voids_the_approval_and_asks_again() {
         ("task", |a| a.task = TaskId::new("other").unwrap()),
         ("target", |a| a.target = TargetId::new("chat").unwrap()),
         ("body", |a| a.body = ContentDigest([9; 32])),
+        ("subject", |a| a.subject = "Another one".into()),
+        ("attachment type", |a| {
+            a.attachments[0].mime = "text/html".into()
+        }),
         ("another recipient", |a| {
             a.recipients = recipients(&["rival"])
         }),

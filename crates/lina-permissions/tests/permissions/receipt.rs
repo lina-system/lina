@@ -101,6 +101,26 @@ fn a_receipt_at_the_receiver_finishes_the_act() {
 }
 
 #[test]
+fn an_altered_arrival_is_not_done_and_is_never_repeated() {
+    let (mut outbox, key) = interrupted();
+    outbox.check(&key, &found(Finding::Altered)).unwrap();
+    assert_eq!(state(&outbox, &key), ReceiptState::Altered);
+    let closed = Err(ReceiptError::WrongState(ReceiptState::Altered));
+    for finding in [Finding::Accepted, Finding::NotAccepted] {
+        assert_eq!(outbox.check(&key, &found(finding)), closed);
+    }
+    assert_eq!(outbox.confirm_done(&Asker::OwnerCard, &key, 1), closed);
+    let mut rewritten = guide();
+    rewritten.subject = "Another one".into();
+    for act in [guide(), rewritten] {
+        assert_eq!(
+            outbox.begin(&act, None, &Provider),
+            Err(Blocked::OutcomeUnknown)
+        );
+    }
+}
+
+#[test]
 fn a_retry_after_a_complete_check_needs_permission_again() {
     let (mut outbox, key) = interrupted();
     outbox.check(&key, &found(Finding::NotAccepted)).unwrap();

@@ -26,6 +26,10 @@ pub struct State {
     pub send_results: VecDeque<Result<String, Fault>>,
     pub finding: Option<Finding>,
     pub finds: usize,
+    /// The receiver's record, compared as an adapter does. Without one, `finding` is the answer.
+    pub record: Option<fn(&ApprovedSend) -> ReceiverRecord>,
+    /// The files of the next mail.
+    pub files: Vec<MailFile>,
     /// What the core's check and the agent say next about finished work. Empty: it is fine.
     pub proofs: VecDeque<Result<Evidence, Fault>>,
     pub judgments: VecDeque<Result<bool, Fault>>,
@@ -104,9 +108,12 @@ impl RuntimeBackend for Script {
         result.unwrap_or_else(|| Ok("receipt".into()))
     }
 
-    fn find(&self, _: &ApprovedSend) -> Result<Finding, Fault> {
+    fn find(&self, send: &ApprovedSend) -> Result<Finding, Fault> {
         self.with(|state| {
             state.finds += 1;
+            if let Some(record) = state.record {
+                return Ok(send.compare(&record(send)));
+            }
             state.finding.ok_or_else(|| fault(FaultKind::Transient))
         })
     }
@@ -167,6 +174,27 @@ impl Script {
                 }],
                 jobs: vec![],
             }),
+            // The first line is the subject.
+            "mail" => {
+                let (subject, body) = rest.split_once('\n').unwrap_or(("", rest));
+                Ok(Reply::Mail {
+                    text: "I need your approval.".into(),
+                    revises: None,
+                    steps: vec![Step::new(1)],
+                    sends: vec![MailDraft {
+                        send: SendDraft {
+                            step: 1,
+                            account: AccountId::new("owner@").unwrap(),
+                            target: TargetId::new("mail").unwrap(),
+                            recipient: RecipientId::new("team").unwrap(),
+                            body: body.into(),
+                        },
+                        subject: subject.into(),
+                        attachments: self.with(|state| state.files.clone()),
+                    }],
+                    jobs: vec![],
+                })
+            }
             "refuse" => Ok(Reply::Goal {
                 text: "I started on it.".into(),
                 revises: Some(Uuid::random().unwrap()),

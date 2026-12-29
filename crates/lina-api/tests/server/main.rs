@@ -5,6 +5,7 @@ mod approvals;
 mod channels;
 mod common;
 mod events;
+mod mail;
 mod nodes;
 mod results;
 mod startup;

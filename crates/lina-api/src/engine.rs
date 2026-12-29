@@ -17,7 +17,7 @@ use lina_talk::sdk::{Thread, TurnId, TurnState};
 use crate::backend::*;
 use crate::channels::Messengers;
 use crate::commands::Commands;
-use crate::digest::sha256;
+use crate::digest::{hex, sha256};
 use crate::feed::Feed;
 use crate::mask::Secrets;
 use crate::nodes::Job;
@@ -53,6 +53,11 @@ pub struct Config {
     pub nodes: Vec<NodeAccess>,
     /// How long a node may be silent before its work is given out again.
     pub node_lease: Duration,
+    /// How long after a send with an unknown outcome the core first looks for it. Each pause
+    /// after that is twice as long, up to five minutes.
+    pub lookup_pause: Duration,
+    /// How long after the send began the core gives up and asks the owner.
+    pub lookup_limit: Duration,
     /// What no answer may show. The core adds its own tokens.
     pub secrets: Secrets,
 }
@@ -66,6 +71,8 @@ impl Default for Config {
             reply_limit: Duration::from_secs(600),
             nodes: vec![],
             node_lease: Duration::from_secs(15),
+            lookup_pause: Duration::from_secs(5),
+            lookup_limit: Duration::from_secs(600),
             secrets: Secrets::default(),
         }
     }
@@ -134,7 +141,7 @@ pub(crate) struct GoalRow {
     /// The request was corrected. Nothing goes on until a reply brings the new plan.
     pub(crate) held: bool,
     pub(crate) title: String,
-    sends: Vec<SendDraft>,
+    sends: Vec<MailDraft>,
     next_seq: u64,
     pub(crate) at: u64,
     pub(crate) changed: u64,
@@ -152,13 +159,33 @@ pub(crate) enum CardState {
     NotSent,
 }
 
+/// How far the core got with a send whose outcome is unknown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lookup {
+    Going,
+    /// The owner has the question.
+    Asked,
+    /// The owner could not confirm it. They are not asked again.
+    Unconfirmed,
+    /// The receiver has it with other content.
+    Altered,
+}
+
 pub(crate) struct Card {
     pub(crate) id: Uuid,
     pub(crate) goal: usize,
     pub(crate) step: StepId,
     pub(crate) act: permit::OutwardAct,
+    pub(crate) mail: MailDraft,
+    /// All that the owner reads before they approve: the subject, the files and the body.
     pub(crate) body: String,
     pub(crate) state: CardState,
+    pub(crate) lookup: Lookup,
+    started_at: u64,
+    /// When the owner was asked whether it went out.
+    pub(crate) asked_at: Option<u64>,
+    /// The owner said that it went out.
+    pub(crate) confirmed: bool,
     pub(crate) at: u64,
     pub(crate) changed: u64,
     delivery: Option<Delivery>,
@@ -238,7 +265,51 @@ pub(crate) fn now() -> u64 {
         .as_millis() as u64
 }
 
+/// The act as the content of `mail` makes it now.
+fn act_of(work: &Work, mail: &MailDraft) -> permit::OutwardAct {
+    permit::OutwardAct {
+        kind: permit::ActKind::Send,
+        task: permit::TaskId::new(work.task()).expect("validated task id"),
+        agent: permit::AgentId::new(work.goal.agent()).expect("validated agent id"),
+        voice: permit::Voice::Owner,
+        account: mail.send.account.clone(),
+        target: mail.send.target.clone(),
+        recipients: [mail.send.recipient.clone()].into(),
+        subject: mail.subject.clone(),
+        body: permit::ContentDigest(sha256(mail.send.body.as_bytes())),
+        attachments: mail.attachments.iter().map(MailFile::approved).collect(),
+        material: None,
+    }
+}
+
+/// A plain message shows only its body.
+fn shown(mail: &MailDraft, act: &permit::OutwardAct) -> String {
+    let mut head = String::new();
+    if !mail.subject.is_empty() {
+        head.push_str(&format!("Subject: {}\n", mail.subject));
+    }
+    for (file, approved) in mail.attachments.iter().zip(&act.attachments) {
+        head.push_str(&format!(
+            "Attachment: {} ({}, {} bytes, SHA-256 {})\n",
+            file.name,
+            file.mime,
+            file.bytes.len(),
+            hex(&approved.digest.0)
+        ));
+    }
+    if !head.is_empty() {
+        head.push('\n');
+    }
+    head + &mail.send.body
+}
+
 impl Card {
+    /// The item that asks the owner whether an unknown send went out. It has its own id, so
+    /// a late press on the approval cannot answer it.
+    pub(crate) fn question(&self) -> Uuid {
+        Uuid::derived("outcome", self.id, 0)
+    }
+
     pub(crate) fn target(&self) -> String {
         let recipients: Vec<_> = self
             .act
@@ -394,6 +465,14 @@ impl Core {
                 let card = self.card(key.request_id).ok_or("no such card")?;
                 self.apply_sent(card, result, at)
             }
+            Entry::OutcomeAsked { at } => {
+                let card = self.card(key.request_id).ok_or("no such card")?;
+                self.apply_outcome_asked(card, at)
+            }
+            Entry::OutcomeAnswered { sent, at } => {
+                let card = self.card(key.request_id).ok_or("no such card")?;
+                self.apply_outcome_answered(card, sent, at)
+            }
         }
     }
 
@@ -525,8 +604,8 @@ impl Core {
         match outcome {
             Outcome::Reply(reply) => {
                 let text = reply.text().to_owned();
-                match reply {
-                    Reply::Text(text) => {
+                match reply.into_plan() {
+                    None => {
                         if !self.thread.answer(id, at, &text) {
                             return Err(LATE);
                         }
@@ -535,15 +614,9 @@ impl Core {
                             self.stop_goal(goal, at);
                         }
                     }
-                    Reply::Goal {
-                        revises,
-                        steps,
-                        sends,
-                        jobs,
-                        ..
-                    } => match self.target(turn, revises)? {
-                        None => self.open_goal(turn, steps, sends, jobs, at)?,
-                        Some(goal) => self.revise_goal(goal, turn, steps, sends, jobs, at)?,
+                    Some(plan) => match self.target(turn, plan.revises)? {
+                        None => self.open_goal(turn, plan, at)?,
+                        Some(goal) => self.revise_goal(goal, turn, plan, at)?,
                     },
                 }
                 self.turns[turn].answer = Some(text);
@@ -575,14 +648,7 @@ impl Core {
         Ok(())
     }
 
-    fn open_goal(
-        &mut self,
-        turn: usize,
-        steps: Vec<Step>,
-        sends: Vec<SendDraft>,
-        jobs: Vec<JobDraft>,
-        at: u64,
-    ) -> Result<(), &'static str> {
+    fn open_goal(&mut self, turn: usize, plan: Plan, at: u64) -> Result<(), &'static str> {
         let work = self
             .service
             .open_goal(
@@ -591,7 +657,7 @@ impl Core {
                 at,
                 &self.config.owner,
                 &self.config.agent,
-                steps,
+                plan.steps,
             )
             .map_err(|_| "the goal cannot be opened")?;
         let id = Uuid::derived("goal", self.turns[turn].request, 0);
@@ -601,12 +667,12 @@ impl Core {
             turn,
             held: false,
             title: self.turns[turn].text.clone(),
-            sends,
+            sends: plan.sends,
             next_seq: 0,
             at,
             changed: at,
         });
-        for job in jobs {
+        for job in plan.jobs {
             self.push_job(self.goals.len() - 1, job);
         }
         self.offer_cards(self.goals.len() - 1, at);
@@ -619,19 +685,17 @@ impl Core {
         &mut self,
         goal: usize,
         turn: usize,
-        mut steps: Vec<Step>,
-        mut sends: Vec<SendDraft>,
-        mut jobs: Vec<JobDraft>,
+        mut plan: Plan,
         at: u64,
     ) -> Result<(), &'static str> {
         const BROKEN: &str = "the goal cannot take the plan";
         let row = &mut self.goals[goal];
-        renumber(&row.work.goal, &mut steps, &mut sends, &mut jobs).ok_or(BROKEN)?;
+        renumber(&row.work.goal, &mut plan).ok_or(BROKEN)?;
         // Another message can bring the plan after a correction that got no reply of its own.
         let request = &self.turns[row.turn].text;
         row.work
             .goal
-            .correct_request(request, steps)
+            .correct_request(request, plan.steps)
             .map_err(|_| BROKEN)?;
         if !self.thread.answer(self.turns[turn].id, at, row.work.task()) {
             return Err("the turn had ended");
@@ -639,8 +703,8 @@ impl Core {
         row.title.clone_from(request);
         row.turn = turn;
         row.held = false;
-        row.sends = sends;
-        for job in jobs {
+        row.sends = plan.sends;
+        for job in plan.jobs {
             self.push_job(goal, job);
         }
         self.offer_cards(goal, at);
@@ -656,7 +720,8 @@ impl Core {
             return;
         }
         let mut offered = vec![];
-        for draft in &row.sends {
+        for mail in &row.sends {
+            let draft = &mail.send;
             let earlier = self
                 .cards
                 .iter()
@@ -669,25 +734,19 @@ impl Core {
             }
             let attempt = earlier.count() as u64;
             let id = Uuid::derived(&format!("card/{}", draft.step), row.id, attempt);
-            let act = permit::OutwardAct {
-                kind: permit::ActKind::Send,
-                task: permit::TaskId::new(row.work.task()).expect("validated task id"),
-                agent: permit::AgentId::new(row.work.goal.agent()).expect("validated agent id"),
-                voice: permit::Voice::Owner,
-                account: draft.account.clone(),
-                target: draft.target.clone(),
-                recipients: [draft.recipient.clone()].into(),
-                body: permit::ContentDigest(sha256(draft.body.as_bytes())),
-                attachments: vec![],
-                material: None,
-            };
+            let act = act_of(&row.work, mail);
             self.cards.push(Card {
                 id,
                 goal,
                 step: draft.step,
+                body: shown(mail, &act),
                 act,
-                body: draft.body.clone(),
+                mail: mail.clone(),
                 state: CardState::Open,
+                lookup: Lookup::Going,
+                started_at: 0,
+                asked_at: None,
+                confirmed: false,
                 at,
                 changed: at,
                 delivery: None,
@@ -729,6 +788,7 @@ impl Core {
                 .map_err(|_| "the send was blocked")?;
             row.delivery = Some(delivery);
             row.state = CardState::Sending;
+            row.started_at = at;
         } else {
             row.state = CardState::Rejected;
         }
@@ -748,6 +808,7 @@ impl Core {
                     SendResult::Accepted(_) => permit::Report::Done,
                     SendResult::NotSent => permit::Report::NotDone,
                     SendResult::Unknown => permit::Report::Unclear,
+                    SendResult::Altered => return Err("a send cannot report this of itself"),
                 };
                 self.service
                     .report_send(work, delivery, report, Outputs::new())
@@ -758,6 +819,7 @@ impl Core {
                     SendResult::Accepted(_) => permit::Finding::Accepted,
                     SendResult::NotSent => permit::Finding::NotAccepted,
                     SendResult::Unknown => permit::Finding::Inconclusive,
+                    SendResult::Altered => permit::Finding::Altered,
                 };
                 let attempt = self
                     .service
@@ -780,12 +842,30 @@ impl Core {
         row.state = match &result {
             SendResult::Accepted(_) => CardState::Sent,
             SendResult::NotSent => CardState::NotSent,
-            SendResult::Unknown => CardState::Unknown,
+            SendResult::Unknown | SendResult::Altered => CardState::Unknown,
         };
+        match result {
+            SendResult::Accepted(reference) => self.prove_send(goal, reference, at),
+            SendResult::Altered => {
+                row.lookup = Lookup::Altered;
+                let id = Uuid::derived("altered", row.id, 0);
+                let text = format!(
+                    "What arrived at {} is not what you approved. I will not send it again, and the goal is not done.",
+                    row.target()
+                );
+                self.push_note(id, text, Origin::Report, at);
+            }
+            SendResult::NotSent | SendResult::Unknown => {}
+        }
+        self.card_changed(card, at);
+        self.offer_cards(goal, at);
+        Ok(())
+    }
+
+    fn prove_send(&mut self, goal: usize, reference: String, at: u64) {
+        let work = &mut self.goals[goal].work;
         // What a node did needs a check of its own.
-        if let SendResult::Accepted(reference) = result
-            && !self.jobs.iter().any(|job| job.is_planned(goal, &work.goal))
-        {
+        if !self.jobs.iter().any(|job| job.is_planned(goal, &work.goal)) {
             let version = work.goal.plan_versions().len();
             // The receipt proves the plan only once its last step has reported.
             let _ = self.service.review(
@@ -794,6 +874,52 @@ impl Core {
                 Review::Core(Evidence::Verified(reference)),
                 UNIX_EPOCH + Duration::from_millis(at),
             );
+        }
+    }
+
+    fn apply_outcome_asked(&mut self, card: usize, at: u64) -> Result<(), &'static str> {
+        let row = &mut self.cards[card];
+        if (&row.state, row.lookup) != (&CardState::Unknown, Lookup::Going) {
+            return Err("the outcome was not open");
+        }
+        row.lookup = Lookup::Asked;
+        row.asked_at = Some(at);
+        let text = format!(
+            "I could not find out whether the message to {} went out. Look there, then answer the question in your list. I will not send it again by myself.",
+            row.target()
+        );
+        let question = row.question();
+        self.push_note(question, text, Origin::Report, at);
+        self.card_changed(card, at);
+        Ok(())
+    }
+
+    fn apply_outcome_answered(
+        &mut self,
+        card: usize,
+        sent: bool,
+        at: u64,
+    ) -> Result<(), &'static str> {
+        let row = &mut self.cards[card];
+        if (&row.state, row.lookup) != (&CardState::Unknown, Lookup::Asked) {
+            return Err("the outcome was not asked for");
+        }
+        let goal = row.goal;
+        if sent {
+            let delivery = row.delivery.as_ref().ok_or("nothing was sent")?;
+            self.service
+                .confirm_send(
+                    &mut self.goals[goal].work,
+                    delivery,
+                    &permit::Asker::OwnerCard,
+                    Outputs::new(),
+                )
+                .map_err(|_| "the send was settled")?;
+            row.state = CardState::Sent;
+            row.confirmed = true;
+            self.prove_send(goal, "confirmed by the owner".into(), at);
+        } else {
+            row.lookup = Lookup::Unconfirmed;
         }
         self.card_changed(card, at);
         self.offer_cards(goal, at);
@@ -853,7 +979,9 @@ impl Core {
                 self.cards.iter().find(sent).map(|card| StepResult::Send {
                     step: step.id,
                     target: card.target(),
-                    body: card.body.clone(),
+                    subject: card.mail.subject.clone(),
+                    body: card.mail.send.body.clone(),
+                    attachments: card.act.attachments.clone(),
                 })
             })
         });
@@ -869,7 +997,10 @@ impl Core {
         row.next_seq += 1;
         row.changed = at;
         let (id, goal) = (row.id, row.goal);
-        self.feed.push("goals", "item", id.to_string(), at);
+        let question = (row.asked_at.is_some()).then(|| row.question());
+        for id in [Some(id), question].into_iter().flatten() {
+            self.feed.push("goals", "item", id.to_string(), at);
+        }
         self.goal_changed(goal, at);
     }
 
@@ -886,6 +1017,12 @@ impl Core {
 
     pub(crate) fn card(&self, id: Uuid) -> Option<usize> {
         self.cards.iter().position(|card| card.id == id)
+    }
+
+    /// The card whose outcome the item `id` asks for.
+    pub(crate) fn question(&self, id: Uuid) -> Option<usize> {
+        let asks = |card: &Card| card.asked_at.is_some() && card.question() == id;
+        self.cards.iter().position(asks)
     }
 
     pub(crate) fn pending(&self, turn: usize) -> bool {
@@ -915,11 +1052,14 @@ impl Core {
     }
 
     fn record_send(&mut self, card: usize, result: SendResult) -> Result<(), Fault> {
+        self.record_card(card, Entry::Sent { result, at: now() })
+    }
+
+    fn record_card(&mut self, card: usize, entry: Entry) -> Result<(), Fault> {
         let key = LogKey {
             request_id: self.cards[card].id,
             log_seq: self.cards[card].next_seq,
         };
-        let entry = Entry::Sent { result, at: now() };
         self.append_or_stop(key, &entry)?;
         self.commit(key, entry)
     }
@@ -951,7 +1091,10 @@ impl Core {
         ApprovedSend {
             id: card.id,
             act: card.act.clone(),
-            body: card.body.clone(),
+            subject: card.mail.subject.clone(),
+            body: card.mail.send.body.clone(),
+            attachments: card.mail.attachments.clone(),
+            started_at: card.started_at,
         }
     }
 
@@ -1017,12 +1160,10 @@ enum Due {
 
 /// A saved step never changes, so the steps of a new plan get numbers the goal has not used.
 /// `None` when a step names one that is not in the plan.
-fn renumber(
-    goal: &Goal,
-    steps: &mut [Step],
-    sends: &mut [SendDraft],
-    jobs: &mut [JobDraft],
-) -> Option<()> {
+fn renumber(goal: &Goal, plan: &mut Plan) -> Option<()> {
+    let Plan {
+        steps, sends, jobs, ..
+    } = plan;
     let saved = goal.plan_versions().iter().flat_map(|plan| &plan.steps);
     let mut last = saved.map(|step| step.id).max().unwrap_or(0);
     let mut numbers = HashMap::new();
@@ -1046,8 +1187,16 @@ fn renumber(
     }
     sends
         .iter_mut()
-        .try_for_each(|send| change(&mut send.step))?;
+        .try_for_each(|send| change(&mut send.send.step))?;
     jobs.iter_mut().try_for_each(|job| change(&mut job.step))
+}
+
+/// One line without anything that starts another one or turns the text around, since the owner
+/// reads it on the card and it becomes a header of the mail.
+fn is_line(text: &str) -> bool {
+    !text.contains(|c: char| {
+        c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    })
 }
 
 /// A reply the domains would not take is refused before it is written.
@@ -1055,16 +1204,15 @@ fn check(core: &Core, turn: usize, reply: &Reply) -> Result<(), &'static str> {
     if reply.text().trim().is_empty() {
         return Err("the reply is empty");
     }
-    let Reply::Goal {
+    let Some(mut plan) = reply.clone().into_plan() else {
+        return Ok(());
+    };
+    let Plan {
         revises,
         steps,
         sends,
         jobs,
-        ..
-    } = reply
-    else {
-        return Ok(());
-    };
+    } = &plan;
     if steps.is_empty() {
         return Err("the plan has no steps");
     }
@@ -1077,8 +1225,15 @@ fn check(core: &Core, turn: usize, reply: &Reply) -> Result<(), &'static str> {
             })
     };
     for send in sends {
-        if !fits(send.step) || send.body.trim().is_empty() {
+        if !fits(send.send.step) || send.send.body.trim().is_empty() {
             return Err("a send does not fit the plan");
+        }
+        let named = |file: &MailFile| {
+            let (name, mime) = (&file.name, &file.mime);
+            !name.trim().is_empty() && !mime.trim().is_empty() && is_line(name) && is_line(mime)
+        };
+        if !is_line(&send.subject) || !send.attachments.iter().all(named) {
+            return Err("the subject or a file name of a send is invalid");
         }
     }
     for job in jobs {
@@ -1092,8 +1247,7 @@ fn check(core: &Core, turn: usize, reply: &Reply) -> Result<(), &'static str> {
     }
     if let Some(goal) = core.target(turn, *revises)? {
         let goal = &core.goals[goal].work.goal;
-        let (mut steps, mut sends, mut jobs) = (steps.clone(), sends.clone(), jobs.clone());
-        renumber(goal, &mut steps, &mut sends, &mut jobs).ok_or("the plan is invalid")?;
+        renumber(goal, &mut plan).ok_or("the plan is invalid")?;
     }
     Ok(())
 }
@@ -1211,9 +1365,83 @@ impl Engine {
         }
     }
 
-    /// Checks finished goals and has them judged, one at a time until the core closes. It has
-    /// its own thread, so a long check does not hold up the conversation.
+    /// What goes on beside the conversation until the core closes. A slow check of a result
+    /// must not hold up the lookup of a send, or the other way round.
     pub(crate) fn review(&self) {
+        std::thread::scope(|scope| {
+            scope.spawn(|| self.look_up_sends());
+            self.review_goals();
+        });
+    }
+
+    /// Looks for the sends whose outcome is unknown, at growing intervals. What cannot be
+    /// settled in time goes to the owner, once.
+    fn look_up_sends(&self) {
+        let mut waits: HashMap<Uuid, (Instant, Duration)> = HashMap::new();
+        let mut core = self.core();
+        while !core.closing {
+            let first = core.config.lookup_pause;
+            let open =
+                |card: &Card| card.state == CardState::Unknown && card.lookup == Lookup::Going;
+            let ready = core.phase == Phase::Ready;
+            let due = core
+                .cards
+                .iter()
+                .enumerate()
+                .filter(|(_, card)| ready && open(card))
+                .map(|(index, card)| {
+                    let start = || (Instant::now() + first, first);
+                    let (at, pause) = *waits.entry(card.id).or_insert_with(start);
+                    (at, index, pause)
+                })
+                .min();
+            let Some((at, card, pause)) = due else {
+                core = self.changed.wait(core).expect("core state");
+                continue;
+            };
+            let left = at.saturating_duration_since(Instant::now());
+            if !left.is_zero() {
+                core = self.wait(core, left);
+                continue;
+            }
+            let send = core.approved(card);
+            drop(core);
+            let result = self.look_up(&send);
+            core = self.core();
+            if core.closing || core.phase != Phase::Ready || !open(&core.cards[card]) {
+                continue;
+            }
+            let limit = core.config.lookup_limit.as_millis() as u64;
+            // A failure is kept in the phase, which every reader sees.
+            let _ = match result {
+                Some(result) => core.record_send(card, result),
+                None if now() >= send.started_at.saturating_add(limit) => {
+                    core.record_card(card, Entry::OutcomeAsked { at: now() })
+                }
+                None => {
+                    let pause = (pause * 2).min(SELDOM);
+                    waits.insert(send.id, (Instant::now() + pause, pause));
+                    continue;
+                }
+            };
+            self.changed.notify_all();
+        }
+    }
+
+    /// `None` when the receiver's record does not tell. It stays unknown, which blocks a repeat.
+    fn look_up(&self, send: &ApprovedSend) -> Option<SendResult> {
+        match guarded(|| self.runtime.find(send)) {
+            Ok(permit::Finding::Accepted) => Some(SendResult::Accepted(
+                "found in the receiver's record".into(),
+            )),
+            Ok(permit::Finding::NotAccepted) => Some(SendResult::NotSent),
+            Ok(permit::Finding::Altered) => Some(SendResult::Altered),
+            Ok(permit::Finding::Inconclusive) | Err(_) => None,
+        }
+    }
+
+    /// Checks finished goals and has them judged, one at a time.
+    fn review_goals(&self) {
         // For each result: a new plan does not wait for the retry of the old one.
         let mut waits: HashMap<(Uuid, usize), (Instant, Duration)> = HashMap::new();
         let mut core = self.core();
@@ -1339,21 +1567,17 @@ impl Engine {
             if core.cards[card].state == CardState::Sending {
                 core.record_send(card, SendResult::Unknown)?;
             }
-            if core.cards[card].state != CardState::Unknown {
+            if core.cards[card].state != CardState::Unknown
+                || core.cards[card].lookup == Lookup::Altered
+            {
                 continue;
             }
             let send = core.approved(card);
             drop(core);
-            let found = self.runtime.find(&send);
+            let result = self.look_up(&send);
             core = self.core();
-            match found {
-                Ok(permit::Finding::Accepted) => core.record_send(
-                    card,
-                    SendResult::Accepted("found in the receiver's record".into()),
-                )?,
-                Ok(permit::Finding::NotAccepted) => core.record_send(card, SendResult::NotSent)?,
-                // It stays unknown, which blocks a repeat until someone can tell.
-                Ok(permit::Finding::Inconclusive) | Err(_) => {}
+            if let Some(result) = result {
+                core.record_send(card, result)?;
             }
         }
         core.phase = Phase::Ready;
@@ -1478,11 +1702,30 @@ impl Engine {
         Ok(ended?)
     }
 
-    /// Answers an approval card once. Approving sends before it returns.
+    /// Answers an approval card once, or the question whether a send went out. Approving a
+    /// card sends before it returns. Approving the question only confirms and sends nothing.
     pub(crate) fn decide(&self, id: Uuid, approve: bool) -> Result<(), Refusal> {
         let not_open = || Refusal::new(409, "not_open", "the approval was answered or withdrawn");
         let mut core = self.core();
         core.ready()?;
+        if let Some(card) = core.question(id) {
+            let row = &core.cards[card];
+            if (&row.state, row.lookup) != (&CardState::Unknown, Lookup::Asked) {
+                return Err(not_open());
+            }
+            let key = LogKey {
+                request_id: row.id,
+                log_seq: row.next_seq,
+            };
+            let entry = Entry::OutcomeAnswered {
+                sent: approve,
+                at: now(),
+            };
+            core.record(key, entry)?;
+            drop(core);
+            self.changed.notify_all();
+            return Ok(());
+        }
         let card = core
             .card(id)
             .ok_or_else(|| Refusal::new(404, "unknown_item", "no such approval"))?;
@@ -1503,6 +1746,15 @@ impl Engine {
                     409,
                     "sender_not_verified",
                     "the account is not confirmed to be the owner's",
+                ));
+            }
+            // What goes out is made from this content, so it must still be what the card showed.
+            let row = &core.cards[card];
+            if act_of(&core.goals[row.goal].work, &row.mail) != act {
+                return Err(Refusal::new(
+                    409,
+                    "send_blocked",
+                    "the content is not what the approval shows",
                 ));
             }
             // Try it on a copy, so that a blocked act does not use up its approval.
@@ -1616,5 +1868,111 @@ pub(crate) fn cause(kind: FaultKind) -> &'static str {
         FaultKind::Refused => "refused",
         FaultKind::Transient | FaultKind::DependencyDown => "unreachable",
         FaultKind::OutcomeUnknown => "ended_early",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    #[derive(Clone, Default)]
+    struct Sends(Arc<AtomicUsize>);
+
+    impl permit::Accounts for Sends {
+        fn controller(&self, _: &AccountId) -> Option<Controller> {
+            Some(Controller::Owner)
+        }
+    }
+
+    impl RuntimeBackend for Sends {
+        fn start(&self) -> Result<(), Fault> {
+            Ok(())
+        }
+        fn search(&self, _: &Ask, _: &Stop) -> Result<Option<SearchQuery>, Fault> {
+            Ok(None)
+        }
+        fn reply(&self, _: &Ask, _: &ReplyLog<'_>, _: &Stop) -> Result<Reply, Fault> {
+            unreachable!("the test gives the reply")
+        }
+        fn send(&self, _: &ApprovedSend) -> Result<String, Fault> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok("receipt".into())
+        }
+        fn find(&self, _: &ApprovedSend) -> Result<Finding, Fault> {
+            Ok(Finding::Inconclusive)
+        }
+        fn verify(&self, _: &Finished, _: &Stop) -> Result<Evidence, Fault> {
+            Ok(Evidence::Missing)
+        }
+        fn judge(&self, _: &Finished, _: &Stop) -> Result<bool, Fault> {
+            Ok(false)
+        }
+    }
+
+    #[test]
+    fn content_that_differs_from_the_approved_card_is_not_sent() {
+        let mail = MailDraft {
+            send: SendDraft {
+                step: 1,
+                account: AccountId::new("owner@").unwrap(),
+                target: TargetId::new("mail").unwrap(),
+                recipient: RecipientId::new("team").unwrap(),
+                body: "Here it is.".into(),
+            },
+            subject: "The guide".into(),
+            attachments: vec![MailFile {
+                name: "guide.pdf".into(),
+                mime: "application/pdf".into(),
+                bytes: (*b"abc").into(),
+            }],
+        };
+        type Change = fn(&mut MailDraft);
+        let changes: [(&str, Change); 7] = [
+            ("recipient", |mail| {
+                mail.send.recipient = RecipientId::new("rival").unwrap()
+            }),
+            ("subject", |mail| mail.subject.push('!')),
+            ("body", |mail| mail.send.body.push('!')),
+            ("file name", |mail| mail.attachments[0].name.push('!')),
+            ("file type", |mail| mail.attachments[0].mime.push('!')),
+            ("file bytes", |mail| {
+                mail.attachments[0].bytes = (*b"abd").into()
+            }),
+            ("no file", |mail| mail.attachments.clear()),
+        ];
+        for (what, change) in changes {
+            let sends = Sends::default();
+            let engine = Engine::new(
+                Config::default(),
+                Box::new(MemoryStore::default()),
+                Box::new(MemoryChannels::default()),
+                Box::new(sends.clone()),
+            )
+            .unwrap();
+            engine.start().unwrap();
+            engine.ask(Uuid::NIL, "mail it", None, None).unwrap();
+            let id = {
+                let mut core = engine.core();
+                let reply = Reply::Mail {
+                    text: "I need your approval.".into(),
+                    revises: None,
+                    steps: vec![Step::new(1)],
+                    sends: vec![mail.clone()],
+                    jobs: vec![],
+                };
+                core.end_turn(0, Outcome::Reply(reply), now()).unwrap();
+                change(&mut core.cards[0].mail);
+                core.cards[0].id
+            };
+            let refused = engine.decide(id, true).unwrap_err();
+            assert_eq!(refused.code, "send_blocked", "{what}");
+            assert_eq!(sends.0.load(Ordering::SeqCst), 0, "{what}");
+            // The refusal used nothing up: what the card showed can still go out.
+            engine.core().cards[0].mail = mail.clone();
+            engine.decide(id, true).unwrap();
+            assert_eq!(sends.0.load(Ordering::SeqCst), 1, "{what}");
+        }
     }
 }

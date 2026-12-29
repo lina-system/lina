@@ -17,6 +17,7 @@ pub struct ActKey {
     account: AccountId,
     target: TargetId,
     recipients: BTreeSet<RecipientId>,
+    subject: String,
     body: ContentDigest,
     attachments: Vec<Attachment>,
 }
@@ -29,6 +30,7 @@ impl ActKey {
             account: act.account.clone(),
             target: act.target.clone(),
             recipients: act.recipients.clone(),
+            subject: act.subject.clone(),
             body: act.body,
             attachments: act.attachments.clone(),
         }
@@ -53,6 +55,8 @@ pub enum ReceiptState {
     /// Confirmed that it did not happen.
     Failed,
     Unknown,
+    /// The receiver has it, but not as it was approved. It is not done and never repeated.
+    Altered,
 }
 
 /// What allowed an attempt.
@@ -82,7 +86,10 @@ pub enum Report {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Finding {
+    /// The receiver has it, exactly as it was approved.
     Accepted,
+    /// The receiver has this attempt with another recipient, subject, body or file.
+    Altered,
     /// A complete check shows that the receiver does not have it. An empty or late list does not.
     NotAccepted,
     Inconclusive,
@@ -172,7 +179,10 @@ impl ActionReceipt {
     }
 
     pub(crate) fn is_unsettled(&self) -> bool {
-        matches!(self.state, ReceiptState::Started | ReceiptState::Unknown)
+        matches!(
+            self.state,
+            ReceiptState::Started | ReceiptState::Unknown | ReceiptState::Altered
+        )
     }
 
     pub(crate) fn report(&mut self, number: u32, report: Report) -> Result<(), ReceiptError> {
@@ -204,9 +214,10 @@ impl ActionReceipt {
         }
         self.state = match (self.state, check.finding) {
             // While the run may still be sending, "not there" can be a moment too early.
-            (state @ (ReceiptState::Started | ReceiptState::Done), _) => {
+            (state @ (ReceiptState::Started | ReceiptState::Done | ReceiptState::Altered), _) => {
                 return Err(ReceiptError::WrongState(state));
             }
+            (_, Finding::Altered) => ReceiptState::Altered,
             // A receipt that turns up late stops the next attempt.
             (_, Finding::Accepted) => ReceiptState::Done,
             (ReceiptState::Unknown, Finding::NotAccepted) => ReceiptState::Failed,

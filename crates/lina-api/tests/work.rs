@@ -72,6 +72,7 @@ fn letter(task: &str) -> permit::OutwardAct {
         account: AccountId::new("mail").unwrap(),
         target: TargetId::new("inbox").unwrap(),
         recipients: [RecipientId::new("team").unwrap()].into(),
+        subject: String::new(),
         body: ContentDigest([7; 32]),
         attachments: vec![],
         material: Some(Material {
