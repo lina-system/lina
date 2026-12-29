@@ -149,6 +149,14 @@ final class ChannelPluginTests: XCTestCase {
         XCTAssertEqual(try pull(store, pass.cursor).status["status"] as? String, "ok")
     }
 
+    func testAMessageAheadOfTheClockIsNotLost() throws {
+        let store = try makeStore()
+        try add(1, "From a phone with a wrong clock", to: store)
+        try sql(store, "UPDATE message SET date = \(nowNs + day)")
+        // The core refuses a time more than five minutes ahead, and the cursor passes the message.
+        XCTAssertEqual(try pull(store).messages.first?["timestamp_us"] as? Int64, nowNs / 1000 + 978_307_200_000_000)
+    }
+
     // MARK: - Edits
 
     func testAnEditAndAnUnsendAreHandedInOnceWithTheirTime() throws {
@@ -285,6 +293,11 @@ final class ChannelPluginTests: XCTestCase {
         let escaped = try pull(store)
         XCTAssertEqual(escaped.status["status"] as? String, "ok")
         XCTAssertGreaterThan(try XCTUnwrap(escaped.body("m-2")).utf8.count, 500_000)
+
+        // The cut may fall between the parts of one visible character.
+        let family = String(repeating: "\u{1F469}\u{200D}\u{1F467}", count: 120_000)
+        try sql(store, "UPDATE message SET attributedBody = ?1 WHERE ROWID = 2", blob: archived(family))
+        XCTAssertEqual(try pull(store).body("m-2")?.hasSuffix("... [truncated]"), true)
         for line in escaped.bytes.split(separator: 10) { XCTAssertLessThan(line.count, 1024 * 1024) }
     }
 

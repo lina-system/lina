@@ -264,7 +264,8 @@ enum MessagesPull {
         private func message(_ row: OpaquePointer, row id: Int64, change: Change?) throws -> ChannelPlugin.Message? {
             guard let room = MessagesReader.sqliteText(row, 3),
                   let guid = MessagesReader.nonEmpty(MessagesReader.sqliteText(row, 5)),
-                  let sent = unixMicroseconds(sqlite3_column_int64(row, 8)) else { return nil }
+                  let sent = unixMicroseconds(sqlite3_column_int64(row, 8)),
+                  let latest = unixMicroseconds(now) else { return nil }
             let isChanged = sqlite3_column_int64(row, 1) > 0
             let plain = MessagesReader.nonEmpty(MessagesReader.sqliteText(row, 9))
             let styled = MessagesReader.sqliteBlob(row, 10).flatMap(MessagesReader.attributedText)
@@ -286,7 +287,8 @@ enum MessagesPull {
                 roomName: MessagesReader.nonEmpty(MessagesReader.sqliteText(row, 4)),
                 nativeID: guid,
                 author: .init(id: isFromMe ? "me" : MessagesReader.nonEmpty(MessagesReader.sqliteText(row, 7)) ?? "unknown"),
-                timestampUs: sent,
+                // A sender's clock can run ahead. The core refuses such a time, and the cursor would pass the message.
+                timestampUs: min(sent, latest),
                 editedUs: change.flatMap { unixMicroseconds($0.at) },
                 body: body,
                 attachments: attachments)

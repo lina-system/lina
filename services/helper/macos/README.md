@@ -68,7 +68,7 @@ lina-helperctl cua.release --json '{"holder":"worker-1"}'
 - **Cursor.** Treat it as opaque. Store it only together with the messages of its batch. The helper keeps no state for these reads.
 - **Edits and unsent messages.** They come again with `edited_us`, once per change. An unsent message has an empty `body`. A change that reaches this Mac more than 7 days after it was made is missed. So is a late change when more than 256 newer ones were read since.
 - **Limits.** A batch ends after about 8 MiB or 5,000 messages, and the next pass goes on from the cursor. A message that would exceed the 1 MiB of a line is cut and ends in `... [truncated]`. The request has to fit in the 64 KiB of the socket, excluded rooms included. A longer one fails and nothing is read.
-- **Excluded rooms.** They are left out in the query. After a room is let in again, only what arrives from then on is read.
+- **Excluded rooms.** They are left out in the query. After a room is let in again, the messages that arrived meanwhile are not read later, except one that was edited or unsent.
 - **Left out.** Reactions, votes and group events, because version 1 of the contract has no field for them.
 
 | `status` | `code` | Reason |
