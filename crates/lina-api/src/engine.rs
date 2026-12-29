@@ -827,6 +827,8 @@ impl Core {
         };
         if row.held
             || row.work.goal.status() != GoalStatus::Open
+            // An older core accepted such a plan, and its review could not be applied.
+            || version.steps.is_empty()
             || !version.steps.iter().all(ended)
         {
             return None;
@@ -1063,6 +1065,9 @@ fn check(core: &Core, turn: usize, reply: &Reply) -> Result<(), &'static str> {
     else {
         return Ok(());
     };
+    if steps.is_empty() {
+        return Err("the plan has no steps");
+    }
     Goal::new(0, "owner", "agent", "request", steps.clone()).map_err(|_| "the plan is invalid")?;
     let mut taken = HashSet::new();
     let mut fits = |id: StepId| {
@@ -1209,14 +1214,17 @@ impl Engine {
     /// Checks finished goals and has them judged, one at a time until the core closes. It has
     /// its own thread, so a long check does not hold up the conversation.
     pub(crate) fn review(&self) {
-        let mut waits: HashMap<Uuid, (Instant, Duration)> = HashMap::new();
+        // For each result: a new plan does not wait for the retry of the old one.
+        let mut waits: HashMap<(Uuid, usize), (Instant, Duration)> = HashMap::new();
         let mut core = self.core();
         while !core.closing {
             let due = (0..core.goals.len())
                 .filter(|_| core.phase == Phase::Ready)
                 .filter_map(|goal| Some((goal, core.review_due(goal)?)))
                 .map(|(goal, due)| {
-                    let wait = waits.get(&core.goals[goal].id);
+                    let row = &core.goals[goal];
+                    let result = (row.id, row.work.goal.plan_versions().len());
+                    let wait = waits.get(&result);
                     let left = wait.map(|(at, _)| at.saturating_duration_since(Instant::now()));
                     (left.unwrap_or_default(), goal, due)
                 })
@@ -1277,13 +1285,13 @@ impl Engine {
                     at: now(),
                 },
                 (Err(_), _) => {
-                    let wait = waits.get(&work.goal);
+                    let wait = waits.get(&(work.goal, version));
                     let pause = wait.map_or(RETRY, |(_, pause)| (*pause * 2).min(SELDOM));
-                    waits.insert(work.goal, (Instant::now() + pause, pause));
+                    waits.insert((work.goal, version), (Instant::now() + pause, pause));
                     continue;
                 }
             };
-            waits.remove(&work.goal);
+            waits.remove(&(work.goal, version));
             let key = LogKey {
                 request_id: work.goal,
                 log_seq: core.goals[goal].next_seq,

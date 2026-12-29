@@ -172,6 +172,8 @@ fn a_failed_reply_names_its_class_and_a_slow_one_times_out() {
         ("send", "refused"),
         // It names a goal that waits for no plan.
         ("refuse", "refused"),
+        // Its plan has no step, so nothing could ever show that it is done.
+        ("nothing", "refused"),
     ] {
         let (_, talk) = host.say(text);
         assert_eq!(talk.fault.as_deref(), Some(fault), "{text}");

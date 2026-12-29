@@ -3,7 +3,7 @@
 //! completes its goal, and what may not leave the core.
 
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use lina_api::backend::*;
 use lina_api::json::Json;
@@ -76,6 +76,23 @@ fn a_reported_success_alone_never_completes_a_goal() {
     let host = open(&store, &script, LEASE);
     let states: Vec<_> = host.goals().into_iter().map(|(_, state)| state).collect();
     assert_eq!(states, ["stuck", "stuck"], "both answers were recorded");
+}
+
+#[test]
+fn a_corrected_goal_does_not_wait_for_the_retry_of_its_old_result() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let failed = || Err(fault(FaultKind::Transient));
+    script.with(|state| state.proofs = [failed(), failed(), failed()].into());
+    let host = open(&store, &script, LEASE);
+    let (old, _) = host.say("work on the draft");
+    host.work("the draft");
+    script.until(|state| state.checked.len() == 3);
+    // The old result would be checked again in four seconds.
+    let start = Instant::now();
+    host.talk(Uuid::random().unwrap(), "work on the final", Some(old));
+    host.work("the final");
+    eventually(|| host.goal().0 == "done");
+    assert!(start.elapsed() < Duration::from_secs(3));
 }
 
 #[test]

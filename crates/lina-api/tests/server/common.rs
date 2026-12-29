@@ -174,6 +174,13 @@ impl Script {
                 sends: vec![],
                 jobs: vec![],
             }),
+            "nothing" => Ok(Reply::Goal {
+                text: "I started on it.".into(),
+                revises: None,
+                steps: vec![],
+                sends: vec![],
+                jobs: vec![],
+            }),
             // A node writes it and then it is sent.
             "both" => {
                 let mut send = Step::new(2);
