@@ -1,24 +1,30 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
-//! One bot between Telegram and the core. The core keeps the ledger, the schedule, the approvals and the words.
+//! One bot between Telegram and the core. The core keeps the ledger, the schedule, the approvals and the content.
+//! [`Words`] shows its fixed sentences and its times in the owner's language and time zone.
 //!
 //! The bridge posts JSON to three core routes:
 //!
 //! - `telegram/inbound` stores a message or a pressed button under its once `key` and answers
 //!   `{"accepted": key, "notice": text?, "answer": [text]?}`. A repeated key runs nothing twice. The chat shows a
 //!   `notice` for a pressed button and an `answer` to a messenger command, which the core does not keep.
-//! - `telegram/outbox/claim` checks the notification settings, reserves the next due send as
+//! - `telegram/outbox/claim` reserves the next due send as
 //!   `outcome_unknown` and answers `{"send": {"key", "attempt", "text", "approval"?} | null}`. An approval
 //!   carries `id`, `version` and the button words `approve` and `decline`.
 //! - `telegram/outbox/receipt` takes the `outcome` of one attempt: `received`, `not_received` or `outcome_unknown`.
 //!   Only `not_received` lets the core hand the same key out again. Its `error_code` is Telegram's, so the core can
 //!   give up on a send that Telegram will never take.
+//!
+//! It also uses routes of the app API. `/stop` reads `agents/lina/talk` and posts to its `stop`, `/goals` reads
+//! `goals/items`, and after a pressed button `goals/items/<approval>` tells whether the approval is closed.
 
 use crate::button::{Button, LongIds};
+use crate::commands::{self, AGENT, Command, encode};
 use crate::http::{CallError, Endpoint, Reply};
 use crate::json::Json;
-use crate::offset::{Offset, beside};
+use crate::offset::{Offset, beside, replace};
+use crate::words::{Words, split};
 use lina_contract::{ApprovalId, OnceKey};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread;
 use std::time::{Duration, SystemTime};
@@ -39,7 +45,10 @@ pub struct Bridge {
     bot: i64,
     owner: i64,
     offset: Offset,
+    /// Names the message that the last `/stop` was for.
+    stop: PathBuf,
     long_ids: LongIds,
+    words: Words,
 }
 
 /// Parts of the bridge that work alone, so a send that hangs holds back neither the owner's messages nor a button.
@@ -64,7 +73,8 @@ impl Drop for Ended {
 struct Answer {
     callback: String,
     notice: Option<String>,
-    /// The message whose buttons are used up.
+    approval: ApprovalId,
+    /// The message with the buttons, which go away once the approval is closed.
     message: Option<i64>,
 }
 
@@ -90,6 +100,7 @@ impl Bridge {
         core_token: &str,
         owner: i64,
         offset: &Path,
+        words: Words,
     ) -> Result<Self, String> {
         let bot = token
             .split_once(':')
@@ -116,6 +127,8 @@ impl Bridge {
                 .header("x-lina-client", "telegram"),
             bot,
             owner,
+            words,
+            stop: beside(offset, ".stop"),
             long_ids: LongIds::new(beside(offset, ".approvals")),
             offset: Offset::load(offset, bot)
                 .map_err(|error| format!("cannot read the offset file: {error}"))?,
@@ -128,19 +141,22 @@ impl Bridge {
         let (pressed, presses) = mpsc::sync_channel(MAX_ANSWERS);
         let (shown, texts) = mpsc::sync_channel(MAX_ANSWERS);
         let waiting = Waiting { pressed, shown };
-        let sender = Outbound {
+        let mut sender = Outbound {
             telegram: self.telegram.clone(),
             core: self.core.clone(),
             bot: self.bot,
             owner: self.owner,
             long_ids: self.long_ids.clone(),
+            words: self.words,
+            first: None,
         };
         let (telegram, owner) = (self.telegram.clone(), self.owner);
         let chat = telegram.clone();
+        let core = self.core.clone();
         start(Worker::Receive, &ended, move || self.receive(&waiting));
         start(Worker::Send, &ended, move || sender.work());
         start(Worker::Answer, &ended, move || {
-            answer(&telegram, owner, &presses);
+            answer(&telegram, &core, owner, &presses);
         });
         start(Worker::Show, &ended, move || show(&chat, owner, &texts));
         match end.recv() {
@@ -177,7 +193,10 @@ impl Bridge {
                     thread::sleep(RETRY);
                     break;
                 };
-                let stored = self.inbound(update).map(|inbound| self.store(inbound));
+                let stored = match self.command(update) {
+                    Some((key, command)) => Some((None, split(&self.carry_out(&key, command)))),
+                    None => self.inbound(update).map(|inbound| self.store(inbound)),
+                };
                 // Not written down, so this update and the ones after it are asked for again.
                 // The core knows their keys.
                 if let Err(error) = self.offset.pass(id, SystemTime::now()) {
@@ -211,12 +230,20 @@ impl Bridge {
                         && reply.body.get("accepted").as_str() == Some(inbound.key.as_str()) =>
                 {
                     let pressed = inbound.answer.map(|answer| Answer {
-                        notice: reply.body.get("notice").as_str().map(shorten),
+                        notice: reply
+                            .body
+                            .get("notice")
+                            .as_str()
+                            .map(|notice| shorten(&self.words.notice(notice))),
                         ..answer
                     });
                     let shown = reply.body.get("answer").as_list().unwrap_or_default();
-                    let shown = shown.iter().filter_map(Json::as_str).map(str::to_owned);
-                    return (pressed, shown.collect());
+                    let shown: Vec<_> = shown.iter().filter_map(Json::as_str).collect();
+                    if shown.is_empty() {
+                        return (pressed, Vec::new());
+                    }
+                    let command = inbound.body.get("text").as_str().unwrap_or_default();
+                    return (pressed, self.words.answer(commands::name(command), &shown));
                 }
                 Ok(reply) => log("core did not store an update, status", &reply.status),
                 Err(error) => log("core", &error),
@@ -225,16 +252,101 @@ impl Bridge {
         }
     }
 
+    /// Whether the owner wrote or pressed this in their private chat with the bot.
+    fn owned(&self, from: &Json, message: &Json) -> bool {
+        from.get("id").as_i64() == Some(self.owner)
+            && message.get("chat").get("id").as_i64() == Some(self.owner)
+    }
+
+    fn message_key(&self, message: &Json) -> Option<OnceKey> {
+        let id = message.get("message_id").as_i64()?;
+        OnceKey::new(format!("telegram:{}:message:{id}", self.bot)).ok()
+    }
+
+    /// A command that the owner typed. One in a forwarded message or a caption goes to the core like any other text.
+    fn command(&self, update: &Json) -> Option<(OnceKey, Command)> {
+        let message = update.get("message");
+        let typed = self.owned(message.get("from"), message)
+            && message.get("forward_origin") == &Json::Null;
+        let command = typed.then(|| Command::read(message.get("text").as_str()?))??;
+        Some((self.message_key(message)?, command))
+    }
+
+    /// Returns what the chat shows. The words do not become part of the conversation.
+    fn carry_out(&self, key: &OnceKey, command: Command) -> String {
+        let refused = |status| {
+            let korean = format!("코어가 이 명령을 받지 않았어요 (상태 {status}).");
+            let english = format!("The core refused this command (status {status}).");
+            self.words.pick(&korean, &english).to_owned()
+        };
+        match command {
+            Command::Goals => {
+                match self.settled(|core| core.get("goals/items?kind=goal&final=false", CALL)) {
+                    Ok(items) => commands::goals(&items, self.words),
+                    Err(status) => refused(status),
+                }
+            }
+            Command::Stop => {
+                let talk = format!("agents/{AGENT}/talk");
+                let message = match self.target(key, &talk) {
+                    Ok(message) => message,
+                    Err(status) => return refused(status),
+                };
+                let Some(message) = message else {
+                    let words = self.words.pick("멈출 답변이 없어요.", "Nothing to stop.");
+                    return words.to_owned();
+                };
+                let stop = format!("{talk}/stop?message_id={}", encode(&message));
+                match self.settled(|core| core.post(&stop, &Json::object([]), CALL)) {
+                    Ok(_) => {
+                        let words = ("답변을 멈추도록 했어요.", "Asked Lina to stop.");
+                        self.words.pick(words.0, words.1).to_owned()
+                    }
+                    Err(status) => refused(status),
+                }
+            }
+        }
+    }
+
+    /// The message that the `/stop` with this key ends, or `None` when nothing was pending. The choice is on disk before
+    /// anything is stopped, so the same update after a crash cannot end a newer reply.
+    fn target(&self, key: &OnceKey, talk: &str) -> Result<Option<String>, u16> {
+        let kept = std::fs::read_to_string(&self.stop).unwrap_or_default();
+        let kept = Json::parse(&kept).unwrap_or(Json::Null);
+        if kept.get("key").as_str() == Some(key.as_str()) {
+            return Ok(kept.get("message").as_str().map(str::to_owned));
+        }
+        let history = self.settled(|core| core.get(&format!("{talk}?limit=100"), CALL))?;
+        let message = commands::pending(&history);
+        let choice = Json::object([
+            ("key", key.as_str().into()),
+            ("message", message.map_or(Json::Null, Json::from)),
+        ]);
+        while let Err(error) = replace(&self.stop, &choice.to_string()) {
+            log("the message to stop", &error);
+            thread::sleep(RETRY);
+        }
+        Ok(message.map(str::to_owned))
+    }
+
+    /// Asks until the core answers, or gives the status with which it refuses. Asking again must be safe.
+    fn settled(&self, ask: impl Fn(&Endpoint) -> Result<Reply, CallError>) -> Result<Json, u16> {
+        loop {
+            match ask(&self.core) {
+                Ok(reply) if reply.is_success() => return Ok(reply.body),
+                Ok(reply) if (400..500).contains(&reply.status) => return Err(reply.status),
+                Ok(reply) => log("core did not take a command, status", &reply.status),
+                Err(error) => log("core", &error),
+            }
+            thread::sleep(RETRY);
+        }
+    }
+
     /// `None` for anything that is not the owner's own message or button in their private chat with the bot.
     fn inbound(&self, update: &Json) -> Option<Inbound> {
-        let owned = |from: &Json, message: &Json| {
-            from.get("id").as_i64() == Some(self.owner)
-                && message.get("chat").get("id").as_i64() == Some(self.owner)
-        };
         let message = update.get("message");
-        if owned(message.get("from"), message) {
-            let id = message.get("message_id").as_i64()?;
-            let key = OnceKey::new(format!("telegram:{}:message:{id}", self.bot)).ok()?;
+        if self.owned(message.get("from"), message) {
+            let key = self.message_key(message)?;
             let text = match message.get("text") {
                 Json::Null => message.get("caption"),
                 text => text,
@@ -258,7 +370,7 @@ impl Bridge {
         }
         let pressed = update.get("callback_query");
         let message = pressed.get("message");
-        if !owned(pressed.get("from"), message) {
+        if !self.owned(pressed.get("from"), message) {
             return None;
         }
         let callback = pressed.get("id").as_str()?.to_owned();
@@ -286,6 +398,7 @@ impl Bridge {
             answer: Some(Answer {
                 callback,
                 notice: None,
+                approval: button.approval,
                 message: message.get("message_id").as_i64(),
             }),
         })
@@ -379,8 +492,30 @@ fn call(telegram: &Endpoint, method: &str, body: &Json, limit: Duration) -> Resu
     }
 }
 
-/// Tries each answer once. The decision is already stored, so a lost answer costs only the notice.
-fn answer(telegram: &Endpoint, owner: i64, waiting: &Receiver<Answer>) {
+/// Whether nothing is left to decide. Without a clear answer the buttons stay: a press on a closed approval only
+/// tells what became of it, but an open one without buttons could no longer be decided here.
+fn closed(core: &Endpoint, approval: &ApprovalId) -> bool {
+    match core.get(&format!("goals/items/{}", encode(approval.as_str())), CALL) {
+        Ok(reply) if reply.is_success() => match reply.body.get("state").as_str() {
+            Some(state) => state != "waiting",
+            None => false,
+        },
+        Ok(reply) if reply.status == 404 => {
+            reply.body.get("error").get("code").as_str() == Some("unknown_item")
+        }
+        Ok(reply) => {
+            log("core did not show an approval, status", &reply.status);
+            false
+        }
+        Err(error) => {
+            log("core", &error);
+            false
+        }
+    }
+}
+
+/// Tries each answer once. The core has already taken the press, so a lost answer costs only the notice.
+fn answer(telegram: &Endpoint, core: &Endpoint, owner: i64, waiting: &Receiver<Answer>) {
     for answer in waiting {
         let mut body = vec![("callback_query_id".to_owned(), Json::Text(answer.callback))];
         if let Some(notice) = answer.notice {
@@ -392,6 +527,9 @@ fn answer(telegram: &Endpoint, owner: i64, waiting: &Receiver<Answer>) {
         let Some(message) = answer.message else {
             continue;
         };
+        if !closed(core, &answer.approval) {
+            continue;
+        }
         // Without `reply_markup` the buttons go away.
         let body = Json::object([("chat_id", owner.into()), ("message_id", message.into())]);
         if let Err(failure) = call(telegram, "editMessageReplyMarkup", &body, CALL) {
@@ -427,10 +565,19 @@ struct Outbound {
     bot: i64,
     owner: i64,
     long_ids: LongIds,
+    words: Words,
+    /// The last text that went out as the first part of an alert.
+    first: Option<First>,
+}
+
+struct First {
+    alert: String,
+    message: i64,
+    text: String,
 }
 
 impl Outbound {
-    fn work(&self) {
+    fn work(&mut self) {
         let claim = Json::object([("bot", self.bot.into())]);
         loop {
             // A lost answer may have reserved a send. The core keeps it as `outcome_unknown`, never due again by itself.
@@ -455,7 +602,8 @@ impl Outbound {
     }
 
     /// Tries the reserved send once and reports what is known. Returns how long to hold the next one back.
-    fn deliver(&self, due: &Json) -> Option<Duration> {
+    fn deliver(&mut self, due: &Json) -> Option<Duration> {
+        self.translate_first(due);
         let sent = match self.message(due) {
             Ok(message) => call(&self.telegram, "sendMessage", &message, CALL).and_then(|sent| {
                 sent.get("message_id")
@@ -468,6 +616,18 @@ impl Outbound {
                 wait: None,
             }),
         };
+        if let Ok(message) = &sent
+            && let Some(alert) = due
+                .get("key")
+                .as_str()
+                .and_then(|key| key.strip_suffix(":0"))
+        {
+            self.first = Some(First {
+                alert: alert.to_owned(),
+                message: *message,
+                text: due.get("text").as_str().unwrap_or_default().to_owned(),
+            });
+        }
         let (outcome, detail) = match &sent {
             Ok(message) => ("received", ("message_id", (*message).into())),
             Err(Failure::Refused { code, .. }) => (
@@ -488,6 +648,32 @@ impl Outbound {
         Some(failure.wait())
     }
 
+    /// The first part of a long approval looks like any other text. Only the last part, `<alert>:<number>`, says that it
+    /// is an approval, so the question is put into Korean then, before its buttons are shown. This is tried once, and
+    /// after a restart the question stays in English.
+    fn translate_first(&mut self, due: &Json) {
+        let key = due.get("key").as_str().unwrap_or_default();
+        let alert = key.rsplit_once(':').map(|(alert, _)| alert);
+        if due.get("approval") == &Json::Null || key.ends_with(":0") {
+            return;
+        }
+        let Some(first) = self.first.take_if(|first| Some(&*first.alert) == alert) else {
+            return;
+        };
+        let text = self.words.question(&first.text);
+        if text == first.text {
+            return;
+        }
+        let body = Json::object([
+            ("chat_id", self.owner.into()),
+            ("message_id", first.message.into()),
+            ("text", text.as_str().into()),
+        ]);
+        if let Err(failure) = call(&self.telegram, "editMessageText", &body, CALL) {
+            log("editMessageText", &failure);
+        }
+    }
+
     fn message(&self, due: &Json) -> Result<Json, String> {
         let incomplete = || "the core's send is incomplete".to_owned();
         // Without both, no receipt could name this attempt.
@@ -495,11 +681,18 @@ impl Outbound {
         OnceKey::new(key).map_err(|error| error.to_string())?;
         due.get("attempt").as_u64().ok_or_else(incomplete)?;
         let text = due.get("text").as_str().ok_or_else(incomplete)?;
+        let approval = due.get("approval");
+        // The core does not say whether other texts are its own or the agent's, so they stay as they are. The question
+        // of an approval is the core's, and only the first part of a long one, `<alert>:0`, starts with it.
+        let text = if approval != &Json::Null && key.ends_with(":0") {
+            self.words.question(text)
+        } else {
+            text.to_owned()
+        };
         let mut message = vec![
             ("chat_id".to_owned(), self.owner.into()),
-            ("text".to_owned(), text.into()),
+            ("text".to_owned(), Json::Text(text)),
         ];
-        let approval = due.get("approval");
         if approval != &Json::Null {
             let id = approval.get("id").as_str().ok_or_else(incomplete)?;
             let id = ApprovalId::new(id).map_err(|error| error.to_string())?;
@@ -516,7 +709,7 @@ impl Outbound {
                     .write(&self.long_ids)
                     .map_err(|error| format!("cannot keep the approval id: {error}"))?;
                 row.push(Json::object([
-                    ("text", words.into()),
+                    ("text", self.words.button(words).into()),
                     ("callback_data", data.as_str().into()),
                 ]));
             }

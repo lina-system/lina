@@ -94,8 +94,22 @@ impl Endpoint {
 
     /// `limit` bounds the exchange after the connection is made.
     pub fn post(&self, route: &str, body: &Json, limit: Duration) -> Result<Reply, CallError> {
+        self.call("POST", route, &body.to_string(), limit)
+    }
+
+    pub fn get(&self, route: &str, limit: Duration) -> Result<Reply, CallError> {
+        self.call("GET", route, "", limit)
+    }
+
+    fn call(
+        &self,
+        method: &str,
+        route: &str,
+        body: &str,
+        limit: Duration,
+    ) -> Result<Reply, CallError> {
         let stream = self.connect().map_err(CallError::NotSent)?;
-        self.exchange(stream, route, &body.to_string(), Instant::now() + limit)
+        self.exchange(stream, method, route, body, Instant::now() + limit)
             .map_err(CallError::Lost)
     }
 
@@ -113,12 +127,13 @@ impl Endpoint {
     fn exchange(
         &self,
         mut stream: TcpStream,
+        method: &str,
         route: &str,
         body: &str,
         until: Instant,
     ) -> io::Result<Reply> {
         let request = format!(
-            "POST {}/{route} HTTP/1.1\r\nHost: {}\r\n{}Content-Type: application/json\r\n\
+            "{method} {}/{route} HTTP/1.1\r\nHost: {}\r\n{}Content-Type: application/json\r\n\
              Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
             self.path,
             self.host,

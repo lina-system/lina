@@ -3,7 +3,7 @@
 
 use lina_contract::{
     AgentId, ConversationId, OnceKey,
-    delivery::{DeliveryLedger, Notification, NotificationSettings, Receipt, Report, Status},
+    delivery::{DeliveryLedger, Notification, Receipt, Report, Status},
 };
 use lina_telegram::{Json, dispatch_due};
 use std::collections::BTreeMap;
@@ -70,7 +70,10 @@ fn request(stream: &TcpStream) -> Option<(String, Json)> {
     }
     let mut body = vec![0; length];
     from.read_exact(&mut body).ok()?;
-    let body = Json::parse(&String::from_utf8(body).ok()?).ok()?;
+    let body = match body.as_slice() {
+        [] => Json::Null,
+        body => Json::parse(std::str::from_utf8(body).ok()?).ok()?,
+    };
     Some((route, body))
 }
 
@@ -98,6 +101,8 @@ struct Telegram {
     refused: usize,
     notices: Vec<Json>,
     cleared: Vec<i64>,
+    /// Each changed text, with the number of messages shown before.
+    edited: Vec<(usize, Json)>,
 }
 
 fn telegram(state: &Mutex<Telegram>, route: &str, body: &Json) -> Answer {
@@ -172,6 +177,12 @@ fn telegram(state: &Mutex<Telegram>, route: &str, body: &Json) -> Answer {
             lock(state).notices.push(body.clone());
             ok(Json::Bool(true))
         }
+        "editMessageText" => {
+            let mut held = lock(state);
+            let before = held.shown.len();
+            held.edited.push((before, body.clone()));
+            ok(Json::Bool(true))
+        }
         "editMessageReplyMarkup" => {
             assert_eq!(body.get("reply_markup"), &Json::Null);
             let message = body.get("message_id").as_i64().unwrap();
@@ -202,7 +213,16 @@ struct Core {
     /// The approvals that were carried out.
     executed: Vec<Json>,
     due: Vec<(Report, Json)>,
-    settings: NotificationSettings,
+    /// What the core says about a press and answers to a messenger command.
+    notice: Option<&'static str>,
+    answer: Vec<Json>,
+    /// The status and the state with which it shows any approval.
+    approval: Option<(u16, &'static str)>,
+    approvals_asked: usize,
+    /// The messages of the conversation, and the message ids that were asked to stop.
+    history: Vec<Json>,
+    stopped: Vec<String>,
+    goals: Vec<Json>,
     ledger: DeliveryLedger,
     attempts: BTreeMap<u64, Notification>,
     conversation: Vec<Report>,
@@ -230,13 +250,21 @@ fn core(state: &Mutex<Core>, route: &str, body: &Json) -> Answer {
                 return None;
             }
             // Even the outcome of the act may be unknown. That is an answer, not a reason to act again.
-            Some((
-                200,
-                Json::object([
-                    ("accepted", key.as_str().into()),
-                    ("notice", "outcome_unknown".into()),
-                ]),
-            ))
+            let mut reply = vec![
+                ("accepted".to_owned(), key.as_str().into()),
+                (
+                    "notice".to_owned(),
+                    held.notice.unwrap_or("outcome_unknown").into(),
+                ),
+            ];
+            if body
+                .get("text")
+                .as_str()
+                .is_some_and(|text| text.starts_with("/search"))
+            {
+                reply.push(("answer".to_owned(), Json::List(held.answer.clone())));
+            }
+            Some((200, Json::Object(reply)))
         }
         "/api/lina/telegram/outbox/claim" => {
             let send = held.claim().unwrap_or(Json::Null);
@@ -255,7 +283,28 @@ fn core(state: &Mutex<Core>, route: &str, body: &Json) -> Answer {
             core.receipts.push((key, outcome));
             Some((200, Json::object([])))
         }
-        other => panic!("unexpected route {other}"),
+        "/api/lina/agents/lina/talk?limit=100" => {
+            let messages = Json::List(held.history.clone());
+            Some((200, Json::object([("messages", messages)])))
+        }
+        "/api/lina/goals/items?kind=goal&final=false" => {
+            let items = Json::List(held.goals.clone());
+            Some((200, Json::object([("items", items)])))
+        }
+        other => {
+            if let Some(message) = other.strip_prefix("/api/lina/agents/lina/talk/stop?message_id=")
+            {
+                held.stopped.push(message.to_owned());
+                // The first answer is lost.
+                return (held.stopped.len() > 1).then_some((204, Json::Null));
+            }
+            if other.starts_with("/api/lina/goals/items/") {
+                held.approvals_asked += 1;
+                let (status, state) = held.approval.unwrap_or((200, "done"));
+                return Some((status, Json::object([("state", state.into())])));
+            }
+            panic!("unexpected route {other}")
+        }
     }
 }
 
@@ -267,7 +316,6 @@ impl Core {
             let attempt = dispatch_due(
                 &mut self.ledger,
                 report.clone(),
-                &self.settings,
                 |report| self.conversation.push(report.clone()),
                 |report| handed = Some((report.text.clone(), approval.clone())),
             );
@@ -341,6 +389,10 @@ impl World {
     }
 
     fn start(&mut self) {
+        self.start_with(&[]);
+    }
+
+    fn start_with(&mut self, options: &[&str]) {
         self.crash();
         let [telegram, core] = &self.addresses;
         let child = Command::new(env!("CARGO_BIN_EXE_lina-telegram"))
@@ -348,6 +400,7 @@ impl World {
             .args(["--bot-api", telegram, "--bot-token-file", "bot"])
             .args(["--core", core, "--core-token-file", "core"])
             .args(["--owner", &OWNER.to_string(), "--offset-file", "offset"])
+            .args(options)
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
@@ -575,26 +628,191 @@ fn a_refused_send_goes_out_once_when_telegram_takes_it() {
 }
 
 #[test]
-fn a_muted_report_stays_in_the_conversation_and_never_reaches_telegram() {
-    let mut world = World::new("muted");
-    world.core().settings.mute_all = true;
-    world.core().due.push((report("quiet"), Json::Null));
-    world.start();
-    wait("the promised report", || {
-        !world.core().conversation.is_empty()
-    });
-    world.core().settings.mute_all = false;
-    world.start();
-    world.core().due.push((report("loud"), Json::Null));
-    wait("the next alert", || {
-        world.core().status("loud") == Some(Status::Sent)
-    });
-    assert_eq!(world.core().conversation, [report("quiet"), report("loud")]);
-    assert_eq!(world.core().status("quiet"), Some(Status::Muted));
-    let telegram = world.telegram();
-    assert_eq!(telegram.shown.len(), 1);
+fn stop_and_goals_are_carried_out_and_never_become_messages() {
+    let mut world = World::new("commands");
+    let message = |id: &str, state: &str| {
+        Json::object([
+            ("id", id.into()),
+            ("role", "user".into()),
+            ("state", state.into()),
+        ])
+    };
+    world.core().history = vec![
+        message("agent:lina:1", "complete"),
+        message("agent:lina:2", "running"),
+        Json::object([("id", "note".into()), ("role", "assistant".into())]),
+    ];
+    world.core().goals = vec![
+        Json::parse(
+            r#"{"title":"표지 고르기","state":"running","goal":{"tasks_verified":1,"tasks_planned":3}}"#,
+        )
+        .unwrap(),
+    ];
+    world.start_with(&["--language", "ko"]);
+    world.says(40, OWNER, "/stop@lina_bot");
+    world.says(41, OWNER, "/goals");
+    wait("both answers", || world.telegram().shown.len() == 2);
+    let kept = |world: &World| std::fs::read_to_string(world.folder.join("offset.stop"));
+    let first_stop = kept(&world).unwrap();
+    world.core().history.clear();
+    world.core().goals.clear();
+    world.says(42, OWNER, "/stop");
+    world.says(43, OWNER, "/goals");
+    wait("two more answers", || world.telegram().shown.len() == 4);
+    let empty_stop = kept(&world).unwrap();
+    let shown: Vec<_> = world
+        .telegram()
+        .shown
+        .iter()
+        .map(|sent| sent.get("text").as_str().unwrap().to_owned())
+        .collect();
     assert_eq!(
-        telegram.shown[0].get("text").as_str(),
-        Some(report("loud").text.as_str())
+        shown,
+        [
+            "답변을 멈추도록 했어요.",
+            "- 표지 고르기 [진행 중] 3단계 중 1단계 확인",
+            "멈출 답변이 없어요.",
+            "진행 중인 목표가 없어요.",
+        ]
     );
+    // Asked again after the lost answer, for the same message.
+    assert_eq!(world.core().stopped, ["agent%3Alina%3A2"; 2]);
+    assert!(world.core().stored.is_empty());
+
+    // The bridge ended before it saved the offset, and meanwhile a newer reply has started. The first repeat names the
+    // old message again, the second one had found nothing to stop.
+    for (id, kept) in [(40, &first_stop), (42, &empty_stop)] {
+        world.crash();
+        std::fs::remove_file(world.folder.join("offset")).unwrap();
+        std::fs::write(world.folder.join("offset.stop"), kept).unwrap();
+        world.core().history = vec![message("agent:lina:3", "running")];
+        world.telegram().updates.clear();
+        let before = world.telegram().shown.len();
+        world.says(id, OWNER, "/stop");
+        world.start();
+        wait("the repeated stop", || {
+            world.telegram().shown.len() > before
+        });
+        assert_eq!(world.core().stopped, ["agent%3Alina%3A2"; 3]);
+    }
+
+    world.says(44, 666, "/stop");
+    world.update(
+        45,
+        &format!(
+            r#""message":{{"message_id":45,"from":{{"id":{OWNER}}},"chat":{{"id":{OWNER}}},"text":"/stop","forward_origin":{{"type":"user"}}}}"#
+        ),
+    );
+    world.says(46, OWNER, "/stopping is hard");
+    world.passes(47);
+    assert_eq!(world.core().stored.len(), 2, "these are messages");
+    assert_eq!(world.core().stopped.len(), 3);
+}
+
+#[test]
+fn the_buttons_stay_until_the_core_says_that_the_approval_is_closed() {
+    let mut world = World::new("open");
+    world.core().notice = Some("Nothing was sent: the account is not confirmed to be the owner's");
+    world.start_with(&["--language", "ko"]);
+    let undecided = [(200, "waiting"), (503, ""), (404, "")];
+    for (id, approval) in (50..).zip(undecided) {
+        world.core().approval = Some(approval);
+        let asked = world.core().approvals_asked;
+        world.presses(id, OWNER, 9, "a:1:open");
+        wait("the approval to be looked up", || {
+            world.core().approvals_asked > asked || !world.telegram().cleared.is_empty()
+        });
+    }
+    // One thread answers the presses in order, so an early removal would show before this one.
+    world.core().approval = Some((200, "done"));
+    world.presses(53, OWNER, 10, "a:1:open");
+    wait("the buttons to go", || !world.telegram().cleared.is_empty());
+    let telegram = world.telegram();
+    assert_eq!(telegram.cleared, [10]);
+    assert_eq!(telegram.notices.len(), 4);
+    assert_eq!(
+        telegram.notices[0].get("text").as_str(),
+        Some("보내지 않았어요: 보내는 계정이 본인 것인지 확인되지 않았어요.")
+    );
+}
+
+#[test]
+fn the_owner_reads_korean_buttons_and_local_times() {
+    let mut world = World::new("words");
+    let approval = r#"{"id":"goal:7","version":1,"approve":"Approve","decline":"Reject"}"#;
+    world
+        .core()
+        .due
+        .push((report("ask"), Json::parse(approval).unwrap()));
+    world.core().answer =
+        vec!["1. 2024-02-29 15:02 UTC, team (im/me)\n   mina: 2024-02-29 15:02 UTC".into()];
+    // An agent may write what the core also says. Its words stay.
+    let mut reply = report("reply");
+    reply.text = "No rooms.".into();
+    world.core().due.push((reply, Json::Null));
+    world.start_with(&["--language", "ko"]);
+    wait("the request and the reply", || {
+        world.telegram().shown.len() == 2
+    });
+    assert_eq!(
+        world.telegram().shown[1].get("text").as_str(),
+        Some("No rooms.")
+    );
+    let request = world.telegram().shown[0].clone();
+    let rows = request.get("reply_markup").get("inline_keyboard");
+    let buttons = rows.as_list().unwrap()[0].as_list().unwrap();
+    let words: Vec<_> = buttons.iter().map(|b| b.get("text").as_str()).collect();
+    assert_eq!(words, [Some("승인"), Some("거절")]);
+
+    // Korean time needs no option, and another zone can be chosen.
+    for (id, options, time) in [
+        (60, &[][..], "2024-03-01 00:02 KST"),
+        (
+            61,
+            &["--utc-offset", "-05:30"],
+            "2024-02-29 09:32 UTC-05:30",
+        ),
+    ] {
+        world.start_with(options);
+        let before = world.telegram().shown.len();
+        world.says(id, OWNER, "/search team");
+        wait("the answer", || world.telegram().shown.len() > before);
+        assert_eq!(
+            world.telegram().shown[before].get("text").as_str(),
+            Some(&*format!(
+                "1. {time}, team (im/me)\n   mina: 2024-02-29 15:02 UTC"
+            ))
+        );
+    }
+}
+
+#[test]
+fn a_long_approval_is_asked_in_korean_before_its_buttons_and_an_equal_reply_stays() {
+    let mut world = World::new("long-question");
+    let question = "Send this from me to mail: mina?";
+    let first = format!("{question}\n\n{}", "가".repeat(4096 - question.len() - 2));
+    // An agent quotes the approval. Only the core's mark on the last part tells the two apart.
+    let approval = r#"{"id":"card","version":1,"approve":"Approve","decline":"Reject"}"#;
+    for (key, text, approval) in [
+        ("reply:0", first.as_str(), Json::Null),
+        ("reply:1", "나머지", Json::Null),
+        ("card:0", first.as_str(), Json::Null),
+        ("card:1", "나머지", Json::parse(approval).unwrap()),
+    ] {
+        let mut part = report(key);
+        part.text = text.into();
+        world.core().due.push((part, approval));
+    }
+    world.start_with(&["--language", "ko"]);
+    wait("all parts", || world.telegram().shown.len() == 4);
+    let telegram = world.telegram();
+    assert_eq!(telegram.shown[0].get("text").as_str(), Some(&*first));
+    let [(before, edit)] = telegram.edited.as_slice() else {
+        panic!("one question is changed");
+    };
+    assert_eq!(*before, 3, "before the buttons");
+    assert_eq!(edit.get("message_id").as_i64(), Some(3));
+    let korean = first.replace(question, "보낼까요?\n계정: me\n받는 곳: mail: mina");
+    assert_eq!(edit.get("text").as_str(), Some(&*korean));
+    assert!(korean.encode_utf16().count() <= 4096);
 }

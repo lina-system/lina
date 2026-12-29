@@ -3,15 +3,16 @@
 
 use lina_contract::{
     AgentId, ConversationId, OnceKey,
-    delivery::{DeliveryLedger, NotificationSettings, Receipt, Report, Status},
+    delivery::{DeliveryLedger, Receipt, Report, Status},
 };
-use lina_telegram::{Bridge, dispatch_due};
+use lina_telegram::{Bridge, Words, dispatch_due};
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::SystemTime;
 
 const USAGE: &str = "usage: lina-telegram --bot-api <http address on this machine> --bot-token-file <file> \
---core <http address on this machine> --core-token-file <file> --owner <Telegram user id> --offset-file <file>";
+--core <http address on this machine> --core-token-file <file> --owner <Telegram user id> --offset-file <file> \
+[--language <ko or en>] [--utc-offset <+09:00>]";
 
 fn self_check() -> Result<(), &'static str> {
     let mut ledger = DeliveryLedger::default();
@@ -29,7 +30,6 @@ fn self_check() -> Result<(), &'static str> {
         dispatch_due(
             &mut ledger,
             report.clone(),
-            &NotificationSettings::default(),
             |_| records += 1,
             |_| alerts += 1,
         )
@@ -48,7 +48,7 @@ fn self_check() -> Result<(), &'static str> {
 }
 
 fn connect(args: &[String]) -> Result<Bridge, String> {
-    let mut values = [const { None }; 6];
+    let mut values = [const { None }; 8];
     let flags = [
         "--bot-api",
         "--bot-token-file",
@@ -56,6 +56,8 @@ fn connect(args: &[String]) -> Result<Bridge, String> {
         "--core-token-file",
         "--owner",
         "--offset-file",
+        "--language",
+        "--utc-offset",
     ];
     for pair in args.chunks(2) {
         let place = flags.iter().position(|flag| *flag == pair[0]);
@@ -73,9 +75,15 @@ fn connect(args: &[String]) -> Result<Bridge, String> {
         Some(core_token),
         Some(owner),
         Some(offset),
+        language,
+        offset_from_utc,
     ] = values
     else {
         return Err(USAGE.into());
+    };
+    let words = Words {
+        language: language.map_or(Ok(Default::default()), str::parse)?,
+        zone: offset_from_utc.map_or(Ok(Default::default()), str::parse)?,
     };
     // Files, because arguments show in the process list.
     let secret = |path: &str| {
@@ -90,6 +98,7 @@ fn connect(args: &[String]) -> Result<Bridge, String> {
         &secret(core_token)?,
         owner.parse().map_err(|_| USAGE)?,
         Path::new(offset),
+        words,
     )
 }
 
