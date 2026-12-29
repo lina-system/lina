@@ -44,6 +44,24 @@ impl Core {
         )
         .unwrap();
         fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+        // macOS checks a new program at its first start. That can outlast the pause before the
+        // next poll, so it is not left to the start that a test measures.
+        #[cfg(target_os = "macos")]
+        {
+            let mut first = Command::new(&tool)
+                .current_dir(&dir)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            while !dir.join("starts").exists() {
+                thread::sleep(Duration::from_millis(5));
+            }
+            let _ = first.kill();
+            first.wait().unwrap();
+            fs::remove_file(dir.join("starts")).unwrap();
+            fs::remove_file(dir.join("pid")).unwrap();
+        }
         Self {
             tcp,
             dir,
@@ -83,6 +101,8 @@ impl Core {
         let until = Instant::now() + Duration::from_secs(6);
         let stream = loop {
             if let Ok((s, _)) = self.tcp.accept() {
+                // macOS passes the mode of the listener on.
+                s.set_nonblocking(false).unwrap();
                 break s;
             }
             assert_eq!(

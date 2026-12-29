@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! A mail provider on this machine: SMTP that takes mails and IMAP with one folder of sent mail.
+//! The tests of `apps/lina-core` include this file too, so it names nothing of this crate and no TLS library.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -7,14 +8,21 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use rustls::crypto::aws_lc_rs::default_provider;
-use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
-use rustls::{ServerConfig, ServerConnection, StreamOwned};
-
-use crate::account::Encryption;
-
-pub const CA: &[u8] = include_bytes!("tls/ca.der");
 pub const PASSWORD: &str = "abcd \"efgh\" ijkl";
+
+pub trait Stream: Read + Write {}
+
+impl<T: Read + Write> Stream for T {}
+
+/// Takes the server's side of a TLS connection.
+pub type Encrypt = fn(TcpStream) -> Box<dyn Stream>;
+
+#[derive(Clone, Copy)]
+pub enum Tls {
+    None,
+    Implicit(Encrypt),
+    Start(Encrypt),
+}
 
 /// What the SMTP server does with a mail whose content it was sent.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -55,7 +63,7 @@ pub struct Provider {
 }
 
 impl Provider {
-    pub fn start(tls: Encryption) -> Self {
+    pub fn start(tls: Tls) -> Self {
         let state = Arc::<Mutex<State>>::default();
         let smtp = listen(tls, state.clone(), serve_smtp);
         let imap = listen(tls, state.clone(), serve_imap);
@@ -67,9 +75,9 @@ impl Provider {
     }
 }
 
-type Serve = fn(&mut Wire, Encryption, &Mutex<State>) -> io::Result<()>;
+type Serve = fn(&mut Wire, Tls, &Mutex<State>) -> io::Result<()>;
 
-fn listen(tls: Encryption, state: Arc<Mutex<State>>, serve: Serve) -> u16 {
+fn listen(tls: Tls, state: Arc<Mutex<State>>, serve: Serve) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     thread::spawn(move || {
@@ -77,8 +85,8 @@ fn listen(tls: Encryption, state: Arc<Mutex<State>>, serve: Serve) -> u16 {
             let state = state.clone();
             thread::spawn(move || {
                 let mut wire = Wire::Plain(BufReader::new(stream.unwrap()));
-                if tls == Encryption::Implicit {
-                    wire = wire.encrypted();
+                if let Tls::Implicit(encrypt) = tls {
+                    wire = wire.encrypted(encrypt);
                 }
                 // A client that hangs up ends this early.
                 let _ = serve(&mut wire, tls, &state);
@@ -90,33 +98,24 @@ fn listen(tls: Encryption, state: Arc<Mutex<State>>, serve: Serve) -> u16 {
 
 enum Wire {
     Plain(BufReader<TcpStream>),
-    Secure(Box<BufReader<StreamOwned<ServerConnection, TcpStream>>>),
+    Secure(BufReader<Box<dyn Stream>>),
     Closed,
 }
 
 impl Wire {
-    fn encrypted(self) -> Self {
+    fn encrypted(self, encrypt: Encrypt) -> Self {
         let Self::Plain(stream) = self else {
             panic!("only a plain connection can be encrypted");
         };
-        let config = ServerConfig::builder_with_provider(Arc::new(default_provider()))
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![CertificateDer::from(
-                    include_bytes!("tls/localhost.der").as_slice(),
-                )],
-                PrivatePkcs8KeyDer::from(include_bytes!("tls/localhost.key.der").as_slice()).into(),
-            )
-            .unwrap();
-        let tls = ServerConnection::new(Arc::new(config)).unwrap();
-        let stream = StreamOwned::new(tls, stream.into_inner());
-        Self::Secure(Box::new(BufReader::new(stream)))
+        Self::Secure(BufReader::new(encrypt(stream.into_inner())))
     }
 
-    fn encrypt(&mut self) {
-        *self = std::mem::replace(self, Self::Closed).encrypted();
+    /// The client asked for it with STARTTLS.
+    fn encrypt(&mut self, tls: Tls) {
+        let Tls::Start(encrypt) = tls else {
+            panic!("STARTTLS was not offered");
+        };
+        *self = std::mem::replace(self, Self::Closed).encrypted(encrypt);
     }
 
     fn line(&mut self) -> io::Result<String> {
@@ -145,9 +144,9 @@ impl Wire {
     }
 }
 
-fn serve_smtp(wire: &mut Wire, tls: Encryption, state: &Mutex<State>) -> io::Result<()> {
+fn serve_smtp(wire: &mut Wire, tls: Tls, state: &Mutex<State>) -> io::Result<()> {
     wire.say("220 test\r\n")?;
-    let mut secure = tls != Encryption::StartTls;
+    let mut secure = !matches!(tls, Tls::Start(_));
     loop {
         let line = wire.line()?;
         let command = line.split([' ', '\r']).next().unwrap().to_owned();
@@ -166,7 +165,7 @@ fn serve_smtp(wire: &mut Wire, tls: Encryption, state: &Mutex<State>) -> io::Res
             "EHLO" => wire.say("250-test\r\n250 STARTTLS\r\n")?,
             "STARTTLS" => {
                 wire.say("220 go\r\n")?;
-                wire.encrypt();
+                wire.encrypt(tls);
                 secure = true;
             }
             "AUTH" => {
@@ -212,9 +211,9 @@ fn serve_smtp(wire: &mut Wire, tls: Encryption, state: &Mutex<State>) -> io::Res
     }
 }
 
-fn serve_imap(wire: &mut Wire, tls: Encryption, state: &Mutex<State>) -> io::Result<()> {
+fn serve_imap(wire: &mut Wire, tls: Tls, state: &Mutex<State>) -> io::Result<()> {
     wire.say("* OK test\r\n")?;
-    let mut secure = tls != Encryption::StartTls;
+    let mut secure = !matches!(tls, Tls::Start(_));
     loop {
         let line = wire.line()?;
         let (tag, command) = line.trim_end().split_once(' ').unwrap();
@@ -223,7 +222,7 @@ fn serve_imap(wire: &mut Wire, tls: Encryption, state: &Mutex<State>) -> io::Res
         let mut done = "OK done";
         if command == "STARTTLS" {
             wire.say(format!("{tag} OK go\r\n"))?;
-            wire.encrypt();
+            wire.encrypt(tls);
             secure = true;
             continue;
         } else if let Some(names) = command.strip_prefix("LOGIN ") {

@@ -3,6 +3,7 @@
 
 mod core;
 mod server;
+mod tls;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -13,7 +14,8 @@ use std::time::Duration;
 use lina_api::backend::*;
 
 use self::core::approved;
-use self::server::{After, CA, PASSWORD, Provider};
+use self::server::{After, PASSWORD, Provider, Tls};
+use self::tls::CA;
 use crate::account::Encryption;
 use crate::{Limits, MailAccount};
 
@@ -44,6 +46,14 @@ impl Drop for Private {
     }
 }
 
+fn serve(tls: Encryption) -> Provider {
+    Provider::start(match tls {
+        Encryption::Implicit => Tls::Implicit(tls::encrypt),
+        Encryption::StartTls => Tls::Start(tls::encrypt),
+        Encryption::None => Tls::None,
+    })
+}
+
 fn settings(provider: &Provider, tls: Encryption) -> String {
     let (host, tls) = match tls {
         Encryption::Implicit => ("localhost", "implicit"),
@@ -65,7 +75,7 @@ fn open(text: &str) -> Result<MailAccount, String> {
 }
 
 fn start() -> (Provider, MailAccount) {
-    let provider = Provider::start(Encryption::None);
+    let provider = serve(Encryption::None);
     let account = open(&settings(&provider, Encryption::None)).unwrap();
     (provider, account)
 }
@@ -408,7 +418,7 @@ fn a_lookup_that_fails_says_nothing_about_the_send() {
 #[test]
 fn a_server_is_trusted_only_with_a_certificate_for_its_name() {
     for tls in [Encryption::Implicit, Encryption::StartTls] {
-        let provider = Provider::start(tls);
+        let provider = serve(tls);
         let mut account = open(&settings(&provider, tls)).unwrap();
         let send = approved("The guide", "Here it is.", vec![]);
         let refused = |account: &MailAccount| {
@@ -435,7 +445,7 @@ fn a_server_is_trusted_only_with_a_certificate_for_its_name() {
 
 #[test]
 fn an_account_file_that_others_can_reach_or_that_is_damaged_is_refused_without_showing_it() {
-    let provider = Provider::start(Encryption::None);
+    let provider = serve(Encryption::None);
     let good = settings(&provider, Encryption::None);
     for mode in [0o640, 0o604, 0o620, 0o700, 0o666, 0o4600] {
         let error = MailAccount::open(&Private::new(&good, mode).0, LIMITS).unwrap_err();

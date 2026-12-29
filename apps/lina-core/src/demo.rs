@@ -8,12 +8,14 @@ use std::time::{Duration, Instant};
 
 use lina_api::backend::{
     AccountId, Accounts, ApprovedSend, Ask, Controller, Evidence, Fault, FaultKind, Finding,
-    Finished, JobDraft, MemoryChannels, MemoryStore, RecipientId, Reply, ReplyLog, RuntimeBackend,
-    SearchQuery, SendDraft, Step, StepResult, Stop, TargetId,
+    Finished, JobDraft, MailDraft, MemoryChannels, MemoryStore, RecipientId, Reply, ReplyLog,
+    RuntimeBackend, SearchQuery, SendDraft, Step, StepResult, Stop, TargetId,
 };
 use lina_api::client::Client;
-use lina_api::{Config, NodeAccess, Server};
+use lina_api::{Config, NodeAccess, Secrets, Server};
+use lina_mail::MailAccount;
 
+use crate::config::FORGETS;
 use crate::token::Token;
 
 const ACCOUNT: &str = "local-demo-account";
@@ -21,7 +23,57 @@ const NODE: &str = "local-demo-node";
 const TOOL: &str = "demo";
 const PACE: Duration = Duration::from_millis(20);
 
-struct DemoRuntime;
+struct DemoRuntime {
+    /// Sends for real, but only what names this account.
+    mail: Option<MailAccount>,
+    /// What the core hides in its answers.
+    secrets: Secrets,
+}
+
+impl DemoRuntime {
+    fn mailbox(&self, send: &ApprovedSend) -> Option<&MailAccount> {
+        let named = |mail: &&MailAccount| *mail.id() == send.act.account;
+        self.mail.as_ref().filter(named)
+    }
+
+    /// The mail of `ADDRESS SUBJECT / BODY`, or what to answer instead.
+    fn draft(&self, line: &str) -> Result<MailDraft, &'static str> {
+        let mail = self.mail.as_ref();
+        let mail = mail.ok_or("[local demo] There is no mail account. [mail] in the config of lina-core up names one.")?;
+        let parts = || {
+            let (address, rest) = line.split_once(' ')?;
+            let (subject, body) = rest.split_once(" / ")?;
+            let (subject, body) = (subject.trim(), body.trim());
+            let (name, domain) = address.split_once('@')?;
+            let written = [name, domain, subject, body]
+                .iter()
+                .all(|part| !part.is_empty());
+            (written && !subject.contains(char::is_control)).then_some((address, subject, body))
+        };
+        let malformed = "[local demo] Write it as: mail ADDRESS SUBJECT / BODY";
+        let (address, subject, body) = parts().ok_or(malformed)?;
+        let whole = format!("{address}\n{subject}\n{body}");
+        if [address, subject, body, &whole]
+            .iter()
+            .any(|text| self.secrets.hides(text))
+        {
+            return Err(
+                "[local demo] I do not send this. It has something that LINA hides in every answer, so you could not see what you approve.",
+            );
+        }
+        Ok(MailDraft {
+            send: SendDraft {
+                step: 1,
+                account: mail.id().clone(),
+                target: TargetId::new("mail").expect("valid target"),
+                recipient: RecipientId::new(address).map_err(|_| malformed)?,
+                body: body.to_owned(),
+            },
+            subject: subject.to_owned(),
+            attachments: vec![],
+        })
+    }
+}
 
 /// What a model would look for when the person writes `find <words>` in the conversation.
 fn wanted(ask: &Ask) -> Option<&str> {
@@ -52,7 +104,8 @@ fn answer(ask: &Ask) -> String {
 
 impl Accounts for DemoRuntime {
     fn controller(&self, account: &AccountId) -> Option<Controller> {
-        (account.as_str() == ACCOUNT).then_some(Controller::Owner)
+        let mail = self.mail.as_ref().is_some_and(|mail| mail.id() == account);
+        (mail || account.as_str() == ACCOUNT).then_some(Controller::Owner)
     }
 }
 
@@ -81,9 +134,14 @@ impl RuntimeBackend for DemoRuntime {
         }
         let body = ask.text.strip_prefix("send ").map(str::trim);
         let brief = ask.text.strip_prefix("work ").map(str::trim);
-        let text = match (body, brief) {
-            (Some(_), _) => "[local demo] I need your approval to send this.".to_owned(),
-            (_, Some(_)) => "[local demo] I give this to a node.".to_owned(),
+        let mail = ask.text.strip_prefix("mail ").map(str::trim);
+        let mail = mail.map(|line| self.draft(line));
+        let text = match (&mail, body, brief) {
+            (Some(Err(answer)), ..) => (*answer).to_owned(),
+            (Some(Ok(_)), ..) | (_, Some(_), _) => {
+                "[local demo] I need your approval to send this.".to_owned()
+            }
+            (.., Some(_)) => "[local demo] I give this to a node.".to_owned(),
             _ => answer(ask),
         };
         for word in text.split_inclusive(' ') {
@@ -91,6 +149,15 @@ impl RuntimeBackend for DemoRuntime {
             if stop.wait(PACE) {
                 return Err(Fault::new(FaultKind::Refused, "the reply was stopped"));
             }
+        }
+        if let Some(Ok(mail)) = mail {
+            return Ok(Reply::Mail {
+                text,
+                revises: None,
+                steps: vec![Step::new(1)],
+                sends: vec![mail],
+                jobs: vec![],
+            });
         }
         if body.is_none() && brief.is_none() {
             return Ok(Reply::Text(text));
@@ -115,11 +182,17 @@ impl RuntimeBackend for DemoRuntime {
     }
 
     fn send(&self, send: &ApprovedSend) -> Result<String, Fault> {
-        Ok(format!("local-demo:{}", send.id))
+        match self.mailbox(send) {
+            Some(mail) => mail.send(send),
+            None => Ok(format!("local-demo:{}", send.id)),
+        }
     }
 
-    fn find(&self, _: &ApprovedSend) -> Result<Finding, Fault> {
-        Ok(Finding::Inconclusive)
+    fn find(&self, send: &ApprovedSend) -> Result<Finding, Fault> {
+        match self.mailbox(send) {
+            Some(mail) => mail.find(send),
+            None => Ok(Finding::Inconclusive),
+        }
     }
 
     /// The demo's node returns only text, so an empty one is all it can find wrong.
@@ -161,6 +234,20 @@ fn wait_until_ready(server: &Server, token: &str) -> std::io::Result<()> {
 }
 
 pub fn serve(listen: &str, token_file: &Path) -> Result<(), String> {
+    let channels = MemoryChannels::default();
+    start(listen, token_file, Secrets::default(), channels, None)?.wait();
+    Ok(())
+}
+
+/// Returns once the demo is ready and its tokens are on disk.
+pub fn start(
+    listen: &str,
+    token_file: &Path,
+    secrets: Secrets,
+    channels: MemoryChannels,
+    mail: Option<MailAccount>,
+) -> Result<Server, String> {
+    let sender = mail.as_ref().map(|mail| mail.id().clone());
     let mut node_file = token_file.as_os_str().to_owned();
     node_file.push(".node");
     let token = Token::prepare(token_file)?;
@@ -168,6 +255,7 @@ pub fn serve(listen: &str, token_file: &Path) -> Result<(), String> {
     if token.value == node_token.value {
         return Err("the demo and node need distinct tokens".into());
     }
+    let secrets = secrets.and([token.value.clone(), node_token.value.clone()]);
     let config = Config {
         nodes: vec![NodeAccess {
             id: NODE.into(),
@@ -175,6 +263,7 @@ pub fn serve(listen: &str, token_file: &Path) -> Result<(), String> {
         }],
         // The node is on this machine, so silence soon means that it is gone.
         node_lease: Duration::from_secs(6),
+        secrets: secrets.clone(),
         ..Config::default()
     };
     let server = Server::start(
@@ -182,15 +271,20 @@ pub fn serve(listen: &str, token_file: &Path) -> Result<(), String> {
         token.value.clone(),
         config,
         Box::new(MemoryStore::default()),
-        Box::new(MemoryChannels::default()),
-        Box::new(DemoRuntime),
+        Box::new(channels),
+        Box::new(DemoRuntime { mail, secrets }),
     )
     .map_err(|error| format!("cannot serve on {listen}: {error}"))?;
     wait_until_ready(&server, &token.value).map_err(|error| error.to_string())?;
     token.publish()?;
     node_token.publish()?;
     println!("lina-core LOCAL DEMO on http://{}", server.addr());
-    println!("Psyche is not connected. Only tokens persist. No model answers or real sends.");
+    let sends = if sender.is_none() {
+        " or real sends"
+    } else {
+        ""
+    };
+    println!("Psyche is not connected. Only tokens persist. No model answers{sends}.");
     println!(
         "Connect with: lina-core chat --server http://{} --token-file {}",
         server.addr(),
@@ -200,6 +294,8 @@ pub fn serve(listen: &str, token_file: &Path) -> Result<(), String> {
         "A lina-node joins as {NODE} with the tool {TOOL} and the token in {}",
         Path::new(&node_file).display()
     );
-    server.wait();
-    Ok(())
+    if let Some(sender) = sender {
+        println!("WARNING: an approved mail really goes out from {sender}. {FORGETS}.");
+    }
+    Ok(server)
 }

@@ -27,6 +27,10 @@ lina-telegram --bot-token-file <file> \
   What the agent, you or other people wrote is never translated, even when it equals the core's words.
 - `--utc-offset` sets the time zone of the times in command answers. The default is `+09:00`, Korean time. It does not
   follow daylight saving time.
+- `--bot-token-file -` reads the token from the first line of standard input.
+- `--exit-with-stdin` ends the bridge, with success, when its standard input ends.
+  [`lina-core up`](../lina-core/README.md) uses it so that the bridge never outlives the core. Leave it out under a
+  service manager, which usually gives a program an empty input.
 - `lina-telegram --self-check` tests the delivery rules without a connection.
 
 ## Commands

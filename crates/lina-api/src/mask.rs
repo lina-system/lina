@@ -26,8 +26,14 @@ impl Secrets {
         Self(values)
     }
 
-    pub(crate) fn and(self, more: impl IntoIterator<Item = String>) -> Self {
+    pub fn and(self, more: impl IntoIterator<Item = String>) -> Self {
         Self::new(self.0.into_iter().chain(more))
+    }
+
+    /// Whether an answer would show `text` with a part left out. The owner cannot approve such a
+    /// text, because they do not see what it says.
+    pub fn hides(&self, text: &str) -> bool {
+        self.mask(text) != text
     }
 
     pub(crate) fn mask(&self, text: &str) -> String {

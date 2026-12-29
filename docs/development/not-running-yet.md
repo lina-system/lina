@@ -30,6 +30,8 @@ LINA_NODE_TOKEN=$(cat ~/.lina/local-demo.token.node) cargo run --manifest-path c
   --serve 127.0.0.1:7420 local-demo-node <state folder> demo /absolute/path/to/worker
 ```
 
+`lina-core up --config FILE` runs the same demo together with the Telegram bridge and messenger collectors
+([settings](../../apps/lina-core/README.md)). To start the bridge by hand instead:
 `lina-telegram` connects with `--core http://127.0.0.1:7420/api/lina` and the demo's own token file.
 Then replies to Telegram messages, approval requests and finished work go to Telegram. They are in the
 conversation as well, which `/history` shows in the terminal.
@@ -45,7 +47,7 @@ curl --data-binary @crates/lina-channels/tests/fixtures/imessage.jsonl \
 [A test](../../apps/lina-core/tests/apps.rs) runs the four programs together.
 
 [`lina-mail`](../../crates/lina-mail/README.md) sends an approved mail and checks it in the folder of sent mail.
-No program uses it yet, so the demo sends nothing.
+The demo sends real mail only with `lina-core up` and a config that [allows a trial](../../apps/lina-core/README.md#mail).
 
 Connecting Psyche means implementing `RuntimeBackend`, `StoreBackend` and the messenger store `ChannelStore` for
 [lina-api](../../crates/lina-api/src/backend.rs).

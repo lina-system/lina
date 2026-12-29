@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! Reuse a private demo credential. Only publish new credentials after a successful bind.
+//! Other secrets are only read, from files that are as private.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -19,8 +20,8 @@ impl<'a> Token<'a> {
     }
 
     fn read(path: &'a Path) -> io::Result<Self> {
-        let entry = match fs::symlink_metadata(path) {
-            Ok(entry) => entry,
+        let file = match open_private(path) {
+            Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Ok(Self {
                     value: random_token()?,
@@ -29,14 +30,6 @@ impl<'a> Token<'a> {
             }
             Err(error) => return Err(error),
         };
-        if !entry.is_file() {
-            return Err(io::Error::other("expected a regular token file"));
-        }
-        let file = File::open(path)?;
-        let meta = file.metadata()?;
-        if (entry.dev(), entry.ino()) != (meta.dev(), meta.ino()) || meta.mode() & 0o7777 != 0o600 {
-            return Err(io::Error::other("expected a private token file (0600)"));
-        }
         let mut value = String::new();
         file.take(65).read_to_string(&mut value)?;
         if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -55,6 +48,35 @@ impl<'a> Token<'a> {
         }
         Ok(())
     }
+}
+
+fn open_private(path: &Path) -> io::Result<File> {
+    let entry = fs::symlink_metadata(path)?;
+    if !entry.is_file() {
+        return Err(io::Error::other("expected a regular token file"));
+    }
+    let file = File::open(path)?;
+    let meta = file.metadata()?;
+    if (entry.dev(), entry.ino()) != (meta.dev(), meta.ino()) || meta.mode() & 0o7777 != 0o600 {
+        return Err(io::Error::other("expected a private token file (0600)"));
+    }
+    Ok(file)
+}
+
+/// A secret that someone else wrote, without the white space around it.
+pub fn read_secret(path: &Path) -> Result<String, String> {
+    let read = || {
+        let mut value = String::new();
+        open_private(path)?.take(4096).read_to_string(&mut value)?;
+        match value.trim() {
+            "" => Err(io::Error::other("the token file is empty")),
+            value if value.contains(char::is_whitespace) => {
+                Err(io::Error::other("the token file holds more than a token"))
+            }
+            value => Ok(value.to_owned()),
+        }
+    };
+    read().map_err(|error| format!("cannot use {}: {error}", path.display()))
 }
 
 fn write_new(

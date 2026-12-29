@@ -134,7 +134,8 @@
       "lina-capture",
       "lina-permissions",
       "lina-vault",
-      "lina-api"
+      "lina-api",
+      "lina-mail"
     ],
     "apps/lina-node": [
       "lina-contract"
@@ -144,6 +145,9 @@
     ]
   },
   "rust_external": {
+    "apps/lina-core": [
+      "signal-hook"
+    ],
     "crates/lina-mail": [
       "async-imap",
       "futures-util",
