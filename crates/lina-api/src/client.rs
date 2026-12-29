@@ -15,7 +15,8 @@ const SILENCE: Duration = Duration::from_secs(15);
 
 #[derive(Clone)]
 pub struct Client {
-    addr: SocketAddr,
+    /// `localhost` can name both loopback families while the server has one.
+    addrs: Vec<SocketAddr>,
     token: String,
 }
 
@@ -51,17 +52,31 @@ impl Client {
             .strip_prefix("http://")
             .map(|rest| rest.strip_suffix('/').unwrap_or(rest))
             .ok_or_else(|| invalid("the server address starts with http://"))?;
-        let addr = host
+        let addrs: Vec<_> = host
             .to_socket_addrs()?
-            .find(|addr| addr.ip().is_loopback())
-            .ok_or_else(|| invalid("only a server on this machine is supported"))?;
+            .filter(|addr| addr.ip().is_loopback())
+            .collect();
+        if addrs.is_empty() {
+            return Err(invalid("only a server on this machine is supported"));
+        }
         if token.is_empty() || token.contains(|c: char| c.is_whitespace() || c.is_control()) {
             return Err(invalid("the token is not usable"));
         }
         Ok(Self {
-            addr,
+            addrs,
             token: token.to_owned(),
         })
+    }
+
+    fn connect(&self) -> io::Result<TcpStream> {
+        let mut result = Err(invalid("the server has no address"));
+        for addr in &self.addrs {
+            result = TcpStream::connect_timeout(addr, CONNECT);
+            if result.is_ok() {
+                break;
+            }
+        }
+        result
     }
 
     fn open(
@@ -72,14 +87,15 @@ impl Client {
         body: Option<&Json>,
         read_limit: Option<Duration>,
     ) -> io::Result<Opened> {
-        let mut stream = TcpStream::connect_timeout(&self.addr, CONNECT)?;
+        let mut stream = self.connect()?;
+        let host = stream.peer_addr()?;
         stream.set_read_timeout(read_limit)?;
         stream.set_write_timeout(Some(CONNECT))?;
         let body = body.map(Json::to_string).unwrap_or_default();
         write!(
             stream,
             "{method} {path} HTTP/1.1\r\nHost: {}\r\nX-Lina-Token: {}\r\nX-Lina-Client: terminal\r\nContent-Length: {}\r\n{extra}\r\n{body}",
-            self.addr,
+            host,
             self.token,
             body.len()
         )?;
@@ -223,5 +239,27 @@ impl Iterator for Events {
                 Err(error) => return Some(Err(error)),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+
+    use super::*;
+
+    #[test]
+    fn an_address_that_refuses_leads_to_the_next_one() {
+        let closed = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let open = server.local_addr().unwrap();
+        let client = Client {
+            addrs: vec![closed, open],
+            token: "token".into(),
+        };
+        assert_eq!(client.connect().unwrap().peer_addr().unwrap(), open);
     }
 }
