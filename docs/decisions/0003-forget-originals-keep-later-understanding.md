@@ -1,6 +1,8 @@
 # 0003. Forgetting removes the original and its direct copies, and does not rewind what followed
 
-**Accepted** · [Decision index](README.md) · [Originals and forgetting](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/world.md#originals-correction-forgetting-and-excluded-rooms)
+**Accepted, amended 2026-12-29** · [Decision index](README.md) · [Originals and forgetting](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/world.md#originals-correction-forgetting-and-excluded-rooms)
+
+> **Amended 2026-12-29.** The owner relaxed how completely a forget must reach other records, across the whole product. A forced cascade through every derived to-do, ledger entry and note is no longer a P0 requirement. It is now P1: LINA trusts the model to find and clear the related memories and items. Where the text below requires every direct copy to go, read it as the aim of that work, not as a guarantee or a release condition. What the person settled separately still stays, and LINA must not say it removed something it did not. The [design map](../../.design-map/decisions.json) records the decision as `forget-cascade-priority`, and its `core/correction-and-forget` card holds the current criteria. The original reasoning is kept below.
 
 ## The choice
 
