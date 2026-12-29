@@ -136,6 +136,17 @@ impl Script {
                     recipient: RecipientId::new("team").unwrap(),
                     body: rest.into(),
                 }],
+                jobs: vec![],
+            }),
+            "work" => Ok(Reply::Goal {
+                text: "I started on it.".into(),
+                steps: vec![Step::new(1)],
+                sends: vec![],
+                jobs: vec![JobDraft {
+                    step: 1,
+                    tool: "demo".into(),
+                    brief: rest.into(),
+                }],
             }),
             _ => Ok(Reply::Text(format!("re: {}", ask.text))),
         }

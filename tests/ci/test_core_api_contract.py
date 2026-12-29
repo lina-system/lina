@@ -18,7 +18,7 @@ from ruamel.yaml import YAML
 
 ROOT = Path(__file__).resolve().parents[2]
 SPECS = {
-    name: YAML(typ="safe").load(ROOT / "contracts/openapi" / f"{name}.yaml") for name in ("talk", "goals", "platform")
+    name: YAML(typ="safe").load(ROOT / "contracts/openapi" / f"{name}.yaml") for name in ("talk", "goals", "platform", "platform-node")
 }
 TYPES = {"object": dict, "array": list, "string": str, "boolean": bool, "integer": int, "number": (int, float)}
 IGNORED = {"description", "discriminator", "default", "maxLength", "minLength"}
@@ -79,17 +79,19 @@ def mismatch(spec: dict, schema: dict, value: Any, at: str = "$") -> str | None:
 
 
 class Core:
-    def __init__(self, address: str, token: str) -> None:
+    def __init__(self, address: str, token: str, node_token: str) -> None:
         self.address = address
-        self.headers = {"X-Lina-Token": token, "X-Lina-Client": "terminal"}
+        self.app = {"X-Lina-Token": token, "X-Lina-Client": "terminal"}
+        self.node = {"Authorization": f"Bearer {node_token}"}
 
     def call(self, spec: str, method: str, route: str, status: int, body: object = None, query: str = "", **path: str) -> Any:
         """Ask one route of the contract, and check the status and the body against what it promises."""
         document = SPECS[spec]
         operation = document["paths"][route][method.lower()]
         prefix = document["paths"][route].get("servers", document["servers"])[0]["url"].rstrip("/")
+        headers = self.node if spec == "platform-node" else self.app
         connection = http.client.HTTPConnection(self.address, timeout=20)
-        connection.request(method, prefix + route.format(**path) + query, body and json.dumps(body), self.headers)
+        connection.request(method, prefix + route.format(**path) + query, body and json.dumps(body), headers)
         response = connection.getresponse()
         text = response.read().decode()
         assert response.status == status, text
@@ -159,7 +161,7 @@ def core(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Core]:
         try:
             assert process.stdout
             lines = [process.stdout.readline() for _ in range(3)]
-            yield Core(lines[0].rsplit("/", 1)[1].strip(), token.read_text())
+            yield Core(lines[0].rsplit("/", 1)[1].strip(), token.read_text(), token.with_name("token.node").read_text())
         finally:
             process.kill()
 
@@ -203,6 +205,27 @@ def test_goals_and_approvals_match_the_contract_in_every_state(core: Core) -> No
     for item in items:
         assert core.call("goals", "GET", "/goals/items/{id}", 200, id=item["id"]) == item
     core.call("goals", "GET", "/goals/items/{id}", 404, id=str(uuid.uuid4()))
+
+
+def test_node_answers_match_the_contract(core: Core) -> None:
+    idle = {"build": "0.0.1", "tools": ["demo"], "room": 1, "claims": [], "accepts_wait": True, "facts": {}}
+
+    def poll(body: dict) -> dict:
+        return core.call("platform-node", "POST", "/poll", 200, body)
+
+    core.call("platform-node", "POST", "/wait", 200, poll(idle)["queue_epoch"])
+    core.call("platform-node", "POST", "/poll", 426, {**idle, "build": "9.0.0"})
+    core.talk("work on the contract")
+    offer = poll(idle)["prepare"]
+    held = {"run": offer["run"], "claim": offer["claim"]}
+    given = poll({"start": {**held, "observed": {"node": "0.0.1", "setup": offer["setup"]}}})["run"]
+    assert given["brief"] == "on the contract"
+    assert poll({**idle, "room": 0, "claims": [held]})["stop"] == []
+    end = {"claim": str(uuid.uuid4()), "cause": "exit", "exit_code": 0, "result": "done", "head": None}
+    core.call("platform-node", "POST", "/runs/{run}/end", 409, end, run=offer["run"])
+    core.call("platform-node", "POST", "/runs/{run}/end", 204, {**end, "claim": offer["claim"]}, run=offer["run"])
+    history = core.call("talk", "GET", "/agents/{agent}/talk", 200, agent="lina")
+    assert history["messages"][-1]["content"].endswith("done")
 
 
 def test_changes_match_the_contract(core: Core) -> None:

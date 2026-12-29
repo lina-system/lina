@@ -15,6 +15,7 @@ use lina_api::json::Json;
 const AGENT: &str = "lina";
 const PAUSE: Duration = Duration::from_secs(1);
 const TRIES: usize = 5;
+const HISTORY: usize = 20;
 const HELP: &str = "Type a message, or:
   /stop         stop the reply
   /edit TEXT    correct your last message
@@ -22,6 +23,7 @@ const HELP: &str = "Type a message, or:
   /approve N    approve number N of that list
   /reject N     reject number N of that list
   /goals        show the active goals
+  /history      show the latest messages, also those from Telegram
   /quit         leave";
 
 /// Text from a model or a message must not drive the terminal.
@@ -99,6 +101,7 @@ pub fn run(server: &str, token_file: &Path) -> Result<(), String> {
                     None => say("Use a number from /approvals."),
                 }
             }
+            "/history" => report(client.history(AGENT), show_history),
             "/goals" => report(client.items("kind=goal&final=false"), show_goals),
             _ if command.starts_with('/') => say("Unknown command. /help lists the commands."),
             _ => last = send(&client, line, None, &mut replies).or(last),
@@ -264,6 +267,21 @@ fn show_answer(body: &Json) {
         ("reject", _) => say("Rejected. Nothing was sent."),
         (_, "") => say("Approved and sent."),
         (_, line) => say(&format!("! {line}")),
+    }
+}
+
+fn show_history(body: &Json) {
+    let messages = body.get("messages").map(Json::list).unwrap_or_default();
+    for message in &messages[messages.len().saturating_sub(HISTORY)..] {
+        let who = match message.text_at(&["role"]) {
+            Some("user") => "you",
+            _ => AGENT,
+        };
+        let text = message.text_at(&["content"]).unwrap_or_default();
+        say(&format!("[{who}] {text}"));
+    }
+    if messages.is_empty() {
+        say("No messages yet.");
     }
 }
 

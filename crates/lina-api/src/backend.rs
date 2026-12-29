@@ -83,6 +83,15 @@ pub enum Entry {
         corrects: Option<Uuid>,
         at: u64,
         deadline: u64,
+        /// The Telegram bot it came through, which also gets the reply.
+        telegram: Option<i64>,
+    },
+    /// A Telegram message that is not the owner's own text. Nothing acts on it.
+    Kept {
+        text: String,
+        forwarded_from: Option<String>,
+        bot: i64,
+        at: u64,
     },
     Delta(String),
     Ended {
@@ -96,6 +105,19 @@ pub enum Entry {
     },
     Sent {
         result: SendResult,
+        at: u64,
+    },
+    /// Alerts to Telegram were turned on or off. A journal without it has them on.
+    TelegramAlerts {
+        on: bool,
+        at: u64,
+    },
+    Alerted {
+        step: AlertStep,
+        at: u64,
+    },
+    Job {
+        step: JobStep,
         at: u64,
     },
 }
@@ -117,6 +139,46 @@ pub enum SendResult {
     Accepted(String),
     NotSent,
     Unknown,
+}
+
+/// What became of one alert to the owner's Telegram chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlertStep {
+    /// Written before the bridge gets it. Until a receipt says otherwise, it may have arrived.
+    Attempted {
+        /// No part of the text follows.
+        last: bool,
+    },
+    Received,
+    /// It can be tried again.
+    NotReceived,
+    /// Telegram will never take it.
+    Refused,
+}
+
+/// The claims of a job on a node, one after another.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JobStep {
+    Claimed {
+        node: String,
+        claim_hash: [u8; 32],
+    },
+    Started,
+    /// The node did not start it.
+    Released,
+    /// The node was silent for too long. Another claim may start the job again.
+    Lost,
+    Ended(JobEnd),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobEnd {
+    /// SHA-256 of the report as the node sent it.
+    pub digest: [u8; 32],
+    /// The tool ended by itself, without an error and with a result.
+    pub finished: bool,
+    pub exit_code: Option<i64>,
+    pub result: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,6 +223,8 @@ pub enum Reply {
         steps: Vec<Step>,
         /// Steps that send something in the owner's name. Each waits for a card.
         sends: Vec<SendDraft>,
+        /// Steps that a node runs.
+        jobs: Vec<JobDraft>,
     },
 }
 
@@ -180,6 +244,16 @@ pub struct SendDraft {
     pub target: TargetId,
     pub recipient: RecipientId,
     pub body: String,
+}
+
+/// The step must declare no outputs, since a node returns only text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobDraft {
+    pub step: StepId,
+    /// The name under which the node offers its tool.
+    pub tool: String,
+    /// What the tool reads.
+    pub brief: String,
 }
 
 /// Exactly what the owner approved. The body matches the digest in the act.
