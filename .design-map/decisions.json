@@ -2,6 +2,37 @@
   "version": 1,
   "entries": [
     {
+      "id": "glasses-approval-deferred-lowest",
+      "kind": "decided",
+      "date": "2026-12-29",
+      "title": "안경 승인 범위 축소 및 최후순위(Later) 연기",
+      "now": "안경은 당장 사용할 계획이 없으므로 안경 관련 외부 행동 승인 논의(#21)는 범위를 축소해 최후순위(Later)로 미룬다. 기존 원칙(음성 단독 외부 행동 승인 금지, 텔레그램·앱 확인)을 유지하며 0.0.1 승인 카드의 차단 사유에서 제외한다.",
+      "item_ids": [
+        "core/approval-recovery"
+      ]
+    },
+    {
+      "id": "worker-blocked-web-report",
+      "kind": "decided",
+      "date": "2026-12-29",
+      "title": "웹 접근이 막힌 워커의 최대 조사 후 일괄 보고",
+      "now": "조사 워커가 외부 웹 출처에 접근하지 못하더라도 열리는 다른 출처·기존 대화·로컬 자료 등 접근 가능한 범위까지는 최대한 먼저 조사한다. 웹 접근 자체가 막힌 경우에는 주소마다 확인 카드를 띄우지 않고, 할 수 있는 범위 정리와 못 읽은 출처·원인을 한 번에 묶어 보고하고 중단한다.",
+      "item_ids": [
+        "agents/worker-brief",
+        "core/conversation-goal"
+      ]
+    },
+    {
+      "id": "stop-answer-immediately",
+      "kind": "decided",
+      "date": "2026-12-29",
+      "title": "답변 도중 정지 시 즉시 중단과 부분 내용 보존",
+      "now": "리나가 답변을 생성하는 도중 정지를 누르면 그 자리에서 즉시 중단하고 그때까지 출력된 내용만 대화에 남긴다. 문장이나 단락이 끝날 때까지 이어 쓰지 않는다. 목표 화면 배치(#1922)는 웹 앱이 포함된 0.1.0 범위로 분리한다.",
+      "item_ids": [
+        "core/conversation-turns"
+      ]
+    },
+    {
       "id": "channels-default-allow-opt-out",
       "kind": "decided",
       "date": "2026-12-29",
