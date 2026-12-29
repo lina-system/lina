@@ -8,27 +8,24 @@ public struct ChannelReaderSettings: Sendable {
     public static let hardMaxBodyBytes: Int = 64 * 1024
 
     public let machine: String
-    public let kakao: KakaoTalkStoreConfig?
     public let messages: MessagesStoreConfig?
     public let intervalSeconds: TimeInterval
     public let maxBatchBytes: Int
 
     public init(
         machine: String,
-        kakao: KakaoTalkStoreConfig? = nil,
         messages: MessagesStoreConfig? = nil,
         intervalSeconds: TimeInterval = defaultIntervalSeconds,
         maxBatchBytes: Int = defaultMaxBatchBytes
     ) {
         self.machine = machine
-        self.kakao = kakao
         self.messages = messages
         self.intervalSeconds = intervalSeconds
         self.maxBatchBytes = min(max(1024, maxBatchBytes), Self.hardMaxBodyBytes - 1024)
     }
 }
 
-/// Runs periodic channel passes (every 10 minutes by default): KakaoTalk first, then Messages.
+/// Reads Messages periodically (every 10 minutes by default).
 /// Reports every pass to core (including 0-message passes and failures), and advances cursors only
 /// after core intake succeeds.
 public final class ChannelReaderScheduler: @unchecked Sendable {
@@ -84,32 +81,18 @@ public final class ChannelReaderScheduler: @unchecked Sendable {
         timer?.cancel()
     }
 
-    /// Executes one ordered pass (KakaoTalk, then Messages) if policy grants `channels.read`.
+    /// Executes one pass over Messages if policy grants `channels.read`.
     @discardableResult
     public func runPass() async -> [ChannelPassReport] {
-        guard policyProvider().allows("channels.read") else {
+        guard policyProvider().allows("channels.read"), let messages = settings.messages else {
             return []
         }
-        var reports: [ChannelPassReport] = []
-
-        if let kakao = settings.kakao {
-            let report = await runChannel(name: "kakao") { cursor in
-                let leftOut = try await self.answered { try await self.transport.leftOutRooms(channel: "kakao") }
-                return try KakaoTalkReader.readNewRecords(config: kakao, afterRowID: cursor, leftOut: leftOut)
+        let report = await runChannel(name: "messages") { cursor in
+            try await MessagesReader.readNewRecords(config: messages, afterRowID: cursor) { rooms in
+                try await self.answered { try await self.transport.leftOut(of: rooms, channel: "messages") }
             }
-            reports.append(report)
         }
-
-        if let messages = settings.messages {
-            let report = await runChannel(name: "messages") { cursor in
-                try await MessagesReader.readNewRecords(config: messages, afterRowID: cursor) { rooms in
-                    try await self.answered { try await self.transport.leftOut(of: rooms, channel: "messages") }
-                }
-            }
-            reports.append(report)
-        }
-
-        return reports
+        return [report]
     }
 
     private struct Batch {

@@ -19,14 +19,9 @@ do {
     let channels: ChannelReaderScheduler? = {
         guard let intakeURL = configuration.channelIntakeURL,
               let intakeToken = configuration.channelIntakeToken else { return nil }
-        let kakaoConfig: KakaoTalkStoreConfig? = {
-            guard let path = configuration.kakaoStorePath, let userID = configuration.kakaoUserID else { return nil }
-            return KakaoTalkStoreConfig(storePath: path, userID: userID)
-        }()
         let messagesConfig = MessagesStoreConfig(storePath: configuration.messagesStorePath)
         let settings = ChannelReaderSettings(
             machine: configuration.machineName,
-            kakao: kakaoConfig,
             messages: messagesConfig
         )
         let cursors = ChannelCursorStore(home: configuration.home)
