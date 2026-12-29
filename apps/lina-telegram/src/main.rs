@@ -10,9 +10,11 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::SystemTime;
 
-const USAGE: &str = "usage: lina-telegram --bot-api <http address on this machine> --bot-token-file <file> \
---core <http address on this machine> --core-token-file <file> --owner <Telegram user id> --offset-file <file> \
-[--language <ko or en>] [--utc-offset <+09:00>]";
+const BOT_API: &str = "https://api.telegram.org";
+
+const USAGE: &str = "usage: lina-telegram --bot-token-file <file> --core <http address on this machine> \
+--core-token-file <file> --owner <Telegram user id> --offset-file <file> \
+[--bot-api <https address, or http address on this machine>] [--language <ko or en>] [--utc-offset <+09:00>]";
 
 fn self_check() -> Result<(), &'static str> {
     let mut ledger = DeliveryLedger::default();
@@ -69,7 +71,7 @@ fn connect(args: &[String]) -> Result<Bridge, String> {
         }
     }
     let [
-        Some(bot_api),
+        bot_api,
         Some(bot_token),
         Some(core),
         Some(core_token),
@@ -81,6 +83,10 @@ fn connect(args: &[String]) -> Result<Bridge, String> {
     else {
         return Err(USAGE.into());
     };
+    // The Bot API may be anywhere over TLS. The core may not, and plain HTTP is refused outside this machine.
+    if !core.starts_with("http://") {
+        return Err("core address must start with http://".into());
+    }
     let words = Words {
         language: language.map_or(Ok(Default::default()), str::parse)?,
         zone: offset_from_utc.map_or(Ok(Default::default()), str::parse)?,
@@ -92,7 +98,7 @@ fn connect(args: &[String]) -> Result<Bridge, String> {
             .map_err(|error| format!("cannot read {}: {error}", path))
     };
     Bridge::new(
-        bot_api,
+        bot_api.unwrap_or(BOT_API),
         &secret(bot_token)?,
         core,
         &secret(core_token)?,

@@ -8,8 +8,9 @@
 //!   `{"accepted": key, "notice": text?, "answer": [text]?}`. A repeated key runs nothing twice. The chat shows a
 //!   `notice` for a pressed button and an `answer` to a messenger command, which the core does not keep.
 //! - `telegram/outbox/claim` reserves the next due send as
-//!   `outcome_unknown` and answers `{"send": {"key", "attempt", "text", "approval"?} | null}`. An approval
-//!   carries `id`, `version` and the button words `approve` and `decline`.
+//!   `outcome_unknown` and answers `{"send": {"key", "attempt", "text", "approval"?, "own"?} | null}`. An approval
+//!   carries `id`, `version` and the button words `approve` and `decline`. `own` marks an alert that the core wrote
+//!   itself, `{"code", "title"?, "detail"?, "exit_code"?}`, and `text` is the same in English.
 //! - `telegram/outbox/receipt` takes the `outcome` of one attempt: `received`, `not_received` or `outcome_unknown`.
 //!   Only `not_received` lets the core hand the same key out again. Its `error_code` is Telegram's, so the core can
 //!   give up on a send that Telegram will never take.
@@ -682,12 +683,13 @@ impl Outbound {
         due.get("attempt").as_u64().ok_or_else(incomplete)?;
         let text = due.get("text").as_str().ok_or_else(incomplete)?;
         let approval = due.get("approval");
-        // The core does not say whether other texts are its own or the agent's, so they stay as they are. The question
-        // of an approval is the core's, and only the first part of a long one, `<alert>:0`, starts with it.
+        // The question of an approval is the core's, and only the first part of a long one, `<alert>:0`, starts with it.
+        // Any other text without the core's mark can be the agent's, so it stays as it is.
         let text = if approval != &Json::Null && key.ends_with(":0") {
             self.words.question(text)
         } else {
-            text.to_owned()
+            let own = self.words.alert(due.get("own"));
+            own.unwrap_or_else(|| text.to_owned())
         };
         let mut message = vec![
             ("chat_id".to_owned(), self.owner.into()),

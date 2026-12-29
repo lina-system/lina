@@ -627,6 +627,8 @@ name = "lina-telegram"
 version = "0.0.1"
 dependencies = [
  "lina-contract",
+ "rustls",
+ "webpki-roots",
 ]
 
 [[package]]
