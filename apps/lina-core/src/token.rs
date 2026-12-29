@@ -50,14 +50,18 @@ impl<'a> Token<'a> {
 
     pub fn publish(self) -> Result<(), String> {
         if let Some(path) = self.new_file {
-            write_new(path, &self.value)
+            write_new(path, &self.value, |temp| fs::remove_file(temp))
                 .map_err(|error| format!("cannot create {}: {error}", path.display()))?;
         }
         Ok(())
     }
 }
 
-fn write_new(path: &Path, value: &str) -> io::Result<()> {
+fn write_new(
+    path: &Path,
+    value: &str,
+    remove_temp: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
     if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
         fs::DirBuilder::new()
             .recursive(true)
@@ -77,6 +81,33 @@ fn write_new(path: &Path, value: &str) -> io::Result<()> {
         file.sync_all()?;
         fs::hard_link(&temp, path)
     })();
-    let cleanup = fs::remove_file(temp);
-    result.and(cleanup)
+    if let Err(error) = remove_temp(&temp) {
+        eprintln!(
+            "warning: cannot remove temporary token file {}: {error}",
+            temp.display()
+        );
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleanup_failure_does_not_change_the_publication_result() {
+        let dir = std::env::temp_dir().join(random_token().unwrap());
+        let path = dir.join("token");
+        let value = random_token().unwrap();
+        let denied = |_: &Path| Err(io::ErrorKind::PermissionDenied.into());
+
+        let published = write_new(&path, &value, denied);
+        assert!(Token::prepare(&path).unwrap().value == value);
+        let collision = write_new(&path, &random_token().unwrap(), denied);
+        assert!(Token::prepare(&path).unwrap().value == value);
+        fs::remove_dir_all(dir).unwrap();
+
+        published.unwrap();
+        assert_eq!(collision.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+    }
 }
