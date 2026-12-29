@@ -218,7 +218,13 @@ impl Core {
                 ("stuck", true)
             };
         }
-        let any = |state: CardState| self.cards_of(index).any(|card| card.state == state);
+        // A corrected goal keeps the cards of its earlier plans.
+        let any = |state: CardState| {
+            let planned = |card: &&Card| goal.state(card.step) != StepState::Removed;
+            self.cards_of(index)
+                .filter(planned)
+                .any(|card| card.state == state)
+        };
         let steps = &goal
             .plan_versions()
             .last()

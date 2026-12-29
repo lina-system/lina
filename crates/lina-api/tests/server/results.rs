@@ -138,6 +138,20 @@ fn a_correction_changes_the_goal_and_does_not_open_a_second_one() {
 }
 
 #[test]
+fn a_rejected_send_no_longer_holds_up_the_goal_once_the_request_is_corrected() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = Host::start(&store, &script);
+    let (old, _) = host.say("send too early");
+    host.answer(&host.open_cards()[0], "reject");
+    host.talk(Uuid::random().unwrap(), "send at nine", Some(old));
+    assert_eq!(host.goals().len(), 1);
+    assert_eq!(host.goal().0, "waiting");
+    host.answer(&host.open_cards()[0], "approve");
+    eventually(|| host.goal().0 == "done");
+    script.with(|state| assert_eq!(state.sends[0].body, "at nine"));
+}
+
+#[test]
 fn an_unrelated_message_does_not_end_a_goal_whose_correction_waits_for_its_reply() {
     let (store, script) = (MemoryStore::default(), Script::default());
     let host = open(&store, &script, LEASE);
