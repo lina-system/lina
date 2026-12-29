@@ -215,6 +215,8 @@ struct Core {
     history: Vec<Json>,
     stopped: Vec<String>,
     goals: Vec<Json>,
+    /// The open approvals.
+    cards: Vec<Json>,
     ledger: DeliveryLedger,
     attempts: BTreeMap<u64, Notification>,
     conversation: Vec<Report>,
@@ -281,6 +283,10 @@ fn core(state: &Mutex<Core>, route: &str, body: &Json) -> Answer {
         }
         "/api/lina/goals/items?kind=goal&final=false" => {
             let items = Json::List(held.goals.clone());
+            Some((200, Json::object([("items", items)])))
+        }
+        "/api/lina/goals/items?kind=todo&on_person=true&limit=500" => {
+            let items = Json::List(held.cards.clone());
             Some((200, Json::object([("items", items)])))
         }
         other => {
@@ -776,4 +782,43 @@ fn the_owner_reads_korean_buttons_and_local_times() {
             ))
         );
     }
+}
+
+#[test]
+fn a_long_approval_is_asked_in_korean_from_its_first_part() {
+    let mut world = World::new("long-question");
+    let body = "가".repeat(5000);
+    let approval = Json::object([
+        ("target", "mail: mina".into()),
+        (
+            "data",
+            Json::object([("account", "me".into()), ("body", body.as_str().into())]),
+        ),
+    ]);
+    world.core().cards = vec![Json::object([(
+        "todo",
+        Json::object([("approval", approval)]),
+    )])];
+    // The core cuts at 4096 units and gives the buttons to the last part only.
+    let cut = |text: String| text.chars().take(4096).collect::<String>();
+    let mut first = report("card:0");
+    first.text = cut(format!("Send this from me to mail: mina?\n\n{body}"));
+    let mut reply = report("reply:0");
+    reply.text = cut(format!("Send this from me to mail: jun?\n\n{body}"));
+    for due in [&first, &reply] {
+        world.core().due.push((due.clone(), Json::Null));
+    }
+    world.start_with(&["--language", "ko"]);
+    wait("both", || world.telegram().shown.len() == 2);
+    let telegram = world.telegram();
+    let shown = |index: usize| telegram.shown[index].get("text").as_str().unwrap();
+    let english = "Send this from me to mail: mina?";
+    assert_eq!(
+        shown(0),
+        first
+            .text
+            .replace(english, "보낼까요?\n계정: me\n받는 곳: mail: mina")
+    );
+    assert!(shown(0).encode_utf16().count() <= 4096);
+    assert_eq!(shown(1), reply.text, "an agent wrote this one");
 }

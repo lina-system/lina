@@ -7,6 +7,8 @@ use std::str::FromStr;
 
 /// Telegram's limit for one message, in UTF-16 units.
 const MAX_MESSAGE: usize = 4096;
+/// How the core starts to ask for an approval.
+pub(crate) const QUESTION: &str = "Send this from ";
 const DAY: i32 = 24 * 60;
 
 /// English stays the default until the integration tests of `apps/lina-core` no longer expect it.
@@ -244,9 +246,7 @@ impl Words {
         if self.language == Language::English {
             return text.to_owned();
         }
-        question(text)
-            .filter(|korean| korean.encode_utf16().count() <= MAX_MESSAGE)
-            .unwrap_or_else(|| text.to_owned())
+        question(text).unwrap_or_else(|| text.to_owned())
     }
 
     /// The core's answer to a messenger command, in the parts Telegram takes.
@@ -354,13 +354,13 @@ fn place(name: &str) -> String {
     }
 }
 
+/// The Korean words are no longer than the English ones, so a full message still fits.
 fn question(text: &str) -> Option<String> {
     let (head, body) = text.split_once("?\n\n")?;
-    let names = head.strip_prefix("Send this from ")?;
+    let names = head.strip_prefix(QUESTION)?;
     let (from, to) = names.split_once(" to ")?;
     // With a second " to " it is unclear where the account ends. Approving must not rest on a guess.
-    (!to.contains(" to "))
-        .then(|| format!("이대로 보낼까요?\n보내는 계정: {from}\n받는 곳: {to}\n\n{body}"))
+    (!to.contains(" to ")).then(|| format!("보낼까요?\n계정: {from}\n받는 곳: {to}\n\n{body}"))
 }
 
 /// Cuts between characters, so each part fits in one message.
@@ -484,7 +484,7 @@ mod tests {
     fn an_approval_keeps_its_exact_account_receiver_and_text() {
         assert_eq!(
             KOREAN.question("Send this from me to mina?\n\nApprove?\n\nyes"),
-            "이대로 보낼까요?\n보내는 계정: me\n받는 곳: mina\n\nApprove?\n\nyes"
+            "보낼까요?\n계정: me\n받는 곳: mina\n\nApprove?\n\nyes"
         );
         for unclear in ["Send this from a to b to c?\n\nx", "the end of a long text"] {
             assert_eq!(KOREAN.question(unclear), unclear);

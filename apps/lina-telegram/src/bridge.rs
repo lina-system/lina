@@ -16,13 +16,14 @@
 //!
 //! It also uses routes of the app API. `/stop` reads `agents/lina/talk` and posts to its `stop`, `/goals` reads
 //! `goals/items`, and after a pressed button `goals/items/<approval>` tells whether the approval is closed.
+//! For Korean, the open `goals/items` show whether a long text is the start of an approval.
 
 use crate::button::{Button, LongIds};
 use crate::commands::{self, AGENT, Command, encode};
 use crate::http::{CallError, Endpoint, Reply};
 use crate::json::Json;
 use crate::offset::{Offset, beside, replace};
-use crate::words::{Words, split};
+use crate::words::{Language, QUESTION, Words, split};
 use lina_contract::{ApprovalId, OnceKey};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
@@ -626,6 +627,29 @@ impl Outbound {
         Some(failure.wait())
     }
 
+    /// Whether `text` is the start of a long approval, which comes without its buttons. Only an open approval with
+    /// exactly this content tells it from an agent's reply. Without an answer the text just stays in English.
+    fn asks(&self, text: &str) -> bool {
+        if self.words.language == Language::English || !text.starts_with(QUESTION) {
+            return false;
+        }
+        let open = self
+            .core
+            .get("goals/items?kind=todo&on_person=true&limit=500", CALL);
+        let Ok(open) = open else {
+            return false;
+        };
+        let items = open.body.get("items").as_list().unwrap_or_default();
+        items.iter().any(|item| {
+            let approval = item.get("todo").get("approval");
+            let data = approval.get("data");
+            let field = |value: &Json| value.as_str().unwrap_or_default().to_owned();
+            let (from, body) = (field(data.get("account")), field(data.get("body")));
+            let to = field(approval.get("target"));
+            format!("{QUESTION}{from} to {to}?\n\n{body}").starts_with(text)
+        })
+    }
+
     fn message(&self, due: &Json) -> Result<Json, String> {
         let incomplete = || "the core's send is incomplete".to_owned();
         // Without both, no receipt could name this attempt.
@@ -636,7 +660,7 @@ impl Outbound {
         let approval = due.get("approval");
         // The core does not say whether other texts are its own or the agent's, so they stay as they are. The question
         // of an approval is the core's, and only the first part of a long one, `<alert>:0`, starts with it.
-        let text = if approval != &Json::Null && key.ends_with(":0") {
+        let text = if key.ends_with(":0") && (approval != &Json::Null || self.asks(text)) {
             self.words.question(text)
         } else {
             text.to_owned()
