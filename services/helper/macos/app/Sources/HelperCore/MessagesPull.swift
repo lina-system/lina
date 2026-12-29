@@ -41,8 +41,8 @@ enum MessagesPull {
         var v = 1
         /// Every row up to here was read once.
         var row: Int64 = 0
-        /// Changes up to here are done.
-        var floor: Int64 = 0
+        /// Changes up to here are done, in the order they are read. With the row, as many can share one moment.
+        var floor = Change(at: 0, row: 0)
         /// Changes after `floor` that were handed in.
         var handedIn: [Change] = []
 
@@ -65,12 +65,17 @@ enum MessagesPull {
 
         /// Forgets old changes, but never passes one that still waits for a later batch.
         mutating func forget(before cutoff: Int64, waiting: Change?) {
-            let limit = waiting.map { $0.at - 1 } ?? .max
             handedIn.sort()
-            floor = max(floor, min(cutoff, limit))
-            let extra = handedIn.count - maxHandedIn
-            if extra > 0 { floor = max(floor, min(handedIn[extra - 1].at, limit)) }
-            handedIn.removeAll { $0.at <= floor }
+            let done = handedIn.prefix { change in waiting.map { change < $0 } ?? true }
+            let old = Change(at: cutoff, row: .max)
+            if waiting.map({ old < $0 }) ?? true {
+                floor = max(floor, old)
+            } else if let last = done.last {
+                floor = max(floor, last)
+            }
+            let extra = min(handedIn.count - maxHandedIn, done.count)
+            if extra > 0 { floor = max(floor, done[extra - 1]) }
+            handedIn.removeAll { $0 <= floor }
         }
     }
 
@@ -108,7 +113,7 @@ enum MessagesPull {
                 try store.eachMessage(.new(after: cursor.row), skipping: []) { found in
                     guard batch.add(found) else { isDone = false; return false }
                     cursor.row = found.row
-                    if let change = found.change, change.at > cursor.floor { cursor.handedIn.append(change) }
+                    if let change = found.change, change > cursor.floor { cursor.handedIn.append(change) }
                     return true
                 }
                 // Also passes rows that are not handed in, so a room that is let in again starts with what is new then.
@@ -166,7 +171,7 @@ enum MessagesPull {
     private struct Store {
         enum Rows {
             case new(after: Int64)
-            case changed(upTo: Int64, after: Int64)
+            case changed(upTo: Int64, after: Change)
         }
 
         let db: OpaquePointer
@@ -201,7 +206,7 @@ enum MessagesPull {
             case .changed:
                 // A time ahead of the clock waits, because the core would refuse it.
                 (after, filter) = (0, """
-                    AND m.ROWID <= ?3 AND \(changed) > ?4 AND \(changed) <= ?5
+                    AND m.ROWID <= ?3 AND (\(changed), m.ROWID) > (?4, ?5) AND \(changed) <= ?6
                     ORDER BY \(changed), m.ROWID, c.ROWID
                     """)
             }
@@ -220,8 +225,9 @@ enum MessagesPull {
             try ChannelRoom.bind(excluded, to: statement, at: 2)
             if case .changed(let last, let floor) = rows {
                 sqlite3_bind_int64(statement, 3, last)
-                sqlite3_bind_int64(statement, 4, floor)
-                sqlite3_bind_int64(statement, 5, now)
+                sqlite3_bind_int64(statement, 4, floor.at)
+                sqlite3_bind_int64(statement, 5, floor.row)
+                sqlite3_bind_int64(statement, 6, now)
             }
 
             var found: Found?

@@ -70,15 +70,24 @@ enum ChannelPlugin {
         func line() throws -> Data? {
             let whole = try ChannelPlugin.line(self)
             guard whole.count > maxLineBytes else { return whole }
-            let mark = "... [truncated]"
-            // Every byte of text takes at least one byte of JSON, so this cut is always enough.
-            let keep = body.utf8.count - (whole.count - maxLineBytes) - mark.utf8.count
-            guard keep >= 0 else { return nil }
-            var cut = body.utf8.index(body.startIndex, offsetBy: keep)
-            while cut.samePosition(in: body.unicodeScalars) == nil { cut = body.utf8.index(before: cut) }
-            var short = self
-            short.body = String(body[..<cut]) + mark
-            return try ChannelPlugin.line(short)
+            // The JSON of a character can be longer than the character, so only encoding tells what fits.
+            var best: Data?
+            var low = 0, high = min(body.utf8.count, maxLineBytes)
+            while low <= high {
+                let middle = (low + high) / 2
+                var cut = body.utf8.index(body.startIndex, offsetBy: middle)
+                while cut.samePosition(in: body.unicodeScalars) == nil { cut = body.utf8.index(before: cut) }
+                var short = self
+                short.body = String(body[..<cut]) + "... [truncated]"
+                let line = try ChannelPlugin.line(short)
+                if line.count <= maxLineBytes {
+                    best = line
+                    low = middle + 1
+                } else {
+                    high = middle - 1
+                }
+            }
+            return best
         }
     }
 

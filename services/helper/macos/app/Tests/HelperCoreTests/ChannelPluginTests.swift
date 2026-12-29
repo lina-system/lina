@@ -223,6 +223,27 @@ final class ChannelPluginTests: XCTestCase {
         XCTAssertEqual(try pull(store, later.cursor).ids, [])
     }
 
+    func testChangesOfOneMomentKeepTheCursorSmallToo() throws {
+        let store = try makeStore()
+        let rows = 1...(MessagesPull.maxHandedIn * 3)
+        try sql(store, "BEGIN;" + rows.map {
+            """
+            INSERT INTO message (ROWID, guid, text, date) VALUES (\($0), 'm-\($0)', 'x', \(nowNs - day));
+            INSERT INTO chat_message_join VALUES (1, \($0));
+            """
+        }.joined() + "COMMIT;")
+        var cursor = try pull(store).cursor
+        try sql(store, "UPDATE message SET date_edited = \(nowNs - minute)")
+        var ids: [String] = []
+        for _ in 1...4 {
+            let pass = try pull(store, cursor, limits: .init(messages: MessagesPull.maxHandedIn + 100))
+            ids += pass.ids
+            cursor = pass.cursor
+            XCTAssertLessThanOrEqual(try MessagesPull.Cursor.parse(cursor).handedIn.count, MessagesPull.maxHandedIn)
+        }
+        XCTAssertEqual(ids, rows.map { "m-\($0)" })
+    }
+
     // MARK: - Limits
 
     func testAFullBatchGoesOnFromItsCursor() throws {
@@ -257,6 +278,14 @@ final class ChannelPluginTests: XCTestCase {
         XCTAssertTrue(body.hasSuffix("... [truncated]"))
         XCTAssertTrue(long.hasPrefix(body.dropLast("... [truncated]".count)))
         XCTAssertGreaterThan(body.utf8.count, 700_000)
+
+        // The JSON of this one is over the limit by more bytes than the text has.
+        let quotes = String(repeating: "\"", count: 1_200_000)
+        try sql(store, "UPDATE message SET attributedBody = ?1 WHERE ROWID = 2", blob: archived(quotes))
+        let escaped = try pull(store)
+        XCTAssertEqual(escaped.status["status"] as? String, "ok")
+        XCTAssertGreaterThan(try XCTUnwrap(escaped.body("m-2")).utf8.count, 500_000)
+        for line in escaped.bytes.split(separator: 10) { XCTAssertLessThan(line.count, 1024 * 1024) }
     }
 
     func testAttributedTextOfEveryLength() throws {
