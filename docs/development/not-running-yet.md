@@ -21,7 +21,8 @@ cargo run --manifest-path crates/Cargo.toml -p lina-core -- chat --server http:/
 ```
 
 `wait` keeps the demo replying until you stop it, and `send <text>` opens a goal that needs your
-approval. `work <text>` gives the text to a node as a job for the tool `demo`. The demo writes the token
+approval. `work <text>` gives the text to a node as a job for the tool `demo`. `report` repeats the latest
+report of such work, and `find <words>` answers from the messenger messages below. The demo writes the token
 of its one node, `local-demo-node`, beside its own token file with the ending `.node`:
 
 ```sh
@@ -30,8 +31,8 @@ LINA_NODE_TOKEN=$(cat ~/.lina/local-demo.token.node) cargo run --manifest-path c
 ```
 
 `lina-telegram` connects with `--core http://127.0.0.1:7420/api/lina` and the demo's own token file.
-Then replies to Telegram messages, approval requests and finished work go to Telegram. With
-`--telegram-alerts off` they stay in the conversation, which `/history` shows in the terminal.
+Then replies to Telegram messages, approval requests and finished work go to Telegram. They are in the
+conversation as well, which `/history` shows in the terminal.
 The demo also takes messenger messages, in one of the [formats of a collector](../../crates/lina-channels/README.md),
 and keeps them until it stops. `/rooms`, `/search`, `/context` and `/exclude` in the terminal and in Telegram use them:
 

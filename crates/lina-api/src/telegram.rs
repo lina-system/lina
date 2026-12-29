@@ -27,8 +27,6 @@ pub(crate) enum Source {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
     Due,
-    /// Never due again, also when alerts are turned back on.
-    Muted,
     /// Handed out. It blocks a repeat until Telegram is known not to have it.
     Unknown,
     Sent,
@@ -84,8 +82,8 @@ fn parts(text: &str) -> Vec<String> {
     parts
 }
 
-/// An alert about finished work shows its start. The conversation has all of it.
-fn cut(text: &str) -> String {
+/// The start of a long text. The conversation has all of it.
+pub(crate) fn cut(text: &str) -> String {
     let mut first = parts(text);
     if first.len() > 1 {
         first[0].pop();
@@ -118,24 +116,6 @@ fn forwarded_from(message: Option<&Json>) -> String {
 }
 
 impl Core {
-    /// What was not sent when alerts go off is not sent later either.
-    pub(crate) fn switch_alerts(&mut self, on: bool) {
-        self.alerts_on = on;
-        for alert in &mut self.alerts {
-            if !on && alert.state == State::Due {
-                alert.state = State::Muted;
-            }
-        }
-    }
-
-    fn due(&self) -> State {
-        if self.alerts_on {
-            State::Due
-        } else {
-            State::Muted
-        }
-    }
-
     pub(crate) fn push_alert(&mut self, of: Uuid, source: Source) {
         self.alerts.push(Alert {
             id: Uuid::derived("alert", of, 0),
@@ -143,7 +123,7 @@ impl Core {
             part: 0,
             last: false,
             attempts: 0,
-            state: self.due(),
+            state: State::Due,
             next_seq: 0,
         });
     }
@@ -160,8 +140,20 @@ impl Core {
         self.talk_changed(at);
     }
 
-    /// `None` when the alert no longer holds or belongs to another bot.
+    /// Masked before it is cut or split, which could leave a part of a secret that nobody
+    /// recognises. `None` when the alert no longer holds or belongs to another bot.
     fn alert_text(&self, source: &Source, bot: i64) -> Option<String> {
+        let mask = |text: &str| self.config.secrets.mask(text);
+        let text = self.alert_words(source, bot)?;
+        let is_note = matches!(source, Source::Note(_));
+        Some(if is_note {
+            cut(&mask(&text))
+        } else {
+            mask(&text)
+        })
+    }
+
+    fn alert_words(&self, source: &Source, bot: i64) -> Option<String> {
         match *source {
             Source::Reply(turn) => {
                 let row = &self.turns[turn];
@@ -192,7 +184,7 @@ impl Core {
                 })
             }
             Source::Note(note) => match &self.notes[note].origin {
-                Origin::Report => Some(cut(&self.notes[note].text)),
+                Origin::Report => Some(self.notes[note].text.clone()),
                 Origin::Telegram { bot: from, .. } => (*from == bot).then(|| KEPT.into()),
             },
         }
@@ -221,9 +213,9 @@ impl Core {
             AlertStep::Received if self.alerts[index].last => State::Sent,
             AlertStep::Received => {
                 self.alerts[index].part += 1;
-                self.due()
+                State::Due
             }
-            AlertStep::NotReceived => self.due(),
+            AlertStep::NotReceived => State::Due,
             AlertStep::Refused => State::Refused,
         };
         self.alerts[index].state = state;
@@ -262,6 +254,7 @@ impl Engine {
         match body.text_at(&["kind"]) {
             Some("message") => Ok(match self.telegram_message(key, body)? {
                 Some(answer) => {
+                    let answer = self.secrets.mask(&answer);
                     let parts: Vec<Json> = parts(&answer).into_iter().map(Into::into).collect();
                     accepted.with("answer", parts)
                 }

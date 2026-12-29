@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use lina_channels::sdk::*;
 
-use crate::backend::Channels;
+use crate::backend::{Channels, Fault, Found};
 use crate::engine::Refusal;
 use crate::http::Request;
 use crate::json::Json;
@@ -121,6 +121,21 @@ impl Messengers {
 
     fn store(&self) -> MutexGuard<'_, Channels> {
         self.0.lock().expect("messengers")
+    }
+
+    /// For the runtime, under the same exclusions as every other read.
+    pub(crate) fn find(&self, query: SearchQuery) -> Result<Found, Fault> {
+        let store = self.store();
+        let page = store.search(&SearchQuery {
+            limit: query.limit.min(SEARCH),
+            ..query
+        })?;
+        let incomplete = store.incomplete()?.into_iter();
+        Ok(Found {
+            messages: page.messages.into_iter().map(|m| m.message).collect(),
+            more: page.more,
+            incomplete: incomplete.map(|(source, _)| source).collect(),
+        })
     }
 
     /// `body` reads the body up to a limit. `None` when there is no such route.

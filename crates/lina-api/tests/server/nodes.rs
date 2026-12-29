@@ -145,9 +145,7 @@ fn a_job_runs_under_one_claim_and_its_result_counts_once() {
     let answers = host.answers();
     assert_eq!(answers.len(), 2);
     assert!(answers[1].ends_with("42 photos"));
-    // A result is no proof. Only a receipt verifies a step.
-    let (state, verified, _) = host.goal();
-    assert_eq!((&*state, verified), ("waiting", Json::Int(0)));
+    eventually(|| host.goal().0 == "done");
     assert!(host.offer("a").is_none());
 }
 

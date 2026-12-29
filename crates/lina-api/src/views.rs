@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! The answers of `contracts/openapi/`, made from the core's state.
 
-use lina_goals::sdk::{GoalStatus, StepState};
+use lina_goals::sdk::{Evidence, GoalStatus, StepState};
 use lina_talk::sdk::TurnState;
 
 use crate::engine::{Card, CardState, Core, GoalRow, Turn, cause};
 use crate::ids::Uuid;
 use crate::json::Json;
+use crate::mask::Pieces;
 use crate::telegram::Origin;
 
 fn seconds(at: u64) -> Json {
@@ -71,7 +72,7 @@ impl Core {
                 asked = asked.with("cause", cause);
             }
             messages.push((message, asked));
-            if let Some(answer) = self.answer(index) {
+            if let Some(answer) = self.shown_answer(index) {
                 let reply = self.reply_id(turn);
                 let answered = Json::object([
                     ("id", reply.as_str().into()),
@@ -110,9 +111,10 @@ impl Core {
             && self.pending(*running)
         {
             let turn = &self.turns[*running];
+            let written = Pieces::default().push(&self.config.secrets, &turn.deltas.concat());
             let partial = Json::object([
                 ("id", self.reply_id(turn).into()),
-                ("content", turn.deltas.concat().into()),
+                ("content", written.unwrap_or_default().into()),
             ]);
             view = view.with("reply", vec![partial]);
         }
@@ -209,6 +211,13 @@ impl Core {
             GoalStatus::Stopped => return ("stopped", false),
             GoalStatus::Open => {}
         }
+        if self.goals[index].held {
+            return if self.pending(self.goals[index].turn) {
+                ("waiting", false)
+            } else {
+                ("stuck", true)
+            };
+        }
         let any = |state: CardState| self.cards_of(index).any(|card| card.state == state);
         let steps = &goal
             .plan_versions()
@@ -221,7 +230,11 @@ impl Core {
         let reported = steps
             .iter()
             .any(|step| matches!(goal.state(step.id), StepState::Reported(_)));
-        if failed || any(CardState::Unknown) || any(CardState::Rejected) {
+        if failed
+            || self.review_failure(index).is_some()
+            || any(CardState::Unknown)
+            || any(CardState::Rejected)
+        {
             ("stuck", true)
         } else if any(CardState::Sending) || self.job_running(index) {
             ("running", false)
@@ -234,20 +247,28 @@ impl Core {
         }
     }
 
+    /// Why a finished result does not complete the goal.
+    fn review_failure(&self, index: usize) -> Option<&'static str> {
+        let goal = &self.goals[index].work.goal;
+        let record = goal.record(goal.plan_versions().len());
+        match (record.verification, record.review) {
+            (Some(Evidence::Missing | Evidence::Unreadable), _) => {
+                Some("the result could not be verified")
+            }
+            (_, Some(review)) if !review.accepted => Some("the result is not what was asked for"),
+            _ => None,
+        }
+    }
+
     fn goal_item(&self, index: usize) -> Json {
         let row = &self.goals[index];
         let (state, on_person) = self.goal_state(index);
         let sent = self
             .cards_of(index)
             .filter(|card| card.state == CardState::Sent)
+            .filter(|card| matches!(row.work.goal.state(card.step), StepState::Reported(_)))
             .count();
-        let steps = &row
-            .work
-            .goal
-            .plan_versions()
-            .last()
-            .expect("a goal has a plan")
-            .steps;
+        let progress = row.work.goal.progress();
         let open = row.work.goal.status() == GoalStatus::Open;
         let flag = if on_person && state == "stuck" {
             Json::from("stuck")
@@ -263,9 +284,9 @@ impl Core {
             ("expected", row.title.as_str().into()),
             ("decisions", vec![].into()),
             ("finish", Json::Null),
-            // Only the receiver's receipt proves a step here.
-            ("tasks_verified", sent.into()),
-            ("tasks_planned", steps.len().into()),
+            // A receipt proves its own step. The check of the whole result proves them all.
+            ("tasks_verified", sent.max(progress.verified).into()),
+            ("tasks_planned", progress.planned.into()),
             (
                 "waits",
                 if open { self.waits(index, row) } else { vec![] }.into(),
@@ -286,6 +307,15 @@ impl Core {
     }
 
     fn waits(&self, index: usize, row: &GoalRow) -> Vec<Json> {
+        let why = |kind: &str, why: &str| {
+            vec![Json::object([("kind", kind.into()), ("why", why.into())])]
+        };
+        if row.held {
+            return why("held", "the request was corrected and has no new plan yet");
+        }
+        if let Some(failure) = self.review_failure(index) {
+            return why("checks", failure);
+        }
         let goal = &row.work.goal;
         let steps = &goal
             .plan_versions()
@@ -320,6 +350,7 @@ impl Core {
                     StepState::Running(_) => "running",
                     StepState::Waiting(_) | StepState::Held(_) => "held",
                     StepState::Skipped(_) => "skipped",
+                    StepState::Reported(_) => "checks",
                     _ => return None,
                 };
                 Some(Json::object([("kind", kind.into())]))

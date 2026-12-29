@@ -7,9 +7,9 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use lina_goals::sdk::{Evidence, Goal, GoalStatus, Outputs, Step, StepId, StepKind, StepState};
+use lina_goals::sdk::{Goal, GoalStatus, Outputs, StepKind, StepState};
 use lina_identity::sdk::{Actor, AgentId, PersonId};
 use lina_permissions::sdk as permit;
 use lina_talk::sdk::{Thread, TurnId, TurnState};
@@ -19,11 +19,16 @@ use crate::channels::Messengers;
 use crate::commands::Commands;
 use crate::digest::sha256;
 use crate::feed::Feed;
+use crate::mask::Secrets;
 use crate::nodes::Job;
-use crate::telegram::{Alert, Note, Origin, Source};
+use crate::telegram::{Alert, Note, Origin, Source, cut};
 use crate::{Delivery, LinaCoreService, Review, Work};
 
 const RETRY: Duration = Duration::from_secs(1);
+/// A check that keeps failing is asked for this often in the end.
+const SELDOM: Duration = Duration::from_secs(300);
+/// How many reports of finished work the next reply sees.
+const REPORTS: usize = 10;
 
 /// A joined node. Its token opens the node routes and nothing else.
 #[derive(Clone)]
@@ -48,8 +53,8 @@ pub struct Config {
     pub nodes: Vec<NodeAccess>,
     /// How long a node may be silent before its work is given out again.
     pub node_lease: Duration,
-    /// Off: replies, approvals and reports stay in the conversation and are not sent to Telegram.
-    pub telegram_alerts: bool,
+    /// What no answer may show. The core adds its own tokens.
+    pub secrets: Secrets,
 }
 
 impl Default for Config {
@@ -61,7 +66,7 @@ impl Default for Config {
             reply_limit: Duration::from_secs(600),
             nodes: vec![],
             node_lease: Duration::from_secs(15),
-            telegram_alerts: true,
+            secrets: Secrets::default(),
         }
     }
 }
@@ -111,6 +116,8 @@ pub(crate) struct Turn {
     pub(crate) ended_at: u64,
     pub(crate) deltas: Vec<String>,
     pub(crate) answer: Option<String>,
+    /// What a reply had written when the person stopped it.
+    kept: Option<String>,
     pub(crate) failure: Option<Fault>,
     pub(crate) telegram: Option<i64>,
     id: TurnId,
@@ -122,9 +129,13 @@ pub(crate) struct Turn {
 pub(crate) struct GoalRow {
     pub(crate) id: Uuid,
     pub(crate) work: Work,
-    turn: usize,
+    /// The message that asked for it, or the latest correction of that message.
+    pub(crate) turn: usize,
+    /// The request was corrected. Nothing goes on until a reply brings the new plan.
+    pub(crate) held: bool,
     pub(crate) title: String,
     sends: Vec<SendDraft>,
+    next_seq: u64,
     pub(crate) at: u64,
     pub(crate) changed: u64,
 }
@@ -170,13 +181,12 @@ pub(crate) struct Core {
     pub(crate) empty_polls: HashMap<String, (Uuid, Vec<String>)>,
     pub(crate) notes: Vec<Note>,
     pub(crate) alerts: Vec<Alert>,
-    /// As the journal has it, so that what came up while alerts were off stays muted.
-    pub(crate) alerts_on: bool,
-    alert_switches: u64,
     /// The Telegram messages whose command changed the exclusions.
     pub(crate) commanded: HashSet<Uuid>,
     /// The one run of this conversation, which can belong to a replaced turn.
     pub(crate) running: Option<(usize, Stop)>,
+    /// The goal whose result is being checked or judged.
+    reviewing: Option<(usize, Stop)>,
     pub(crate) feed: Feed,
     pub(crate) closing: bool,
     changed: Arc<Condvar>,
@@ -187,6 +197,7 @@ pub(crate) struct Engine {
     changed: Arc<Condvar>,
     runtime: Box<dyn RuntimeBackend>,
     pub(crate) messengers: Messengers,
+    pub(crate) secrets: Secrets,
     /// What each Telegram bot listed last.
     pub(crate) commands: Mutex<HashMap<i64, Commands>>,
 }
@@ -265,10 +276,9 @@ impl Core {
             empty_polls: HashMap::new(),
             notes: vec![],
             alerts: vec![],
-            alerts_on: true,
-            alert_switches: 0,
             commanded: HashSet::new(),
             running: None,
+            reviewing: None,
             feed: Feed::new(Uuid::random()?),
             closing: false,
             changed,
@@ -287,10 +297,14 @@ impl Core {
     /// Nothing can be recorded any more: end the open reply and tell its readers.
     fn fail(&mut self, fault: Fault) {
         self.phase = Phase::Down(fault);
-        if let Some((_, stop)) = &self.running {
+        self.stop_runtime();
+        self.changed.notify_all();
+    }
+
+    fn stop_runtime(&self) {
+        for (_, stop) in self.running.iter().chain(&self.reviewing) {
             stop.fire();
         }
-        self.changed.notify_all();
     }
 
     fn append(&mut self, key: LogKey, entry: &Entry) -> Result<(), Fault> {
@@ -350,11 +364,6 @@ impl Core {
                 self.push_note(key.request_id, text, origin, at);
                 Ok(())
             }
-            Entry::TelegramAlerts { on, .. } => {
-                self.alert_switches += 1;
-                self.switch_alerts(on);
-                Ok(())
-            }
             Entry::Commanded { .. } => {
                 self.commanded.insert(key.request_id);
                 Ok(())
@@ -369,6 +378,13 @@ impl Core {
             Entry::Ended { outcome, at } => {
                 let turn = *self.by_request.get(&key.request_id).ok_or("no such turn")?;
                 self.apply_ended(turn, outcome, at)
+            }
+            Entry::Checked { proof, at } => {
+                self.apply_review(key.request_id, Review::Core(proof), at)
+            }
+            Entry::Judged { accepted, at } => {
+                let agent = self.config.agent.clone();
+                self.apply_review(key.request_id, Review::Agent(&agent, accepted), at)
             }
             Entry::Decided { approve, at } => {
                 let card = self.card(key.request_id).ok_or("no such card")?;
@@ -397,7 +413,8 @@ impl Core {
                     .thread
                     .correct(self.turns[old].id, &text, deadline)
                     .ok_or("only the latest turn can be corrected")?;
-                self.withdraw_goals(old, at);
+                self.turns[old].kept = None;
+                self.hold_goals(old, at);
                 id
             }
         };
@@ -416,6 +433,7 @@ impl Core {
             ended_at: at,
             deltas: vec![],
             answer: None,
+            kept: None,
             failure: None,
             telegram: None,
             id,
@@ -426,27 +444,74 @@ impl Core {
         Ok(())
     }
 
-    /// The old request no longer holds, so nothing more is sent for it.
-    fn withdraw_goals(&mut self, turn: usize, at: u64) {
+    /// The request of `turn` no longer holds as it was, so nothing more is done or sent for it.
+    /// Its goal waits for the reply to the message that is about to come.
+    fn hold_goals(&mut self, turn: usize, at: u64) {
         for index in 0..self.goals.len() {
-            let goal = &mut self.goals[index];
-            if goal.turn != turn || goal.work.goal.status() != GoalStatus::Open {
+            let row = &mut self.goals[index];
+            if row.turn != turn || row.work.goal.status() != GoalStatus::Open {
                 continue;
             }
-            goal.work.goal.stop();
-            goal.changed = at;
-            let mut changed = vec![goal.id];
-            self.stop_jobs(index);
-            for card in &mut self.cards {
-                if card.goal == index && card.state == CardState::Open {
-                    card.state = CardState::Withdrawn;
-                    card.changed = at;
-                    changed.push(card.id);
-                }
+            let steps = row.work.goal.runs().iter().map(|run| run.step);
+            if steps
+                .into_iter()
+                .any(|step| row.work.goal.state(step) == StepState::Unknown)
+            {
+                // Nobody knows what it did, so its plan cannot be replaced.
+                self.stop_goal(index, at);
+                continue;
             }
-            for id in changed {
-                self.feed.push("goals", "item", id.to_string(), at);
+            row.held = true;
+            row.turn = self.turns.len();
+            self.end_goal_work(index, at);
+        }
+    }
+
+    fn stop_goal(&mut self, goal: usize, at: u64) {
+        let row = &mut self.goals[goal];
+        row.held = false;
+        row.work.goal.stop();
+        self.end_goal_work(goal, at);
+    }
+
+    fn end_goal_work(&mut self, goal: usize, at: u64) {
+        self.stop_jobs(goal);
+        if let Some((reviewed, stop)) = &self.reviewing
+            && *reviewed == goal
+        {
+            stop.fire();
+        }
+        for card in &mut self.cards {
+            if card.goal == goal && card.state == CardState::Open {
+                card.state = CardState::Withdrawn;
+                card.changed = at;
+                self.feed.push("goals", "item", card.id.to_string(), at);
             }
+        }
+        self.goal_changed(goal, at);
+    }
+
+    /// The goal whose request the message `turn` corrects.
+    fn corrected_by(&self, turn: usize) -> Option<usize> {
+        self.goals
+            .iter()
+            .position(|row| row.held && row.turn == turn)
+    }
+
+    /// The goal that gets the plan of a reply to `turn`. `None` opens one.
+    fn target(&self, turn: usize, revises: Option<Uuid>) -> Result<Option<usize>, &'static str> {
+        let named = revises
+            .map(|id| {
+                let held = |row: &GoalRow| row.held && row.id == id;
+                let goal = self.goals.iter().position(held);
+                goal.ok_or("the goal does not wait for a plan")
+            })
+            .transpose()?;
+        match (self.corrected_by(turn), named) {
+            (Some(own), Some(named)) if own != named => {
+                Err("the reply is about the goal of another message")
+            }
+            (own, named) => Ok(own.or(named)),
         }
     }
 
@@ -465,10 +530,21 @@ impl Core {
                         if !self.thread.answer(id, at, &text) {
                             return Err(LATE);
                         }
+                        // The corrected request asks for no work any more.
+                        if let Some(goal) = self.corrected_by(turn) {
+                            self.stop_goal(goal, at);
+                        }
                     }
                     Reply::Goal {
-                        steps, sends, jobs, ..
-                    } => self.open_goal(turn, steps, sends, jobs, at)?,
+                        revises,
+                        steps,
+                        sends,
+                        jobs,
+                        ..
+                    } => match self.target(turn, revises)? {
+                        None => self.open_goal(turn, steps, sends, jobs, at)?,
+                        Some(goal) => self.revise_goal(goal, turn, steps, sends, jobs, at)?,
+                    },
                 }
                 self.turns[turn].answer = Some(text);
             }
@@ -481,12 +557,19 @@ impl Core {
                 if !self.pending(turn) || !self.thread.interrupt() {
                     return Err(LATE);
                 }
-                if let Outcome::Failed(fault) = outcome {
-                    self.turns[turn].failure = Some(fault);
+                match outcome {
+                    Outcome::Failed(fault) => self.turns[turn].failure = Some(fault),
+                    Outcome::Stopped => {
+                        let written = self.turns[turn].deltas.concat();
+                        self.turns[turn].kept =
+                            Some(written).filter(|text| !text.trim().is_empty());
+                    }
+                    _ => {}
                 }
             }
         }
-        self.turns[turn].over = true;
+        // What a stopped reply has started can still run.
+        self.turns[turn].over = !matches!(&self.running, Some((running, _)) if *running == turn);
         self.turns[turn].ended_at = at;
         self.talk_changed(at);
         Ok(())
@@ -516,8 +599,10 @@ impl Core {
             id,
             work,
             turn,
+            held: false,
             title: self.turns[turn].text.clone(),
             sends,
+            next_seq: 0,
             at,
             changed: at,
         });
@@ -529,11 +614,45 @@ impl Core {
         Ok(())
     }
 
+    /// The corrected request goes on in the same goal, under a new plan.
+    fn revise_goal(
+        &mut self,
+        goal: usize,
+        turn: usize,
+        mut steps: Vec<Step>,
+        mut sends: Vec<SendDraft>,
+        mut jobs: Vec<JobDraft>,
+        at: u64,
+    ) -> Result<(), &'static str> {
+        const BROKEN: &str = "the goal cannot take the plan";
+        let row = &mut self.goals[goal];
+        renumber(&row.work.goal, &mut steps, &mut sends, &mut jobs).ok_or(BROKEN)?;
+        // Another message can bring the plan after a correction that got no reply of its own.
+        let request = &self.turns[row.turn].text;
+        row.work
+            .goal
+            .correct_request(request, steps)
+            .map_err(|_| BROKEN)?;
+        if !self.thread.answer(self.turns[turn].id, at, row.work.task()) {
+            return Err("the turn had ended");
+        }
+        row.title.clone_from(request);
+        row.turn = turn;
+        row.held = false;
+        row.sends = sends;
+        for job in jobs {
+            self.push_job(goal, job);
+        }
+        self.offer_cards(goal, at);
+        self.goal_changed(goal, at);
+        Ok(())
+    }
+
     /// A send gets a card when its step is ready, and a new one after an attempt
     /// that did not go out. A rejected step gets none.
     pub(crate) fn offer_cards(&mut self, goal: usize, at: u64) {
         let row = &self.goals[goal];
-        if row.work.goal.status() != GoalStatus::Open {
+        if row.held || row.work.goal.status() != GoalStatus::Open {
             return;
         }
         let mut offered = vec![];
@@ -663,7 +782,10 @@ impl Core {
             SendResult::NotSent => CardState::NotSent,
             SendResult::Unknown => CardState::Unknown,
         };
-        if let SendResult::Accepted(reference) = result {
+        // What a node did needs a check of its own.
+        if let SendResult::Accepted(reference) = result
+            && !self.jobs.iter().any(|job| job.is_planned(goal, &work.goal))
+        {
             let version = work.goal.plan_versions().len();
             // The receipt proves the plan only once its last step has reported.
             let _ = self.service.review(
@@ -676,6 +798,68 @@ impl Core {
         self.card_changed(card, at);
         self.offer_cards(goal, at);
         Ok(())
+    }
+
+    fn apply_review(&mut self, id: Uuid, review: Review, at: u64) -> Result<(), &'static str> {
+        let goal = self.goals.iter().position(|row| row.id == id);
+        let goal = goal.ok_or("no such goal")?;
+        let row = &mut self.goals[goal];
+        row.next_seq += 1;
+        let version = row.work.goal.plan_versions().len();
+        let time = UNIX_EPOCH + Duration::from_millis(at);
+        self.service
+            .review(&mut row.work, version, review, time)
+            .map_err(|_| "the goal had no finished result")?;
+        self.goal_changed(goal, at);
+        Ok(())
+    }
+
+    /// What a goal needs before it can be done. The check comes first, and only a verified
+    /// result is judged.
+    fn review_due(&self, goal: usize) -> Option<Due> {
+        let row = &self.goals[goal];
+        let version = row.work.goal.plan_versions().last()?;
+        let ended = |step: &Step| {
+            matches!(
+                row.work.goal.state(step.id),
+                StepState::Reported(_) | StepState::Skipped(_)
+            )
+        };
+        if row.held
+            || row.work.goal.status() != GoalStatus::Open
+            || !version.steps.iter().all(ended)
+        {
+            return None;
+        }
+        let record = row.work.goal.record(row.work.goal.plan_versions().len());
+        match (record.verification, record.review) {
+            (None, _) => Some(Due::Check),
+            (Some(Evidence::Verified(_)), None) => Some(Due::Judgment),
+            _ => None,
+        }
+    }
+
+    fn finished(&self, goal: usize) -> Finished {
+        let row = &self.goals[goal];
+        let plan = row.work.goal.plan_versions().last();
+        let steps = plan.into_iter().flat_map(|plan| &plan.steps);
+        let results = steps.filter_map(|step| {
+            let sent = |card: &&Card| {
+                (card.goal, card.step) == (goal, step.id) && card.state == CardState::Sent
+            };
+            self.job_result(goal, step.id).or_else(|| {
+                self.cards.iter().find(sent).map(|card| StepResult::Send {
+                    step: step.id,
+                    target: card.target(),
+                    body: card.body.clone(),
+                })
+            })
+        });
+        Finished {
+            goal: row.id,
+            request: row.title.clone(),
+            results: results.collect(),
+        }
     }
 
     fn card_changed(&mut self, card: usize, at: u64) {
@@ -769,6 +953,50 @@ impl Core {
         }
     }
 
+    /// Everything the reply to `turn` can build on, apart from messenger messages.
+    fn request(&self, turn: usize) -> Ask {
+        let earlier = (0..turn).map(|i| Exchange {
+            request: self.turns[i].text.clone(),
+            answer: self.shown_answer(i).map(str::to_owned),
+            stopped: self.turns[i].kept.is_some(),
+        });
+        let is_report = |note: &&Note| matches!(note.origin, Origin::Report);
+        let mut reports: Vec<_> = self
+            .notes
+            .iter()
+            .rev()
+            .filter(is_report)
+            .take(REPORTS)
+            .map(|note| WorkReport {
+                after: note.after.min(turn),
+                text: cut(&note.text),
+            })
+            .collect();
+        reports.reverse();
+        let corrected = self.goals.iter().filter(|row| row.held);
+        Ask {
+            request_id: self.turns[turn].request,
+            agent: self.config.agent.as_str().to_owned(),
+            text: self.turns[turn].text.clone(),
+            earlier: earlier.collect(),
+            reports,
+            corrected: corrected
+                .map(|row| CorrectedGoal {
+                    goal: row.id,
+                    request: row.title.clone(),
+                    steps: row
+                        .work
+                        .goal
+                        .plan_versions()
+                        .last()
+                        .map(|plan| plan.steps.clone())
+                        .unwrap_or_default(),
+                })
+                .collect(),
+            found: None,
+        }
+    }
+
     fn next_turn(&self) -> Option<usize> {
         let last = self.turns.len().checked_sub(1)?;
         (self.phase == Phase::Ready
@@ -779,13 +1007,58 @@ impl Core {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Due {
+    Check,
+    Judgment,
+}
+
+/// A saved step never changes, so the steps of a new plan get numbers the goal has not used.
+/// `None` when a step names one that is not in the plan.
+fn renumber(
+    goal: &Goal,
+    steps: &mut [Step],
+    sends: &mut [SendDraft],
+    jobs: &mut [JobDraft],
+) -> Option<()> {
+    let saved = goal.plan_versions().iter().flat_map(|plan| &plan.steps);
+    let mut last = saved.map(|step| step.id).max().unwrap_or(0);
+    let mut numbers = HashMap::new();
+    for step in steps.iter() {
+        last = last.checked_add(1)?;
+        numbers.insert(step.id, last);
+    }
+    let change = |id: &mut StepId| {
+        *id = *numbers.get(id)?;
+        Some(())
+    };
+    for step in steps {
+        change(&mut step.id)?;
+        step.after.iter_mut().try_for_each(change)?;
+        if let Some(condition) = &mut step.when {
+            change(&mut condition.step)?;
+        }
+        step.uses
+            .iter_mut()
+            .try_for_each(|input| change(&mut input.step))?;
+    }
+    sends
+        .iter_mut()
+        .try_for_each(|send| change(&mut send.step))?;
+    jobs.iter_mut().try_for_each(|job| change(&mut job.step))
+}
+
 /// A reply the domains would not take is refused before it is written.
-fn check(reply: &Reply) -> Result<(), &'static str> {
+fn check(core: &Core, turn: usize, reply: &Reply) -> Result<(), &'static str> {
     if reply.text().trim().is_empty() {
         return Err("the reply is empty");
     }
     let Reply::Goal {
-        steps, sends, jobs, ..
+        revises,
+        steps,
+        sends,
+        jobs,
+        ..
     } = reply
     else {
         return Ok(());
@@ -812,6 +1085,11 @@ fn check(reply: &Reply) -> Result<(), &'static str> {
             return Err("a job does not fit the plan");
         }
     }
+    if let Some(goal) = core.target(turn, *revises)? {
+        let goal = &core.goals[goal].work.goal;
+        let (mut steps, mut sends, mut jobs) = (steps.clone(), sends.clone(), jobs.clone());
+        renumber(goal, &mut steps, &mut sends, &mut jobs).ok_or("the plan is invalid")?;
+    }
     Ok(())
 }
 
@@ -824,6 +1102,7 @@ impl Engine {
     ) -> io::Result<Self> {
         let changed = Arc::new(Condvar::new());
         Ok(Self {
+            secrets: config.secrets.clone(),
             core: Mutex::new(Core::new(config, store, changed.clone())?),
             changed,
             runtime,
@@ -855,9 +1134,7 @@ impl Engine {
     pub(crate) fn close(&self) {
         let mut core = self.core();
         core.closing = true;
-        if let Some((_, stop)) = &core.running {
-            stop.fire();
-        }
+        core.stop_runtime();
         drop(core);
         self.changed.notify_all();
     }
@@ -893,29 +1170,15 @@ impl Engine {
             let stop = Stop::new(Duration::from_millis(deadline.saturating_sub(now())));
             core.turns[turn].started = true;
             core.running = Some((turn, stop.clone()));
-            let ask = Ask {
-                request_id: core.turns[turn].request,
-                agent: core.config.agent.as_str().to_owned(),
-                text: core.turns[turn].text.clone(),
-                earlier: (0..turn)
-                    .map(|i| Exchange {
-                        request: core.turns[i].text.clone(),
-                        answer: core.answer(i).map(str::to_owned),
-                    })
-                    .collect(),
-            };
+            let mut ask = core.request(turn);
             drop(core);
             self.changed.notify_all();
             let write = |seq, delta: &str| self.write(turn, &stop, seq, delta);
-            // The runtime is replaceable code. Its panic must not end this thread.
-            let result = catch_unwind(AssertUnwindSafe(|| {
+            let result = guarded(|| {
+                if let Some(query) = self.runtime.search(&ask, &stop)? {
+                    ask.found = Some(self.messengers.find(query));
+                }
                 self.runtime.reply(&ask, &ReplyLog(&write), &stop)
-            }))
-            .unwrap_or_else(|_| {
-                Err(Fault::new(
-                    FaultKind::OutcomeUnknown,
-                    "the runtime broke off",
-                ))
             });
             core = self.core();
             core.running = None;
@@ -923,13 +1186,11 @@ impl Engine {
             // Written nowhere on shutdown: the next start closes the turn as interrupted.
             if !core.closing && core.phase == Phase::Ready && core.pending(turn) {
                 let at = now();
-                let outcome = if stop.fired() {
-                    Outcome::Stopped
-                } else if at >= deadline {
+                let outcome = if at >= deadline {
                     Outcome::TimedOut
                 } else {
                     result
-                        .and_then(|reply| match check(&reply) {
+                        .and_then(|reply| match check(&core, turn, &reply) {
                             Ok(()) => Ok(Outcome::Reply(reply)),
                             Err(reason) => Err(Fault::new(FaultKind::Refused, reason)),
                         })
@@ -937,7 +1198,100 @@ impl Engine {
                 };
                 // A failure is kept in the phase, which every reader sees.
                 let _ = core.end_turn(turn, outcome, at);
+            } else {
+                // Stopped or replaced before. Only now has everything under it ended.
+                core.talk_changed(now());
             }
+            self.changed.notify_all();
+        }
+    }
+
+    /// Checks finished goals and has them judged, one at a time until the core closes. It has
+    /// its own thread, so a long check does not hold up the conversation.
+    pub(crate) fn review(&self) {
+        let mut waits: HashMap<Uuid, (Instant, Duration)> = HashMap::new();
+        let mut core = self.core();
+        while !core.closing {
+            let due = (0..core.goals.len())
+                .filter(|_| core.phase == Phase::Ready)
+                .filter_map(|goal| Some((goal, core.review_due(goal)?)))
+                .map(|(goal, due)| {
+                    let wait = waits.get(&core.goals[goal].id);
+                    let left = wait.map(|(at, _)| at.saturating_duration_since(Instant::now()));
+                    (left.unwrap_or_default(), goal, due)
+                })
+                .min_by_key(|(left, ..)| *left);
+            let Some((left, goal, due)) = due else {
+                core = self.changed.wait(core).expect("core state");
+                continue;
+            };
+            if !left.is_zero() {
+                core = self.wait(core, left);
+                continue;
+            }
+            let work = core.finished(goal);
+            let version = core.goals[goal].work.goal.plan_versions().len();
+            let stop = Stop::new(core.config.reply_limit);
+            core.reviewing = Some((goal, stop.clone()));
+            drop(core);
+            let result = guarded(|| match due {
+                Due::Check => self
+                    .runtime
+                    .verify(&work, &stop)
+                    .map(|proof| Entry::Checked {
+                        proof: match proof {
+                            Evidence::Verified(reference) if reference.trim().is_empty() => {
+                                Evidence::Missing
+                            }
+                            proof => proof,
+                        },
+                        at: now(),
+                    }),
+                Due::Judgment => self
+                    .runtime
+                    .judge(&work, &stop)
+                    .map(|accepted| Entry::Judged {
+                        accepted,
+                        at: now(),
+                    }),
+            });
+            core = self.core();
+            core.reviewing = None;
+            // A correction may have replaced the result meanwhile.
+            if core.closing
+                || core.phase != Phase::Ready
+                || core.review_due(goal) != Some(due)
+                || core.goals[goal].work.goal.plan_versions().len() != version
+            {
+                continue;
+            }
+            let entry = match (result, due) {
+                (Ok(entry), _) => entry,
+                // The same question gets the same refusal, so this is the answer.
+                (Err(fault), Due::Check) if fault.kind == FaultKind::Refused => Entry::Checked {
+                    proof: Evidence::Unreadable,
+                    at: now(),
+                },
+                (Err(fault), Due::Judgment) if fault.kind == FaultKind::Refused => Entry::Judged {
+                    accepted: false,
+                    at: now(),
+                },
+                (Err(_), _) => {
+                    let wait = waits.get(&work.goal);
+                    let pause = wait.map_or(RETRY, |(_, pause)| (*pause * 2).min(SELDOM));
+                    waits.insert(work.goal, (Instant::now() + pause, pause));
+                    continue;
+                }
+            };
+            waits.remove(&work.goal);
+            let key = LogKey {
+                request_id: work.goal,
+                log_seq: core.goals[goal].next_seq,
+            };
+            // A failure is kept in the phase, which every reader sees.
+            let _ = core
+                .append_or_stop(key, &entry)
+                .and_then(|()| core.commit(key, entry));
             self.changed.notify_all();
         }
     }
@@ -966,16 +1320,6 @@ impl Engine {
             .map_err(|error| Fault::new(FaultKind::DependencyDown, error.to_string()))?;
         core.closing = closing;
         for (key, entry) in entries {
-            core.commit(key, entry)?;
-        }
-        let on = core.config.telegram_alerts;
-        if core.alerts_on != on {
-            let key = LogKey {
-                request_id: Uuid::derived("telegram-alerts", Uuid::NIL, 0),
-                log_seq: core.alert_switches,
-            };
-            let entry = Entry::TelegramAlerts { on, at: now() };
-            core.append_or_stop(key, &entry)?;
             core.commit(key, entry)?;
         }
         if let Some(last) = core.turns.len().checked_sub(1)
@@ -1103,7 +1447,8 @@ impl Engine {
         Ok(accepted)
     }
 
-    /// Asks the pending reply to end. An unknown or finished message changes nothing.
+    /// Ends the pending reply where it is and keeps what it has written. Its run shows as
+    /// running until everything under it has ended. An unknown or finished message changes nothing.
     pub(crate) fn stop(&self, message: Option<&str>) -> Result<(), Refusal> {
         let mut core = self.core();
         core.ready()?;
@@ -1114,13 +1459,15 @@ impl Engine {
         if !named || !core.pending(last) {
             return Ok(());
         }
-        match &core.running {
-            Some((running, stop)) if *running == last => stop.fire(),
-            _ => core.end_turn(last, Outcome::Stopped, now())?,
+        if let Some((running, stop)) = &core.running
+            && *running == last
+        {
+            stop.fire();
         }
+        let ended = core.end_turn(last, Outcome::Stopped, now());
         drop(core);
         self.changed.notify_all();
-        Ok(())
+        Ok(ended?)
     }
 
     /// Answers an approval card once. Approving sends before it returns.
@@ -1215,6 +1562,11 @@ impl Core {
             .flatten()
     }
 
+    /// The answer, or what a stopped reply had written.
+    pub(crate) fn shown_answer(&self, turn: usize) -> Option<&str> {
+        self.answer(turn).or(self.turns[turn].kept.as_deref())
+    }
+
     fn end(&self, turn: usize) -> Option<End> {
         if let Phase::Down(fault) = &self.phase {
             return Some(End::Failed("store", fault.clone()));
@@ -1238,6 +1590,16 @@ impl Core {
             },
         })
     }
+}
+
+/// The runtime is replaceable code. Its panic must not end a thread of the core.
+fn guarded<T>(call: impl FnOnce() -> Result<T, Fault>) -> Result<T, Fault> {
+    catch_unwind(AssertUnwindSafe(call)).unwrap_or_else(|_| {
+        Err(Fault::new(
+            FaultKind::OutcomeUnknown,
+            "the runtime broke off",
+        ))
+    })
 }
 
 /// The word the contract has for a failed reply.

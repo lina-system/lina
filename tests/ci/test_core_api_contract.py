@@ -8,6 +8,7 @@ import json
 import re
 import socket
 import subprocess
+import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -200,9 +201,13 @@ def test_goals_and_approvals_match_the_contract_in_every_state(core: Core) -> No
     body = {"id": str(uuid.uuid4()), "parts": [{"type": "text", "text": "never mind"}]}
     core.call("talk", "POST", "/agents/{agent}/talk/messages/{message}/correct", 200, body, agent="lina", message=old)
     core.talk("send open")
+    until = time.monotonic() + 20
+    while all(item["state"] != "done" for item in core.items("?kind=goal")):
+        assert time.monotonic() < until, "the approved goal did not complete"
+        time.sleep(0.02)
     items = core.items()
     states = sorted((item["kind"], item["state"]) for item in items)
-    goals = [("goal", "stopped"), ("goal", "stuck"), ("goal", "waiting"), ("goal", "waiting")]
+    goals = [("goal", "done"), ("goal", "stopped"), ("goal", "stuck"), ("goal", "waiting")]
     assert states == [*goals, ("todo", "done"), ("todo", "done"), ("todo", "dropped"), ("todo", "waiting")]
     for item in items:
         assert core.call("goals", "GET", "/goals/items/{id}", 200, id=item["id"]) == item

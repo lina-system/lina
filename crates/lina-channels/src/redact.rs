@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
-//! Masks well-known forms of secrets before a message can be stored or searched.
-//! Psyche's masking rules remain the full set; this is the floor for every collector.
+//! Masks well-known forms of secrets before a message can be stored or searched,
+//! and before the core shows a text.
+//! Psyche's masking rules remain the full set; this is the floor.
 
 use std::ops::Range;
 
@@ -51,7 +52,8 @@ const PREFIXES: [&str; 20] = [
     "hf_",
 ];
 
-pub(crate) fn redact(text: &str) -> String {
+/// Masking masked text again changes nothing.
+pub fn redact(text: &str) -> String {
     let mut found = vec![];
     private_keys(text, &mut found);
     url_sign_ins(text, &mut found);

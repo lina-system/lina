@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use lina_api::backend::*;
 use lina_api::json::Json;
+use lina_api::{Config, Secrets};
 
 use crate::common::*;
 use crate::nodes::open;
@@ -45,6 +46,51 @@ fn finished_work_that_is_verified_and_accepted_completes_its_goal() {
 }
 
 #[test]
+fn a_reported_success_alone_never_completes_a_goal() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = open(&store, &script, LEASE);
+    let shown = |state: &str, verified| (state.to_owned(), Json::Int(verified), Json::Int(1));
+
+    script.with(|state| state.proofs = [Ok(Evidence::Missing)].into());
+    host.say("work without a trace");
+    host.work("done, trust me");
+    eventually(|| host.goal() == shown("stuck", 0));
+    script.with(|state| {
+        assert_eq!(state.judged, 0, "there is nothing to judge");
+        let [StepResult::Job { report, brief, .. }] = &state.checked[0].results[..] else {
+            panic!("one job");
+        };
+        assert_eq!((&**report, &**brief), ("done, trust me", "without a trace"));
+    });
+
+    // A check that could not be made says nothing and is made again.
+    script.with(|state| {
+        state.proofs = [Err(fault(FaultKind::Transient))].into();
+        state.judgments = [Ok(false)].into();
+    });
+    host.say("work on the wrong thing");
+    host.work("the wrong thing");
+    eventually(|| host.goal() == shown("stuck", 1));
+    script.with(|state| assert_eq!((state.checked.len(), state.judged), (3, 1)));
+    drop(host);
+    let host = open(&store, &script, LEASE);
+    let states: Vec<_> = host.goals().into_iter().map(|(_, state)| state).collect();
+    assert_eq!(states, ["stuck", "stuck"], "both answers were recorded");
+}
+
+#[test]
+fn a_receipt_does_not_prove_what_a_node_did_in_the_same_goal() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    script.with(|state| state.proofs = [Ok(Evidence::Missing)].into());
+    let host = open(&store, &script, LEASE);
+    host.say("both the report");
+    host.work("written");
+    host.answer(&host.open_cards()[0], "approve");
+    let half = ("stuck".to_owned(), Json::Int(1), Json::Int(2));
+    eventually(|| host.goal() == half);
+}
+
+#[test]
 fn a_stopped_reply_keeps_what_was_written_also_when_the_next_message_comes_at_once() {
     let (store, script) = (MemoryStore::default(), Script::default());
     script.with(|state| state.hold_shut = true);
@@ -57,19 +103,19 @@ fn a_stopped_reply_keeps_what_was_written_also_when_the_next_message_comes_at_on
             let history = host.client.history("lina").unwrap().body;
             history
                 .get("reply")
-                .is_some_and(|reply| reply.list()[0].text_at(&["content"]) == Some("part"))
+                .is_some_and(|reply| reply.list()[0].text_at(&["content"]) == Some("a "))
         });
         host.client.stop("lina", &message_id(id)).unwrap();
         // Before the runtime has let go of the stopped reply.
         let next = scope.spawn(|| host.say("next").1);
-        eventually(|| host.state("next") == "queued");
+        eventually(|| host.history().iter().any(|(_, state, _)| state == "queued"));
         script.with(|state| state.hold_shut = false);
         assert_eq!(next.join().unwrap().answer.as_deref(), Some("re: next"));
     });
-    assert_eq!(host.answers(), ["part", "re: next"]);
+    assert_eq!(host.answers(), ["a part", "re: next"]);
     drop(host);
     let host = Host::start(&store, &script);
-    assert_eq!(host.answers(), ["part", "re: next"]);
+    assert_eq!(host.answers(), ["a part", "re: next"]);
     assert_eq!(host.state("hold"), "interrupted");
 }
 
@@ -115,6 +161,76 @@ fn an_unrelated_message_does_not_end_a_goal_whose_correction_waits_for_its_reply
 }
 
 #[test]
+fn a_later_reply_can_bring_the_plan_of_a_correction_that_got_none() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = open(&store, &script, LEASE);
+    let (old, _) = host.say("work on the draft");
+    let goal = host.goals().remove(0).0;
+    let correction = Uuid::random().unwrap();
+    thread::scope(|scope| {
+        scope.spawn(|| host.talk(correction, "hold the final", Some(old)));
+        script.until(|state| state.running == 1);
+        host.client.stop("lina", &message_id(correction)).unwrap();
+    });
+    assert_eq!(host.goals(), [(goal.clone(), "stuck".to_owned())]);
+    host.say("work on the final");
+    script.with(|state| {
+        let ask = state.asks.last().unwrap();
+        assert_eq!(ask.corrected[0].request, "work on the draft");
+        assert_eq!(ask.earlier[1].answer.as_deref(), Some("a part"));
+        assert!(ask.earlier[1].stopped);
+    });
+    assert_eq!(host.goals(), [(goal, "not_started".to_owned())]);
+    host.work("the final");
+    eventually(|| host.goals()[0].1 == "done");
+}
+
+#[test]
+fn the_next_reply_knows_the_reports_and_the_messages_it_asked_for() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let channels = MemoryChannels::default();
+    let config = Config {
+        nodes: vec![lina_api::NodeAccess {
+            id: "a".into(),
+            token: "a-token".into(),
+        }],
+        ..Config::default()
+    };
+    let host = Host::with_channels(store, &channels, &script, config);
+    eventually(|| host.get("/health/ready").status == 200);
+    let batch = r#"{"type":"batch","version":1,"source":"example/owner"}
+{"type":"message","room":"family","native_id":"1","author":{"id":"mina"},"timestamp_us":1700000000000000,"body":"dinner at seven"}
+{"type":"message","room":"team","native_id":"2","author":{"id":"joe"},"timestamp_us":1700000060000000,"body":"team dinner"}
+{"type":"status","status":"partial","code":"unavailable"}"#;
+    let post = |path: &str, body: &str| {
+        let answer = host.raw(&format!(
+            "POST /api/lina/channels/{path} HTTP/1.1\r\nX-Lina-Token: {TOKEN}\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ));
+        assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+    };
+    post("batches?source=example%2Fowner", batch);
+    post("exclude", r#"{"source":"example/owner","room":"family"}"#);
+    host.say("work sort the photos");
+    host.work("42 photos");
+    host.say("who wrote about dinner");
+    script.with(|state| {
+        let ask = state.asks.last().unwrap();
+        let [report] = &ask.reports[..] else {
+            panic!("one report");
+        };
+        assert_eq!(report.after, 1);
+        assert!(report.text.ends_with("42 photos"));
+        let found = ask.found.as_ref().unwrap().as_ref().unwrap();
+        let bodies: Vec<_> = found.messages.iter().map(|m| m.body.as_str()).collect();
+        assert_eq!(bodies, ["team dinner"], "the family room is excluded");
+        assert_eq!(found.incomplete.len(), 1);
+    });
+    host.say("thanks");
+    script.with(|state| assert_eq!(state.asks.last().unwrap().found, None));
+}
+
+#[test]
 fn nothing_the_core_answers_shows_a_registered_or_well_known_secret() {
     let (store, script) = (MemoryStore::default(), Script::default());
     let host = open(&store, &script, LEASE);
@@ -147,4 +263,16 @@ fn nothing_the_core_answers_shows_a_registered_or_well_known_secret() {
             "{what}: {sent}"
         );
     }
+}
+
+#[test]
+fn a_secret_that_only_the_host_knows_is_masked_too() {
+    let config = Config {
+        secrets: Secrets::new(["correct horse".into()]),
+        ..Config::default()
+    };
+    let host = Host::open(MemoryStore::default(), &Script::default(), config);
+    eventually(|| host.get("/health/ready").status == 200);
+    let (_, talk) = host.say("the word is correct horse");
+    assert_eq!(talk.answer.as_deref(), Some("re: the word is [redacted]"));
 }

@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use lina_api::backend::{
-    AccountId, Accounts, ApprovedSend, Ask, Controller, Fault, FaultKind, Finding, JobDraft,
-    MemoryChannels, MemoryStore, RecipientId, Reply, ReplyLog, RuntimeBackend, SendDraft, Step,
-    Stop, TargetId,
+    AccountId, Accounts, ApprovedSend, Ask, Controller, Evidence, Fault, FaultKind, Finding,
+    Finished, JobDraft, MemoryChannels, MemoryStore, RecipientId, Reply, ReplyLog, RuntimeBackend,
+    SearchQuery, SendDraft, Step, StepResult, Stop, TargetId,
 };
 use lina_api::{Config, NodeAccess, Server, random_token};
 
@@ -23,6 +23,33 @@ const PACE: Duration = Duration::from_millis(20);
 
 struct DemoRuntime;
 
+/// What a model would look for when the person writes `find <words>` in the conversation.
+fn wanted(ask: &Ask) -> Option<&str> {
+    ask.text.strip_prefix("find ").map(str::trim)
+}
+
+fn answer(ask: &Ask) -> String {
+    if ask.text.trim() == "report" {
+        return match ask.reports.last() {
+            Some(report) => format!("[local demo] The latest report: {}", report.text),
+            None => "[local demo] There is no report yet.".into(),
+        };
+    }
+    match &ask.found {
+        None => format!("[local demo] You said: {}", ask.text),
+        Some(Err(fault)) => format!("[local demo] I could not search: {fault}"),
+        Some(Ok(found)) => {
+            let mut text = format!("[local demo] I found {} messages.", found.messages.len());
+            for message in &found.messages {
+                let author = &message.author;
+                let name = author.name.as_deref().unwrap_or(author.id.as_str());
+                text.push_str(&format!("\n{name}: {}", message.body));
+            }
+            text
+        }
+    }
+}
+
 impl Accounts for DemoRuntime {
     fn controller(&self, account: &AccountId) -> Option<Controller> {
         (account.as_str() == ACCOUNT).then_some(Controller::Owner)
@@ -32,6 +59,13 @@ impl Accounts for DemoRuntime {
 impl RuntimeBackend for DemoRuntime {
     fn start(&self) -> Result<(), Fault> {
         Ok(())
+    }
+
+    fn search(&self, ask: &Ask, _: &Stop) -> Result<Option<SearchQuery>, Fault> {
+        Ok(wanted(ask).map(|words| SearchQuery {
+            text: words.to_owned(),
+            ..SearchQuery::default()
+        }))
     }
 
     fn reply(&self, ask: &Ask, log: &ReplyLog<'_>, stop: &Stop) -> Result<Reply, Fault> {
@@ -50,7 +84,7 @@ impl RuntimeBackend for DemoRuntime {
         let text = match (body, brief) {
             (Some(_), _) => "[local demo] I need your approval to send this.".to_owned(),
             (_, Some(_)) => "[local demo] I give this to a node.".to_owned(),
-            _ => format!("[local demo] You said: {}", ask.text),
+            _ => answer(ask),
         };
         for word in text.split_inclusive(' ') {
             say(word)?;
@@ -63,6 +97,7 @@ impl RuntimeBackend for DemoRuntime {
         }
         Ok(Reply::Goal {
             text,
+            revises: None,
             steps: vec![Step::new(1)],
             sends: Vec::from_iter(body.map(|body| SendDraft {
                 step: 1,
@@ -85,6 +120,20 @@ impl RuntimeBackend for DemoRuntime {
 
     fn find(&self, _: &ApprovedSend) -> Result<Finding, Fault> {
         Ok(Finding::Inconclusive)
+    }
+
+    /// The demo's node returns only text, so an empty one is all it can find wrong.
+    fn verify(&self, work: &Finished, _: &Stop) -> Result<Evidence, Fault> {
+        let empty = |result: &StepResult| matches!(result, StepResult::Job { report, .. } if report.trim().is_empty());
+        Ok(if work.results.iter().any(empty) {
+            Evidence::Missing
+        } else {
+            Evidence::Verified(format!("local-demo:{}", work.goal))
+        })
+    }
+
+    fn judge(&self, _: &Finished, _: &Stop) -> Result<bool, Fault> {
+        Ok(true)
     }
 }
 
@@ -118,7 +167,7 @@ fn write_token(path: &Path, token: &str) -> io::Result<()> {
         .write_all(token.as_bytes())
 }
 
-pub fn serve(listen: &str, token_file: &Path, telegram_alerts: bool) -> Result<(), String> {
+pub fn serve(listen: &str, token_file: &Path) -> Result<(), String> {
     let token = random_token().map_err(|error| error.to_string())?;
     let node_token = random_token().map_err(|error| error.to_string())?;
     let mut node_file = token_file.as_os_str().to_owned();
@@ -130,7 +179,6 @@ pub fn serve(listen: &str, token_file: &Path, telegram_alerts: bool) -> Result<(
         }],
         // The node is on this machine, so silence soon means that it is gone.
         node_lease: Duration::from_secs(6),
-        telegram_alerts,
         ..Config::default()
     };
     let server = Server::start(

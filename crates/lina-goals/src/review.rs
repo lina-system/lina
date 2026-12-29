@@ -3,7 +3,7 @@
 
 use crate::{Error, Goal, GoalStatus, ending::Ending, execution::*, plan::StepId};
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Evidence {
     Verified(String),
     Missing,

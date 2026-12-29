@@ -38,14 +38,13 @@ impl ProductSchemaRegistry for OfflineRegistry {
 }
 
 const NOT_CONNECTED: &str = "lina-core is not connected yet. Psyche is required to serve requests. Use --self-check for offline diagnostics or --local-demo to try the app API without a model.";
-const DEMO_USAGE: &str = "usage: lina-core --local-demo [--listen ADDRESS] [--token-file PATH] [--telegram-alerts on|off]";
+const DEMO_USAGE: &str = "usage: lina-core --local-demo [--listen ADDRESS] [--token-file PATH]";
 const CHAT_USAGE: &str = "usage: lina-core chat --server URL [--token-file PATH]";
 
 #[derive(Default)]
 struct Options {
     address: Option<String>,
     token_file: Option<PathBuf>,
-    telegram_alerts: Option<bool>,
 }
 
 impl Options {
@@ -61,13 +60,6 @@ impl Options {
                 options.address.replace(value).is_some()
             } else if name == "--token-file" {
                 options.token_file.replace(value.into()).is_some()
-            } else if name == "--telegram-alerts" && usage == DEMO_USAGE {
-                let on = match value.to_str() {
-                    Some("on") => true,
-                    Some("off") => false,
-                    _ => return Err(usage.into()),
-                };
-                options.telegram_alerts.replace(on).is_some()
             } else {
                 return Err(usage.into());
             };
@@ -92,8 +84,7 @@ fn main() -> Result<(), String> {
         Some("--local-demo") => {
             let options = Options::parse(&args[1..], "--listen", DEMO_USAGE)?;
             let listen = options.address.as_deref().unwrap_or("127.0.0.1:7420");
-            let alerts = options.telegram_alerts.unwrap_or(true);
-            demo::serve(listen, &options.token_file()?, alerts)
+            demo::serve(listen, &options.token_file()?)
         }
         Some("chat") => {
             let options = Options::parse(&args[1..], "--server", CHAT_USAGE)?;
