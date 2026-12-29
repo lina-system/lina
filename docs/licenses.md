@@ -1,7 +1,7 @@
 # Licences and notices of inherited sources
 
 LINA is licensed under the Sustainable Use License 1.0 ([LICENSE](../LICENSE)). The [licence policy](#licence-policy)
-also records the terms for the two engines that moved to Psyche. Some parts of the tree came from another project. This page
+also records the terms of Psyche, whose engines LINA links. Some parts of the tree came from another project. This page
 has one row for each such part (a slice): where it is, where it came from, its licence, the notice files LINA keeps
 for it, and which release archive must carry them. `scripts/ci/check_ported_notices.py` reads this page and
 [`LICENSES/release-notices.txt`](../LICENSES/release-notices.txt) in the Lint job and fails when they and the tree
@@ -25,9 +25,27 @@ They remain under the [Sustainable Use License 1.0](../LICENSE).
 
 | Module | Licence | What is allowed | What needs a separate written grant |
 | --- | --- | --- | --- |
-| Moirai (cognition engine) and Cradle (world engine) | [LINA Module License 1.1](../LICENSES/LINA-Module-1.1.txt) | Use as part of Psyche, as part of LINA or in a product built on Psyche as a whole, modified versions included, for every purpose `LICENSE` allows. Reading, study and tests within Psyche or LINA. | Extraction and every use apart from both Psyche and LINA, internal business use and use as the backend of another product included. Sale and paid services |
+| Psyche, including Moirai (cognition engine) and Cradle (world engine) | [AGPL-3.0-only](https://github.com/thisisjun786/psyche/blob/eb775ba4c8323247a3445e61165b89d6907c0ce1/docs/licenses.md#licence-policy), or a commercial licence from the copyright holder | Everything the AGPL allows, sale included, with the source offered to whoever gets the program or uses a modified version over a network | Use that does not meet the AGPL |
 | Everything else of LINA's own, including core, goals, nodes, services and apps | [Sustainable Use License 1.0](../LICENSE) | Internal business, personal and non-commercial use and changes. Free, non-commercial sharing. | Commercial distribution, sale, and offering it to others as a service |
 | Third-party parts | Their own licences ([Slices](#slices)) | What each licence allows | Nothing from LINA |
+
+### Psyche as a dependency
+
+`crates/lina-psyche-bridge` links Psyche's `psys-*` crates at the commit named in its
+[manifest](../crates/lina-psyche-bridge/Cargo.toml). No other LINA crate may
+(`scripts/ci/check_module_graph.py`), and none of Psyche's code is copied into this tree.
+
+- Psyche and LINA have the same copyright holder, LINA. The holder's own LINA builds therefore do not rest on the AGPL.
+- That gives nobody else a commercial licence for Psyche. Whoever takes Psyche's code from its repository has the AGPL
+  or a licence of their own.
+- Psyche accepts only permissive third-party packages. Its
+  [`deny.toml`](https://github.com/thisisjun786/psyche/blob/eb775ba4c8323247a3445e61165b89d6907c0ce1/deny.toml) lists the
+  allowed licences and keeps GPL and AGPL packages out.
+
+### Files under the LINA Module License
+
+Moirai and Cradle were under the [LINA Module License 1.1](../LICENSES/LINA-Module-1.1.txt) before Psyche moved to the
+AGPL. It still holds for the versions published with it, and for any covered file that returns to this tree.
 
 [`LICENSES/module-files.txt`](../LICENSES/module-files.txt) decides what belongs to the two modules. A new file in one of
 its folders is covered by default: it gets the line `SPDX-License-Identifier: LicenseRef-LINA-Module-1.1` and an entry, or
@@ -113,7 +131,7 @@ The packages a build resolves from a lockfile are dependencies, not slices of th
 for their notice in a binary too, and no file in the tree can hold those notices, because the lockfile decides them.
 The release job makes that file at build time. What each build links, as the lockfiles stand:
 
-- **`lina-core` and the binaries beside it.** The crates of `Cargo.lock`. The release job generates
+- **`lina-core` and the binaries beside it.** The crates of `Cargo.lock`, and of `crates/Cargo.lock` for the new core. The release job generates
   `CRATE-NOTICES.txt` for them, and `deny.toml` does not check licences.
 - **The web app.** The nine packages `apps/package.json` depends on and what they pull in, about 150 packages in
   `apps/package-lock.json`: most are MIT, ISC or BSD-3-Clause. Some are Apache-2.0 (`pdfjs-dist`, `docx-preview`,

@@ -3,7 +3,8 @@
 The server, `lina-node`, `lina-telegram` and the app share one LINA version.
 [Psyche maintains the engine](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md).
 Server releases remain on hold until [the new core can run](not-running-yet.md).
-The integration must pin an exact Psyche version. That pin is still pending.
+The [bridge](../../crates/lina-psyche-bridge/Cargo.toml) pins Psyche to one commit. Move `rev`, `version`, `PSYCHE_VERSION`
+and [`made_for`](../../agents/README.md#product-definition) together.
 
 ## Version numbers
 
