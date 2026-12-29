@@ -80,10 +80,14 @@ pub(crate) fn read(
     if message_id != send.message_id() {
         return None;
     }
-    let from = mail.from().and_then(|from| from.first()?.address());
-    let account = match from {
-        Some(from) if same_address(from, account.id.as_str()) => account.id.clone(),
-        other => AccountId::new(other.unwrap_or("unknown sender")).ok()?,
+    let senders: Vec<_> = mail
+        .all_from()
+        .flat_map(|list| list.mailboxes())
+        .map(|sender| sender.address().unwrap_or_default())
+        .collect();
+    let account = match senders[..] {
+        [sender] if same_address(sender, account.id.as_str()) => account.id.clone(),
+        _ => AccountId::new(format!("senders {senders:?}")).ok()?,
     };
     let recipients: BTreeSet<_> = mail
         .all_to()

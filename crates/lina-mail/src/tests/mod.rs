@@ -271,6 +271,14 @@ fn another_mail_never_completes_a_send() {
                 .replace("lina.local", "LINA.local"),
         ),
         ("another account", mail.replace(OWNER, "rival@example.com")),
+        (
+            "one more sender",
+            mail.replace(OWNER, &format!("{OWNER}, rival@example.com")),
+        ),
+        (
+            "one more sender line",
+            format!("From: rival@example.com\r\n{mail}"),
+        ),
     ] {
         assert_ne!(stored, mail, "{what}");
         provider.with(|state| state.sent = vec![stored.into_bytes()]);
