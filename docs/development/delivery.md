@@ -79,7 +79,7 @@ gh api --paginate 'repos/lina-system/lina/milestones?state=open&per_page=100' --
 gh issue list --repo lina-system/lina --state open --search 'no:milestone' --limit 200
 ```
 
-`Next` holds work that follows the first release, and its version is not set. `Later` holds work without a target version. `Rolling` holds ongoing maintenance such as flaky tests, CI and follow-ups of merged work. None of the three gates a release. The [design map](../DESIGN-MAP.md#status-by-milestone) uses the same four milestones.
+`Next` holds work for `0.1.0`, which follows the first release. `Later` holds work without a target version. `Rolling` holds ongoing maintenance such as flaky tests, CI and follow-ups of merged work. None of the three gates a release. The [design map](../DESIGN-MAP.md#status-by-milestone) uses the same four milestones.
 
 | Issue | What to do |
 | --- | --- |
