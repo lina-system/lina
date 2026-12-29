@@ -4,13 +4,14 @@
 
 use std::env;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use lina_api::backend::{
     AccountId, Accounts, ApprovedSend, Ask, Controller, Evidence, Fault, FaultKind, Finding,
     Finished, JobDraft, MemoryChannels, MemoryStore, RecipientId, Reply, ReplyLog, RuntimeBackend,
     SearchQuery, SendDraft, Step, StepResult, Stop, TargetId,
 };
+use lina_api::client::Client;
 use lina_api::{Config, NodeAccess, Server};
 
 use crate::token::Token;
@@ -143,6 +144,22 @@ pub fn default_token_file() -> Result<PathBuf, String> {
         .ok_or_else(|| "HOME is not set. Use --token-file.".into())
 }
 
+// Server::start opens the socket before the runtime accepts requests.
+fn wait_until_ready(server: &Server, token: &str) -> std::io::Result<()> {
+    let client = Client::new(&format!("http://{}", server.addr()), token)?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let response = client.call("GET", "/health/ready", None)?;
+        if response.status == 200 {
+            return Ok(());
+        }
+        if response.code() != Some("not_ready") || Instant::now() >= deadline {
+            return Err(std::io::Error::other("local demo failed to become ready"));
+        }
+        std::thread::sleep(PACE);
+    }
+}
+
 pub fn serve(listen: &str, token_file: &Path) -> Result<(), String> {
     let mut node_file = token_file.as_os_str().to_owned();
     node_file.push(".node");
@@ -169,6 +186,7 @@ pub fn serve(listen: &str, token_file: &Path) -> Result<(), String> {
         Box::new(DemoRuntime),
     )
     .map_err(|error| format!("cannot serve on {listen}: {error}"))?;
+    wait_until_ready(&server, &token.value).map_err(|error| error.to_string())?;
     token.publish()?;
     node_token.publish()?;
     println!("lina-core LOCAL DEMO on http://{}", server.addr());

@@ -239,6 +239,11 @@ fn up_restarts_the_demo_with_paths_relative_to_its_config() {
     let line = second.read("LOCAL DEMO on ");
     let url = line.split_once(" on ").unwrap().1;
     assert!(url.starts_with("http://127.0.0.1:"));
+    let client = lina_api::client::Client::new(url, std::str::from_utf8(&saved).unwrap()).unwrap();
+    assert_eq!(
+        client.call("GET", "/health/ready", None).unwrap().status,
+        200
+    );
     assert!(fs::read(&token).unwrap() == saved);
     assert!(fs::read(&node).unwrap() == saved_node);
     let _client = chat(url, &token);
