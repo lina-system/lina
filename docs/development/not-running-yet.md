@@ -47,7 +47,7 @@ curl --data-binary @crates/lina-channels/tests/fixtures/imessage.jsonl \
 [A test](../../apps/lina-core/tests/apps.rs) runs the four programs together.
 
 [`lina-mail`](../../crates/lina-mail/README.md) sends an approved mail and checks it in the folder of sent mail.
-No program uses it yet, so the demo sends nothing.
+The demo sends real mail only with `lina-core up` and a config that [allows a trial](../../apps/lina-core/README.md#mail).
 
 Connecting Psyche means implementing `RuntimeBackend`, `StoreBackend` and the messenger store `ChannelStore` for
 [lina-api](../../crates/lina-api/src/backend.rs).

@@ -5,7 +5,7 @@ The core needs Psyche, which is [not connected yet](../../docs/development/not-r
 
 | Command | |
 | --- | --- |
-| `lina-core up --config FILE` | Runs the local demo with the Telegram bridge and the collectors that the file names. |
+| `lina-core up --config FILE` | Runs the local demo with the Telegram bridge, the mail account and the collectors that the file names. |
 | `lina-core --local-demo` | Runs the demo alone. |
 | `lina-core chat --server URL --token-file FILE` | Talks to a running core in the terminal. |
 | `lina-core --self-check` | Tests the assembly without a connection. |
@@ -36,9 +36,10 @@ The core starts first, then the bridge, then the collectors. A mistake in the fi
 before anything starts. SIGTERM, SIGINT (Ctrl-C) and SIGHUP end the collectors, the bridge and the core, in this
 order, and `up` then exits with success. SIGHUP does so under `nohup` too.
 
-This is still the demo: no model answers, and approved messages go nowhere. Only the tokens and the bridge's own
+This is still the demo: no model answers, and approved messages go nowhere, except mails from
+[your mail account](#mail). Only the tokens and the bridge's own
 files stay after an exit. The collectors read everything again at the next start. `up` starts no
-[node](../lina-node/README.md) and sends no mail.
+[node](../lina-node/README.md).
 
 ## Settings
 
@@ -67,6 +68,26 @@ When the bridge ends, it starts again after 1 second. The pause doubles up to 30
 run of 60 seconds. If the bot's token changed or its file is no longer private, the bridge does not start again. Restart
 `up` to use a new token. Each end is one line on standard error, next to what the bridge itself wrote there. The bridge
 also ends when the core is killed.
+
+### `[mail]`
+
+Connects one mail account, so that an approved mail really goes out. Without this section no mail does.
+
+| Setting | |
+| --- | --- |
+| `account_file` | Required. The [account file](../../crates/lina-mail/README.md#account-file) of `lina-mail` with mode 0600. The servers, the sender and the password are in it. |
+| `trial` | Required. Only `allow` is taken. Without it `up` does not start. |
+
+**What the trial risks:** the demo forgets at exit what it sent. If you ask for the same mail again after a restart, it
+goes out twice. Look into your folder of sent mail first. The start prints this warning too.
+
+Write `mail ADDRESS SUBJECT / BODY` in the terminal or in Telegram, for example
+`mail team@example.org The guide / Here it is.` It waits for your approval, which shows the sender, the recipient, the
+subject and the body. When the answer of the server is lost, the outcome stays unknown. The core then does not send
+again but looks in the folder of sent mail for ten minutes and after that asks you
+([what a result means](../../crates/lina-mail/README.md#what-a-result-means)). `send TEXT` stays a pretended send.
+
+While a mail server does not answer such a lookup, the end of `up` can take up to a minute.
 
 ### `[collector SOURCE]`
 
