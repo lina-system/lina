@@ -31,7 +31,7 @@ Each record explains a choice that a future contributor might otherwise reverse 
 | [0021](0021-service-chooses-models.md) | The service fixes the models and a subscription changes only who pays | Accepted |
 | [0022](0022-external-processing-is-a-choice.md) | The person chooses where a day record is processed, and credentials never leave | Accepted |
 | [0023](0023-listening-starts-with-the-person.md) | The glasses listen only while the person has the app open | Accepted |
-| [0024](0024-promised-reports-outlive-notifications.md) | A promised report arrives even with notifications off | Accepted |
+| [0024](0024-promised-reports-outlive-notifications.md) | A promised report arrives even with notifications off | Accepted, amended |
 | [0025](0025-results-first-goal-screen.md) | A goal screen shows the result first | Accepted |
 | [0026](0026-return-to-the-same-place.md) | Leaving and coming back keeps the draft and the place | Accepted |
 | [0027](0027-built-apps-are-not-scenarios.md) | Apps that LINA builds are separate from scenarios | Accepted |

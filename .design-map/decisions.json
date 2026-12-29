@@ -2,6 +2,94 @@
   "version": 1,
   "entries": [
     {
+      "id": "v001-telegram-no-scheduled-time",
+      "kind": "changed",
+      "date": "2026-12-30",
+      "title": "0.0.1 텔레그램 보고 범위: 답장·승인·완료 보고(시각 예약은 0.1.0)",
+      "now": "0.0.1 텔레그램 보고는 질문 답장, 승인 버튼, 작업 완료 보고까지를 범위로 한다. 정해진 시각에 맞춰 알려 주는 예약 보고와 정기 작업 스케줄러는 0.1.0(core/routine-stop)으로 분리한다.",
+      "was": "0.0.1의 services/telegram-report 장면에 '오전 열 시 예약 보고'가 포함되어 있었다.",
+      "item_ids": [
+        "services/telegram-report",
+        "core/routine-stop"
+      ]
+    },
+    {
+      "id": "remove-notification-mute-concept",
+      "kind": "changed",
+      "date": "2026-12-30",
+      "title": "리나 내부 '알림 끄기' 개념 폐기",
+      "now": "리나 자체에 전체·종류별·에이전트별 '알림 끄기' 설정과 발송 차단 개념을 두지 않는다. 텔레그램·앱에서 답장, 승인 버튼, 작업 보고를 항상 정상 전달하고, 무음·방해 금지는 메신저나 기기 OS 설정에 맡긴다.",
+      "was": "리나 안에서 전체·종류별·에이전트별로 알림을 끄면 대화 기록만 남기고 텔레그램 발송을 막도록 설계했다.",
+      "item_ids": [
+        "services/telegram-report"
+      ]
+    },
+    {
+      "id": "v001-worker-local-research-node-later",
+      "kind": "changed",
+      "date": "2026-12-30",
+      "title": "0.0.1 워커 범위(로컬 조사 보고)와 노드 0.1.0 이동",
+      "now": "0.0.1에서 워커는 별도 노드 없이 단일 맥 내부에서 조사 1건을 맡아 출처 근거와 함께 보고하는 수준으로 검증한다. 별도 원격 노드(services/node-claim)와 외부 코딩 도구 연결(#2077, #3004)은 0.1.0으로 미룬다.",
+      "was": "0.0.1에 별도 실행 노드 배정·복구(services/node-claim)와 외부 코딩 도구 연결(#2077, #3004)이 함께 묶여 있었다.",
+      "item_ids": [
+        "agents/worker-brief",
+        "services/node-claim",
+        "services/node-runs"
+      ]
+    },
+    {
+      "id": "v001-approval-real-email",
+      "kind": "decided",
+      "date": "2026-12-30",
+      "title": "0.0.1 승인 실발송 대상: 실제 메일 1계정 연결 발송",
+      "now": "0.0.1에서 승인 버튼을 누르면 연습용 영수증이나 시험용 대화방 대신 실제 메일 1계정을 연결해 발송하고 보낸편지함으로 도착·접수 여부를 확인한다.",
+      "item_ids": [
+        "core/approval-recovery"
+      ]
+    },
+    {
+      "id": "messenger-search-natural-and-command",
+      "kind": "decided",
+      "date": "2026-12-30",
+      "title": "0.0.1 메신저 검색 방식: 자연어 대화 + 명령어 병행",
+      "now": "0.0.1 메신저 채널 조회는 전용 검색 명령어(/search)뿐 아니라 일반 자연어 대화에서도 리나가 관련 메신저 기록을 찾아 맥락에 맞춰 답할 수 있게 둘 다 지원한다.",
+      "item_ids": [
+        "core/messenger-channels"
+      ]
+    },
+    {
+      "id": "v001-single-mac-launch",
+      "kind": "decided",
+      "date": "2026-12-30",
+      "title": "0.0.1 실행 환경: 맥(macOS) 한 대에서 한 번에 켜기",
+      "now": "0.0.1은 별도 리눅스 서버와 수집기 분리 없이 맥(macOS) 한 대에서 명령 하나로 코어·텔레그램·로컬 워커와 메신저 수집을 함께 켜고 운용한다. 별도 원격 노드와 리눅스 상시 서버·맥 수집기 분리 구성은 0.1.0 이후 단계로 둔다.",
+      "item_ids": [
+        "pillar/install-recovery",
+        "core/psyche-connection",
+        "core/messenger-channels"
+      ]
+    },
+    {
+      "id": "v001-acceptance-criteria",
+      "kind": "decided",
+      "date": "2026-12-30",
+      "title": "0.0.1 합격선: 실사용 5장면 + 기존 카드 11장·이슈 전부 마감",
+      "now": "0.0.1은 실사용 5장면(재시작 대화 유지, 어제 말 기억, 메신저 찾아 답함, 조사 보고, 승인한 것만 1번 실행)을 통과하고 기존 카드 11장과 첫 출시 이슈도 마감한다. 뒤이어 노드 카드와 외부 코딩 도구만 0.1.0으로 옮겨 10장이 남았다.",
+      "item_ids": [
+        "core/psyche-connection",
+        "core/conversation-goal",
+        "core/verify-result",
+        "core/approval-recovery",
+        "core/conversation-turns",
+        "core/messenger-channels",
+        "agents/worker-brief",
+        "services/node-claim",
+        "services/telegram-report",
+        "contracts/app-api",
+        "pillar/install-recovery"
+      ]
+    },
+    {
       "id": "other-user-agent-connection-later",
       "kind": "decided",
       "date": "2026-12-30",
