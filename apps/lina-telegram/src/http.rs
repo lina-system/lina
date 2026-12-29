@@ -451,7 +451,7 @@ mod tests {
         for url in [
             "http://192.0.2.1:80",
             "ftp://127.0.0.1",
-            "https://user@api.telegram.org",
+            "https://user@127.0.0.1",
             "https://api.telegram.org:99999",
             "https://",
             "http://user@127.0.0.1",
