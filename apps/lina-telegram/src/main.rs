@@ -6,15 +6,18 @@ use lina_contract::{
     delivery::{DeliveryLedger, Receipt, Report, Status},
 };
 use lina_telegram::{Bridge, Words, dispatch_due};
+use std::io;
 use std::path::Path;
-use std::process::ExitCode;
+use std::process::{self, ExitCode};
+use std::thread;
 use std::time::SystemTime;
 
 const BOT_API: &str = "https://api.telegram.org";
 
 const USAGE: &str = "usage: lina-telegram --bot-token-file <file> --core <http address on this machine> \
 --core-token-file <file> --owner <Telegram user id> --offset-file <file> \
-[--bot-api <https address, or http address on this machine>] [--language <ko or en>] [--utc-offset <+09:00>]";
+[--bot-api <https address, or http address on this machine>] [--language <ko or en>] [--utc-offset <+09:00>] \
+[--exit-with-stdin]";
 
 fn self_check() -> Result<(), &'static str> {
     let mut ledger = DeliveryLedger::default();
@@ -61,10 +64,16 @@ fn connect(args: &[String]) -> Result<Bridge, String> {
         "--language",
         "--utc-offset",
     ];
-    for pair in args.chunks(2) {
-        let place = flags.iter().position(|flag| *flag == pair[0]);
-        match (place, pair) {
-            (Some(place), [_, value]) if values[place].is_none() => {
+    let mut ends_with_stdin = false;
+    let mut args = args.iter();
+    while let Some(given) = args.next() {
+        if given == "--exit-with-stdin" && !ends_with_stdin {
+            ends_with_stdin = true;
+            continue;
+        }
+        let place = flags.iter().position(|flag| flag == given);
+        match (place, args.next()) {
+            (Some(place), Some(value)) if values[place].is_none() => {
                 values[place] = Some(value.as_str());
             }
             _ => return Err(USAGE.into()),
@@ -91,6 +100,13 @@ fn connect(args: &[String]) -> Result<Bridge, String> {
         language: language.map_or(Ok(Default::default()), str::parse)?,
         zone: offset_from_utc.map_or(Ok(Default::default()), str::parse)?,
     };
+    if ends_with_stdin {
+        // The system closes the pipe also when the program that holds it is killed.
+        thread::spawn(|| {
+            let _ = io::copy(&mut io::stdin(), &mut io::sink());
+            process::exit(0);
+        });
+    }
     // Files, because arguments show in the process list.
     let secret = |path: &str| {
         std::fs::read_to_string(path)
