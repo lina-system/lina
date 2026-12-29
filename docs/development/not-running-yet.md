@@ -10,6 +10,20 @@ and the three entry points under `apps/lina-*`. `lina-core` and `lina-node` exit
 until they can start a real service. [`lina-telegram`](../../apps/lina-telegram/README.md) runs, but no core
 offers its routes yet. The table below describes the original sources and tests.
 
+`lina-core --local-demo` runs too, but it is not a server for anyone. It runs the new
+app API over a scripted runtime: no model answers, an exit loses everything and no message leaves
+the process. Talk to it from a second terminal:
+
+```sh
+cargo run --manifest-path crates/Cargo.toml -p lina-core -- --local-demo
+cargo run --manifest-path crates/Cargo.toml -p lina-core -- chat --server http://127.0.0.1:7420
+```
+
+`wait` keeps the demo replying until you stop it, and `send <text>` opens a goal that needs your
+approval. Connecting Psyche means implementing `RuntimeBackend` and `StoreBackend` in
+[lina-api](../../crates/lina-api/src/backend.rs).
+[A test](../../tests/ci/test_core_api_contract.py) compares the demo's answers with `contracts/openapi/`.
+
 This list follows the dependencies in `5075d9bb5`, before the split. When a check runs again,
 restore it in CI and remove its entry here in the same pull request.
 

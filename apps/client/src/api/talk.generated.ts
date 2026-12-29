@@ -61,6 +61,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/agents/{agent}/talk/messages/{message}/correct": {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description The client that sends the message. A client names itself once per build. */
+                "X-Lina-Client": components["parameters"]["Client"];
+            };
+            path: {
+                agent: string;
+                /** @description The id of the latest owner message. */
+                message: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Replace the latest owner message, also when it is answered. Its answer leaves the history, a goal it opened stops and its open approvals close. The reply streams as for a new message. Repeating the id returns duplicate. An older message returns 409 not_latest. */
+        post: operations["correctTalk"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/agents/{agent}/talk/messages/{message}/edit/cancel": {
         parameters: {
             query?: never;
@@ -399,6 +423,12 @@ export interface components {
             data: components["schemas"]["GatewayFrame"] & {
                 /** @enum {string} */
                 cause: "refused" | "unreachable" | "limit" | "ended_early" | "repeated" | "store";
+                /**
+                 * @description refused: the same request is refused again. transient: nothing happened and it can work later. dependency_down: a required part stopped. outcome_unknown: it may have happened, so do not repeat it.
+                 * @enum {string}
+                 */
+                fault?: "refused" | "transient" | "dependency_down" | "outcome_unknown";
+                message?: string;
                 resets_at?: number;
             };
             /** @enum {string} */
@@ -1034,6 +1064,49 @@ export interface operations {
             413: components["responses"]["ErrorResponse"];
             422: components["responses"]["ErrorResponse"];
             502: components["responses"]["ErrorResponse"];
+            503: components["responses"]["ErrorResponse"];
+        };
+    };
+    correctTalk: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description The client that sends the message. A client names itself once per build. */
+                "X-Lina-Client": components["parameters"]["Client"];
+            };
+            path: {
+                agent: string;
+                /** @description The id of the latest owner message. */
+                message: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * Format: uuid
+                     * @description A UUID the client makes for this correction, once, and sends again unchanged when it retries after no answer.
+                     */
+                    id: string;
+                    parts: components["schemas"]["TalkPart"][];
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": components["schemas"]["AgentTalkEvent"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            413: components["responses"]["ErrorResponse"];
             503: components["responses"]["ErrorResponse"];
         };
     };

@@ -267,6 +267,31 @@ paths:
       operationId: routeWorkSettings
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/RouteRequest'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/RouteView'}}}}, '400': {$ref: '#/components/responses/CoreRefused'}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /health/live:
+    servers: [{url: /}]
+    get:
+      operationId: getLiveness
+      description: 'The process answers. Needs no token and says nothing about readiness.'
+      responses: {'200': {content: {application/json: {schema: {type: object, additionalProperties: false, required: [live], properties: {live: {type: boolean, enum: [true]}}}}}}}
+  /health/ready:
+    servers: [{url: /}]
+    get:
+      operationId: getReadiness
+      description: 'The core finished its start and takes requests. Needs no token. Until then this and every other route answer 503: not_ready while the core starts, dependency_down once a required part stopped, which only a restart clears.'
+      responses: {'200': {content: {application/json: {schema: {type: object, additionalProperties: false, required: [ready], properties: {ready: {type: boolean, enum: [true]}}}}}}, '503': {$ref: '#/components/responses/ErrorResponse'}}
+  /events/ticket:
+    post:
+      operationId: issueEventsTicket
+      description: 'A ticket opens one event stream, because a browser cannot set a header on a WebSocket.'
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/EventsTicket'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}}
+  /events:
+    get:
+      operationId: streamChanges
+      description: 'A WebSocket of ChangeMessage frames. It continues after `since`. A cursor from before a restart, or too far behind, gets a `resync`: read everything again and continue from its cursor.'
+      parameters:
+        - {name: ticket, in: query, required: false, schema: {type: string}}
+        - {name: since, in: query, required: false, schema: {type: string}, description: 'The cursor of the last message received. Without it the stream starts at the newest change.'}
+      responses: {'101': {description: 'Switches to a WebSocket whose text frames are ChangeMessage.'}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}}
   /outgoing/released:
     get:
       operationId: listReleasedOutgoing
@@ -710,6 +735,7 @@ components:
       type: object
       required: [version, at, errors, quota, missing]
       properties: {version: {type: integer}, at: {type: number}, errors: {$ref: '#/components/schemas/Errors'}, quota: {type: array, nullable: true, items: {$ref: '#/components/schemas/QuotaService'}}, missing: {type: array, nullable: true, items: {type: string}}}
+    EventsTicket: {type: object, additionalProperties: false, required: [ticket, expires_in], properties: {ticket: {type: string}, expires_in: {type: integer, description: Seconds.}}}
     ChangeEvent:
       type: object
       additionalProperties: false

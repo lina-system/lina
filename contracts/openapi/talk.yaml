@@ -145,6 +145,30 @@ paths:
       description: 'What @ can name for this agent: the files of its work folder whose path contains q, ignoring case, in path order, at most 50. A folder is walked without following links, leaves out folders that start with a dot, node_modules and target, and looks at a fixed number of entries at most. Only files that @file: would read are listed. An agent with no work folder has none.'
       parameters: [{name: q, in: query, required: false, schema: {type: string, default: ''}}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/TalkReferences'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}}
+  /agents/{agent}/talk/messages/{message}/correct:
+    parameters: [{name: agent, in: path, required: true, schema: {type: string}}, {name: message, in: path, required: true, description: 'The id of the latest owner message.', schema: {type: string}}, {$ref: '#/components/parameters/Client'}]
+    post:
+      operationId: correctTalk
+      description: 'Replace the latest owner message, also when it is answered. Its answer leaves the history, a goal it opened stops and its open approvals close. The reply streams as for a new message. Repeating the id returns duplicate. An older message returns 409 not_latest.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [id, parts]
+              properties:
+                id: {type: string, format: uuid, description: 'A UUID the client makes for this correction, once, and sends again unchanged when it retries after no answer.'}
+                parts: {type: array, minItems: 1, items: {$ref: '#/components/schemas/TalkPart'}}
+      responses:
+        '200': {content: {text/event-stream: {schema: {$ref: '#/components/schemas/AgentTalkEvent'}}}}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '404': {$ref: '#/components/responses/ErrorResponse'}
+        '409': {$ref: '#/components/responses/ErrorResponse'}
+        '413': {$ref: '#/components/responses/ErrorResponse'}
+        '503': {$ref: '#/components/responses/ErrorResponse'}
   /agents/{agent}/talk/stop:
     parameters: [{name: agent, in: path, required: true, schema: {type: string}}]
     post:
@@ -343,7 +367,7 @@ components:
         data: {allOf: [{$ref: '#/components/schemas/GatewayFrame'}, {type: object, required: [call_id, tool_name, preview, step], properties: {call_id: {type: string}, tool_name: {type: string}, preview: {type: string}, step: {$ref: '#/components/schemas/ToolStep'}, found: {$ref: '#/components/schemas/Found'}}}]}
     ReportCardEvent: {type: object, required: [event, data], properties: {event: {type: string, enum: [report.card]}, data: {allOf: [{$ref: '#/components/schemas/GatewayFrame'}, {type: object, required: [call_id, title, line], properties: {call_id: {type: string}, title: {type: string}, line: {type: string}}}]}}}
     ProgressEvent: {type: object, required: [event, data], properties: {event: {type: string, enum: [tool.progress, assistant.commentary]}, data: {$ref: '#/components/schemas/GatewayFrame'}}}
-    ErrorEvent: {type: object, required: [event, data], properties: {event: {type: string, enum: [error]}, data: {allOf: [{$ref: '#/components/schemas/GatewayFrame'}, {type: object, required: [cause], properties: {cause: {type: string, enum: [refused, unreachable, limit, ended_early, repeated, store]}, resets_at: {type: number}}}]}}}
+    ErrorEvent: {type: object, required: [event, data], properties: {event: {type: string, enum: [error]}, data: {allOf: [{$ref: '#/components/schemas/GatewayFrame'}, {type: object, required: [cause], properties: {cause: {type: string, enum: [refused, unreachable, limit, ended_early, repeated, store]}, fault: {type: string, enum: [refused, transient, dependency_down, outcome_unknown], description: 'refused: the same request is refused again. transient: nothing happened and it can work later. dependency_down: a required part stopped. outcome_unknown: it may have happened, so do not repeat it.'}, message: {type: string}, resets_at: {type: number}}}]}}}
     DoneEvent: {type: object, required: [event, data], properties: {event: {type: string, enum: [done]}, data: {$ref: '#/components/schemas/GatewayFrame'}}}
     NotebookEntry: {type: object, additionalProperties: false, required: [id, agent, idea, expected, opened_at, verdict, verdict_at], properties: {id: {type: string, format: uuid}, agent: {type: string}, idea: {type: string}, expected: {type: string, description: 'The result line the agent predicted when it opened the entry.'}, opened_at: {type: string, format: date-time}, verdict: {type: string, enum: [kept, dropped, open]}, verdict_at: {type: string, format: date-time, description: 'When the agent opened the entry or last changed its verdict.'}}}
     NotebookTry: {type: object, additionalProperties: false, required: [turn_id, method, measured, span_id, source_id, source_kind, changed, tried_at], properties: {turn_id: {type: string, format: uuid}, method: {type: string}, measured: {type: string, description: 'One line checked against the source at read time.'}, span_id: {type: string}, source_id: {type: string}, source_kind: {type: string, enum: [web_page, file, tool_result, pasted_text, channel_message]}, changed: {type: string, nullable: true, description: 'What changed since the agent dropped the idea.'}, tried_at: {type: string, format: date-time}}}
