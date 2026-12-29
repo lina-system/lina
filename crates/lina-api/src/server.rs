@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use lina_talk::sdk::STARTED_EVENT;
 
-use crate::backend::{JobEnd, RuntimeBackend, StoreBackend, Uuid};
+use crate::backend::{Channels, JobEnd, RuntimeBackend, StoreBackend, Uuid};
 use crate::digest::{sha256, unhex};
 use crate::engine::{Accepted, Config, Core, End, Engine, Phase, Refusal, now};
 use crate::http::{self, Request};
@@ -56,6 +56,7 @@ impl Server {
         token: String,
         config: Config,
         store: Box<dyn StoreBackend>,
+        channels: Channels,
         runtime: Box<dyn RuntimeBackend>,
     ) -> io::Result<Self> {
         let invalid = |message| io::Error::new(io::ErrorKind::InvalidInput, message);
@@ -74,7 +75,7 @@ impl Server {
         let listener = TcpListener::bind(addrs.as_slice())?;
         let addr = listener.local_addr()?;
         let shared = Arc::new(Shared {
-            engine: Engine::new(config, store, runtime)?,
+            engine: Engine::new(config, store, channels, runtime)?,
             token,
             tickets: Mutex::default(),
             connections: AtomicUsize::new(0),
@@ -195,7 +196,7 @@ fn route(
 ) -> Result<Answer, Refusal> {
     let path: Vec<&str> = request.path.iter().map(String::as_str).collect();
     if let ["health", probe] = path[..] {
-        method(request, "GET")?;
+        request.expect("GET")?;
         return match probe {
             // Answers without the core's lock, which a slow store can hold.
             "live" => Ok(Answer::Json(Json::object([("live", true.into())]))),
@@ -229,11 +230,11 @@ fn route(
     shared.engine.core().ready()?;
     match path {
         ["events", "ticket"] => {
-            method(request, "POST")?;
+            request.expect("POST")?;
             issue(shared).map(Answer::Json)
         }
         ["events"] => {
-            method(request, "GET")?;
+            request.expect("GET")?;
             events(shared, request, reader, out)
         }
         ["agents", agent, "talk", rest @ ..] => {
@@ -243,20 +244,25 @@ fn route(
             talk(shared, request, rest, reader, out)
         }
         ["goals", "items"] => {
-            method(request, "GET")?;
+            request.expect("GET")?;
             items(&shared.engine.core(), request).map(Answer::Json)
         }
         ["goals", "items", item] => {
-            method(request, "GET")?;
+            request.expect("GET")?;
             let id = item_id(item)?;
             let item = shared.engine.core().item(id);
             item.map(Answer::Json).ok_or_else(unknown_item)
         }
         ["goals", "items", item, "answer"] => {
-            method(request, "POST")?;
+            request.expect("POST")?;
             client(request)?;
             let body = request.body(reader)?;
             answer(shared, item_id(item)?, &body).map(Answer::Json)
+        }
+        ["channels", path @ ..] => {
+            let body = |limit| request.bytes(reader, limit);
+            let answer = shared.engine.messengers.answer(request, path, body);
+            answer.ok_or_else(not_found)?.map(Answer::Json)
         }
         ["telegram", path @ ..] => {
             let take = match path {
@@ -265,7 +271,7 @@ fn route(
                 ["outbox", "receipt"] => Engine::telegram_receipt,
                 _ => return Err(not_found()),
             };
-            method(request, "POST")?;
+            request.expect("POST")?;
             if request.header("x-lina-client") != Some("telegram") {
                 return Err(Refusal::new(
                     400,
@@ -308,7 +314,7 @@ fn node(
     if !matches!(path, ["poll" | "wait" | "result"] | ["runs", _, "end"]) {
         return Err(not_found());
     }
-    method(request, "POST")?;
+    request.expect("POST")?;
     let text = request.text(reader, LARGE_BODY)?;
     let body = json(&text)?;
     let invalid = |message: &str| Refusal::new(422, "invalid_node_body", message);
@@ -417,17 +423,6 @@ fn item_id(text: &str) -> Result<Uuid, Refusal> {
     Uuid::parse(text).ok_or_else(unknown_item)
 }
 
-fn method(request: &Request, wanted: &str) -> Result<(), Refusal> {
-    if request.method == wanted {
-        return Ok(());
-    }
-    Err(Refusal::new(
-        405,
-        "method_not_allowed",
-        format!("use {wanted}"),
-    ))
-}
-
 fn client(request: &Request) -> Result<(), Refusal> {
     const KNOWN: [&str; 6] = [
         "web", "desktop", "mobile", "glasses", "telegram", "terminal",
@@ -462,7 +457,7 @@ fn talk(
                 .ok_or_else(|| Refusal::new(404, "unknown_message", "no such message"))
         }
         [] => {
-            method(request, "POST")?;
+            request.expect("POST")?;
             client(request)?;
             let body = request.body(reader)?;
             let (id, text) = message(&body, &["id", "parts", "after_this"])?;
@@ -476,7 +471,7 @@ fn talk(
             Ok(Answer::Streamed)
         }
         ["messages", old, "correct"] => {
-            method(request, "POST")?;
+            request.expect("POST")?;
             client(request)?;
             let body = request.body(reader)?;
             let (id, text) = message(&body, &["id", "parts"])?;
@@ -486,7 +481,7 @@ fn talk(
             Ok(Answer::Streamed)
         }
         ["stop"] => {
-            method(request, "POST")?;
+            request.expect("POST")?;
             engine.stop(request.query("message_id"))?;
             Ok(Answer::Empty)
         }

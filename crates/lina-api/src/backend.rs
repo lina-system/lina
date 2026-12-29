@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! What the app API needs from the runtime and from storage. Connecting Psyche
-//! means implementing [`RuntimeBackend`] and [`StoreBackend`]; nothing above
-//! these traits changes.
+//! means implementing [`RuntimeBackend`], [`StoreBackend`] and the store behind
+//! [`Channels`]; nothing above these traits changes.
 
 use std::collections::HashSet;
+use std::convert::Infallible;
 use std::fmt;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
+
+use lina_channels::sdk as messenger;
 
 /// The domain types in these traits, so an adapter needs only this crate.
 pub use crate::ids::Uuid;
+pub use lina_channels::sdk::ChannelStore;
 pub use lina_goals::sdk::{Step, StepId};
 pub use lina_permissions::sdk::{
     AccountId, Accounts, Controller, Finding, OutwardAct, RecipientId, TargetId,
@@ -372,5 +376,71 @@ impl StoreBackend for MemoryStore {
         }
         journal.entries.push((key, entry.clone()));
         Ok(Appended::New)
+    }
+}
+
+/// Where messenger messages and the owner's exclusions are kept. An exclusion has to
+/// outlive a restart, or the next pass collects what the owner excluded.
+pub type Channels = Box<dyn ChannelStore<Error = Fault> + Send>;
+
+/// Messenger messages that live as long as the process, like [`MemoryStore`].
+#[derive(Clone)]
+pub struct MemoryChannels(Arc<Mutex<messenger::MemoryChannelStore>>);
+
+impl Default for MemoryChannels {
+    fn default() -> Self {
+        let store = messenger::MemoryChannelStore::new(messenger::Holder::Owner);
+        Self(Arc::new(Mutex::new(store)))
+    }
+}
+
+impl MemoryChannels {
+    fn with<T>(
+        &self,
+        act: impl FnOnce(&mut messenger::MemoryChannelStore) -> Result<T, Infallible>,
+    ) -> Result<T, Fault> {
+        let Ok(result) = act(&mut self.0.lock().expect("messenger store"));
+        Ok(result)
+    }
+}
+
+impl ChannelStore for MemoryChannels {
+    type Error = Fault;
+
+    fn exclusions(&self) -> Result<messenger::ChannelExclusionPolicy, Fault> {
+        self.with(|store| store.exclusions())
+    }
+
+    fn exclude(&mut self, exclusion: messenger::Exclusion) -> Result<bool, Fault> {
+        self.with(|store| store.exclude(exclusion))
+    }
+
+    fn include(&mut self, exclusion: &messenger::Exclusion) -> Result<bool, Fault> {
+        self.with(|store| store.include(exclusion))
+    }
+
+    fn ingest(
+        &mut self,
+        messages: Vec<messenger::ChannelMessage>,
+        received_at: SystemTime,
+    ) -> Result<messenger::IngestReport, Fault> {
+        self.with(|store| store.ingest(messages, received_at))
+    }
+
+    fn list_rooms(&self) -> Result<Vec<messenger::RoomSummary>, Fault> {
+        self.with(|store| store.list_rooms())
+    }
+
+    fn search(&self, query: &messenger::SearchQuery) -> Result<messenger::Page, Fault> {
+        self.with(|store| store.search(query))
+    }
+
+    fn room_context(
+        &self,
+        uid: &messenger::MessageUid,
+        before: usize,
+        after: usize,
+    ) -> Result<Option<messenger::RoomContext>, Fault> {
+        self.with(|store| store.room_context(uid, before, after))
     }
 }

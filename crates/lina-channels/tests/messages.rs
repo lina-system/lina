@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
-//! From collector lines to search, for outside plugins and the Discord reader.
+//! From collector lines to search, for outside plugins and the Discord and Messages readers.
 
 use std::time::{Duration, SystemTime};
 
@@ -399,6 +399,90 @@ fn discord_lines_become_messages_and_impossible_times_are_refused() {
             size: Some(12),
         }]
     );
+}
+
+#[test]
+fn exported_messages_rows_become_messages_without_reactions_and_group_events() {
+    let mac = source("imessage/owner");
+    let read = |lines: &str, policy: &ChannelExclusionPolicy| {
+        read_imessage_jsonl(lines.as_bytes(), &mac, policy, NOW)
+    };
+    let open = ChannelExclusionPolicy::default();
+    let row = |guid: &str, fields: &str| {
+        format!(
+            r#"{{"guid":"{guid}","chat_guid":"SMS;-;+15550100","handle":"+15550100","date":730900800{fields}}}"#
+        )
+    };
+    let documented = read(include_str!("fixtures/imessage.jsonl"), &open);
+    assert_eq!(documented.status, PassStatus::Complete);
+    let [first, second] = &documented.messages[..] else {
+        panic!("two messages");
+    };
+    assert_eq!(first.timestamp_us, 1_709_208_000_123_456);
+    assert_eq!(first.author.id.as_str(), "+15550100");
+    assert_eq!(first.room_name.as_deref(), Some("Team"));
+    assert_eq!(second.author.id.as_str(), "me");
+    assert_eq!(second.body, "Here is the plan");
+    assert_eq!(second.edited_us, Some(1_709_208_100_000_000));
+    assert_eq!(
+        second.attachments,
+        [Attachment {
+            name: "plan.pdf".into(),
+            kind: Some("application/pdf".into()),
+            size: Some(2048),
+        }]
+    );
+
+    // What is no message leaves the pass complete.
+    let lines = [
+        row("1", r#","text":"Loved it","associated_message_type":2000"#),
+        row("2", r#","text":null,"associated_message_type":3001"#),
+        row("3", r#","text":null,"item_type":2"#),
+        row(
+            "4",
+            r#","text":"\ufffc","attachments":[{"filename":"~/Library/a/IMG 1.heic","uti":"public.heic"},{"transfer_name":"x.pluginPayloadAttachment"}]"#,
+        ),
+    ];
+    let batch = read(&lines.join("\n"), &open);
+    assert_eq!(batch.status, PassStatus::Complete);
+    assert_eq!((batch.messages.len(), batch.rejected), (1, 0));
+    assert_eq!(batch.messages[0].body, "");
+    let names: Vec<_> = batch.messages[0]
+        .attachments
+        .iter()
+        .map(|a| &a.name)
+        .collect();
+    assert_eq!(names, ["IMG 1.heic"]);
+
+    // A row whose text the export missed is not an empty message.
+    let missed = read(&row("5", r#","text":null"#), &open);
+    assert_eq!(missed.status, PassStatus::Failed(PassCode::Malformed));
+    let undated = read(&row("5", r#","text":"x""#).replace("730900800", "0"), &open);
+    assert_eq!(undated.rejected, 1);
+
+    // An unsent message takes the text of the earlier pass with it.
+    let mut store = MemoryChannelStore::new(Holder::Owner);
+    for fields in [
+        r#","text":"regret""#,
+        r#","text":null,"date_retracted":730900900"#,
+    ] {
+        store
+            .ingest(read(&row("6", fields), &open).messages, received(1))
+            .unwrap();
+    }
+    let page = store.recent_messages(None, 9).unwrap();
+    assert_eq!(
+        (ids(&page.messages), &*page.messages[0].message.body),
+        (vec!["6"], "")
+    );
+
+    let mut policy = ChannelExclusionPolicy::default();
+    policy.exclude(Exclusion::Room(RoomKey::new(
+        mac.clone(),
+        RoomId::new("SMS;-;+15550100").unwrap(),
+    )));
+    let batch = read(&row("7", r#","text":"x""#), &policy);
+    assert_eq!((batch.messages.len(), batch.excluded), (0, 1));
 }
 
 #[cfg(unix)]

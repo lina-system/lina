@@ -4,6 +4,7 @@ use std::time::SystemTime;
 
 pub use crate::discord::read_discord_jsonl;
 pub use crate::exclusion::{ChannelExclusionPolicy, Exclusion};
+pub use crate::imessage::read_imessage_jsonl;
 pub use crate::message::{
     Attachment, Author, AuthorId, ChannelMessage, ChannelOriginalRef, InvalidId, MessageDraft,
     MessageError, MessageUid, NativeId, RoomId, RoomKey, SourceId,

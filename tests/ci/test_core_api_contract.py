@@ -12,13 +12,14 @@ import uuid
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 from ruamel.yaml import YAML
 
 ROOT = Path(__file__).resolve().parents[2]
 SPECS = {
-    name: YAML(typ="safe").load(ROOT / "contracts/openapi" / f"{name}.yaml") for name in ("talk", "goals", "platform", "platform-node")
+    name: YAML(typ="safe").load(ROOT / "contracts/openapi" / f"{name}.yaml") for name in ("channels", "talk", "goals", "platform", "platform-node")
 }
 TYPES = {"object": dict, "array": list, "string": str, "boolean": bool, "integer": int, "number": (int, float)}
 IGNORED = {"description", "discriminator", "default", "maxLength", "minLength"}
@@ -91,7 +92,8 @@ class Core:
         prefix = document["paths"][route].get("servers", document["servers"])[0]["url"].rstrip("/")
         headers = self.node if spec == "platform-node" else self.app
         connection = http.client.HTTPConnection(self.address, timeout=20)
-        connection.request(method, prefix + route.format(**path) + query, body and json.dumps(body), headers)
+        content = body if isinstance(body, bytes) else body and json.dumps(body)
+        connection.request(method, prefix + route.format(**path) + query, content, headers)
         response = connection.getresponse()
         text = response.read().decode()
         assert response.status == status, text
@@ -226,6 +228,29 @@ def test_node_answers_match_the_contract(core: Core) -> None:
     core.call("platform-node", "POST", "/runs/{run}/end", 204, {**end, "claim": offer["claim"]}, run=offer["run"])
     history = core.call("talk", "GET", "/agents/{agent}/talk", 200, agent="lina")
     assert history["messages"][-1]["content"].endswith("done")
+
+
+def test_messenger_answers_match_the_contract(core: Core) -> None:
+    export = (ROOT / "crates/lina-channels/tests/fixtures/imessage.jsonl").read_bytes()
+    source = "?source=imessage/contract"
+    result = core.call("channels", "POST", "/channels/batches", 200, export, f"{source}&format=imessage")
+    assert (result["status"], result["stored"]) == ("complete", 2)
+    failed = core.call("channels", "POST", "/channels/batches", 200, b"broken", "?source=example/broken")
+    assert failed["status"] == "failed"
+    core.call("channels", "POST", "/channels/batches", 400, export)
+    rooms = core.call("channels", "GET", "/channels/rooms", 200)
+    assert rooms["incomplete"] == [{"source": "example/broken", "code": failed["code"]}]
+    room = {"source": rooms["rooms"][0]["source"], "room": rooms["rooms"][0]["room"]}
+    (plan,) = core.call("channels", "GET", "/channels/messages", 200, query="?text=plan")["messages"]
+    context = core.call("channels", "GET", "/channels/context", 200, query=f"?message={quote(plan['id'])}")
+    assert len(context["before"]) == 1
+    core.call("channels", "GET", "/channels/messages", 400, query="?limit=many")
+    assert core.call("channels", "POST", "/channels/exclude", 200, room) == {"changed": True, "excluded": True}
+    assert core.call("channels", "GET", "/channels/exclusions", 200)["exclusions"] == [room]
+    assert core.call("channels", "GET", "/channels/messages", 200, query="?text=plan")["messages"] == []
+    core.call("channels", "GET", "/channels/context", 404, query=f"?message={quote(plan['id'])}")
+    core.call("channels", "POST", "/channels/exclude", 400, {"source": ""})
+    core.call("channels", "POST", "/channels/allow", 200, room)
 
 
 def test_changes_match_the_contract(core: Core) -> None:

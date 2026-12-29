@@ -32,9 +32,18 @@ LINA_NODE_TOKEN=$(cat ~/.lina/local-demo.token.node) cargo run --manifest-path c
 `lina-telegram` connects with `--core http://127.0.0.1:7420/api/lina` and the demo's own token file.
 Then replies to Telegram messages, approval requests and finished work go to Telegram. With
 `--telegram-alerts off` they stay in the conversation, which `/history` shows in the terminal.
+The demo also takes messenger messages, in one of the [formats of a collector](../../crates/lina-channels/README.md),
+and keeps them until it stops. `/rooms`, `/search`, `/context` and `/exclude` in the terminal and in Telegram use them:
+
+```sh
+curl --data-binary @crates/lina-channels/tests/fixtures/imessage.jsonl \
+  --header "X-Lina-Token: $(cat ~/.lina/local-demo.token)" \
+  'http://127.0.0.1:7420/api/lina/channels/batches?source=imessage/owner&format=imessage'
+```
+
 [A test](../../apps/lina-core/tests/apps.rs) runs the four programs together.
 
-Connecting Psyche means implementing `RuntimeBackend` and `StoreBackend` in
+Connecting Psyche means implementing `RuntimeBackend`, `StoreBackend` and the messenger store `ChannelStore` for
 [lina-api](../../crates/lina-api/src/backend.rs).
 [A test](../../tests/ci/test_core_api_contract.py) compares the demo's answers with `contracts/openapi/`.
 

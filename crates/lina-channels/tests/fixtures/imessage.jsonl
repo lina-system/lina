@@ -1,0 +1,2 @@
+{"guid":"M-1","chat_guid":"iMessage;+;chat1","display_name":"Team","handle":"+15550100","is_from_me":0,"date":730900800123456789,"text":"The launch moved to Friday"}
+{"guid":"M-2","chat_guid":"iMessage;+;chat1","display_name":"Team","handle":null,"is_from_me":1,"date":730900860000000000,"date_edited":730900900000000000,"text":"\ufffcHere is the plan","attachments":[{"transfer_name":"plan.pdf","mime_type":"application/pdf","total_bytes":2048}]}

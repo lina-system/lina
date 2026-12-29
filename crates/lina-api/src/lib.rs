@@ -15,7 +15,9 @@ use std::collections::HashMap;
 use std::time::SystemTime;
 
 pub mod backend;
+mod channels;
 pub mod client;
+mod commands;
 mod delivery;
 mod digest;
 mod engine;
@@ -28,6 +30,7 @@ mod server;
 mod telegram;
 mod views;
 mod ws;
+pub use commands::{Commands, HELP as MESSENGER_HELP};
 pub use delivery::Delivery;
 pub use engine::{Config, NodeAccess};
 pub use ids::random_token;

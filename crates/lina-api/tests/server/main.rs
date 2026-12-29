@@ -2,6 +2,7 @@
 //! The app API over real TCP with a scripted runtime and a journal in memory.
 
 mod approvals;
+mod channels;
 mod common;
 mod events;
 mod nodes;

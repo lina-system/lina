@@ -4,7 +4,8 @@
 //! The bridge posts JSON to three core routes:
 //!
 //! - `telegram/inbound` stores a message or a pressed button under its once `key` and answers
-//!   `{"accepted": key, "notice": text?}`. A repeated key gets the first answer again and nothing runs twice.
+//!   `{"accepted": key, "notice": text?, "answer": [text]?}`. A repeated key runs nothing twice. The chat shows a
+//!   `notice` for a pressed button and an `answer` to a messenger command, which the core does not keep.
 //! - `telegram/outbox/claim` checks the notification settings, reserves the next due send as
 //!   `outcome_unknown` and answers `{"send": {"key", "attempt", "text", "approval"?} | null}`. An approval
 //!   carries `id`, `version` and the button words `approve` and `decline`.
@@ -28,7 +29,8 @@ const CALL: Duration = Duration::from_secs(30);
 const RETRY: Duration = Duration::from_secs(1);
 /// Telegram's limit for the text shown after a button is pressed.
 const MAX_NOTICE: usize = 200;
-/// Button answers waiting for Telegram. More than this are dropped, because the core already has the decision.
+/// Answers waiting for Telegram, for buttons and for commands. More than this are dropped, because the core already has the decision
+/// and a command can be repeated.
 const MAX_ANSWERS: usize = 64;
 
 pub struct Bridge {
@@ -46,6 +48,7 @@ enum Worker {
     Receive,
     Send,
     Answer,
+    Show,
 }
 
 /// Reports the end of a worker even when it panics.
@@ -63,6 +66,12 @@ struct Answer {
     notice: Option<String>,
     /// The message whose buttons are used up.
     message: Option<i64>,
+}
+
+/// Where the threads that answer the owner take their work from.
+struct Waiting {
+    pressed: SyncSender<Answer>,
+    shown: SyncSender<Vec<String>>,
 }
 
 /// An update in the form the core stores.
@@ -116,7 +125,9 @@ impl Bridge {
     /// Works until a part of it stops, which only a fault does. The service manager starts it again.
     pub fn run(self) -> &'static str {
         let (ended, end) = mpsc::channel();
-        let (answers, waiting) = mpsc::sync_channel(MAX_ANSWERS);
+        let (pressed, presses) = mpsc::sync_channel(MAX_ANSWERS);
+        let (shown, texts) = mpsc::sync_channel(MAX_ANSWERS);
+        let waiting = Waiting { pressed, shown };
         let sender = Outbound {
             telegram: self.telegram.clone(),
             core: self.core.clone(),
@@ -125,19 +136,22 @@ impl Bridge {
             long_ids: self.long_ids.clone(),
         };
         let (telegram, owner) = (self.telegram.clone(), self.owner);
-        start(Worker::Receive, &ended, move || self.receive(&answers));
+        let chat = telegram.clone();
+        start(Worker::Receive, &ended, move || self.receive(&waiting));
         start(Worker::Send, &ended, move || sender.work());
         start(Worker::Answer, &ended, move || {
-            answer(&telegram, owner, &waiting);
+            answer(&telegram, owner, &presses);
         });
+        start(Worker::Show, &ended, move || show(&chat, owner, &texts));
         match end.recv() {
             Ok(Worker::Receive) => "receiving stopped",
             Ok(Worker::Send) => "sending stopped",
+            Ok(Worker::Show) => "answering commands stopped",
             Ok(Worker::Answer) | Err(_) => "answering buttons stopped",
         }
     }
 
-    fn receive(mut self, answers: &SyncSender<Answer>) {
+    fn receive(mut self, waiting: &Waiting) {
         loop {
             let mut ask = vec![
                 ("timeout".to_owned(), POLL_SECONDS.into()),
@@ -163,7 +177,7 @@ impl Bridge {
                     thread::sleep(RETRY);
                     break;
                 };
-                let answer = self.inbound(update).and_then(|inbound| self.store(inbound));
+                let stored = self.inbound(update).map(|inbound| self.store(inbound));
                 // Not written down, so this update and the ones after it are asked for again.
                 // The core knows their keys.
                 if let Err(error) = self.offset.pass(id, SystemTime::now()) {
@@ -171,18 +185,24 @@ impl Bridge {
                     thread::sleep(RETRY);
                     break;
                 }
-                if let Some(answer) = answer
-                    && answers.try_send(answer).is_err()
+                let Some((pressed, shown)) = stored else {
+                    continue;
+                };
+                if let Some(answer) = pressed
+                    && waiting.pressed.try_send(answer).is_err()
                 {
                     log("answerCallbackQuery", &"dropped, too many are waiting");
+                }
+                if !shown.is_empty() && waiting.shown.try_send(shown).is_err() {
+                    log("an answer", &"dropped, too many are waiting");
                 }
             }
         }
     }
 
     /// Asks until the core has the update. Its key makes asking again safe, and a later
-    /// update must not overtake it.
-    fn store(&self, inbound: Inbound) -> Option<Answer> {
+    /// update must not overtake it. Returns what the chat shows for it.
+    fn store(&self, inbound: Inbound) -> (Option<Answer>, Vec<String>) {
         loop {
             match self.core.post("telegram/inbound", &inbound.body, CALL) {
                 // The key has to come back, so another service on this port cannot confirm a message by accident.
@@ -190,10 +210,13 @@ impl Bridge {
                     if reply.is_success()
                         && reply.body.get("accepted").as_str() == Some(inbound.key.as_str()) =>
                 {
-                    return inbound.answer.map(|answer| Answer {
+                    let pressed = inbound.answer.map(|answer| Answer {
                         notice: reply.body.get("notice").as_str().map(shorten),
                         ..answer
                     });
+                    let shown = reply.body.get("answer").as_list().unwrap_or_default();
+                    let shown = shown.iter().filter_map(Json::as_str).map(str::to_owned);
+                    return (pressed, shown.collect());
                 }
                 Ok(reply) => log("core did not store an update, status", &reply.status),
                 Err(error) => log("core", &error),
@@ -373,6 +396,27 @@ fn answer(telegram: &Endpoint, owner: i64, waiting: &Receiver<Answer>) {
         let body = Json::object([("chat_id", owner.into()), ("message_id", message.into())]);
         if let Err(failure) = call(telegram, "editMessageReplyMarkup", &body, CALL) {
             log("editMessageReplyMarkup", &failure);
+        }
+    }
+}
+
+/// Tries each text once. The owner can repeat the command.
+fn show(telegram: &Endpoint, owner: i64, waiting: &Receiver<Vec<String>>) {
+    for texts in waiting {
+        for text in texts {
+            let body = Json::object([
+                ("chat_id", owner.into()),
+                ("text", text.as_str().into()),
+                // A preview would make Telegram open links from other people's messages.
+                (
+                    "link_preview_options",
+                    Json::object([("is_disabled", Json::Bool(true))]),
+                ),
+            ]);
+            if let Err(failure) = call(telegram, "sendMessage", &body, CALL) {
+                log("an answer", &failure);
+                break;
+            }
         }
     }
 }

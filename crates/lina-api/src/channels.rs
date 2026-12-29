@@ -1,0 +1,335 @@
+// SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
+//! The messenger routes. The store applies the exclusions to every read and every
+//! batch, under one lock, so an exclusion holds for whatever comes after its answer.
+
+use std::collections::BTreeMap;
+use std::sync::{Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use lina_channels::sdk::*;
+
+use crate::backend::Channels;
+use crate::engine::Refusal;
+use crate::http::Request;
+use crate::json::Json;
+
+const SEARCH: usize = 100;
+const AROUND: usize = 50;
+const EXCLUSION_BODY: usize = 64 * 1024;
+
+struct State {
+    store: Channels,
+    /// Why the last pass over a source is incomplete. Without it, a collector that
+    /// stopped would look like a room where nobody writes.
+    incomplete: BTreeMap<SourceId, PassCode>,
+}
+
+pub(crate) struct Messengers(Mutex<State>);
+
+fn invalid(message: impl Into<String>) -> Refusal {
+    Refusal::new(400, "invalid_query", message)
+}
+
+/// The query names `name` with an id, or not at all.
+fn id<T>(
+    request: &Request,
+    name: &str,
+    new: fn(String) -> Result<T, InvalidId>,
+) -> Result<Option<T>, Refusal> {
+    let given = request.query(name).map(|text| new(text.to_owned()));
+    given
+        .transpose()
+        .map_err(|error| invalid(format!("{name}: {error}")))
+}
+
+fn number(request: &Request, name: &str, default: usize, most: usize) -> Result<usize, Refusal> {
+    match request.query(name) {
+        None => Ok(default),
+        Some(text) => text
+            .parse()
+            .ok()
+            .filter(|number| *number <= most)
+            .ok_or_else(|| invalid(format!("{name} is a number up to {most}"))),
+    }
+}
+
+fn time(request: &Request, name: &str) -> Result<Option<i64>, Refusal> {
+    let given = request.query(name).map(str::parse);
+    given
+        .transpose()
+        .map_err(|_| invalid(format!("{name} is a number of microseconds")))
+}
+
+fn room(room: &RoomKey) -> [(&'static str, Json); 2] {
+    [
+        ("source", room.source.as_str().into()),
+        ("room", room.room.as_str().into()),
+    ]
+}
+
+fn message(stored: &StoredMessage) -> Json {
+    let message = &stored.message;
+    let attachments: Vec<_> = message
+        .attachments
+        .iter()
+        .map(|file| {
+            Json::object([
+                ("name", file.name.as_str().into()),
+                ("kind", file.kind.clone().into()),
+                (
+                    "size",
+                    file.size.and_then(|size| i64::try_from(size).ok()).into(),
+                ),
+            ])
+        })
+        .collect();
+    let [source, place] = room(&message.room);
+    Json::object([
+        ("id", message.uid().to_string().into()),
+        source,
+        place,
+        ("room_name", message.room_name.clone().into()),
+        (
+            "author",
+            Json::object([
+                ("id", message.author.id.as_str().into()),
+                ("name", message.author.name.clone().into()),
+            ]),
+        ),
+        ("timestamp_us", message.timestamp_us.into()),
+        ("edited_us", message.edited_us.into()),
+        ("text", message.body.as_str().into()),
+        ("attachments", attachments.into()),
+    ])
+}
+
+fn messages(stored: &[StoredMessage]) -> Json {
+    stored.iter().map(message).collect::<Vec<_>>().into()
+}
+
+fn count(number: u64) -> Json {
+    Json::Int(number as i64)
+}
+
+impl State {
+    fn incomplete(&self) -> Result<Json, Refusal> {
+        let policy = self.store.exclusions()?;
+        let sources: Vec<_> = self
+            .incomplete
+            .iter()
+            .filter(|(source, _)| policy.allows_source(source))
+            .map(|(source, code)| {
+                Json::object([
+                    ("source", source.as_str().into()),
+                    ("code", code.as_str().into()),
+                ])
+            })
+            .collect();
+        Ok(sources.into())
+    }
+}
+
+impl Messengers {
+    pub(crate) fn new(store: Channels) -> Self {
+        Self(Mutex::new(State {
+            store,
+            incomplete: BTreeMap::new(),
+        }))
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0.lock().expect("messengers")
+    }
+
+    /// `body` reads the body up to a limit. `None` when there is no such route.
+    pub(crate) fn answer(
+        &self,
+        request: &Request,
+        path: &[&str],
+        body: impl FnOnce(usize) -> Result<Vec<u8>, Refusal>,
+    ) -> Option<Result<Json, Refusal>> {
+        let (method, answer): (_, &dyn Fn() -> _) = match path {
+            ["rooms"] => ("GET", &|| self.rooms()),
+            ["messages"] => ("GET", &|| self.search(request)),
+            ["context"] => ("GET", &|| self.context(request)),
+            ["exclusions"] => ("GET", &|| self.exclusions()),
+            ["batches" | "exclude" | "allow"] => {
+                return Some(request.expect("POST").and_then(|()| match path {
+                    ["batches"] => self.batch(request, body),
+                    _ => self.change(path == ["exclude"], &body(EXCLUSION_BODY)?),
+                }));
+            }
+            _ => return None,
+        };
+        Some(request.expect(method).and_then(|()| answer()))
+    }
+
+    fn batch(
+        &self,
+        request: &Request,
+        body: impl FnOnce(usize) -> Result<Vec<u8>, Refusal>,
+    ) -> Result<Json, Refusal> {
+        let source = id(request, "source", SourceId::new)?;
+        let source = source.ok_or_else(|| invalid("source is required"))?;
+        let format = request.query("format").unwrap_or("plugin");
+        if !["plugin", "discord", "imessage"].contains(&format) {
+            return Err(invalid("format is plugin, discord or imessage"));
+        }
+        let body = body(MAX_BATCH_BYTES)?;
+        let received = SystemTime::now();
+        let now = received
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_micros() as i64);
+        // Reading a large batch takes a while, so it does not hold the lock.
+        // The store asks the policy again, which can have changed meanwhile.
+        let policy = self.state().store.exclusions()?;
+        let batch = match format {
+            "discord" => read_discord_jsonl(&*body, &source, &policy, now),
+            "imessage" => read_imessage_jsonl(&*body, &source, &policy, now),
+            _ => read_plugin_batch(&*body, &source, &policy, now),
+        };
+        let mut state = self.state();
+        let report = state.store.ingest(batch.messages, received)?;
+        let (status, code) = match batch.status {
+            PassStatus::Complete => ("complete", None),
+            PassStatus::Partial(code) => ("partial", Some(code)),
+            PassStatus::Failed(code) => ("failed", Some(code)),
+        };
+        match code {
+            None => state.incomplete.remove(&source),
+            Some(code) => state.incomplete.insert(source.clone(), code),
+        };
+        Ok(Json::object([
+            ("source", source.as_str().into()),
+            ("status", status.into()),
+            ("code", code.map(PassCode::as_str).into()),
+            ("cursor", batch.cursor.into()),
+            ("stored", count(report.stored)),
+            ("revised", count(report.revised)),
+            ("duplicate", count(report.duplicate)),
+            ("excluded", count(batch.excluded + report.excluded)),
+            ("rejected", count(batch.rejected)),
+        ]))
+    }
+
+    fn rooms(&self) -> Result<Json, Refusal> {
+        let state = self.state();
+        let rooms: Vec<_> = state
+            .store
+            .list_rooms()?
+            .into_iter()
+            .map(|summary| {
+                let [source, place] = room(&summary.key);
+                Json::object([
+                    source,
+                    place,
+                    ("name", summary.name.into()),
+                    ("messages", count(summary.messages)),
+                    ("latest_us", summary.latest_us.into()),
+                ])
+            })
+            .collect();
+        Ok(Json::object([
+            ("rooms", rooms.into()),
+            ("incomplete", state.incomplete()?),
+        ]))
+    }
+
+    fn search(&self, request: &Request) -> Result<Json, Refusal> {
+        let source = id(request, "source", SourceId::new)?;
+        let room = match (id(request, "room", RoomId::new)?, &source) {
+            (None, _) => None,
+            (Some(room), Some(source)) => Some(RoomKey::new(source.clone(), room)),
+            (Some(_), None) => return Err(invalid("a room needs its source")),
+        };
+        let query = SearchQuery {
+            text: request.query("text").unwrap_or_default().to_owned(),
+            source,
+            room,
+            author: request.query("author").map(str::to_owned),
+            since_us: time(request, "since_us")?,
+            until_us: time(request, "until_us")?,
+            limit: number(request, "limit", SearchQuery::default().limit, SEARCH)?,
+        };
+        let state = self.state();
+        let page = state.store.search(&query)?;
+        Ok(Json::object([
+            ("messages", messages(&page.messages)),
+            ("more", page.more.into()),
+            ("incomplete", state.incomplete()?),
+        ]))
+    }
+
+    fn context(&self, request: &Request) -> Result<Json, Refusal> {
+        let uid = request.query("message").unwrap_or_default();
+        let uid = uid
+            .parse::<MessageUid>()
+            .map_err(|_| invalid("message is the id of a message"))?;
+        let before = number(request, "before", 5, AROUND)?;
+        let after = number(request, "after", 5, AROUND)?;
+        let context = self.state().store.room_context(&uid, before, after)?;
+        // An excluded message is not told apart from one that was never there.
+        let context =
+            context.ok_or_else(|| Refusal::new(404, "unknown_message", "no such message"))?;
+        Ok(Json::object([
+            ("before", messages(&context.before)),
+            ("message", message(&context.message)),
+            ("after", messages(&context.after)),
+        ]))
+    }
+
+    fn exclusions(&self) -> Result<Json, Refusal> {
+        let policy = self.state().store.exclusions()?;
+        let exclusions: Vec<_> = policy
+            .exclusions()
+            .map(|exclusion| match exclusion {
+                Exclusion::Source(source) => {
+                    Json::object([("source", source.as_str().into()), ("room", Json::Null)])
+                }
+                Exclusion::Room(key) => Json::object(room(&key)),
+            })
+            .collect();
+        Ok(Json::object([("exclusions", exclusions.into())]))
+    }
+
+    fn change(&self, exclude: bool, body: &[u8]) -> Result<Json, Refusal> {
+        let bad = |message: &str| Refusal::new(400, "invalid_exclusion", message);
+        let body = std::str::from_utf8(body).ok().and_then(Json::parse);
+        let Some(Json::Object(fields)) = &body else {
+            return Err(bad("a JSON object is required"));
+        };
+        // A misspelt room would exclude, or allow, the whole source.
+        let (mut source, mut place) = (None, None);
+        for (name, value) in fields {
+            match (name.as_str(), value) {
+                ("source", Json::Text(text)) => source = SourceId::new(text.as_str()).ok(),
+                ("room", Json::Text(text)) => {
+                    let room = RoomId::new(text.as_str());
+                    place = Some(room.map_err(|error| bad(&error.to_string()))?);
+                }
+                ("room", Json::Null) => {}
+                _ => return Err(bad("only a source and a room are taken")),
+            }
+        }
+        let source = source.ok_or_else(|| bad("source is required"))?;
+        let exclusion = match place {
+            Some(room) => Exclusion::Room(RoomKey::new(source, room)),
+            None => Exclusion::Source(source),
+        };
+        let mut state = self.state();
+        let changed = if exclude {
+            state.store.exclude(exclusion.clone())?
+        } else {
+            state.store.include(&exclusion)?
+        };
+        let policy = state.store.exclusions()?;
+        let excluded = !match &exclusion {
+            Exclusion::Source(source) => policy.allows_source(source),
+            Exclusion::Room(room) => policy.allows(room),
+        };
+        Ok(Json::object([
+            ("changed", changed.into()),
+            ("excluded", excluded.into()),
+        ]))
+    }
+}

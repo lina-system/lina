@@ -161,11 +161,21 @@ pub struct Host {
 impl Host {
     /// Returns before the core is ready.
     pub fn open(store: impl StoreBackend + 'static, script: &Script, config: Config) -> Self {
+        Self::with_channels(store, &MemoryChannels::default(), script, config)
+    }
+
+    pub fn with_channels(
+        store: impl StoreBackend + 'static,
+        channels: &MemoryChannels,
+        script: &Script,
+        config: Config,
+    ) -> Self {
         let server = Server::start(
             "127.0.0.1:0",
             TOKEN.into(),
             config,
             Box::new(store),
+            Box::new(channels.clone()),
             Box::new(script.clone()),
         )
         .unwrap();

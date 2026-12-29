@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use lina_api::backend::{
     AccountId, Accounts, ApprovedSend, Ask, Controller, Fault, FaultKind, Finding, JobDraft,
-    MemoryStore, RecipientId, Reply, ReplyLog, RuntimeBackend, SendDraft, Step, Stop, TargetId,
+    MemoryChannels, MemoryStore, RecipientId, Reply, ReplyLog, RuntimeBackend, SendDraft, Step,
+    Stop, TargetId,
 };
 use lina_api::{Config, NodeAccess, Server, random_token};
 
@@ -137,6 +138,7 @@ pub fn serve(listen: &str, token_file: &Path, telegram_alerts: bool) -> Result<(
         token.clone(),
         config,
         Box::new(MemoryStore::default()),
+        Box::new(MemoryChannels::default()),
         Box::new(DemoRuntime),
     )
     .map_err(|error| format!("cannot serve on {listen}: {error}"))?;

@@ -6,6 +6,7 @@ use lina_talk::sdk::TurnState;
 
 use crate::backend::*;
 use crate::engine::{CardState, Core, Engine, Refusal, now};
+use crate::http::Request;
 use crate::json::Json;
 
 /// Telegram's limit for one message, in UTF-16 units.
@@ -256,22 +257,47 @@ impl Engine {
         let key = body.text_at(&["key"]).ok_or_else(|| invalid("no key"))?;
         let accepted = Json::object([("accepted", key.into())]);
         match body.text_at(&["kind"]) {
-            Some("message") => {
-                self.telegram_message(key, body)?;
-                Ok(accepted)
-            }
+            Some("message") => Ok(match self.telegram_message(key, body)? {
+                Some(answer) => {
+                    let parts: Vec<Json> = parts(&answer).into_iter().map(Into::into).collect();
+                    accepted.with("answer", parts)
+                }
+                None => accepted,
+            }),
             Some("approval") => Ok(accepted.with("notice", self.telegram_press(body)?)),
             _ => Err(invalid("the kind is message or approval")),
         }
     }
 
-    fn telegram_message(&self, key: &str, body: &Json) -> Result<(), Refusal> {
+    /// Returns the answer to a messenger command. It shows what others wrote, so it goes
+    /// to the chat only and stays out of the conversation and its journal. Doing the same
+    /// command again after a lost answer changes nothing more.
+    fn messenger_command(&self, bot: i64, text: &str) -> Option<String> {
+        let mut commands = self.commands.lock().expect("messenger commands");
+        commands
+            .entry(bot)
+            .or_default()
+            .run(text, |method, path, body| {
+                let request = Request::local(method, path);
+                let answer = request.as_ref().and_then(|request| {
+                    let path: Vec<&str> = request.path.iter().map(String::as_str).collect();
+                    let path = path.strip_prefix(&["api", "lina", "channels"])?;
+                    let body = |_| Ok(body.map(Json::to_string).unwrap_or_default().into_bytes());
+                    self.messengers.answer(request, path, body)
+                });
+                answer
+                    .expect("a messenger route")
+                    .map_err(|refusal| format!("! {} ({})", refusal.message, refusal.code))
+            })
+    }
+
+    fn telegram_message(&self, key: &str, body: &Json) -> Result<Option<String>, Refusal> {
         let bot = bot_of(key).ok_or_else(|| invalid("the key names no bot and message"))?;
         let id = Uuid::derived(&format!("inbound/{key}"), Uuid::NIL, 0);
         let mut core = self.core();
         core.ready()?;
         if core.knows(id) || core.notes.iter().any(|note| note.id == id) {
-            return Ok(());
+            return Ok(None);
         }
         let text = body.text_at(&["text"]).unwrap_or_default();
         let forwarded = body.get("forwarded") != Some(&Json::Bool(false));
@@ -279,7 +305,10 @@ impl Engine {
         let written = body.text_at(&["message", "text"]).is_some();
         if !forwarded && written && !text.trim().is_empty() {
             drop(core);
-            return self.ask(id, text, None, Some(bot)).map(drop);
+            if let Some(answer) = self.messenger_command(bot, text) {
+                return Ok(Some(answer));
+            }
+            return self.ask(id, text, None, Some(bot)).map(|_| None);
         }
         let entry = Entry::Kept {
             text: text.to_owned(),
@@ -294,7 +323,7 @@ impl Engine {
         core.record(key, entry)?;
         drop(core);
         self.notify();
-        Ok(())
+        Ok(None)
     }
 
     /// The first press that counts decides. Any later one, of either button, learns what became of it.

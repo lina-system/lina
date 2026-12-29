@@ -15,6 +15,8 @@ use lina_permissions::sdk as permit;
 use lina_talk::sdk::{Thread, TurnId, TurnState};
 
 use crate::backend::*;
+use crate::channels::Messengers;
+use crate::commands::Commands;
 use crate::digest::sha256;
 use crate::feed::Feed;
 use crate::nodes::Job;
@@ -182,6 +184,9 @@ pub(crate) struct Engine {
     core: Mutex<Core>,
     changed: Arc<Condvar>,
     runtime: Box<dyn RuntimeBackend>,
+    pub(crate) messengers: Messengers,
+    /// What each Telegram bot listed last.
+    pub(crate) commands: Mutex<HashMap<i64, Commands>>,
 }
 
 /// What a stream of one reply still has to tell.
@@ -807,6 +812,7 @@ impl Engine {
     pub(crate) fn new(
         config: Config,
         store: Box<dyn StoreBackend>,
+        channels: Channels,
         runtime: Box<dyn RuntimeBackend>,
     ) -> io::Result<Self> {
         let changed = Arc::new(Condvar::new());
@@ -814,6 +820,8 @@ impl Engine {
             core: Mutex::new(Core::new(config, store, changed.clone())?),
             changed,
             runtime,
+            messengers: Messengers::new(channels),
+            commands: Mutex::default(),
         })
     }
 

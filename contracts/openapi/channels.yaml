@@ -63,6 +63,126 @@ paths:
         '403': {$ref: '#/components/responses/ErrorResponse'}
         '409': {$ref: '#/components/responses/ErrorResponse'}
         '500': {$ref: '#/components/responses/ErrorResponse'}
+  /channels/batches:
+    post:
+      operationId: storeChannelBatch
+      description: One pass of a collector over one source, in JSON Lines of at most 64 MiB. Sending a message again stores it once. Messages of an excluded room or source are dropped. A pass that failed or is incomplete is answered with 200 and says so in `status`. The caller keeps `cursor` for the next pass.
+      parameters:
+        - {name: source, in: query, required: true, description: "The connected account, such as `example/owner`. A plugin has to name the same one.", schema: {type: string, minLength: 1}}
+        - {name: format, in: query, description: "`plugin` is the contract in crates/lina-channels/README.md, `discord` takes message objects of its REST API and `imessage` rows of the Messages store.", schema: {type: string, enum: [plugin, discord, imessage], default: plugin}}
+      requestBody:
+        required: true
+        content: {application/x-ndjson: {schema: {type: string}}}
+      responses:
+        '200':
+          description: Done.
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+          content: {application/json: {schema: {$ref: '#/components/schemas/ChannelBatchResult'}}}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '411': {$ref: '#/components/responses/ErrorResponse'}
+        '413': {$ref: '#/components/responses/ErrorResponse'}
+        '503': {$ref: '#/components/responses/ErrorResponse'}
+  /channels/rooms:
+    get:
+      operationId: listChannelRooms
+      description: Rooms with messages, the most recently active first. An excluded room is absent.
+      responses:
+        '200':
+          description: Done.
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+          content: {application/json: {schema: {$ref: '#/components/schemas/ChannelRooms'}}}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '503': {$ref: '#/components/responses/ErrorResponse'}
+  /channels/messages:
+    get:
+      operationId: searchChannelMessages
+      description: Messages that match every given filter, newest first. Messages of an excluded room or source are absent.
+      parameters:
+        - {name: text, in: query, description: "Words that all occur in the text or a file name, in any order and letter case.", schema: {type: string}}
+        - {name: source, in: query, schema: {type: string, minLength: 1}}
+        - {name: room, in: query, description: "Needs `source`.", schema: {type: string, minLength: 1}}
+        - {name: author, in: query, description: "The sender's exact id, or a part of the name.", schema: {type: string}}
+        - {name: since_us, in: query, description: "Microseconds since the Unix epoch.", schema: {type: integer}}
+        - {name: until_us, in: query, description: "Not included.", schema: {type: integer}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 0, maximum: 100, default: 20}}
+      responses:
+        '200':
+          description: Done.
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+          content: {application/json: {schema: {$ref: '#/components/schemas/ChannelMessages'}}}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '503': {$ref: '#/components/responses/ErrorResponse'}
+  /channels/context:
+    get:
+      operationId: getChannelContext
+      description: The messages around one message in its own room, older to newer. A message of an excluded room or source is answered like an unknown one.
+      parameters:
+        - {name: message, in: query, required: true, description: "The `id` of a message.", schema: {type: string, minLength: 1}}
+        - {name: before, in: query, schema: {type: integer, minimum: 0, maximum: 50, default: 5}}
+        - {name: after, in: query, schema: {type: integer, minimum: 0, maximum: 50, default: 5}}
+      responses:
+        '200':
+          description: Done.
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+          content: {application/json: {schema: {$ref: '#/components/schemas/ChannelContext'}}}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '404': {$ref: '#/components/responses/ErrorResponse'}
+        '503': {$ref: '#/components/responses/ErrorResponse'}
+  /channels/exclusions:
+    get:
+      operationId: listChannelExclusions
+      description: What the owner excluded, whole sources first. Everything else is read and shown.
+      responses:
+        '200':
+          description: Done.
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+          content: {application/json: {schema: {$ref: '#/components/schemas/ChannelExclusions'}}}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '503': {$ref: '#/components/responses/ErrorResponse'}
+  /channels/exclude:
+    post:
+      operationId: excludeChannel
+      description: Excludes a room, or a whole source without `room`. From the answer on, no batch stores and no read shows its messages. What was stored stays and appears again once it is allowed.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/ChannelExclusion'}}}
+      responses:
+        '200':
+          description: Done.
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+          content: {application/json: {schema: {$ref: '#/components/schemas/ChannelExclusionResult'}}}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '411': {$ref: '#/components/responses/ErrorResponse'}
+        '413': {$ref: '#/components/responses/ErrorResponse'}
+        '503': {$ref: '#/components/responses/ErrorResponse'}
+  /channels/allow:
+    post:
+      operationId: allowChannel
+      description: Takes back one exclusion. A room stays excluded while its source is.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/ChannelExclusion'}}}
+      responses:
+        '200':
+          description: Done.
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+          content: {application/json: {schema: {$ref: '#/components/schemas/ChannelExclusionResult'}}}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '411': {$ref: '#/components/responses/ErrorResponse'}
+        '413': {$ref: '#/components/responses/ErrorResponse'}
+        '503': {$ref: '#/components/responses/ErrorResponse'}
 components:
   responses:
     ErrorResponse: {description: Error, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
@@ -193,4 +313,109 @@ components:
         status: {type: string, enum: [failed]}
         code: {type: string}
     ChannelIntakeResult: {oneOf: [{$ref: '#/components/schemas/ChannelIntakeOkResult'}, {$ref: '#/components/schemas/ChannelIntakeFailedResult'}]}
+    ChannelBatchResult:
+      type: object
+      additionalProperties: false
+      required: [source, status, code, cursor, stored, revised, duplicate, excluded, rejected]
+      properties:
+        source: {type: string}
+        status: {type: string, enum: [complete, partial, failed]}
+        code: {type: string, nullable: true, description: Why the pass is not complete.}
+        cursor: {type: string, nullable: true}
+        stored: {type: integer, minimum: 0}
+        revised: {type: integer, minimum: 0, description: Stored messages replaced by a later edit.}
+        duplicate: {type: integer, minimum: 0}
+        excluded: {type: integer, minimum: 0}
+        rejected: {type: integer, minimum: 0, description: Broken lines and messages with an impossible time.}
+    IncompleteChannel:
+      description: A source whose last pass was not complete, so a missing message proves nothing.
+      type: object
+      additionalProperties: false
+      required: [source, code]
+      properties:
+        source: {type: string}
+        code: {type: string}
+    ChannelRoom:
+      type: object
+      additionalProperties: false
+      required: [source, room, name, messages, latest_us]
+      properties:
+        source: {type: string}
+        room: {type: string}
+        name: {type: string, nullable: true}
+        messages: {type: integer, minimum: 1}
+        latest_us: {type: integer}
+    ChannelRooms:
+      type: object
+      additionalProperties: false
+      required: [rooms, incomplete]
+      properties:
+        rooms: {type: array, items: {$ref: '#/components/schemas/ChannelRoom'}}
+        incomplete: {type: array, items: {$ref: '#/components/schemas/IncompleteChannel'}}
+    ChannelFile:
+      type: object
+      additionalProperties: false
+      required: [name, kind, size]
+      properties:
+        name: {type: string}
+        kind: {type: string, nullable: true}
+        size: {type: integer, minimum: 0, nullable: true}
+    ChannelAuthor:
+      type: object
+      additionalProperties: false
+      required: [id, name]
+      properties:
+        id: {type: string}
+        name: {type: string, nullable: true}
+    StoredChannelMessage:
+      type: object
+      additionalProperties: false
+      required: [id, source, room, room_name, author, timestamp_us, edited_us, text, attachments]
+      properties:
+        id: {type: string, description: Names the message across all sources.}
+        source: {type: string}
+        room: {type: string}
+        room_name: {type: string, nullable: true}
+        author: {$ref: '#/components/schemas/ChannelAuthor'}
+        timestamp_us: {type: integer, description: Microseconds since the Unix epoch.}
+        edited_us: {type: integer, nullable: true}
+        text: {type: string, description: Known forms of secrets are masked.}
+        attachments: {type: array, items: {$ref: '#/components/schemas/ChannelFile'}}
+    ChannelMessages:
+      type: object
+      additionalProperties: false
+      required: [messages, more, incomplete]
+      properties:
+        messages: {type: array, items: {$ref: '#/components/schemas/StoredChannelMessage'}}
+        more: {type: boolean, description: Whether the limit cut off older matches.}
+        incomplete: {type: array, items: {$ref: '#/components/schemas/IncompleteChannel'}}
+    ChannelContext:
+      type: object
+      additionalProperties: false
+      required: [before, message, after]
+      properties:
+        before: {type: array, items: {$ref: '#/components/schemas/StoredChannelMessage'}}
+        message: {$ref: '#/components/schemas/StoredChannelMessage'}
+        after: {type: array, items: {$ref: '#/components/schemas/StoredChannelMessage'}}
+    ChannelExclusion:
+      description: Without `room`, or with null, it is the whole source.
+      type: object
+      additionalProperties: false
+      required: [source]
+      properties:
+        source: {type: string, minLength: 1}
+        room: {type: string, nullable: true, minLength: 1}
+    ChannelExclusions:
+      type: object
+      additionalProperties: false
+      required: [exclusions]
+      properties:
+        exclusions: {type: array, items: {$ref: '#/components/schemas/ChannelExclusion'}}
+    ChannelExclusionResult:
+      type: object
+      additionalProperties: false
+      required: [changed, excluded]
+      properties:
+        changed: {type: boolean}
+        excluded: {type: boolean, description: Whether it is excluded now.}
     Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}

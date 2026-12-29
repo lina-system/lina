@@ -46,3 +46,23 @@ Any other value becomes `other`, so an error text cannot carry a secret into a l
 - **Limits.** 1 MiB per line, 64 MiB and 10,000 messages per batch. Send more in the next pass.
 - **Threads.** A thread with an id of its own is a room of its own. Excluding the room it started
   in does not exclude it.
+
+## Messages exports
+
+`read_imessage_jsonl` reads rows of the Messages app on macOS (iMessage, SMS and RCS), one JSON object per line
+([example](tests/fixtures/imessage.jsonl)). The fields have the names of the columns in its store:
+
+| Field | From | |
+| --- | --- | --- |
+| `guid`, `date`, `text`, `is_from_me` | `message` | `guid` and `date` are required. |
+| `date_edited`, `date_retracted`, `item_type`, `associated_message_type` | `message` | Absent counts as 0. |
+| `chat_guid`, `display_name` | `chat` | `chat_guid` is `chat.guid` and is required. |
+| `handle` | `handle.id` | The sender. |
+| `attachments` | `attachment` | A list with `transfer_name` or `filename`, `mime_type` or `uti`, and `total_bytes`. |
+
+- **Times** count from 2001, in nanoseconds or, on older systems, in seconds.
+- **Text.** Newer systems often leave `text` empty and keep it in `attributedBody`. The exporter has to decode it.
+  A row without text and attachments is refused, so the pass does not look complete.
+- **Not messages.** Reactions, stickers on a message, votes and group events are left out and not counted as refused.
+- **Unsent messages** (`date_retracted`) replace the stored text with an empty one.
+- **Rooms.** One person can have a chat for each service. Excluding one does not exclude the other.

@@ -124,6 +124,7 @@ fn plain_http_is_served_on_loopback_only() {
             token.into(),
             Config::default(),
             Box::new(store),
+            Box::new(MemoryChannels::default()),
             Box::new(script),
         )
     };
