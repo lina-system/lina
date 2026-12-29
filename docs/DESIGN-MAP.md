@@ -26,7 +26,7 @@
 
 ### 코어 기반과 프시케 연결 (Foundation) — `module`
 
-코어를 시작하고 프시케에 연결한다. 새 `lina-core`는 `lina-psyche-bridge`와 `lina-api`로 오프라인 점검만 한다. forge는 프시케로 옮긴다.
+코어를 시작하고 프시케에 연결한다. 새 `lina-core`는 프시케 없이 맥 한 대용 데모만 켠다. forge는 프시케로 옮긴다.
 
 - **Live paths:** `core/Cargo.toml`, `core/build.rs`, `core/src/lib.rs`, `core/src/main.rs`, `core/src/adapters.rs`, `core/src/adapters/`, `core/src/application.rs`, `core/src/application/`, `core/src/platform.rs`, `core/src/platform/`, `core/src/cli.rs`, `core/src/cli/`, `core/src/forge.rs`, `core/src/forge/`, `core/tests/`, `crates/Cargo.toml`, `crates/Cargo.lock`, `crates/lina-psyche-bridge/`, `crates/lina-api/`, `apps/lina-core/`
 
@@ -55,9 +55,9 @@
 
 ### 신원, 권한과 금고 (Access) — `module`
 
-누구의 요청인지 확인하고 승인과 비밀값을 지킨다. 새 크레이트는 `lina-identity`, `lina-permissions`, `lina-vault`다.
+누구의 요청인지 확인하고 승인과 비밀값을 지킨다. 새 크레이트는 `lina-identity`, `lina-permissions`, `lina-vault`, `lina-mail`이다.
 
-- **Live paths:** `core/src/permissions.rs`, `core/src/permissions/`, `crates/lina-identity/`, `crates/lina-permissions/`, `crates/lina-vault/`
+- **Live paths:** `core/src/permissions.rs`, `core/src/permissions/`, `crates/lina-identity/`, `crates/lina-permissions/`, `crates/lina-vault/`, `crates/lina-mail/`
 
 | ID | Tier | Dialogue | Code Status | Milestone | Title | Focus |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -91,7 +91,7 @@
 
 ### 기기와 실행 (Services) — `module`
 
-노드, 텔레그램, 브라우저와 macOS 도우미를 새 apps/로 모은다. 새 노드와 텔레그램은 오프라인 점검만 되고 코어에 연결되지 않았다.
+노드, 텔레그램, 브라우저와 macOS 도우미를 새 apps/로 모은다. 새 노드와 텔레그램은 새 코어의 데모와 연결해 시험했다.
 
 - **Live paths:** `services/node/`, `services/telegram/`, `services/browser/`, `services/helper/macos/`, `core/src/platform/nodes/`, `apps/lina-node/`, `apps/lina-telegram/`
 
