@@ -52,7 +52,7 @@ def test_service_builds_share_the_product_version_and_link_only_the_local_contra
     version = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
     assert {p["version"] for p in packages.values()} == {version}
     for name in ("lina-node", "lina-telegram"):
-        dependency, = packages[name]["dependencies"]
+        dependency, = [d for d in packages[name]["dependencies"] if "path" in d]
         assert dependency["kind"] is None and not dependency["optional"]
         assert dependency["path"] == str(ROOT / "crates/lina-contract")
 
@@ -158,3 +158,54 @@ def test_forbidden_workspace_edges(tmp_path: Path, folder, owner, section, depen
         manifest.write(f"[{section}]\n{dependency}\n")
     errors = mod.check_repo(tmp_path)
     assert any(path in e and f"lina-{owner} -> lina-{target}" in e for e in errors), errors
+
+
+def test_telegram_may_use_its_declared_external_packages(tmp_path: Path) -> None:
+    _make_valid_repo(tmp_path)
+    with (tmp_path / "apps/lina-telegram/Cargo.toml").open("a") as manifest:
+        manifest.write(
+            '[dependencies]\nlina-contract = { path = "../../crates/lina-contract" }\n'
+            'tls = { package = "rustls", version = "0.23" }\n'
+            '[target.\'cfg(unix)\'.dependencies]\nwebpki-roots = "1"\n'
+        )
+    assert mod.check_repo(tmp_path) == []
+
+
+@pytest.mark.parametrize(("member", "section", "dependency", "target"), [
+    ("apps/lina-node", "dependencies", 'rustls = "0.23"', "rustls"),
+    ("apps/lina-node", "dev-dependencies", 'lina-contract = { package = "serde", version = "1" }', "serde"),
+    ("apps/lina-telegram", "dependencies", 'serde = "1"', "serde"),
+    ("apps/lina-telegram", "dependencies", 'rustls = { package = "openssl", version = "0.10" }', "openssl"),
+    ("apps/lina-telegram", "dependencies", 'rustls = { path = "../../vendor/rustls" }', "rustls"),
+    ("apps/lina-core", "build-dependencies", 'rustls = "0.23"', "rustls"),
+    ("crates/lina-talk", "target.'cfg(windows)'.dependencies", 'serde = { version = "1", optional = true }', "serde"),
+])
+def test_undeclared_external_packages_fail(tmp_path: Path, member, section, dependency, target) -> None:
+    _make_valid_repo(tmp_path)
+    vendored = tmp_path / "vendor/rustls"
+    (vendored / "src").mkdir(parents=True)
+    (vendored / "src/lib.rs").touch()
+    (vendored / "Cargo.toml").write_text('[package]\nname = "rustls"\nversion = "0.23.0"\n[workspace]\n')
+    with (tmp_path / member / "Cargo.toml").open("a") as manifest:
+        manifest.write(f"[{section}]\n{dependency}\n")
+    errors = mod.check_repo(tmp_path)
+    assert any(f"{member}/Cargo.toml" in e and f"{Path(member).name} -> {target}" in e for e in errors), errors
+
+
+@pytest.mark.parametrize("rules", [
+    None,
+    [],
+    {},
+    {"apps/lina-node": ["rustls"]},
+    {"apps/lina-node": [], "apps/lina-ghost": []},
+    {"apps/lina-node": [], "lina-telegram": ["rustls"]},
+    {"apps/lina-node": [], "apps/lina-telegram": "rustls"},
+    {"apps/lina-node": [], "apps/lina-telegram": [1]},
+    {"apps/lina-node": [], "apps/lina-telegram": ["lina-goals"]},
+])
+def test_invalid_external_package_rules_fail(tmp_path: Path, rules) -> None:
+    graph = _make_valid_repo(tmp_path)
+    graph["rust_external"] = rules
+    (tmp_path / mod.GRAPH_PATH).write_text(json.dumps(graph), encoding="utf-8")
+    errors = mod.check_repo(tmp_path)
+    assert any("rust_external" in error for error in errors), errors

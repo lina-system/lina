@@ -139,5 +139,12 @@
     "apps/lina-telegram": [
       "lina-contract"
     ]
+  },
+  "rust_external": {
+    "apps/lina-node": [],
+    "apps/lina-telegram": [
+      "rustls",
+      "webpki-roots"
+    ]
   }
 }
