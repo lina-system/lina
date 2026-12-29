@@ -107,6 +107,11 @@ pub enum Entry {
         result: SendResult,
         at: u64,
     },
+    /// Alerts to Telegram were turned on or off. A journal without it has them on.
+    TelegramAlerts {
+        on: bool,
+        at: u64,
+    },
     Alerted {
         step: AlertStep,
         at: u64,
@@ -139,8 +144,6 @@ pub enum SendResult {
 /// What became of one alert to the owner's Telegram chat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AlertStep {
-    /// Alerts were off when it was due. It is not sent later.
-    Muted,
     /// Written before the bridge gets it. Until a receipt says otherwise, it may have arrived.
     Attempted {
         /// No part of the text follows.

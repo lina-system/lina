@@ -168,6 +168,9 @@ pub(crate) struct Core {
     pub(crate) empty_polls: HashMap<String, (Uuid, Vec<String>)>,
     pub(crate) notes: Vec<Note>,
     pub(crate) alerts: Vec<Alert>,
+    /// As the journal has it, so that what came up while alerts were off stays muted.
+    pub(crate) alerts_on: bool,
+    alert_switches: u64,
     /// The one run of this conversation, which can belong to a replaced turn.
     pub(crate) running: Option<(usize, Stop)>,
     pub(crate) feed: Feed,
@@ -255,6 +258,8 @@ impl Core {
             empty_polls: HashMap::new(),
             notes: vec![],
             alerts: vec![],
+            alerts_on: true,
+            alert_switches: 0,
             running: None,
             feed: Feed::new(Uuid::random()?),
             closing: false,
@@ -335,6 +340,11 @@ impl Core {
                     forwarded_from,
                 };
                 self.push_note(key.request_id, text, origin, at);
+                Ok(())
+            }
+            Entry::TelegramAlerts { on, .. } => {
+                self.alert_switches += 1;
+                self.switch_alerts(on);
                 Ok(())
             }
             Entry::Alerted { step, .. } => self.apply_alerted(key.request_id, step),
@@ -941,6 +951,16 @@ impl Engine {
             .map_err(|error| Fault::new(FaultKind::DependencyDown, error.to_string()))?;
         core.closing = closing;
         for (key, entry) in entries {
+            core.commit(key, entry)?;
+        }
+        let on = core.config.telegram_alerts;
+        if core.alerts_on != on {
+            let key = LogKey {
+                request_id: Uuid::derived("telegram-alerts", Uuid::NIL, 0),
+                log_seq: core.alert_switches,
+            };
+            let entry = Entry::TelegramAlerts { on, at: now() };
+            core.append_or_stop(key, &entry)?;
             core.commit(key, entry)?;
         }
         if let Some(last) = core.turns.len().checked_sub(1)

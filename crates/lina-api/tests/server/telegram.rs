@@ -139,13 +139,43 @@ fn alerts_that_were_off_when_due_are_only_in_the_conversation_for_ever() {
     eventually(|| host.get("/health/ready").status == 200);
     host.receives(1, false, r#"{"text":"quiet"}"#);
     eventually(|| host.answers() == ["re: quiet"]);
-    assert_eq!(host.claim(BOT), None);
+    host.say("send quietly");
+    // No bridge has asked before alerts are on again.
     drop(host);
     let host = Host::start(&store, &script);
-    assert_eq!(host.answers(), ["re: quiet"]);
+    assert_eq!(host.answers()[0], "re: quiet");
+    assert_eq!(host.open_cards().len(), 1);
     assert_eq!(host.claim(BOT), None);
     host.receives(2, false, r#"{"text":"loud"}"#);
     assert_eq!(text(&host.due(), &["text"]), "re: loud");
+}
+
+#[test]
+fn turning_alerts_off_also_ends_what_was_not_sent_yet() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let quiet = || {
+        let config = Config {
+            telegram_alerts: false,
+            ..Config::default()
+        };
+        let host = Host::open(store.clone(), &script, config);
+        eventually(|| host.get("/health/ready").status == 200);
+        host
+    };
+    let host = Host::start(&store, &script);
+    host.say("send one");
+    host.say("send two");
+    let first = host.due();
+    drop(host);
+    let host = quiet();
+    // Telegram did not take it, but by now nothing may be tried again.
+    assert_eq!(host.receipt(&first, "not_received", "429"), 200);
+    assert_eq!(host.claim(BOT), None);
+    drop(host);
+    let host = Host::start(&store, &script);
+    assert_eq!(host.claim(BOT), None);
+    host.say("send three");
+    assert!(text(&host.due(), &["text"]).contains("three"));
 }
 
 #[test]

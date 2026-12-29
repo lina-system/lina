@@ -114,6 +114,24 @@ fn forwarded_from(message: Option<&Json>) -> String {
 }
 
 impl Core {
+    /// What was not sent when alerts go off is not sent later either.
+    pub(crate) fn switch_alerts(&mut self, on: bool) {
+        self.alerts_on = on;
+        for alert in &mut self.alerts {
+            if !on && alert.state == State::Due {
+                alert.state = State::Muted;
+            }
+        }
+    }
+
+    fn due(&self) -> State {
+        if self.alerts_on {
+            State::Due
+        } else {
+            State::Muted
+        }
+    }
+
     pub(crate) fn push_alert(&mut self, of: Uuid, source: Source) {
         self.alerts.push(Alert {
             id: Uuid::derived("alert", of, 0),
@@ -121,7 +139,7 @@ impl Core {
             part: 0,
             last: false,
             attempts: 0,
-            state: State::Due,
+            state: self.due(),
             next_seq: 0,
         });
     }
@@ -184,14 +202,13 @@ impl Core {
         let index = self.alerts.iter().position(|row| row.id == alert);
         let index = index.ok_or("no such alert")?;
         let wanted = match step {
-            AlertStep::Muted | AlertStep::Attempted { .. } => State::Due,
+            AlertStep::Attempted { .. } => State::Due,
             _ => State::Unknown,
         };
         if self.alerts[index].state != wanted {
             return Err("the alert was settled");
         }
         let state = match step {
-            AlertStep::Muted => State::Muted,
             AlertStep::Attempted { last } => {
                 self.alerts[index].attempts += 1;
                 self.alerts[index].last = last;
@@ -200,9 +217,9 @@ impl Core {
             AlertStep::Received if self.alerts[index].last => State::Sent,
             AlertStep::Received => {
                 self.alerts[index].part += 1;
-                State::Due
+                self.due()
             }
-            AlertStep::NotReceived => State::Due,
+            AlertStep::NotReceived => self.due(),
             AlertStep::Refused => State::Refused,
         };
         self.alerts[index].state = state;
@@ -318,43 +335,37 @@ impl Engine {
         };
         let mut core = self.core();
         core.ready()?;
-        loop {
-            let due = core.alerts.iter().enumerate().find_map(|(index, alert)| {
-                (alert.state == State::Due)
-                    .then(|| core.alert_text(&alert.source, *bot))
-                    .flatten()
-                    .map(|text| (index, text))
-            });
-            let Some((index, text)) = due else {
-                return Ok(Json::object([("send", Json::Null)]));
-            };
-            if !core.config.telegram_alerts {
-                core.record_alert(index, AlertStep::Muted)?;
-                continue;
-            }
-            let part = core.alerts[index].part;
-            let mut parts = parts(&text);
-            let last = part + 1 == parts.len();
-            let text = parts.swap_remove(part);
-            core.record_alert(index, AlertStep::Attempted { last })?;
-            let alert = &core.alerts[index];
-            let mut send = Json::object([
-                ("key", format!("{}:{part}", alert.id).into()),
-                ("attempt", Json::Int(alert.attempts as i64)),
-                ("text", text.into()),
+        let due = core.alerts.iter().enumerate().find_map(|(index, alert)| {
+            (alert.state == State::Due)
+                .then(|| core.alert_text(&alert.source, *bot))
+                .flatten()
+                .map(|text| (index, text))
+        });
+        let Some((index, text)) = due else {
+            return Ok(Json::object([("send", Json::Null)]));
+        };
+        let part = core.alerts[index].part;
+        let mut parts = parts(&text);
+        let last = part + 1 == parts.len();
+        let text = parts.swap_remove(part);
+        core.record_alert(index, AlertStep::Attempted { last })?;
+        let alert = &core.alerts[index];
+        let mut send = Json::object([
+            ("key", format!("{}:{part}", alert.id).into()),
+            ("attempt", Json::Int(alert.attempts as i64)),
+            ("text", text.into()),
+        ]);
+        // Below the last part, so nobody approves what they have not been shown.
+        if let (Source::Card(card), true) = (&alert.source, last) {
+            let approval = Json::object([
+                ("id", core.cards[*card].id.to_string().into()),
+                ("version", Json::Int(VERSION)),
+                ("approve", "Approve".into()),
+                ("decline", "Reject".into()),
             ]);
-            // Below the last part, so nobody approves what they have not been shown.
-            if let (Source::Card(card), true) = (&alert.source, last) {
-                let approval = Json::object([
-                    ("id", core.cards[*card].id.to_string().into()),
-                    ("version", Json::Int(VERSION)),
-                    ("approve", "Approve".into()),
-                    ("decline", "Reject".into()),
-                ]);
-                send = send.with("approval", approval);
-            }
-            return Ok(Json::object([("send", send)]));
+            send = send.with("approval", approval);
         }
+        Ok(Json::object([("send", send)]))
     }
 
     /// Only the outstanding attempt can change anything.
