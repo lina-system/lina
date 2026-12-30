@@ -10,6 +10,7 @@ use std::time::SystemTime;
 use lina_api::backend::*;
 use lina_api::client::Client;
 use lina_api::{Config, Secrets, Server};
+use lina_channels::sdk::Exclusion;
 use lina_psyche_bridge::{
     Database, JournalStore, MessageStore, ModelSettings, PSYCHE_VERSION, PsycheRuntime,
     RuntimeSettings,
@@ -299,4 +300,32 @@ fn a_message_that_quotes_a_note_of_lina_does_not_hide_a_finished_answer() {
     let runtime = open(database.clone(), folder.path(), &model);
     let next = host(database, runtime.messages(), runtime);
     assert_eq!(next.answers(), ["Nobody did."]);
+}
+
+#[test]
+fn an_answer_from_a_room_that_is_excluded_after_a_crash_is_not_taken_over() {
+    let (test, model) = (TestDb::new(), Model::start());
+    let folder = tempfile::tempdir().unwrap();
+    let sent = message("family", 1, None, "dinner at the old harbour");
+    {
+        let (database, cutter) = test.open_through_cutter();
+        let runtime = open(database.clone(), folder.path(), &model);
+        let mut messages = runtime.messages();
+        messages
+            .ingest(vec![sent.clone()], SystemTime::now())
+            .unwrap();
+        let first = host(database, messages, Lost(runtime, cutter));
+        model.searches("dinner");
+        model.answers(Answer::Text("At the old harbour.".into()));
+        assert_eq!(first.say("where is dinner?").1.answer, None);
+    }
+    let database = test.open();
+    let runtime = open(database.clone(), folder.path(), &model);
+    let mut messages = runtime.messages();
+    messages
+        .exclude(Exclusion::Room(sent.room.clone()))
+        .unwrap();
+    let next = host(database, messages, runtime);
+    assert_eq!(next.state("where is dinner?"), "interrupted");
+    assert!(next.answers().is_empty(), "{:?}", next.answers());
 }

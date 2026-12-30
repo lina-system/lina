@@ -218,6 +218,7 @@ pub(super) fn answer_to(inner: &Inner, request: Uuid) -> Result<Option<String>, 
             _ => {}
         }
     }
+    // It is empty when it was withdrawn meanwhile.
     Ok(answer.filter(|answer| !answer.is_empty()))
 }
 
