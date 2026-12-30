@@ -25,7 +25,7 @@ They remain under the [Sustainable Use License 1.0](../LICENSE).
 
 | Module | Licence | What is allowed | What needs a separate written grant |
 | --- | --- | --- | --- |
-| Psyche, including Moirai (cognition engine) and Cradle (world engine) | [AGPL-3.0-only](https://github.com/thisisjun786/psyche/blob/2b199152bf9871da4202054192f23bb780631c6e/docs/licenses.md#licence-policy), or a commercial licence from the copyright holder | Everything the AGPL allows, sale included, with the source offered to whoever gets the program or uses a modified version over a network | Use that does not meet the AGPL |
+| Psyche, including Moirai (cognition engine) and Cradle (world engine) | [AGPL-3.0-only](https://github.com/thisisjun786/psyche/blob/8d85d6a1daf91595c3c9ba7b0bf69c6ffd58b305/docs/licenses.md#licence-policy), or a commercial licence from the copyright holder | Everything the AGPL allows, sale included, with the source offered to whoever gets the program or uses a modified version over a network | Use that does not meet the AGPL |
 | Everything else of LINA's own, including core, goals, nodes, services and apps | [Sustainable Use License 1.0](../LICENSE) | Internal business, personal and non-commercial use and changes. Free, non-commercial sharing. | Commercial distribution, sale, and offering it to others as a service |
 | Third-party parts | Their own licences ([Slices](#slices)) | What each licence allows | Nothing from LINA |
 
@@ -39,7 +39,7 @@ They remain under the [Sustainable Use License 1.0](../LICENSE).
 - That gives nobody else a commercial licence for Psyche. Whoever takes Psyche's code from its repository has the AGPL
   or a licence of their own.
 - Psyche accepts only permissive third-party packages. Its
-  [`deny.toml`](https://github.com/thisisjun786/psyche/blob/2b199152bf9871da4202054192f23bb780631c6e/deny.toml) lists the
+  [`deny.toml`](https://github.com/thisisjun786/psyche/blob/8d85d6a1daf91595c3c9ba7b0bf69c6ffd58b305/deny.toml) lists the
   allowed licences and keeps GPL and AGPL packages out.
 
 ### Files under the LINA Module License
