@@ -862,6 +862,12 @@ impl RuntimeBackend for PsycheRuntime {
         let reply = self.0.converse(ask, log, stop);
         // Until here an exclusion has to stop the reply. After it, forgetting is enough.
         self.0.shown().replying = None;
+        if reply.is_err()
+            && let Ok(messages) = self.0.messages_given()
+        {
+            // It can have ended before the conversation was told what the search found.
+            self.0.shown().messages = messages;
+        }
         if let Err(revoked) = self.0.not_revoked() {
             // It can have ended just before, with a text that nobody gets.
             self.0.forget_reply_to(ask.request_id)?;

@@ -774,3 +774,45 @@ fn a_stopped_reply_stays_known_unless_it_quotes_the_excluded_room() {
         assert_eq!(asked.contains(begun.trim()), stays, "{asked}");
     }
 }
+
+#[test]
+fn a_message_of_a_reply_that_ended_before_it_was_told_ends_no_later_reply() {
+    let (test, model) = (TestDb::new(), Model::start());
+    let folder = tempfile::tempdir().unwrap();
+    let database = test.open();
+    let mail = Some("owner@example.org");
+    let runtime = open_with(database.clone(), folder.path(), &model, mail, (1_000, None));
+    let mut messages = runtime.messages();
+    let [sent, _] = two_rooms();
+    let uid = sent.uid();
+    messages.ingest(vec![sent], SystemTime::now()).unwrap();
+    let host = host(database, messages.clone(), runtime);
+    let shows = |text: &str| {
+        let history = host.client.history("lina").unwrap();
+        history.body.to_string().contains(text)
+    };
+    model.needs("저녁", true, true);
+    model.state().held = Some("mails");
+    let id = Uuid::random().unwrap();
+    thread::scope(|scope| {
+        let held = scope.spawn(|| host.talk(id, "민아에게 메일 써 줘", None));
+        eventually(|| model.asked("mails") == 1);
+        host.client.stop("lina", &message_id(id)).unwrap();
+        held.join().unwrap();
+    });
+    assert!(!conversation(folder.path()).contains("항구"));
+
+    let id = Uuid::random().unwrap();
+    model.answers(Answer::Hang("우산은 ".into()));
+    thread::scope(|scope| {
+        let held = scope.spawn(|| host.talk(id, "내일 비 와?", None));
+        eventually(|| shows("우산은"));
+        messages.withdraw(&uid).unwrap();
+        // Longer than a reply takes to notice that it has to end.
+        thread::sleep(std::time::Duration::from_millis(500));
+        let goes_on = !held.is_finished() && model.state().left == 1;
+        host.client.stop("lina", &message_id(id)).unwrap();
+        held.join().unwrap();
+        assert!(goes_on);
+    });
+}
