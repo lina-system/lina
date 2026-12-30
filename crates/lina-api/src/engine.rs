@@ -359,7 +359,7 @@ impl Card {
     }
 
     /// The report that something else arrived than what the owner approved.
-    fn altered(&self) -> Uuid {
+    pub(crate) fn altered(&self) -> Uuid {
         Uuid::derived("altered", self.id, 0)
     }
 
@@ -1019,7 +1019,7 @@ impl Core {
         let GoalRow { work, research, .. } = &mut self.goals[goal];
         // What a node did or a worker read needs a check of its own.
         if research.is_none() && !self.jobs.iter().any(|job| job.is_planned(goal, &work.goal)) {
-            let version = work.goal.plan_versions().len();
+            let version = work.goal.plan_version();
             // The receipt proves the plan only once its last step has reported.
             let _ = self.service.review(
                 work,
@@ -1088,7 +1088,7 @@ impl Core {
         let goal = goal.ok_or("no such goal")?;
         let row = &mut self.goals[goal];
         row.next_seq += 1;
-        let version = row.work.goal.plan_versions().len();
+        let version = row.work.goal.plan_version();
         let time = UNIX_EPOCH + Duration::from_millis(at);
         self.service
             .review(&mut row.work, version, review, time)
@@ -1101,7 +1101,7 @@ impl Core {
     /// result is judged.
     fn review_due(&self, goal: usize) -> Option<Due> {
         let row = &self.goals[goal];
-        let version = row.work.goal.plan_versions().last()?;
+        let plan = row.work.goal.plan();
         let ended = |step: &Step| {
             matches!(
                 row.work.goal.state(step.id),
@@ -1111,12 +1111,12 @@ impl Core {
         if row.held
             || row.work.goal.status() != GoalStatus::Open
             // An older core accepted such a plan, and its review could not be applied.
-            || version.steps.is_empty()
-            || !version.steps.iter().all(ended)
+            || plan.steps.is_empty()
+            || !plan.steps.iter().all(ended)
         {
             return None;
         }
-        let record = row.work.goal.record(row.work.goal.plan_versions().len());
+        let record = row.work.goal.record(row.work.goal.plan_version());
         match (record.verification, record.review) {
             (None, _) => Some(Due::Check),
             (Some(Evidence::Verified(_)), None) => Some(Due::Judgment),
@@ -1126,9 +1126,8 @@ impl Core {
 
     fn finished(&self, goal: usize) -> Finished {
         let row = &self.goals[goal];
-        let plan = row.work.goal.plan_versions().last();
-        let steps = plan.into_iter().flat_map(|plan| &plan.steps);
-        let results = steps.filter_map(|step| {
+        let steps = &row.work.goal.plan().steps;
+        let results = steps.iter().filter_map(|step| {
             let sent = |card: &&Card| {
                 (card.goal, card.step) == (goal, step.id) && card.state == CardState::Sent
             };
@@ -1207,9 +1206,7 @@ impl Core {
             request_id: self.turns[turn].request,
             log_seq: LogKey::END,
         };
-        let entry = Entry::Ended { outcome, at };
-        self.append_or_stop(key, &entry)?;
-        self.commit(key, entry)
+        self.record_or_stop(key, Entry::Ended { outcome, at })
     }
 
     fn record_send(&mut self, card: usize, result: SendResult) -> Result<(), Fault> {
@@ -1221,8 +1218,7 @@ impl Core {
             request_id: self.cards[card].id,
             log_seq: self.cards[card].next_seq,
         };
-        self.append_or_stop(key, &entry)?;
-        self.commit(key, entry)
+        self.record_or_stop(key, entry)
     }
 
     fn is_withdrawn(&mut self, card: usize) -> Result<bool, Fault> {
@@ -1232,6 +1228,12 @@ impl Core {
     /// For a request that its sender repeats after a fault.
     pub(crate) fn record(&mut self, key: LogKey, entry: Entry) -> Result<(), Fault> {
         self.append(key, &entry)?;
+        self.commit(key, entry)
+    }
+
+    /// For an entry that nobody sends again. A write that fails stops the core.
+    fn record_or_stop(&mut self, key: LogKey, entry: Entry) -> Result<(), Fault> {
+        self.append_or_stop(key, &entry)?;
         self.commit(key, entry)
     }
 
@@ -1318,13 +1320,7 @@ impl Core {
                 .map(|row| CorrectedGoal {
                     goal: row.id,
                     request: row.title.clone(),
-                    steps: row
-                        .work
-                        .goal
-                        .plan_versions()
-                        .last()
-                        .map(|plan| plan.steps.clone())
-                        .unwrap_or_default(),
+                    steps: row.work.goal.plan().steps.clone(),
                 })
                 .collect(),
             found: None,
@@ -1840,7 +1836,7 @@ impl Engine {
                 .filter_map(|goal| Some((goal, core.review_due(goal)?)))
                 .map(|(goal, due)| {
                     let row = &core.goals[goal];
-                    let result = (row.id, row.work.goal.plan_versions().len());
+                    let result = (row.id, row.work.goal.plan_version());
                     let wait = waits.get(&result);
                     let left = wait.map(|(at, _)| at.saturating_duration_since(Instant::now()));
                     (left.unwrap_or_default(), goal, due)
@@ -1855,7 +1851,7 @@ impl Engine {
                 continue;
             }
             let work = core.finished(goal);
-            let version = core.goals[goal].work.goal.plan_versions().len();
+            let version = core.goals[goal].work.goal.plan_version();
             let stop = Stop::new(core.config.reply_limit);
             core.reviewing = Some((goal, stop.clone()));
             drop(core);
@@ -1886,7 +1882,7 @@ impl Engine {
             if core.closing
                 || core.phase != Phase::Ready
                 || core.review_due(goal) != Some(due)
-                || core.goals[goal].work.goal.plan_versions().len() != version
+                || core.goals[goal].work.goal.plan_version() != version
             {
                 continue;
             }
@@ -1914,9 +1910,7 @@ impl Engine {
                 log_seq: core.goals[goal].next_seq,
             };
             // A failure is kept in the phase, which every reader sees.
-            let _ = core
-                .append_or_stop(key, &entry)
-                .and_then(|()| core.commit(key, entry));
+            let _ = core.record_or_stop(key, entry);
             self.changed.notify_all();
         }
     }
@@ -2004,9 +1998,7 @@ impl Engine {
                 request_id: row.id,
                 log_seq: row.next_seq,
             };
-            let entry = Entry::Dropped { at: now() };
-            core.append_or_stop(key, &entry)?;
-            core.commit(key, entry)?;
+            core.record_or_stop(key, Entry::Dropped { at: now() })?;
         }
         core.phase = Phase::Ready;
         Ok(())
@@ -2031,10 +2023,7 @@ impl Engine {
             request_id: core.turns[turn].request,
             log_seq: seq,
         };
-        let entry = Entry::Delta(delta.to_owned());
-        let result = core
-            .append(key, &entry)
-            .and_then(|()| core.commit(key, entry));
+        let result = core.record(key, Entry::Delta(delta.to_owned()));
         drop(core);
         self.changed.notify_all();
         result
@@ -2094,8 +2083,7 @@ impl Engine {
             deadline: at.saturating_add(core.config.reply_limit.as_millis() as u64),
             telegram,
         };
-        core.append(key, &entry)?;
-        core.commit(key, entry)?;
+        core.record(key, entry)?;
         let accepted = Accepted {
             turn: core.turns.len() - 1,
             request: id,
@@ -2209,8 +2197,7 @@ impl Engine {
             log_seq: core.cards[card].next_seq,
         };
         let entry = Entry::Decided { send, at: now() };
-        core.append(key, &entry)?;
-        core.commit(key, entry)?;
+        core.record(key, entry)?;
         let send = core.approved(card);
         drop(core);
         self.changed.notify_all();
