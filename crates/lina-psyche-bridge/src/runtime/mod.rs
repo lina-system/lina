@@ -580,8 +580,8 @@ impl Inner {
             );
             let read = match self.ask(question, &|| self.may_go_on(stop)) {
                 Ok(answer) => calls::read_mails(&answer, ask, account),
-                // The reply goes on without the mails and says so.
-                Err(fault) if fault.kind == FaultKind::Refused && self.may_go_on(stop).is_ok() => {
+                // The reply goes on without the mails and says so, unless it was stopped or revoked.
+                Err(fault) if self.may_go_on(stop).is_ok() => {
                     Mails::nothing(&format!("They could not be written: {}.", fault.message))
                 }
                 Err(fault) => return Err(fault),

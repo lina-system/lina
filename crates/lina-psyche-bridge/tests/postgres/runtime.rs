@@ -661,6 +661,14 @@ fn a_mail_that_cannot_be_prepared_leaves_the_others_and_the_answer() {
     model.answers(Answer::Text("I could not write it.".into()));
     let (_, talk) = host.say("write to Choi");
     assert_eq!(talk.answer.as_deref(), Some("I could not write it."));
+
+    // The model does not answer that question.
+    model.needs("", false, true);
+    model.state().down = Some("mails");
+    model.answers(Answer::Text("That did not work.".into()));
+    let (_, talk) = host.say("write to Jung");
+    assert_eq!(talk.answer.as_deref(), Some("That did not work."));
+    assert!(model.talk().pop().unwrap().contains("No mail was prepared"));
     assert_eq!(host.open_cards().len(), 2);
 }
 
