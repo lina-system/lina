@@ -1126,6 +1126,8 @@ version = "0.0.1"
 name = "lina-psyche-bridge"
 version = "0.0.1"
 dependencies = [
+ "lina-api",
+ "lina-channels",
  "psys-cognition",
  "psys-contract",
  "psys-kit",
@@ -1138,7 +1140,10 @@ dependencies = [
  "psys-storage",
  "psys-tools",
  "psys-types",
+ "serde_json",
  "tempfile",
+ "tokio",
+ "tokio-postgres",
 ]
 
 [[package]]
