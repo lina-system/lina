@@ -16,7 +16,7 @@ from tests.ci import _gha_expr as gha
 _REPO = Path(__file__).resolve().parents[2]
 _JOBS = YAML(typ="safe").load((_REPO / ".github/workflows/ci.yml").read_text(encoding="utf-8-sig"))["jobs"]
 _CHECKS = {
-    "ci_scripts": ("CI script tests", {"ci-scripts"}),
+    "ci_scripts": ("CI script tests", {"ci-scripts", "storage"}),
     "app": ("App (build, test and capture)", {"app_shard", "app"}),
     "glasses": ("App glasses lens (simulator)", {"app-glasses"}),
     "helper": ("LINA Helper (macOS)", {"helper-macos"}),
@@ -61,6 +61,16 @@ def test_replacement_workspace_checks_block_ci_on_failure(tmp_path: Path) -> Non
             calls = run.stdout.splitlines()
             assert expected <= set(calls)
             assert all("--manifest-path crates/Cargo.toml" in call for call in calls)
+
+
+def test_storage_tests_run_on_postgresql_18_and_block_ci() -> None:
+    job = _JOBS["storage"]
+    assert job["services"]["postgres"]["image"].startswith("postgres:18@sha256:")
+    [step] = [s for s in job["steps"] if "postgres-tests --test postgres" in s.get("run", "")]
+    for part in (job, step):
+        assert not part.get("continue-on-error")
+    assert not step.get("if")
+    assert {"LINA_TEST_POSTGRES", "LINA_TEST_PROGRAMS"} <= job["env"].keys()
 
 
 def test_required_app_check_requires_every_partition() -> None:
@@ -118,7 +128,7 @@ def test_the_app_checks_and_tests_run_in_one_part() -> None:
 @pytest.mark.parametrize("lane", _CHECKS)
 def test_targeted_checks_follow_their_own_lanes(lane: str) -> None:
     name, jobs = _CHECKS[lane]
-    assert {key for key, job in _JOBS.items() if job["name"] == name} == jobs - {"app_shard"}
+    assert {key for key, job in _JOBS.items() if job["name"] == name} == jobs - {"app_shard", "storage"}
     everything = _FULL | {"pr-ok"}
     assert _started() == everything
     off = {**_ALL_LANES, lane: "false"}
