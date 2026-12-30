@@ -224,6 +224,31 @@ impl Script {
                 sends: vec![],
                 jobs: vec![],
             }),
+            // A send claims the step of the research, and another one the step of a good send.
+            "claims" => {
+                let send = |step, body: &str| {
+                    MailDraft::from(SendDraft {
+                        step,
+                        account: AccountId::new("owner@").unwrap(),
+                        target: TargetId::new("mail").unwrap(),
+                        recipient: RecipientId::new("team").unwrap(),
+                        body: body.into(),
+                    })
+                };
+                Ok(Reply::Researched {
+                    text: "It opens at nine.".into(),
+                    revises: None,
+                    steps: vec![Step::new(1), Step::new(2)],
+                    sends: vec![send(1, "a stray"), send(2, rest), send(2, "a second")],
+                    research: Research {
+                        step: 1,
+                        workers: vec!["child".into()],
+                        brief: "look it up".into(),
+                        report: "At nine.".into(),
+                        sources: vec!["https://museum.example/hours".into()],
+                    },
+                })
+            }
             // One send fits and one is empty. One job waits for the empty one, and one for nothing.
             "several" => {
                 let send = |step, body: &str| SendDraft {

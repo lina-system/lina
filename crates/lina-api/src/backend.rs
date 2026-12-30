@@ -469,31 +469,48 @@ impl Reply {
         self
     }
 
-    /// Takes these steps out of the plan, with what they send or have a node do.
-    pub(crate) fn leave_out(&mut self, lost: &HashSet<StepId>) {
-        let kept = |step: StepId| !lost.contains(&step);
+    /// Takes these steps out of the plan, with what they send or have a node do, and the sends and
+    /// jobs at these places.
+    pub(crate) fn leave_out(
+        &mut self,
+        lost: &HashSet<StepId>,
+        sends_at: &HashSet<usize>,
+        jobs_at: &HashSet<usize>,
+    ) {
+        fn keep<T>(
+            all: &mut Vec<T>,
+            at: &HashSet<usize>,
+            lost: &HashSet<StepId>,
+            step: fn(&T) -> StepId,
+        ) {
+            let mut index = 0..;
+            all.retain(|one| {
+                let here = index.next().is_some_and(|index| at.contains(&index));
+                !here && !lost.contains(&step(one))
+            });
+        }
         let steps = match self {
             Self::Text(_) => return,
             Self::Goal {
                 steps, sends, jobs, ..
             } => {
-                sends.retain(|send| kept(send.step));
-                jobs.retain(|job| kept(job.step));
+                keep(sends, sends_at, lost, |send| send.step);
+                keep(jobs, jobs_at, lost, |job| job.step);
                 steps
             }
             Self::Mail {
                 steps, sends, jobs, ..
             } => {
-                sends.retain(|mail| kept(mail.send.step));
-                jobs.retain(|job| kept(job.step));
+                keep(sends, sends_at, lost, |mail| mail.send.step);
+                keep(jobs, jobs_at, lost, |job| job.step);
                 steps
             }
             Self::Researched { steps, sends, .. } => {
-                sends.retain(|mail| kept(mail.send.step));
+                keep(sends, sends_at, lost, |mail| mail.send.step);
                 steps
             }
         };
-        steps.retain(|step| kept(step.id));
+        steps.retain(|step| !lost.contains(&step.id));
     }
 
     /// Every step keeps its number and its place.

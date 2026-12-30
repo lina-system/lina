@@ -1435,20 +1435,25 @@ fn check(core: &Core, turn: usize, mut reply: Reply) -> Result<Reply, &'static s
     })
 }
 
-/// Takes out each send and job that does not fit, with the steps that wait for it. Returns what was
-/// wrong with the first one.
+/// Takes out each send and job that does not fit, with the steps that wait for it. One whose step
+/// already belongs to something else goes alone. Returns what was wrong with the first one.
 fn leave_out(reply: &mut Reply) -> Option<&'static str> {
     let plan = reply.clone().into_plan()?;
     let mut wrong = None;
     let mut lost = HashSet::new();
     let mut taken: HashSet<StepId> = plan.research.iter().map(|one| one.step).collect();
-    let mut fits = |id: StepId| {
-        taken.insert(id)
-            && plan.steps.iter().any(|step| {
-                step.id == id && step.outputs.is_empty() && step.kind == StepKind::Worker
-            })
+    let (mut second_sends, mut second_jobs) = (HashSet::new(), HashSet::new());
+    let fits = |id: StepId| {
+        plan.steps
+            .iter()
+            .any(|step| step.id == id && step.outputs.is_empty() && step.kind == StepKind::Worker)
     };
-    for send in &plan.sends {
+    for (index, send) in plan.sends.iter().enumerate() {
+        if !taken.insert(send.send.step) {
+            second_sends.insert(index);
+            wrong.get_or_insert("a send does not fit the plan");
+            continue;
+        }
         let named = |file: &MailFile| {
             let (name, mime) = (&file.name, &file.mime);
             !name.trim().is_empty() && !mime.trim().is_empty() && is_line(name) && is_line(mime)
@@ -1463,7 +1468,12 @@ fn leave_out(reply: &mut Reply) -> Option<&'static str> {
         lost.insert(send.send.step);
         wrong.get_or_insert(why);
     }
-    for job in &plan.jobs {
+    for (index, job) in plan.jobs.iter().enumerate() {
+        if !taken.insert(job.step) {
+            second_jobs.insert(index);
+            wrong.get_or_insert("a job does not fit the plan");
+            continue;
+        }
         if !fits(job.step)
             || job.brief.trim().is_empty()
             || job.tool.trim().is_empty()
@@ -1492,7 +1502,7 @@ fn leave_out(reply: &mut Reply) -> Option<&'static str> {
         }
         lost.extend(more);
     }
-    reply.leave_out(&lost);
+    reply.leave_out(&lost, &second_sends, &second_jobs);
     wrong
 }
 

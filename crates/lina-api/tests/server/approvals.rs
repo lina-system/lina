@@ -90,6 +90,27 @@ fn a_part_that_does_not_fit_takes_only_what_waits_for_it() {
 }
 
 #[test]
+fn a_send_for_a_step_that_is_taken_goes_alone() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = Host::start(&store, &script);
+    let answer = host.say("claims the guide").1.answer.unwrap();
+    assert!(answer.contains("A part of the work"), "{answer}");
+    assert_eq!(
+        host.goal().2,
+        Json::Int(2),
+        "the research and the good send"
+    );
+    let cards = host.open_cards();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(host.answer(&cards[0], "approve").status, 200);
+    script.with(|state| {
+        let sent: Vec<_> = state.sends.iter().map(|send| &*send.body).collect();
+        assert_eq!(sent, ["the guide"]);
+    });
+    eventually(|| host.goal() == ("done".into(), Json::Int(2), Json::Int(2)));
+}
+
+#[test]
 fn nothing_is_sent_for_a_rejected_corrected_or_unverified_request() {
     let (store, script) = (MemoryStore::default(), Script::default());
     let host = Host::start(&store, &script);
