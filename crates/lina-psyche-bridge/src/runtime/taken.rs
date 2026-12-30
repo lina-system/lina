@@ -73,17 +73,22 @@ pub(super) fn find(
             order.push(item.run);
             Run::default()
         });
-        run.read(item, &lost);
+        run.read(item, requests.get(&item.run).copied(), &lost);
     }
     let mut taken = Taken {
         lines: vec![],
         runs: HashSet::new(),
         last: None,
-        lost: Lost::of(entries, &requests, &lost),
+        lost: Lost::default(),
     };
+    for run in runs.values() {
+        run.stays.iter().for_each(|text| taken.lost.know(text));
+    }
     let mut mails = Phrases::default();
     for id in order {
         let run = &runs[&id];
+        // Only from here on the agent can repeat them.
+        run.lost.iter().for_each(|text| taken.lost.add(text));
         // A withdrawal that broke off can have taken some of its lines.
         let mut written = run.written.iter();
         let is_begun = written.any(|(item, parts)| {
@@ -110,6 +115,8 @@ pub(super) fn find(
                     of_worker(&start.child, &record, &mut taken.lines);
                 }
             }
+        } else {
+            run.texts.iter().for_each(|text| taken.lost.know(text));
         }
         // What was kept of a stopped reply belongs to that reply and not to the run it is told in.
         for (item, note) in &run.kept {
@@ -150,6 +157,9 @@ struct Run<'a> {
     was_given: bool,
     /// It was given messages of its own.
     has_messages: bool,
+    /// What the person or a source said in it that was taken away, and what stays.
+    lost: Vec<String>,
+    stays: Vec<String>,
     /// What the agent or one of its tools wrote, with the number of parts.
     written: Vec<(&'a Item, usize)>,
     /// Replies, results and what tools were called with.
@@ -161,16 +171,24 @@ struct Run<'a> {
 }
 
 impl<'a> Run<'a> {
-    fn read(&mut self, item: &'a Item, lost: impl Fn(&str) -> bool) {
+    fn read(&mut self, item: &'a Item, request: Option<&str>, lost: impl Fn(&str) -> bool) {
         let mut parts = parts(&item.event);
         match &item.event {
+            Entry::Words(message) => {
+                self.heard(message.text.clone(), request.is_some_and(&lost));
+                return;
+            }
             Entry::Note(name, note) if name == notes::NAME => {
                 if notes::is_kept(note) {
                     self.kept.push((item, note));
                     return;
                 }
-                self.was_given |= note.from.iter().any(|from| lost(&from.id));
-                self.has_messages |= notes::message_body(note).is_some();
+                let is_lost = note.from.iter().any(|from| lost(&from.id));
+                self.was_given |= is_lost;
+                if let Some(text) = notes::message_body(note) {
+                    self.has_messages = true;
+                    self.heard(text, is_lost);
+                }
                 if notes::is_of_agent(note) {
                     self.mails.push(notes::mail_text(note));
                     parts = 1;
@@ -196,48 +214,47 @@ impl<'a> Run<'a> {
         }
         self.written.push((item, parts));
     }
+
+    fn heard(&mut self, text: String, is_lost: bool) {
+        if is_lost {
+            self.lost.push(text);
+        } else {
+            self.stays.push(text);
+        }
+    }
 }
 
-/// The texts that were taken away, without what the person or another source says too.
+/// The texts that were taken away, as far as the conversation had them by then. What the person or
+/// another source says too, and what the agent said before by itself, does not count.
 #[derive(Default)]
 struct Lost {
     phrases: Phrases,
-    /// The words of each text.
-    words: Vec<HashSet<String>>,
-    /// The words of everything that stays.
-    known: HashSet<String>,
+    /// The words of each text, and those of them that tell where a short reply comes from.
+    words: Vec<(HashSet<String>, HashSet<String>)>,
+    known: Phrases,
+    known_words: HashSet<String>,
 }
 
 impl Lost {
-    fn of(entries: &Entries, requests: &HashMap<RunId, &str>, lost: impl Fn(&str) -> bool) -> Self {
-        let mut found = Self::default();
-        let mut stays = Phrases::default();
-        for item in &entries.items {
-            let (text, is_lost) = match &item.event {
-                Entry::Words(message) => {
-                    let request = requests.get(&item.run);
-                    (message.text.clone(), request.is_some_and(|id| lost(id)))
-                }
-                Entry::Note(name, note) if name == notes::NAME => {
-                    let Some(text) = notes::message_body(note) else {
-                        continue;
-                    };
-                    (text, note.from.iter().any(|from| lost(&from.id)))
-                }
-                _ => continue,
-            };
-            if is_lost {
-                found.phrases.add(&text);
-                found.words.push(words(&text).into_iter().collect());
-            } else if !entries.withdrawn.contains(&item.seq) {
-                stays.add(&text);
-                found.known.extend(words(&text));
-            }
-        }
-        found.phrases.0.retain(|phrase| !stays.0.contains(phrase));
+    fn know(&mut self, text: &str) {
+        self.known.add(text);
+        self.known_words.extend(words(text));
+    }
+
+    fn add(&mut self, text: &str) {
+        let mut phrases = Phrases::default();
+        phrases.add(text);
+        let new = phrases.0.into_iter();
+        let new = new.filter(|phrase| !self.known.0.contains(phrase));
+        self.phrases.0.extend(new);
+        let words: HashSet<_> = words(text).into_iter().collect();
         // Nothing in one or two words can be told from what anybody would say.
-        found.words.retain(|words| words.len() >= WORDS);
-        found
+        if words.len() >= WORDS {
+            let telling = words.iter().filter(|word| letters(word) >= TELLING);
+            let telling = telling.filter(|word| !self.known_words.contains(*word));
+            let telling = telling.cloned().collect();
+            self.words.push((words, telling));
+        }
     }
 
     fn is_quoted(&self, text: &str) -> bool {
@@ -248,12 +265,10 @@ impl Lost {
     fn is_echoed(&self, text: &str) -> bool {
         let mut said = words(text);
         said.retain(|word| !word.chars().all(char::is_numeric));
-        let tells = |word: &String| letters(word) >= TELLING && !self.known.contains(word);
-        said.iter().any(tells)
-            && self
-                .words
-                .iter()
-                .any(|lost| said.iter().all(|word| lost.contains(word)))
+        self.words.iter().any(|(lost, telling)| {
+            said.iter().all(|word| lost.contains(word))
+                && said.iter().any(|word| telling.contains(word))
+        })
     }
 }
 
@@ -327,12 +342,8 @@ mod tests {
 
     fn lost(text: &str, stays: &str) -> Lost {
         let mut lost = Lost::default();
-        lost.phrases.add(text);
-        lost.words.push(words(text).into_iter().collect());
-        let mut other = Phrases::default();
-        other.add(stays);
-        lost.phrases.0.retain(|phrase| !other.0.contains(phrase));
-        lost.known.extend(words(stays));
+        lost.know(stays);
+        lost.add(text);
         lost
     }
 
@@ -369,9 +380,8 @@ mod tests {
             ("fn main() {}", "Write `fn main() {}` first."),
         ] {
             let lost = lost(text, "");
-            // An echo is only asked of texts that have enough words.
-            let is_echoed = words(text).len() >= WORDS && lost.is_echoed(reply);
-            assert!(!lost.is_quoted(reply) && !is_echoed, "{text} in {reply}");
+            assert!(!lost.is_quoted(reply), "{text} in {reply}");
+            assert!(!lost.is_echoed(reply), "{text} in {reply}");
         }
     }
 

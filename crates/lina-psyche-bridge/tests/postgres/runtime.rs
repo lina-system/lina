@@ -899,3 +899,33 @@ fn a_message_of_a_reply_that_ended_before_it_was_told_ends_no_later_reply() {
         assert!(goes_on);
     });
 }
+
+#[test]
+fn words_that_the_agent_used_before_it_read_the_room_are_no_quote_of_it() {
+    const COMMAND: &str = "Run `cargo test --workspace --locked` from the root.";
+    const AGAIN: &str = "As I said, `cargo test --workspace --locked` does it.";
+    const QUOTE: &str = "Mina wrote that CI is green after the long night.";
+    let (test, model) = (TestDb::new(), Model::start());
+    let folder = tempfile::tempdir().unwrap();
+    let database = test.open();
+    let runtime = open(database.clone(), folder.path(), &model);
+    let mut messages = runtime.messages();
+    let body = "CI is green after the long night of cargo test --workspace --locked";
+    let sent = message("team", 1, None, body);
+    let room = Exclusion::Room(sent.room.clone());
+    messages.ingest(vec![sent], SystemTime::now()).unwrap();
+    let host = host(database, messages.clone(), runtime);
+    exchange(&host, &model, "how do I test it?", COMMAND, None);
+    exchange(&host, &model, "how is CI?", "Fine now.", Some("green"));
+    exchange(&host, &model, "how did I test it?", AGAIN, None);
+    exchange(&host, &model, "what was the news?", QUOTE, None);
+    messages.exclude(room).unwrap();
+    host.say("and now?");
+    let asked = model.talk().pop().unwrap();
+    for gone in ["Fine now.", QUOTE, "CI is green"] {
+        assert!(!asked.contains(gone), "{gone}: {asked}");
+    }
+    for stays in [COMMAND, AGAIN] {
+        assert!(asked.contains(stays), "{stays}: {asked}");
+    }
+}
