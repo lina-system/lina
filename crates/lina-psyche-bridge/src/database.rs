@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use lina_api::backend::{Fault, FaultKind, Uuid};
 use lina_channels::sdk::{MessageUid, RoomKey, SourceId};
+use lina_contract::hex::hex;
 use psys_seat_pg::{PostgresSeat, local_config};
 use psys_storage::products;
 use psys_storage::server::{self, Lease, Server};
@@ -222,22 +223,18 @@ pub(crate) fn shown_source(room: &RoomKey, request: Uuid) -> String {
     format!("{}{request}", shown_in(room))
 }
 
+/// The ids are in hex, because one may have any character, also the one that separates the parts.
 pub(crate) fn shown_in(room: &RoomKey) -> String {
-    let id = hex(room.room.as_str());
+    let id = hex(room.room.as_str().as_bytes());
     format!("{}{id}/", shown_from(&room.source))
 }
 
 pub(crate) fn shown_from(account: &SourceId) -> String {
-    format!("{SHOWN}{}/", hex(account.as_str()))
+    format!("{SHOWN}{}/", hex(account.as_str().as_bytes()))
 }
 
 pub(crate) const MESSAGE: &str = "lina:message/";
 pub(crate) const SHOWN: &str = "lina:shown/";
-
-/// An id may have any character, also the one that separates the parts.
-fn hex(id: &str) -> String {
-    id.bytes().map(|byte| format!("{byte:02x}")).collect()
-}
 
 pub(crate) fn report_source(report: Uuid) -> String {
     format!("{REPORT}{report}")

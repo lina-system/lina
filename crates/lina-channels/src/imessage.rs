@@ -2,13 +2,13 @@
 use std::io::BufRead;
 
 use crate::exclusion::ChannelExclusionPolicy;
-use crate::json::Json;
 use crate::message::{
     Attachment, Author, AuthorId, MessageDraft, NativeId, RoomId, RoomKey, SourceId,
 };
 use crate::plugin::{
     Collected, Line, Lines, PassStatus, PluginBatch, optional_text, present, text,
 };
+use lina_contract::json::Json;
 
 /// Seconds from the Unix epoch to 2001-01-01, where Apple's times start.
 const APPLE_EPOCH: i64 = 978_307_200;

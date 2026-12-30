@@ -2,11 +2,11 @@
 use std::io::BufRead;
 
 use crate::exclusion::ChannelExclusionPolicy;
-use crate::json::Json;
 use crate::message::{Author, AuthorId, MessageDraft, NativeId, RoomId, RoomKey, SourceId};
 use crate::plugin::{
     Collected, Line, Lines, PassStatus, PluginBatch, attachment, optional_text, present, text,
 };
+use lina_contract::json::Json;
 
 /// Reads Discord message objects, one per line, as the REST API returns them.
 ///

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
-//! The JSON that the app API reads and writes, without a dependency.
+//! The JSON of the app API and of collector lines, without a dependency.
 
 use std::fmt::{self, Write};
 
@@ -26,7 +26,7 @@ impl Json {
         )
     }
 
-    pub(crate) fn with(mut self, name: &str, value: impl Into<Json>) -> Self {
+    pub fn with(mut self, name: &str, value: impl Into<Json>) -> Self {
         if let Self::Object(fields) = &mut self {
             fields.push((name.to_owned(), value.into()));
         }

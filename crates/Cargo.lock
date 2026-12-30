@@ -1058,6 +1058,7 @@ version = "0.0.1"
 dependencies = [
  "lina-capture",
  "lina-channels",
+ "lina-contract",
  "lina-goals",
  "lina-identity",
  "lina-permissions",
@@ -1072,6 +1073,9 @@ version = "0.0.1"
 [[package]]
 name = "lina-channels"
 version = "0.0.1"
+dependencies = [
+ "lina-contract",
+]
 
 [[package]]
 name = "lina-contract"
@@ -1128,6 +1132,7 @@ version = "0.0.1"
 dependencies = [
  "lina-api",
  "lina-channels",
+ "lina-contract",
  "psys-cognition",
  "psys-contract",
  "psys-kit",

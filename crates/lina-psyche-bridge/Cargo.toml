@@ -24,6 +24,7 @@ psys-types = { git = "https://github.com/thisisjun786/psyche", rev = "8d85d6a1da
 
 lina-api = { path = "../lina-api" }
 lina-channels = { path = "../lina-channels" }
+lina-contract = { path = "../lina-contract" }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
