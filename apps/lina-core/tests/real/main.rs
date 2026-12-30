@@ -405,6 +405,51 @@ fn an_excluded_room_is_taken_back_from_the_conversation_at_once() {
 }
 
 #[test]
+fn replies_that_repeat_an_excluded_room_leave_the_conversation_with_it() {
+    let home = Home::new();
+    home.collect();
+    let core = home.up();
+    core.finds("harbour");
+    home.model.searches("harbour");
+    let quote = "Mina wrote: dinner at the old harbour.";
+    home.model.answers(Answer::Text(quote.into()));
+    core.say("where is dinner?");
+    home.model
+        .answers(Answer::Hang("So, dinner at the old harbour ".into()));
+    let running = core.begin(&home, "say it again", "the old harbour");
+    core.client.stop("lina", &running.message).unwrap();
+    running.end();
+
+    core.exclude("family");
+    assert!(!home.conversation().contains("old harbour"));
+    core.say("and now?");
+    let asked = home.model.talk().pop().unwrap();
+    assert!(!asked.contains("old harbour"), "{asked}");
+    assert!(asked.contains("where is dinner?"), "{asked}");
+    core.terminate();
+}
+
+#[test]
+fn a_room_that_the_settings_exclude_is_taken_back_before_the_core_is_ready() {
+    let home = Home::new();
+    home.collect();
+    let core = home.up();
+    core.finds("harbour");
+    home.model.searches("harbour");
+    let quote = "Mina wrote: dinner at the old harbour.";
+    home.model.answers(Answer::Text(quote.into()));
+    core.say("where is dinner?");
+    core.terminate();
+    assert!(home.conversation().contains("old harbour"));
+
+    let settings = fs::read_to_string(home.folder.join("lina.conf")).unwrap();
+    home.write("lina.conf", &format!("{settings}exclude_room = family\n"));
+    let core = home.up();
+    assert!(!home.conversation().contains("old harbour"));
+    core.terminate();
+}
+
+#[test]
 fn a_reply_ends_when_a_room_it_reads_is_excluded() {
     let home = Home::new();
     home.collect();
@@ -493,6 +538,7 @@ fn a_missing_part_is_named_and_nothing_else_starts_in_its_place() {
         for reason in reasons {
             assert!(error.contains(reason), "{reason}: {error}");
         }
+        error
     };
     let without = |section: &str| {
         let start = config.find(section).unwrap();
@@ -524,8 +570,14 @@ fn a_missing_part_is_named_and_nothing_else_starts_in_its_place() {
         &config.replace("program = psyche-worker", "program = no-worker"),
         &["there is no psyche-worker", "no-worker"],
     );
+    refused(
+        &format!("{config}[mail]\naccount_file = mail.json\ntrial = allow\n"),
+        &["trial"],
+    );
     home.worker("0.0.0");
-    refused(&config, &["not the psyche-worker of Psyche"]);
+    let error = refused(&config, &["not the psyche-worker of Psyche"]);
+    let folder = home.folder.file_name().unwrap().to_str().unwrap();
+    assert!(!error.contains(folder), "{error}");
     assert_eq!(home.model.state().calls.len(), 0);
 }
 

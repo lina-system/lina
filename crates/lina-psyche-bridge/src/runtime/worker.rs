@@ -20,24 +20,27 @@ const WAIT: Duration = Duration::from_secs(5);
 
 /// `work` is the folder of the tools and `private` one they must not reach.
 pub(super) fn check(program: &Path, work: &Path, private: &Path) -> Result<PathBuf, Fault> {
-    let named = program.display();
+    // Only the name, because errors must not show where the owner keeps things.
+    let named = program.file_name().unwrap_or_default().display();
     let install = format!(
         "install it with `cargo install --locked psys-tools@{PSYCHE_VERSION}`, or name the \
          program of that version"
     );
     let program = checked_worker(program, work, private).map_err(|unbound| {
         down(match unbound {
-            Unbound::Missing => format!("there is no psyche-worker at {named}; {install}"),
-            Unbound::NotExecutable => format!("the psyche-worker at {named} is not a program"),
-            Unbound::Exposed => {
-                format!("the psyche-worker at {named} is inside the folder its tools can change")
+            Unbound::Missing => {
+                format!("there is no psyche-worker {named} where the settings name it; {install}")
             }
-            Unbound::Io(error) => format!("cannot check the psyche-worker at {named}: {error}"),
+            Unbound::NotExecutable => format!("the psyche-worker {named} is not a program"),
+            Unbound::Exposed => {
+                format!("the psyche-worker {named} is inside the folder its tools can change")
+            }
+            Unbound::Io(error) => format!("cannot check the psyche-worker {named}: {error}"),
         })
     })?;
     if greeting(&program).as_deref() != Some(WORKER_HELLO) {
         return Err(down(format!(
-            "the program at {named} is not the psyche-worker of Psyche {PSYCHE_VERSION}; {install}"
+            "the program {named} is not the psyche-worker of Psyche {PSYCHE_VERSION}; {install}"
         )));
     }
     Ok(program)

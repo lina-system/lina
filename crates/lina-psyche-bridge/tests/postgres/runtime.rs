@@ -13,7 +13,7 @@ use lina_psyche_bridge::{
     Database, JournalStore, ModelSettings, PSYCHE_VERSION, PsycheRuntime, RuntimeSettings,
 };
 
-use crate::common::{Host, eventually};
+use crate::common::{Host, eventually, message_id};
 use crate::model::{self, Answer, KEY, Model};
 use crate::support::{Cut, Cutter, TestDb};
 
@@ -194,4 +194,50 @@ fn a_model_that_was_gone_answers_again_without_a_restart() {
     );
     let again = host.talk(Uuid::random().unwrap(), "hello?", Some(request));
     assert_eq!(again.answer.as_deref(), Some("Noted."), "{:?}", again.fault);
+}
+
+#[test]
+fn a_withdrawn_message_takes_what_was_kept_of_its_reply_but_not_the_next_message() {
+    let (test, model) = (TestDb::new(), Model::start());
+    let folder = tempfile::tempdir().unwrap();
+    let database = test.open();
+    let runtime = open(database.clone(), folder.path(), &model);
+    let first = host(database.clone(), runtime.messages(), runtime);
+    let id = Uuid::random().unwrap();
+    model.answers(Answer::Hang("The violet key opens ".into()));
+    thread::scope(|scope| {
+        let held = scope.spawn(|| first.talk(id, "which key was it?", None));
+        eventually(|| {
+            let history = first.client.history("lina").unwrap();
+            history.body.to_string().contains("violet")
+        });
+        first.client.stop("lina", &message_id(id)).unwrap();
+        held.join().unwrap();
+    });
+    first.say("My boat is called Marigold.");
+    assert!(model.talk().pop().unwrap().contains("violet"));
+
+    first.server.withdraw(id).unwrap();
+    let left = conversation(folder.path());
+    assert!(!left.contains("violet") && !left.contains("which key"));
+    assert!(left.contains("Marigold"));
+    first.say("and my boat?");
+    assert!(model.talk().pop().unwrap().contains("Marigold"));
+}
+
+#[test]
+fn a_withdrawn_message_takes_its_reply_out_of_the_conversation() {
+    let (test, model) = (TestDb::new(), Model::start());
+    let folder = tempfile::tempdir().unwrap();
+    let database = test.open();
+    let runtime = open(database.clone(), folder.path(), &model);
+    let host = host(database, runtime.messages(), runtime);
+    model.answers(Answer::Text(
+        "Then the colour you look for is ultraviolet.".into(),
+    ));
+    let (request, _) = host.say("guess my secret");
+    host.server.withdraw(request).unwrap();
+    assert!(!conversation(folder.path()).contains("ultraviolet"));
+    assert_eq!(host.say("hello").1.answer.as_deref(), Some("Noted."));
+    assert!(!model.talk().pop().unwrap().contains("ultraviolet"));
 }

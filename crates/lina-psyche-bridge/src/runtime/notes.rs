@@ -65,20 +65,13 @@ pub(super) fn utc(seconds: i64) -> String {
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02} UTC")
 }
 
-/// Ties the message to its request, so the one can be found from the other after a restart.
-/// `shown` is what the reply before it was given, which its text can repeat.
-pub(super) fn arrival(ask: &Ask, shown: Vec<String>, now: i64) -> Note {
-    let mut from = vec![request_source(ask.request_id)];
+/// Ties the message to its request, so the one can be found from the other after a restart. Its
+/// only source is the request, so that it stays when anything else is withdrawn.
+pub(super) fn arrival(ask: &Ask, now: i64) -> Note {
     let mut text = format!("[LINA] The message above arrived at {}.", utc(now));
     match ask.earlier.last() {
         Some(last) if last.stopped => {
-            let kept = last.answer.as_deref().unwrap_or_default();
-            text.push_str(&format!(
-                " The person stopped your previous reply. They saw only this part of it: {}",
-                clip(kept, ONE_MESSAGE)
-            ));
-            from.push(request_source(last.request_id));
-            from.extend(shown);
+            text.push_str(" The person stopped your previous reply and saw at most a part of it.");
         }
         Some(last) if last.answer.is_none() => {
             text.push_str(
@@ -93,7 +86,20 @@ pub(super) fn arrival(ask: &Ask, shown: Vec<String>, now: i64) -> Note {
             clip(&goal.request, 500)
         ));
     }
-    note(text, from)
+    note(text, vec![request_source(ask.request_id)])
+}
+
+/// What the person saw of the reply that they stopped. It can repeat its question and everything
+/// in `given`, so it falls with them.
+pub(super) fn kept(ask: &Ask, given: &[String]) -> Option<Note> {
+    let last = ask.earlier.last().filter(|last| last.stopped)?;
+    let text = clip(last.answer.as_deref()?, ONE_MESSAGE);
+    let mut from = vec![request_source(last.request_id)];
+    from.extend_from_slice(given);
+    Some(note(
+        format!("[LINA] They saw this part of it: {text}"),
+        from,
+    ))
 }
 
 /// What came of earlier work. Each report is given once.
@@ -168,6 +174,15 @@ pub(super) fn message_text(message: &ChannelMessage) -> String {
         utc(message.timestamp_us.div_euclid(1_000_000)),
         version.unwrap_or_default()
     )
+}
+
+/// What somebody else wrote in a note of LINA, without what the program put around it.
+pub(super) fn content(note: &str) -> String {
+    let message = note.find('{').and_then(|at| {
+        let message: serde_json::Value = serde_json::from_str(&note[at..]).ok()?;
+        message["text"].as_str().map(str::to_owned)
+    });
+    message.unwrap_or_else(|| note.to_owned())
 }
 
 pub(super) fn clip(text: &str, most: usize) -> String {

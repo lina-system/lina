@@ -212,7 +212,7 @@ pub(crate) fn request_source(request: Uuid) -> String {
 }
 
 pub(crate) fn message_source(message: &MessageUid) -> String {
-    format!("lina:message/{message}")
+    format!("{MESSAGE}{message}")
 }
 
 /// What one reply was given from one room. It is withdrawn when the owner excludes the room, and
@@ -230,6 +230,7 @@ pub(crate) fn shown_from(account: &SourceId) -> String {
     format!("{SHOWN}{}/", hex(account.as_str()))
 }
 
+pub(crate) const MESSAGE: &str = "lina:message/";
 pub(crate) const SHOWN: &str = "lina:shown/";
 
 /// An id may have any character, also the one that separates the parts.

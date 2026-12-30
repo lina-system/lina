@@ -287,3 +287,79 @@ fn nothing_is_withdrawn_while_an_approved_message_goes_out() {
     });
     host.server.withdraw(request).unwrap();
 }
+
+/// Leaves a message without an end and starts again after its time is over.
+fn cut_off(store: &MemoryStore, script: &Script, between: impl FnOnce(Uuid)) -> Host {
+    let limit = Duration::from_millis(400);
+    let config = Config {
+        reply_limit: limit,
+        ..Config::default()
+    };
+    let host = Host::open(store.clone(), script, config);
+    eventually(|| host.get("/health/ready").status == 200);
+    let id = Uuid::random().unwrap();
+    let client = host.client.clone();
+    let said = thread::spawn(move || {
+        let _ = client.talk("lina", &id.to_string(), "hold", None, |_, _| {});
+    });
+    script.until(|state| state.running == 1);
+    drop(host);
+    said.join().unwrap();
+    thread::sleep(limit);
+    between(id);
+    script.with(|state| state.recovered = Some("the whole answer".into()));
+    Host::start(store, script)
+}
+
+#[test]
+fn an_answer_that_is_recovered_after_its_time_was_over_does_not_block_the_next_start() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = cut_off(&store, &script, |_| {});
+    assert_eq!(host.answers(), ["the whole answer"]);
+    drop(host);
+    let host = Host::start(&store, &script);
+    assert_eq!(host.answers(), ["the whole answer"]);
+}
+
+#[test]
+fn no_answer_is_recovered_for_a_withdrawn_request() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = cut_off(&store, &script, |request| store.withdraw(request));
+    let history = host.history();
+    assert!(
+        !format!("{history:?}").contains("the whole answer"),
+        "{history:?}"
+    );
+}
+
+#[test]
+fn a_stop_that_may_not_have_ended_everything_is_not_shown_as_done() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = Host::start(&store, &script);
+    let id = Uuid::random().unwrap();
+    let mut events = vec![];
+    thread::scope(|scope| {
+        let said = scope.spawn(|| {
+            let mut events = vec![];
+            let talk = |event: &str, data: &lina_api::json::Json| {
+                events.push((event.to_owned(), data.to_string()));
+            };
+            let sent = host
+                .client
+                .talk("lina", &id.to_string(), "survives", None, talk);
+            sent.unwrap();
+            events
+        });
+        script.until(|state| state.running == 1);
+        host.client.stop("lina", &message_id(id)).unwrap();
+        events = said.join().unwrap();
+    });
+    assert!(
+        events.iter().all(|(event, _)| event != "run.cancelled"),
+        "{events:?}"
+    );
+    let unknown =
+        |(event, data): &(String, String)| event == "error" && data.contains("outcome_unknown");
+    assert!(events.iter().any(unknown), "{events:?}");
+    assert!(host.say("hello").1.answer.is_some());
+}

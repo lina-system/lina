@@ -10,6 +10,7 @@ mod calls;
 mod notes;
 mod partial;
 mod session;
+mod taken;
 mod worker;
 
 use std::fs::DirBuilder;
@@ -32,12 +33,13 @@ use psys_outlets::run::Host;
 use psys_outlets::thinking::{EFFORTS, Protocol};
 use psys_runtime::host::private::PrivateHost;
 use psys_runtime::{EventKind, Stopped};
-use psys_types::{At, Cancel, Delivery, Owner, SessionKey};
+use psys_types::{At, Cancel, Delivery, Owner, RunId, SessionKey};
 use serde_json::Value;
 use tokio::runtime::{Builder, Runtime};
 
 use crate::database::{
-    Database, SourceState, down, message_source, report_source, shown_from, shown_in, shown_source,
+    Database, SourceState, down, message_source, report_source, request_source, shown_from,
+    shown_in, shown_source,
 };
 use crate::{MessageStore, PRODUCT_ID};
 use calls::Question;
@@ -90,6 +92,8 @@ struct Shown {
     replying: bool,
     /// Something it reads was withdrawn, so the reply must not go on.
     revoked: bool,
+    /// Something was withdrawn since the last reply began, whose text can still repeat it.
+    tainted: bool,
 }
 
 struct Inner {
@@ -136,6 +140,13 @@ fn seconds() -> i64 {
 
 fn stopped() -> Fault {
     Fault::new(FaultKind::Refused, "the reply was stopped")
+}
+
+fn revoked() -> Fault {
+    Fault::new(
+        FaultKind::Refused,
+        "messages that this reply was reading were taken away; ask again without them",
+    )
 }
 
 fn private_folder(path: &Path) -> Result<PathBuf, Fault> {
@@ -257,12 +268,7 @@ impl Inner {
             self.runtime.block_on(session.close());
         }
         if session.is_none() {
-            let opened = Session::open(self)?;
-            self.live
-                .lock()
-                .expect("live session")
-                .replace(opened.live.clone());
-            *session = Some(opened);
+            *session = Some(Session::open(self)?);
         }
         Ok(session.as_mut().expect("a session"))
     }
@@ -278,13 +284,55 @@ impl Inner {
                 .cloned()
                 .collect();
             shown.revoked |= shown.replying && !covered.is_empty();
+            shown.tainted |= !covered.is_empty();
             covered
         };
+        if sources.is_empty() {
+            return Ok(());
+        }
+        // Before the messages, because their text tells what repeats them.
+        self.forget_replies(
+            |_| false,
+            |source| sources.iter().any(|gone| gone == source),
+        )?;
         for source in sources {
             self.forget(&source)?;
             self.shown().given.retain(|given| *given != source);
         }
         Ok(())
+    }
+
+    /// Takes the replies out of the conversation that [`taken::replies`] finds. Without an open
+    /// conversation the next opening does it.
+    fn forget_replies(
+        &self,
+        whole: impl Fn(RunId) -> bool,
+        lost: impl Fn(&str) -> bool,
+    ) -> Result<(), Fault> {
+        let Some(live) = self.live.lock().expect("live session").clone() else {
+            return Ok(());
+        };
+        let Some(entries) = session::read(self)? else {
+            return Ok(());
+        };
+        for source in taken::replies(&self.key, &entries, whole, lost) {
+            match self.runtime.block_on(live.forget(source)) {
+                Ok(()) => {}
+                Err(psys_runtime::Error::Closed) => return Ok(()),
+                Err(error) => return Err(session::fault(&live, &error)),
+            }
+        }
+        Ok(())
+    }
+
+    fn forget_reply_to(&self, request: Uuid) -> Result<(), Fault> {
+        let Some(entries) = session::read(self)? else {
+            return Ok(());
+        };
+        let source = request_source(request);
+        let requests = session::requests(&entries);
+        let of_request = |run: RunId| requests.get(&run).is_some_and(|id| *id == source);
+        self.forget_replies(of_request, |_| false)
     }
 
     /// First on the seat, where it holds from then on also without an open conversation.
@@ -388,10 +436,7 @@ impl Inner {
 
     fn not_revoked(&self) -> Result<(), Fault> {
         if self.shown().revoked {
-            return Err(Fault::new(
-                FaultKind::Refused,
-                "messages that this reply was reading were taken away; ask again without them",
-            ));
+            return Err(revoked());
         }
         Ok(())
     }
@@ -400,13 +445,13 @@ impl Inner {
         let mut slot = self.session.lock().expect("session");
         let session = self.ready(&mut slot)?;
         let now = seconds();
-        let before = ask.earlier.last().map(|last| last.request_id.to_string());
-        let earlier = before.map_or(vec![], |request| {
+        let mut added = vec![notes::arrival(ask, now)];
+        {
             let shown = self.shown();
-            let given = shown.given.iter().filter(|given| given.ends_with(&request));
-            given.cloned().collect()
-        });
-        let mut added = vec![notes::arrival(ask, earlier, now)];
+            if !shown.tainted {
+                added.extend(notes::kept(ask, &shown.given));
+            }
+        }
         let reports = ask.reports.iter();
         let reports: Vec<_> = reports
             .filter(|report| !session.told.contains(&report_source(report.id)))
@@ -436,9 +481,16 @@ impl Inner {
             added.push(notes::plan(ask.request_id, read.told.clone()));
             mails = Some(read).filter(|mails| !mails.drafts.is_empty());
         }
-        self.not_revoked()?;
         if stop.is_set() {
             return Err(stopped());
+        }
+        {
+            let mut shown = self.shown();
+            if shown.revoked {
+                return Err(revoked());
+            }
+            // From here on the last reply is this one.
+            shown.tainted = false;
         }
         session.notes.set(added);
         let text = self.say(session, &ask.text, log, stop)?;
@@ -605,7 +657,15 @@ impl RuntimeBackend for PsycheRuntime {
         let reply = self.0.converse(ask, log, stop);
         // Until here an exclusion has to stop the reply. After it, forgetting is enough.
         self.0.shown().replying = false;
-        self.0.not_revoked()?;
+        if let Err(revoked) = self.0.not_revoked() {
+            // It can have ended just before, with a text that nobody gets.
+            self.0.forget_reply_to(ask.request_id)?;
+            // What may still run counts more than why.
+            return Err(match reply {
+                Err(fault) if fault.kind == FaultKind::OutcomeUnknown => fault,
+                _ => revoked,
+            });
+        }
         reply
     }
 
@@ -644,7 +704,10 @@ impl Messages {
             // Which replies read this message is not kept, so any running one ends.
             let mut shown = self.0.0.shown();
             shown.revoked |= shown.replying;
+            shown.tainted = true;
         }
+        let source = message_source(message);
+        self.0.0.forget_replies(|_| false, |lost| lost == source)?;
         self.0.0.forget(&message_source(message))
     }
 }

@@ -40,6 +40,8 @@ pub struct State {
     pub starts: usize,
     pub hold_shut: bool,
     pub send_shut: bool,
+    /// The reply that the runtime still has from before a restart.
+    pub recovered: Option<String>,
 }
 
 /// Clones share the state, so it outlives a server.
@@ -79,6 +81,10 @@ impl RuntimeBackend for Script {
         self.with(|state| state.starts += 1);
         self.until(|state| !state.start_shut);
         Ok(())
+    }
+
+    fn recover(&self, _: Uuid) -> Result<Option<Reply>, Fault> {
+        Ok(self.with(|state| state.recovered.clone()).map(Reply::Text))
     }
 
     fn search(&self, ask: &Ask, _: &Stop) -> Result<Option<SearchQuery>, Fault> {
@@ -145,6 +151,11 @@ impl Script {
                 while !stop.wait(Duration::from_secs(1)) {}
                 self.until(|state| !state.hold_shut);
                 Ok(Reply::Text("too late".into()))
+            }
+            "survives" => {
+                log.write(1, "a part")?;
+                while !stop.wait(Duration::from_secs(1)) {}
+                Err(fault(FaultKind::OutcomeUnknown))
             }
             "replay" => {
                 for _ in 0..2 {

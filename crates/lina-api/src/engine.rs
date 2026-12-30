@@ -133,6 +133,8 @@ pub(crate) struct Turn {
     started: bool,
     /// Nothing runs for it any more.
     pub(crate) over: bool,
+    /// It was stopped or replaced, but the runtime could not tell whether everything has ended.
+    unsure: Option<Fault>,
 }
 
 pub(crate) struct GoalRow {
@@ -607,6 +609,7 @@ impl Core {
             withdrawn: false,
             id,
             started: false,
+            unsure: None,
             over: false,
         });
         self.talk_changed(at);
@@ -1545,7 +1548,11 @@ impl Engine {
                 // A failure is kept in the phase, which every reader sees.
                 let _ = core.end_turn(turn, outcome, at);
             } else {
-                // Stopped or replaced before. Only now has everything under it ended.
+                // Stopped or replaced before. Only now has everything under it ended, if the
+                // runtime can tell.
+                core.turns[turn].unsure = result
+                    .err()
+                    .filter(|fault| fault.kind == FaultKind::OutcomeUnknown);
                 core.talk_changed(now());
             }
             self.changed.notify_all();
@@ -1810,15 +1817,26 @@ impl Engine {
         if let Some(last) = core.turns.len().checked_sub(1)
             && core.pending(last)
         {
-            let request = core.turns[last].request;
+            let TurnState::Pending { deadline } = core.thread.turns()[last].state else {
+                unreachable!("the last turn is pending")
+            };
+            let (request, withdrawn) = (core.turns[last].request, core.turns[last].withdrawn);
             drop(core);
-            let recovered = guarded(|| self.runtime.recover(request));
+            let recovered = match withdrawn {
+                true => Ok(None),
+                false => guarded(|| self.runtime.recover(request)),
+            };
             core = self.core();
             let outcome = match recovered {
                 Ok(Some(reply)) if check(&core, last, &reply).is_ok() => Outcome::Reply(reply),
                 _ => Outcome::Interrupted,
             };
-            core.end_turn(last, outcome, now())?;
+            // A recovered reply had ended in time. Only its entry comes late.
+            let at = match outcome {
+                Outcome::Reply(_) => now().min(deadline.saturating_sub(1)),
+                _ => now(),
+            };
+            core.end_turn(last, outcome, at)?;
         }
         for card in 0..core.cards.len() {
             if core.cards[card].state == CardState::Sending {
@@ -2128,7 +2146,11 @@ impl Core {
                 "ended_early",
                 Fault::new(FaultKind::Transient, "the reply took too long"),
             ),
-            _ => match &self.turns[turn].failure {
+            _ => match self.turns[turn]
+                .failure
+                .as_ref()
+                .or(self.turns[turn].unsure.as_ref())
+            {
                 Some(fault) => End::Failed(cause(fault.kind), fault.clone()),
                 None => End::Cancelled,
             },

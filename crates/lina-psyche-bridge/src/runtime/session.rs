@@ -22,7 +22,7 @@ use tokio::time::timeout;
 
 use super::notes::{self, Notes};
 use super::{Inner, calls};
-use crate::database::{REPORT, SHOWN, down, request_source};
+use crate::database::{MESSAGE, REPORT, SHOWN, down, request_source};
 use lina_channels::sdk::ChannelStore;
 
 /// One attempt of the model. LINA's own limit for a reply is above it.
@@ -62,7 +62,7 @@ pub(super) fn sessions(inner: &Inner) -> Sessions {
         .with_hidden(inner.settings.model.secret().into_iter().collect())
 }
 
-fn read(inner: &Inner) -> Result<Option<Entries>, Fault> {
+pub(super) fn read(inner: &Inner) -> Result<Option<Entries>, Fault> {
     let sessions = sessions(inner);
     match sessions.entries(&inner.key) {
         Ok(entries) => Ok(Some(entries).filter(|entries| !entries.items.is_empty())),
@@ -75,7 +75,7 @@ fn read(inner: &Inner) -> Result<Option<Entries>, Fault> {
 
 /// The run of each request. The first note of a run names its own request first, and later ones
 /// can name others.
-fn requests(entries: &Entries) -> HashMap<RunId, &str> {
+pub(super) fn requests(entries: &Entries) -> HashMap<RunId, &str> {
     let mut requests = HashMap::new();
     for item in &entries.items {
         if let Entry::Note(name, note) = &item.event
@@ -141,6 +141,11 @@ fn opening(inner: &Inner, recorded: Option<&Entries>) -> Result<Opening, Fault> 
         }
     }
     opening.ok_or_else(broken)
+}
+
+/// Whether the source is a message of somebody else, or that it was given.
+fn is_message(source: &str) -> bool {
+    source.starts_with(SHOWN) || source.starts_with(MESSAGE)
 }
 
 fn broken() -> Fault {
@@ -296,9 +301,16 @@ impl Session {
                 Arc::new(|text: &str| eprintln!("lina-core: {text}")),
             ),
         };
+        // From here on an exclusion reaches the conversation, also while it settles.
+        inner
+            .live
+            .lock()
+            .expect("live session")
+            .replace(live.clone());
         if how == How::Resume
             && let Err(fault) = session.settle(inner, &opening)
         {
+            inner.live.lock().expect("live session").take();
             // The next try needs the writer.
             runtime.block_on(session.close());
             return Err(fault);
@@ -362,20 +374,32 @@ impl Session {
             }
         }
         // Known before the exclusions are read, so that one which comes now finds them.
-        inner.shown().given = given.iter().cloned().collect();
+        {
+            let mut shown = inner.shown();
+            shown.given = given.into_iter().collect();
+            let mut last = entries.items.iter().rev();
+            let last = last.find_map(|item| match &item.event {
+                Entry::Withdrawn { .. } => Some(true),
+                Entry::Words(_) => Some(false),
+                _ => None,
+            });
+            shown.tainted |= last == Some(true);
+        }
         let policy = inner.messages().exclusions()?;
         for exclusion in policy.exclusions() {
             inner.take_back(&exclusion)?;
         }
+        // What was withdrawn while no conversation was open.
+        inner.forget_replies(|_| false, |id| is_message(id) && withdrawn.contains(id))?;
 
         // The message is a line of the session itself and does not fall with its request.
         let requests = requests(&entries);
+        let of_withdrawn = |run: RunId| requests.get(&run).is_some_and(|id| withdrawn.contains(id));
+        inner.forget_replies(of_withdrawn, |_| false)?;
         let forgotten = entries.items.iter().filter(|item| {
             matches!(item.event, Entry::Words(_))
                 && !entries.withdrawn.contains(&item.seq)
-                && requests
-                    .get(&item.run)
-                    .is_some_and(|id| withdrawn.contains(id))
+                && of_withdrawn(item.run)
         });
         for item in forgotten {
             let source = forget::user_source(&inner.key, &entries, item.seq).map_err(asked)?;

@@ -389,11 +389,12 @@ fn is_offset(text: &str) -> bool {
 
 /// The path of the account file.
 fn mail(section: &Section, demo: bool) -> Result<PathBuf, String> {
-    section.expect(&["account_file", "trial"])?;
     if !demo {
-        // The core remembers what it sent, so it takes the same file without a trial.
+        // The core remembers what it sent, so it needs no trial.
+        section.expect(&["account_file"])?;
         return section.path("account_file");
     }
+    section.expect(&["account_file", "trial"])?;
     let (line, wrong) = match section.get("trial") {
         Some(trial) if trial.value == "allow" => return section.path("account_file"),
         Some(trial) => (trial.line, "trial can only be allow"),
