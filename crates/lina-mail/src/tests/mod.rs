@@ -482,5 +482,4 @@ fn an_account_file_that_others_can_reach_or_that_is_damaged_is_refused_without_s
     }
     let account = open(&good).unwrap();
     assert_eq!(format!("{account:?}"), format!("MailAccount({OWNER})"));
-    assert_eq!(account.secrets(), [PASSWORD, "abcd\"efgh\"ijkl"]);
 }

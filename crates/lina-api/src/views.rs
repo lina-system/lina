@@ -8,7 +8,6 @@ use crate::digest::hex;
 use crate::engine::{Card, CardState, Core, GoalRow, Lookup, Turn, cause};
 use crate::ids::Uuid;
 use crate::json::Json;
-use crate::mask::Pieces;
 use crate::telegram::Origin;
 
 fn seconds(at: u64) -> Json {
@@ -112,10 +111,9 @@ impl Core {
             && self.pending(*running)
         {
             let turn = &self.turns[*running];
-            let written = Pieces::default().push(&self.config.secrets, &turn.deltas.concat());
             let partial = Json::object([
                 ("id", self.reply_id(turn).into()),
-                ("content", written.unwrap_or_default().into()),
+                ("content", turn.deltas.concat().into()),
             ]);
             view = view.with("reply", vec![partial]);
         }

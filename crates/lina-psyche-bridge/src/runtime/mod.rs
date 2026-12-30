@@ -22,7 +22,6 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use lina_api::Secrets;
 use lina_api::backend::*;
 use lina_channels::sdk::{
     ChannelExclusionPolicy, Exclusion, IngestReport, MessageUid, Page, PassCode, PluginBatch,
@@ -51,6 +50,8 @@ use calls::{Mails, Question};
 use partial::{Partial, Reader};
 use session::Session;
 
+/// The marks that Psyche leaves where it took something out of an answer.
+const CHANGED: [&str; 3] = [WITHDRAWN, "«redacted", "[REDACTED"];
 /// How long a piece of a reply waits before it is stored, and a stop before it is seen.
 const TICK: Duration = Duration::from_millis(100);
 /// How many exchanges a question beside the conversation sees, and how much of each line.
@@ -84,8 +85,6 @@ pub struct RuntimeSettings {
     pub model: ModelSettings,
     /// The account approved mails go out from. Without one no mail is prepared.
     pub mail: Option<AccountId>,
-    /// What no draft may hold, because the owner could not see it on the card.
-    pub secrets: Secrets,
 }
 
 /// What a reply was given from messengers, for an exclusion that comes from another thread.
@@ -579,8 +578,14 @@ impl Inner {
                 found.as_ref(),
                 now,
             );
-            let answer = self.ask(question, &|| self.may_go_on(stop))?;
-            let read = calls::read_mails(&answer, ask, account, &self.settings.secrets);
+            let read = match self.ask(question, &|| self.may_go_on(stop)) {
+                Ok(answer) => calls::read_mails(&answer, ask, account),
+                // The reply goes on without the mails and says so.
+                Err(fault) if fault.kind == FaultKind::Refused && self.may_go_on(stop).is_ok() => {
+                    Mails::nothing(&format!("They could not be written: {}.", fault.message))
+                }
+                Err(fault) => return Err(fault),
+            };
             added.push(notes::mail(ask.request_id, &read.told));
             mails = Some(read).filter(|mails| !mails.drafts.is_empty());
         }
@@ -668,9 +673,11 @@ impl Inner {
                         };
                         // The reply counts as it ended, also if its last piece was not stored.
                         let _ = write(&mut reader);
-                        // Psyche takes a short answer such as "Yes." for a copy of a withdrawn one.
+                        // Psyche takes a short answer such as "Yes." for a copy of a withdrawn one,
+                        // and masks what looks like a secret. The owner reads what the model wrote.
                         let whole = self.partial.last();
-                        return Ok(if answer.contains(WITHDRAWN) && !whole.is_empty() {
+                        let changed = CHANGED.iter().any(|mark| answer.contains(mark));
+                        return Ok(if changed && !whole.is_empty() {
                             whole
                         } else {
                             answer
