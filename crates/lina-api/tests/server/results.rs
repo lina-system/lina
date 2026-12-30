@@ -79,6 +79,41 @@ fn a_reported_success_alone_never_completes_a_goal() {
 }
 
 #[test]
+fn research_completes_its_goal_only_when_its_sources_are_verified() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = Host::start(&store, &script);
+    let shown = |state: &str, verified| (state.to_owned(), Json::Int(verified), Json::Int(1));
+    script.with(|state| state.proofs = [Ok(Evidence::Missing)].into());
+    host.say("research https://a.example/ it opens at nine");
+    eventually(|| host.goal() == shown("stuck", 0));
+    script.with(|state| {
+        assert_eq!(state.judged, 0, "there is nothing to judge");
+        let [StepResult::Research(research)] = &state.checked[0].results[..] else {
+            panic!("one research");
+        };
+        assert_eq!(research.sources, ["https://a.example/"]);
+        assert_eq!(research.report, "it opens at nine");
+    });
+    host.say("research https://b.example/ it closes at six");
+    eventually(|| host.goal() == shown("done", 1));
+    drop(host);
+    let host = Host::start(&store, &script);
+    let states: Vec<_> = host.goals().into_iter().map(|(_, state)| state).collect();
+    assert_eq!(states, ["done", "stuck"]);
+}
+
+#[test]
+fn the_receipt_of_a_mail_does_not_prove_the_research_behind_it() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    script.with(|state| state.proofs = [Ok(Evidence::Missing)].into());
+    let host = Host::start(&store, &script);
+    host.say("tell it opens at nine");
+    host.answer(&host.open_cards()[0], "approve");
+    eventually(|| host.goal().0 == "stuck");
+    script.with(|state| assert_eq!((state.checked.len(), state.judged), (1, 0)));
+}
+
+#[test]
 fn a_corrected_goal_does_not_wait_for_the_retry_of_its_old_result() {
     let (store, script) = (MemoryStore::default(), Script::default());
     let failed = || Err(fault(FaultKind::Transient));

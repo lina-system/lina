@@ -343,6 +343,11 @@ pub(super) fn judgment(work: &Finished) -> Question {
                 report,
                 ..
             } => json!({ "tool": tool, "asked": brief, "report": report }),
+            StepResult::Research(research) => json!({
+                "asked": research.brief,
+                "report": research.report,
+                "pages_read": research.sources,
+            }),
             StepResult::Send {
                 target,
                 subject,

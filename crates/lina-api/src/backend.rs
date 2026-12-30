@@ -413,6 +413,31 @@ pub enum Reply {
         sends: Vec<MailDraft>,
         jobs: Vec<JobDraft>,
     },
+    /// The agent looked something up while it wrote the reply. It opens a goal like
+    /// [`Reply::Mail`], in which the step of the research has already reported. The goal is only
+    /// done once [`RuntimeBackend::verify`] confirms the sources.
+    Researched {
+        text: String,
+        revises: Option<Uuid>,
+        steps: Vec<Step>,
+        sends: Vec<MailDraft>,
+        research: Research,
+    },
+}
+
+/// What workers of the agent found out for one reply. They change nothing outside.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Research {
+    pub step: StepId,
+    /// The names under which the runtime keeps the records of the workers.
+    pub workers: Vec<String>,
+    /// What they were asked.
+    pub brief: String,
+    /// What they say came of it. It proves nothing by itself.
+    pub report: String,
+    /// The addresses that they read, from the records and not from the report. It is empty when
+    /// one of them read none.
+    pub sources: Vec<String>,
 }
 
 /// The work of a reply that is more than text.
@@ -422,12 +447,16 @@ pub(crate) struct Plan {
     pub(crate) steps: Vec<Step>,
     pub(crate) sends: Vec<MailDraft>,
     pub(crate) jobs: Vec<JobDraft>,
+    pub(crate) research: Option<Research>,
 }
 
 impl Reply {
     pub fn text(&self) -> &str {
         match self {
-            Self::Text(text) | Self::Goal { text, .. } | Self::Mail { text, .. } => text,
+            Self::Text(text)
+            | Self::Goal { text, .. }
+            | Self::Mail { text, .. }
+            | Self::Researched { text, .. } => text,
         }
     }
 
@@ -453,6 +482,11 @@ impl Reply {
                 body: WITHDRAWN.into(),
             }
         };
+        let mail = |mail: &mut MailDraft| {
+            send(&mut mail.send);
+            mail.subject.clear();
+            mail.attachments.clear();
+        };
         let (text, steps, jobs) = match self {
             Self::Text(text) => {
                 *text = WITHDRAWN.into();
@@ -475,12 +509,25 @@ impl Reply {
                 jobs,
                 ..
             } => {
-                for mail in sends {
-                    send(&mut mail.send);
-                    mail.subject.clear();
-                    mail.attachments.clear();
-                }
+                sends.iter_mut().for_each(mail);
                 (text, steps, jobs)
+            }
+            Self::Researched {
+                text,
+                steps,
+                sends,
+                research,
+                ..
+            } => {
+                sends.iter_mut().for_each(mail);
+                *research = Research {
+                    step: research.step,
+                    workers: vec![],
+                    brief: WITHDRAWN.into(),
+                    report: WITHDRAWN.into(),
+                    sources: vec![],
+                };
+                (text, steps, &mut vec![])
             }
         };
         *text = WITHDRAWN.into();
@@ -492,7 +539,7 @@ impl Reply {
     }
 
     pub(crate) fn into_plan(self) -> Option<Plan> {
-        let (revises, steps, sends, jobs) = match self {
+        let (revises, steps, sends, jobs, research) = match self {
             Self::Text(_) => return None,
             Self::Goal {
                 revises,
@@ -502,7 +549,7 @@ impl Reply {
                 ..
             } => {
                 let sends = sends.into_iter().map(MailDraft::from).collect();
-                (revises, steps, sends, jobs)
+                (revises, steps, sends, jobs, None)
             }
             Self::Mail {
                 revises,
@@ -510,13 +557,21 @@ impl Reply {
                 sends,
                 jobs,
                 ..
-            } => (revises, steps, sends, jobs),
+            } => (revises, steps, sends, jobs, None),
+            Self::Researched {
+                revises,
+                steps,
+                sends,
+                research,
+                ..
+            } => (revises, steps, sends, vec![], Some(research)),
         };
         Some(Plan {
             revises,
             steps,
             sends,
             jobs,
+            research,
         })
     }
 }
@@ -685,6 +740,7 @@ pub enum StepResult {
         /// SHA-256 of the report as the node sent it under its claim.
         digest: [u8; 32],
     },
+    Research(Research),
     /// The receiver confirmed it.
     Send {
         step: StepId,

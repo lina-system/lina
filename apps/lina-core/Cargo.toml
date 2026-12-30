@@ -17,6 +17,8 @@ signal-hook = { version = "0.4.7", default-features = false }
 [features]
 # Tests that need a PostgreSQL 18. `tests/real/main.rs` says how to run them.
 postgres-tests = []
+# One more of them, which reads a public page over the internet.
+web-tests = ["postgres-tests"]
 
 [[test]]
 name = "real"

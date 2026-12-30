@@ -246,6 +246,50 @@ impl Script {
                     }],
                 })
             }
+            // Has the research done before the reply ends. The address is the first word.
+            "research" => {
+                let (source, report) = rest.split_once(' ').unwrap_or((rest, ""));
+                Ok(Reply::Researched {
+                    text: report.into(),
+                    revises: ask.corrected.first().map(|corrected| corrected.goal),
+                    steps: vec![Step::new(1)],
+                    sends: vec![],
+                    research: Research {
+                        step: 1,
+                        workers: vec!["child".into()],
+                        brief: "look it up".into(),
+                        report: report.into(),
+                        sources: vec![source.into()],
+                    },
+                })
+            }
+            // Looks it up and asks to send what it found.
+            "tell" => {
+                let mut send = Step::new(2);
+                send.after.push(1);
+                Ok(Reply::Researched {
+                    text: "I need your approval.".into(),
+                    revises: None,
+                    steps: vec![Step::new(1), send],
+                    sends: vec![
+                        SendDraft {
+                            step: 2,
+                            account: AccountId::new("owner@").unwrap(),
+                            target: TargetId::new("mail").unwrap(),
+                            recipient: RecipientId::new("team").unwrap(),
+                            body: rest.into(),
+                        }
+                        .into(),
+                    ],
+                    research: Research {
+                        step: 1,
+                        workers: vec!["child".into()],
+                        brief: "look it up".into(),
+                        report: rest.into(),
+                        sources: vec![],
+                    },
+                })
+            }
             // Names the goal that waits, as a model does that also answers the correction.
             "work" => Ok(Reply::Goal {
                 text: "I started on it.".into(),

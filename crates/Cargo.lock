@@ -1133,6 +1133,7 @@ dependencies = [
  "psys-kit",
  "psys-model",
  "psys-outlets",
+ "psys-permission",
  "psys-record",
  "psys-runtime",
  "psys-seat-pg",

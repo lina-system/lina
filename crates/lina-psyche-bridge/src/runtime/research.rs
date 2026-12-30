@@ -1,0 +1,531 @@
+// SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
+//! Research on the web by a worker of the conversation.
+//!
+//! The conversation hands a question to a worker, which can only search the web and read public
+//! pages. LINA takes what the worker read from the record that the runtime kept of its calls, and
+//! never from what the worker or the conversation says about it.
+
+use std::io::ErrorKind;
+use std::sync::Arc;
+
+use lina_api::backend::{Evidence, Fault, Finished, Research, StepId, StepResult};
+use psys_kit::{children, hands};
+use psys_permission::{Gate, Rules};
+use psys_record::{Entries, WITHDRAWN};
+use psys_runtime::children::worker::Worker;
+use psys_runtime::{ChildHands, Error, WorkerMode, WorkerReceipt, WorkerSpec, delegate_tool};
+use psys_tools::Access;
+use psys_tools::catalog::{self, Action};
+use psys_types::{
+    Block, Call, ChildGrant, ChildHow, ChildStarted, Entry, How, Item, Kind, Opening, RunId,
+    SessionKey, Tool,
+};
+
+use super::session;
+use super::{Inner, notes, seconds};
+use crate::database::down;
+
+const ROLE: &str = include_str!("../../../../agents/prompts/workers/research.md");
+/// How the worker goes on where the web is closed to it.
+const BLOCKED: &str = "\
+- You can only use web_search and web_fetch. A page counts as read when web_fetch returned it, and \
+a search result that you did not open is no source.
+- When a site refuses you, do not ask anybody to open it. Go on with everything you can reach.
+- When nothing more can be reached, report once: what you found, then every source that is missing \
+and why. Then stop.";
+
+/// What the conversation is told about its worker.
+pub(super) const TOLD: &str = "\
+You can have the web searched. When an answer needs facts from the web, call delegate with \"mode\": \
+\"read_only\" and \"tools\": [\"web_search\", \"web_fetch\"], and put everything the worker has to know \
+into the task, because it sees nothing of this conversation. Leave out private things that the \
+question does not need. Any other call is refused. Never call web_search or web_fetch yourself. \
+The worker cannot read files, run commands or change anything. \
+When it could not reach a source, say once what is missing and why. \
+LINA lists the pages that were read below your reply, so do not claim that a source is confirmed.";
+
+fn is_only_web(tools: &[String]) -> bool {
+    !tools.is_empty() && tools.iter().all(|tool| catalog::is_web(tool))
+}
+
+/// The tools that a conversation begins with. The two for the web are only there to be handed on.
+pub(super) fn tools() -> Vec<Tool> {
+    let web = psys_tools::tools_for(Access::Confined);
+    let mut tools: Vec<_> = web
+        .into_iter()
+        .filter(|tool| catalog::is_web(&tool.name))
+        .collect();
+    tools.push(delegate_tool());
+    tools.sort_by(|a, b| a.name.cmp(&b.name));
+    tools
+}
+
+/// Whether the conversation can delegate. One that began with an earlier LINA has no tools and
+/// never gets any.
+pub(super) fn is_open(opening: &Opening) -> bool {
+    let delegate = delegate_tool().name;
+    opening.tools.iter().any(|tool| tool.name == delegate)
+}
+
+/// Decides without the owner, so it never asks.
+struct OnlyWeb {
+    conversation: SessionKey,
+    grant: ChildGrant,
+    tools: Vec<Tool>,
+}
+
+impl OnlyWeb {
+    /// Both what the call names and what the worker would really get. A read-only worker could
+    /// otherwise read the files of the owner.
+    fn is_research(&self, args: &str) -> bool {
+        let Some(spec) = WorkerSpec::parse(args) else {
+            return false;
+        };
+        let named = spec.tools.as_deref().is_some_and(is_only_web);
+        let given = spec.grant(&self.grant, &self.tools, 0, |_| true, hands::classify);
+        spec.mode == Some(WorkerMode::ReadOnly)
+            && named
+            && given.is_some_and(|grant| is_only_web(&grant.tools))
+    }
+}
+
+impl Rules for OnlyWeb {
+    fn may(&self, who: &SessionKey, call: &Call, _: bool) -> Option<bool> {
+        let allowed = match call.act.kind {
+            Kind::Child => *who == self.conversation && self.is_research(&call.args),
+            // The runtime asks about a call of the worker for the conversation too, which has
+            // nothing to run it with.
+            Kind::Read => who.owner == self.conversation.owner && catalog::is_web(&call.tool),
+            Kind::Outward => false,
+        };
+        Some(allowed)
+    }
+}
+
+pub(super) fn gate(conversation: &SessionKey, opening: &Opening) -> Gate {
+    Gate::new(Box::new(OnlyWeb {
+        conversation: conversation.clone(),
+        grant: opening.grant.clone(),
+        tools: opening.tools.clone(),
+    }))
+}
+
+/// Runs the calls of a worker in `psyche-worker`, away from everything but the web.
+pub(super) fn child_hands(inner: &Inner, opening: &Opening) -> Result<Arc<ChildHands>, Fault> {
+    let settings = &inner.settings;
+    let bind = children::factory(
+        &opening.grant,
+        &settings.folder,
+        &settings.worker,
+        Access::Confined,
+    )
+    .map_err(|error| down(format!("cannot prepare the research worker: {error}")))?;
+    Ok(Arc::new(move |key, grant| {
+        if !is_only_web(&grant.tools) {
+            return Err(Error::Invalid("a worker may only use the web"));
+        }
+        bind(key, grant)
+    }))
+}
+
+pub(super) fn worker() -> Worker {
+    // The part between the first two marks is about the file.
+    let role = ROLE.splitn(3, "---\n").last().unwrap_or(ROLE);
+    Worker {
+        fixed: format!("{}\n{BLOCKED}", role.trim()),
+        kit_tools: None,
+    }
+}
+
+/// What one worker reached, from its own record.
+#[derive(Default)]
+struct Reached {
+    /// The addresses that it read, in the order of the first time.
+    read: Vec<String>,
+    /// What it could not reach, with the reason.
+    missed: Vec<(String, String)>,
+}
+
+fn call<'a>(items: &'a [Item], id: &str) -> Option<(&'a str, &'a str)> {
+    items.iter().rev().find_map(|item| {
+        let Entry::Answer { answer, .. } = &item.event else {
+            return None;
+        };
+        answer.blocks.iter().find_map(|block| match block {
+            Block::Call {
+                id: call,
+                tool,
+                args,
+                ..
+            } if call == id => Some((tool.as_str(), args.0.as_str())),
+            _ => None,
+        })
+    })
+}
+
+/// The address that the worker program asks for, which is always the safe one.
+fn address(url: String) -> String {
+    match url.get(..7) {
+        Some(scheme) if scheme.eq_ignore_ascii_case("http://") => format!("https://{}", &url[7..]),
+        _ => url,
+    }
+}
+
+fn why(how: How, text: &str) -> String {
+    let reason = text.strip_prefix("Web lookup failed: ");
+    let reason = reason.and_then(|text| Some(text.split_once(". Try another address")?.0));
+    match (reason, how) {
+        (Some(reason), _) => notes::clip(reason, 200),
+        (None, How::Blocked) => "it was not allowed".into(),
+        (None, How::Cut | How::Unknown) => "it was cut off".into(),
+        (None, _) => "it failed".into(),
+    }
+}
+
+impl Reached {
+    fn of(worker: &Entries) -> Self {
+        let mut reached = Self::default();
+        for (index, item) in worker.items.iter().enumerate() {
+            let (Entry::ToolResult { id, how, text, .. } | Entry::LateTool { id, how, text, .. }) =
+                &item.event
+            else {
+                continue;
+            };
+            if worker.withdrawn.contains(&item.seq) || text.contains(WITHDRAWN) {
+                continue;
+            }
+            let Some((tool, args)) = call(&worker.items[..index], id) else {
+                continue;
+            };
+            let what = match catalog::parse(tool, args) {
+                Ok(Action::WebFetch { url, .. }) => address(url),
+                Ok(Action::WebSearch { .. }) => "a web search".into(),
+                _ => continue,
+            };
+            if *how != How::Done {
+                reached.missed.push((what, why(*how, text)));
+            } else if tool == "web_fetch" && !reached.read.contains(&what) {
+                reached.read.push(what);
+            }
+        }
+        reached
+    }
+
+    fn add(&mut self, other: Self) {
+        for url in other.read {
+            if !self.read.contains(&url) {
+                self.read.push(url);
+            }
+        }
+        self.missed.extend(other.missed);
+    }
+
+    /// What LINA writes below the reply. The missing sources are named once and all together.
+    fn told(&self) -> String {
+        let mut text = if self.read.is_empty() {
+            "No page was read, so no source confirms this.".to_owned()
+        } else {
+            let today = notes::utc(seconds());
+            let mut text = format!("Pages read on {}:", &today[..10]);
+            for url in &self.read {
+                text.push_str(&format!("\n- {url}"));
+            }
+            text
+        };
+        let mut named: Vec<&str> = vec![];
+        for (what, why) in &self.missed {
+            if self.read.contains(what) || named.contains(&what.as_str()) {
+                continue;
+            }
+            if named.is_empty() {
+                text.push_str("\n\nCould not be reached:");
+            }
+            named.push(what);
+            text.push_str(&format!("\n- {what}: {why}"));
+        }
+        text
+    }
+}
+
+pub(super) fn worker_entries(inner: &Inner, worker: &SessionKey) -> Result<Option<Entries>, Fault> {
+    let sessions = session::sessions(inner);
+    match sessions.entries(worker) {
+        Ok(entries) => Ok(Some(entries).filter(|entries| !entries.items.is_empty())),
+        Err(error) => match sessions.held(worker) {
+            // The conversation can stop before the worker begins.
+            Err(missing) if missing.kind() == ErrorKind::NotFound => Ok(None),
+            _ => Err(down(Error::Store(error).to_string())),
+        },
+    }
+}
+
+/// The research of one run of the conversation, and its reply with the pages that were read.
+pub(super) fn of_run(
+    inner: &Inner,
+    entries: &Entries,
+    run: RunId,
+    text: String,
+) -> Result<(String, Option<Found>), Fault> {
+    let started = |item: &&Item| item.run == run && matches!(item.event, Entry::ChildStarted(_));
+    if !entries.items.iter().any(|item| started(&item)) {
+        return Ok((text, None));
+    }
+    let of_run = entries.items.iter().filter(|item| item.run == run);
+    let of_run: Vec<Item> = of_run.cloned().collect();
+    let mut receipts = vec![];
+    for start in WorkerReceipt::started(&of_run) {
+        let worker = worker_entries(inner, &start.child)?;
+        let reached = worker.as_ref().map(Reached::of).unwrap_or_default();
+        receipts.push((WorkerReceipt::read(&of_run, start, &[]), reached));
+    }
+    // A worker that broke off and was asked again does not count beside the one that ended.
+    if receipts
+        .iter()
+        .any(|(receipt, _)| receipt.how == Some(ChildHow::Done))
+    {
+        receipts.retain(|(receipt, _)| receipt.how == Some(ChildHow::Done));
+    }
+    let (mut briefs, mut reports, mut workers) = (vec![], vec![], vec![]);
+    let mut reached = Reached::default();
+    let mut every_read = true;
+    for (receipt, of_worker) in receipts {
+        every_read &= !of_worker.read.is_empty();
+        reached.add(of_worker);
+        workers.push(receipt.worker.name);
+        briefs.extend(receipt.spec.map(|spec| spec.task));
+        reports.push(receipt.summary);
+    }
+    let text = format!("{}\n\n{}", text.trim_end(), reached.told());
+    let found = Found {
+        workers,
+        brief: briefs.join("\n\n"),
+        report: reports.join("\n\n"),
+        sources: if every_read { reached.read } else { vec![] },
+    };
+    Ok((text, Some(found)))
+}
+
+/// A [`Research`] that has no place in a plan yet.
+pub(super) struct Found {
+    workers: Vec<String>,
+    brief: String,
+    report: String,
+    sources: Vec<String>,
+}
+
+impl Found {
+    pub fn at(self, step: StepId) -> Research {
+        let known = Some(self.brief).filter(|brief| !brief.trim().is_empty());
+        Research {
+            step,
+            workers: self.workers,
+            brief: known.unwrap_or_else(|| WITHDRAWN.into()),
+            report: self.report,
+            sources: self.sources,
+        }
+    }
+}
+
+/// Reads the records again. Every worker must have read a page, and every address that the result
+/// names must be among them. The receipt of a receiver already proves a send, and nothing here can
+/// check what a node did.
+pub(super) fn verify(inner: &Inner, work: &Finished) -> Result<Evidence, Fault> {
+    let mut proven = vec![];
+    for result in &work.results {
+        let research = match result {
+            StepResult::Send { .. } => continue,
+            StepResult::Job { .. } => return Ok(Evidence::Missing),
+            StepResult::Research(research) => research,
+        };
+        let mut read = vec![];
+        for name in &research.workers {
+            let worker = SessionKey {
+                owner: inner.owner.clone(),
+                name: name.clone(),
+            };
+            let entries = worker_entries(inner, &worker)?;
+            let of_worker = entries.as_ref().map(Reached::of).unwrap_or_default().read;
+            if of_worker.is_empty() {
+                return Ok(Evidence::Missing);
+            }
+            read.extend(of_worker);
+        }
+        let holds = |sources: &[String]| {
+            !sources.is_empty() && sources.iter().all(|source| read.contains(source))
+        };
+        if !holds(&research.sources) {
+            return Ok(Evidence::Missing);
+        }
+        proven.extend(research.sources.iter().map(String::as_str));
+    }
+    if proven.is_empty() {
+        return Ok(Evidence::Missing);
+    }
+    Ok(Evidence::Verified(format!(
+        "web_fetch read {}",
+        proven.join(" ")
+    )))
+}
+
+/// The workers that a line of the conversation started.
+pub(super) fn started(item: &Item) -> Option<&ChildStarted> {
+    match &item.event {
+        Entry::ChildStarted(start) => Some(start),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use psys_types::{Act, Json, Limits, Owner};
+
+    use super::*;
+
+    fn rules(tools: Vec<Tool>, folder: &str) -> OnlyWeb {
+        OnlyWeb {
+            conversation: SessionKey {
+                owner: Owner::new("lina", "owner", "lina").unwrap(),
+                name: "conversation".into(),
+            },
+            grant: ChildGrant {
+                folder: folder.into(),
+                tools: tools.iter().map(|tool| tool.name.clone()).collect(),
+                limits: Limits {
+                    turns: 4,
+                    retries: 1,
+                    deaths: 1,
+                    all_deaths: 1,
+                    ms: 1_000,
+                },
+            },
+            tools,
+        }
+    }
+
+    fn may(rules: &OnlyWeb, who: &str, tool: &str, args: &str) -> Option<bool> {
+        let act = Act {
+            id: 1,
+            rev: 1,
+            kind: hands::classify(tool),
+        };
+        let who = SessionKey {
+            name: who.into(),
+            ..rules.conversation.clone()
+        };
+        let call = Call {
+            act,
+            tool: tool.into(),
+            args: args.into(),
+        };
+        // An approval changes nothing, because nobody is asked.
+        assert_eq!(rules.may(&who, &call, true), rules.may(&who, &call, false));
+        rules.may(&who, &call, false)
+    }
+
+    /// Psyche counts reading files as read-only too.
+    #[test]
+    fn a_worker_gets_neither_files_nor_a_shell_also_if_the_conversation_had_them() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path().canonicalize().unwrap();
+        let mut all = psys_tools::tools_for(Access::Confined);
+        all.push(delegate_tool());
+        assert!(all.iter().any(|tool| tool.name == "read"));
+        for tools in [tools(), all.clone()] {
+            let rules = rules(tools, folder.to_str().unwrap());
+            let delegate = |more: &str| {
+                let args = format!(r#"{{"name":"reader","task":"look"{more}}}"#);
+                may(&rules, "conversation", "delegate", &args)
+            };
+            for good in [
+                r#","mode":"read_only","tools":["web_search","web_fetch"]"#,
+                r#","mode":"read_only","tools":["web_fetch"]"#,
+            ] {
+                assert_eq!(delegate(good), Some(true), "{good}");
+            }
+            for bad in [
+                "",
+                r#","mode":"read_only""#,
+                r#","mode":"read_only","tools":[]"#,
+                r#","mode":"read_only","tools":["web_fetch","read"]"#,
+                r#","mode":"read_only","tools":["web_fetch","web_fetch"]"#,
+                r#","mode":"edit","tools":["web_fetch"]"#,
+                r#","mode":"edit","tools":["web_fetch","write"]"#,
+                r#","tools":["web_fetch"]"#,
+                r#","mode":"read_only","tools":["web_fetch"],"folder":"..""#,
+            ] {
+                assert_eq!(delegate(bad), Some(false), "{bad}");
+            }
+            for tool in all.iter().map(|tool| tool.name.as_str()) {
+                let web = matches!(tool, "web_fetch" | "web_search");
+                assert_eq!(may(&rules, "child-1", tool, "{}"), Some(web), "{tool}");
+            }
+        }
+        // What the worker would get counts too, and here it would get nothing.
+        let nothing = rules(vec![delegate_tool()], folder.to_str().unwrap());
+        let args = r#"{"name":"reader","task":"look","mode":"read_only","tools":["web_fetch"]}"#;
+        assert_eq!(may(&nothing, "conversation", "delegate", args), Some(false));
+    }
+
+    #[test]
+    fn a_page_counts_as_read_only_when_the_worker_got_it() {
+        let run = RunId(1);
+        let mut items = vec![];
+        let mut add = |event| {
+            let seq = items.len() as u64 + 1;
+            items.push(Item {
+                seq,
+                run,
+                at: psys_types::At(0),
+                revision: 0,
+                event,
+            });
+        };
+        for (id, url, how, text) in [
+            ("1", "http://a.example/", How::Done, "text"),
+            ("2", "https://a.example/", How::Done, "text"),
+            (
+                "3",
+                "https://b.example/",
+                How::Failed,
+                "Web lookup failed: the server answered HTTP 403. Try another address, or continue",
+            ),
+            ("4", "https://c.example/", How::Cut, ""),
+            ("5", "https://c.example/", How::Done, "text"),
+            ("6", "file:///etc/passwd", How::Done, "text"),
+        ] {
+            let args = serde_json::json!({ "url": url }).to_string();
+            let call = Block::Call {
+                item_id: None,
+                id: id.into(),
+                tool: "web_fetch".into(),
+                args: Json(args),
+            };
+            add(Entry::Answer {
+                request: 1,
+                attempt: 1,
+                answer: psys_types::Answer {
+                    blocks: vec![call],
+                    end: None,
+                    native_stop: None,
+                },
+            });
+            add(Entry::ToolResult {
+                id: id.into(),
+                text: text.into(),
+                how,
+                view: 0..text.len(),
+            });
+        }
+        let reached = Reached::of(&Entries {
+            items,
+            utc_offsets: vec![],
+            origins: vec![],
+            withdrawn: Default::default(),
+            launches: vec![],
+        });
+        assert_eq!(reached.read, ["https://a.example/", "https://c.example/"]);
+        let told = reached.told();
+        let missing = "Could not be reached:\n- https://b.example/: the server answered HTTP 403";
+        assert!(told.ends_with(missing), "{told}");
+    }
+}

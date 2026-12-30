@@ -13,6 +13,10 @@ mod mail_server;
 #[path = "../../../../crates/lina-psyche-bridge/tests/postgres/model.rs"]
 #[allow(dead_code)]
 mod model;
+mod scenes;
+#[path = "../../../../crates/lina-psyche-bridge/tests/postgres/site.rs"]
+#[allow(dead_code)]
+mod site;
 
 use std::fs::{self, File};
 use std::os::unix::fs::PermissionsExt;
@@ -131,10 +135,11 @@ impl Home {
 
     /// Two rooms of one account.
     fn collect(&self) {
-        let folder = self.folder.display();
-        self.configure(&format!(
-            "[collector example/owner]\nprogram = /bin/sh\narg = {folder}/plugin.sh\nevery_seconds = 1\n"
-        ));
+        self.configure(&self.collected());
+    }
+
+    /// The section of the settings for them.
+    fn collected(&self) -> String {
         let message = |room: &str, id: u32, body: &str| {
             format!(
                 r#"{{"type":"message","room":"{room}","native_id":"{id}","author":{{"id":"mina"}},"timestamp_us":170000000000000{id},"body":"{body}"}}"#
@@ -148,6 +153,10 @@ impl Home {
             String::new(),
         ];
         self.write("batch", &batch.join("\n"));
+        let folder = self.folder.display();
+        format!(
+            "[collector example/owner]\nprogram = /bin/sh\narg = {folder}/plugin.sh\nevery_seconds = 1\n"
+        )
     }
 
     fn command(&self) -> Command {
@@ -159,8 +168,16 @@ impl Home {
     }
 
     fn up(&self) -> Core {
+        self.start(&mut self.command())
+    }
+
+    fn up_with(&self, variable: &str, value: &str) -> Core {
+        self.start(self.command().env(variable, value))
+    }
+
+    fn start(&self, command: &mut Command) -> Core {
         let errors = File::create(self.folder.join("errors")).unwrap();
-        let process = Process::start(self.command().stderr(errors));
+        let process = Process::start(command.stderr(errors));
         let line = process.read("lina-core is ready on ");
         let url = line.split_once(" on ").unwrap().1.to_owned();
         let token = fs::read_to_string(self.folder.join("data/token")).unwrap();

@@ -2,14 +2,14 @@
 
 LINA is moving its conversations, goals, app API and device services to a new core built on
 [Psyche](https://github.com/thisisjun786/psyche). [`lina-core up`](../../apps/lina-core/README.md) already holds a conversation
-on it, with messenger search, approved mail and Telegram. The web and native apps still expect the server of the root workspace,
+on it, with messenger search, approved mail, research on the web and Telegram ([on one Mac](../operations/one-mac.md)). The web and native apps still expect the server of the root workspace,
 which does not build. A green app check says nothing about a conversation with a real server.
 
 The [replacement workspace](../../crates/Cargo.toml) builds separately from the root workspace.
 From `crates/`, run `cargo check --locked` and `cargo test --locked`. These cover the eleven libraries
 and the three entry points under `apps/lina-*`. [`lina-telegram`](../../apps/lina-telegram/README.md) works with
 `lina-core up`. [`lina-node`](../../apps/lina-node/README.md) runs, but only the demo below gives it work. The new core also
-has no tools, no web research and no recall by meaning yet ([#3110](https://github.com/lina-system/lina/issues/3110)).
+has no tools for files or commands and no recall by meaning yet ([#3110](https://github.com/lina-system/lina/issues/3110)).
 The table below describes the original sources and tests.
 
 `lina-core --local-demo` is not a server for anyone. It runs the
@@ -52,6 +52,8 @@ The demo sends real mail only with a config that [allows a trial](../../apps/lin
 
 The [bridge](../../crates/lina-psyche-bridge/src/lib.rs) connects Psyche by implementing the traits in
 [lina-api](../../crates/lina-api/src/backend.rs): the stores on PostgreSQL 18, and the agent on Psyche's runtime.
+[Five scenes](../../apps/lina-core/tests/real/scenes.rs) test `up` with the real programs on one computer. They play the model,
+Telegram and the mail provider, so no paid model, real bot, mail account or macOS permission has been tested with it.
 [A test](../../tests/ci/test_core_api_contract.py) compares the demo's answers with `contracts/openapi/`.
 
 This list follows the dependencies in `5075d9bb5`, before the split. When a check runs again,

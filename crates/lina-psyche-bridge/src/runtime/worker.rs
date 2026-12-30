@@ -23,8 +23,8 @@ pub(super) fn check(program: &Path, work: &Path, private: &Path) -> Result<PathB
     // Only the name, because errors must not show where the owner keeps things.
     let named = program.file_name().unwrap_or_default().display();
     let install = format!(
-        "install it with `cargo install --locked psys-tools@{PSYCHE_VERSION}`, or name the \
-         program of that version"
+        "build it with `scripts/dev/build-local.sh` in LINA's sources, or name the program of Psyche \
+         {PSYCHE_VERSION}"
     );
     let program = checked_worker(program, work, private).map_err(|unbound| {
         down(match unbound {
@@ -79,7 +79,9 @@ mod tests {
     #[test]
     fn only_the_worker_of_this_psyche_is_taken() {
         let folder = tempfile::tempdir().unwrap();
-        let (work, private) = (folder.path().join("work"), folder.path().join("private"));
+        // As the runtime names them. On macOS the way to it has a link.
+        let path = folder.path().canonicalize().unwrap();
+        let (work, private) = (path.join("work"), path.join("private"));
         fs::create_dir(&work).unwrap();
         fs::create_dir(&private).unwrap();
         let program = folder.path().join("psyche-worker");

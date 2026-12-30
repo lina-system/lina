@@ -16,28 +16,26 @@ pub const OWNER: i64 = 42;
 pub const BOT_TOKEN: &str = "7:test-secret";
 const LIMIT: Duration = Duration::from_secs(40);
 
-/// The two other programs. Their own target directory keeps Cargo from waiting for the build that runs this test.
+/// The other programs, with the `psyche-worker` of the locked Psyche. Their own target directory keeps Cargo from waiting for the build that runs this test.
 pub fn program(name: &str) -> PathBuf {
     static BUILT: OnceLock<PathBuf> = OnceLock::new();
     let folder = BUILT.get_or_init(|| {
         let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates");
         let target = crates.join("target/core-apps-integration");
-        let status = Command::new(env!("CARGO"))
-            .args([
-                "build",
-                "--frozen",
-                "-p",
-                "lina-telegram",
-                "-p",
-                "lina-node",
-            ])
-            .arg("--manifest-path")
-            .arg(crates.join("Cargo.toml"))
-            .arg("--target-dir")
-            .arg(&target)
-            .status()
-            .expect("build the bridge and the node");
-        assert!(status.success());
+        // Cargo builds a program of a dependency only by itself.
+        let packages: [&[&str]; 2] = [&["lina-telegram", "lina-node"], &["psys-tools"]];
+        for packages in packages {
+            let status = Command::new(env!("CARGO"))
+                .args(["build", "--frozen"])
+                .args(packages.iter().flat_map(|package| ["-p", package]))
+                .arg("--manifest-path")
+                .arg(crates.join("Cargo.toml"))
+                .arg("--target-dir")
+                .arg(&target)
+                .status()
+                .expect("build the other programs");
+            assert!(status.success());
+        }
         target.join("debug")
     });
     folder.join(name)

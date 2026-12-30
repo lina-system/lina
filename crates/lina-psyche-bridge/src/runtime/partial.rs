@@ -4,19 +4,25 @@
 //! A session with a commit seat shows its text only once the whole answer is durable. The owner
 //! reads along and can stop a reply, so the text is copied on its way from the model.
 
+use std::collections::HashSet;
+use std::collections::hash_map::RandomState;
+use std::hash::BuildHasher;
 use std::sync::{Arc, Mutex};
 
 use psys_outlets::BoxFuture;
 use psys_outlets::model::{
     Answering, Diagnostic, Model, ModelError, Piece, Receipt, Request, Wire,
 };
-use psys_types::Cancel;
+use psys_types::{Affinity, Cancel, SessionKey};
 
 #[derive(Default)]
 struct Text {
     /// Each attempt of the model starts its text again.
     attempt: u64,
     text: String,
+    /// The requests of the conversation itself. Its workers use the same model, and the owner
+    /// does not read along with them.
+    own: HashSet<u64>,
 }
 
 /// Clones share the text.
@@ -33,11 +39,17 @@ impl Partial {
         self.0.lock().expect("partial text").text.clone()
     }
 
-    pub fn copying(&self, model: Arc<dyn Model>, longest: Longest) -> Arc<dyn Model> {
-        let text = self.clone();
+    pub fn copying(
+        &self,
+        model: Arc<dyn Model>,
+        conversation: SessionKey,
+        longest: Longest,
+    ) -> Arc<dyn Model> {
         Arc::new(Copying {
             model,
-            text,
+            conversation: Affinity::Session(conversation),
+            hasher: RandomState::new(),
+            text: self.clone(),
             longest,
         })
     }
@@ -96,11 +108,24 @@ pub(super) struct Longest {
 
 struct Copying {
     model: Arc<dyn Model>,
+    conversation: Affinity,
+    hasher: RandomState,
     text: Partial,
     longest: Longest,
 }
 
 impl Copying {
+    /// A request is only bytes once it is sent, so its owner is noted before.
+    fn noted(&self, request: &Request, wire: Wire) -> Wire {
+        if request.affinity == self.conversation {
+            let own = self.hasher.hash_one(&wire.bytes);
+            self.text.change(|now| {
+                now.own.insert(own);
+            });
+        }
+        wire
+    }
+
     fn limited(&self, request: &Request) -> Result<Request, ModelError> {
         /// Kept free because the size of the question is an estimate.
         const MARGIN: u64 = 4_096;
@@ -129,15 +154,15 @@ impl Copying {
 
 struct Copied<'a> {
     answer: Box<dyn Answering + 'a>,
-    text: &'a Partial,
+    text: Option<&'a Partial>,
 }
 
 impl Answering for Copied<'_> {
     fn next(&mut self) -> BoxFuture<'_, Option<Result<Piece, ModelError>>> {
         Box::pin(async {
             let piece = self.answer.next().await;
-            if let Some(Ok(Piece::Text(delta))) = &piece {
-                self.text.change(|now| now.text.push_str(delta));
+            if let (Some(Ok(Piece::Text(delta))), Some(text)) = (&piece, self.text) {
+                text.change(|now| now.text.push_str(delta));
             }
             piece
         })
@@ -146,11 +171,13 @@ impl Answering for Copied<'_> {
 
 impl Model for Copying {
     fn wire(&self, request: &Request) -> Result<Wire, ModelError> {
-        self.model.wire(&self.limited(request)?)
+        let wire = self.model.wire(&self.limited(request)?)?;
+        Ok(self.noted(request, wire))
     }
 
     fn wire_after(&self, request: &Request, prior: Option<&Receipt>) -> Result<Wire, ModelError> {
-        self.model.wire_after(&self.limited(request)?, prior)
+        let wire = self.model.wire_after(&self.limited(request)?, prior)?;
+        Ok(self.noted(request, wire))
     }
 
     fn diagnostic(&self, error: &ModelError) -> Option<Diagnostic> {
@@ -163,12 +190,17 @@ impl Model for Copying {
         cancel: &'a Cancel,
     ) -> BoxFuture<'a, Result<Box<dyn Answering + 'a>, ModelError>> {
         Box::pin(async {
+            let sent = self.hasher.hash_one(&wire.bytes);
+            let mut own = false;
             self.text.change(|now| {
-                now.attempt += 1;
-                now.text.clear();
+                own = now.own.contains(&sent);
+                if own {
+                    now.attempt += 1;
+                    now.text.clear();
+                }
             });
             let answer = self.model.send(wire, cancel).await?;
-            let text = &self.text;
+            let text = own.then_some(&self.text);
             Ok(Box::new(Copied { answer, text }) as Box<dyn Answering + 'a>)
         })
     }
@@ -186,7 +218,7 @@ mod tests {
             partial.change(|now| {
                 *now = Text {
                     attempt,
-                    text: String::new(),
+                    ..Text::default()
                 }
             });
         };
