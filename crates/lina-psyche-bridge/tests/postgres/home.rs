@@ -3,6 +3,7 @@
 //! owner's own files.
 
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,9 +21,22 @@ use psys_tools::Access;
 use psys_types::{At, Call, ChildGrant, Delivery, Lane, Limits, Opening, Owner, SessionKey};
 
 use crate::model::{self, Answer, KEY, Model};
-use crate::programs::program;
 use crate::runtime::{conversation, host, open};
 use crate::support::TestDb;
+
+/// The `psyche-worker` of the locked Psyche, in the target directory of the tests of `lina-core`.
+fn real_worker() -> PathBuf {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let target = crates.join("target/core-apps-integration");
+    let mut build = Command::new(env!("CARGO"));
+    // Not `--frozen`: Cargo wants the packages of the whole workspace for it, and the build of this
+    // test downloads only its own.
+    build.args(["build", "--locked", "-p", "psys-tools", "--manifest-path"]);
+    build.arg(crates.join("Cargo.toml"));
+    let built = build.arg("--target-dir").arg(&target).status().unwrap();
+    assert!(built.success());
+    target.join("debug/psyche-worker")
+}
 
 struct Allow;
 
@@ -56,7 +70,7 @@ fn a_home_folder_is_open_to_work_and_only_psyches_own_files_are_closed() {
 
     let worker = home.join("psyche-worker");
     let mut copy = Command::new("/bin/cp");
-    copy.arg(program("psyche-worker")).arg(&worker);
+    copy.arg(real_worker()).arg(&worker);
     assert!(copy.status().unwrap().success());
     let program = fs::read(&worker).unwrap();
     let sessions = home.join("psyche/sessions");

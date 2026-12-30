@@ -17,9 +17,6 @@ mod local;
 mod messages;
 #[allow(dead_code)]
 mod model;
-#[allow(dead_code)]
-#[path = "../../../../apps/lina-core/tests/common/mod.rs"]
-mod programs;
 mod research;
 mod roles;
 mod runtime;
