@@ -42,7 +42,7 @@ Renaming one of those four, or taking the `ci` label off the nightly or the push
 | Check | Source | Green when |
 | --- | --- | --- |
 | **PR OK** | `ci.yml` | Detection and lint succeed and every [selected job](#how-pr-ok-checks-the-results) has the expected result. |
-| **Automated review** | `codex-review-gate.yml` | No unresolved P0 or P1 automated review findings on the current head. |
+| **Automated review** | `codex-review-gate.yml` | No P0 or P1 finding in the newest automated review of the current head, except inline findings that a maintainer [declined](delivery.md#declining-a-finding) with a reason. Resolving a thread alone does not clear one. |
 | **Linked issue** | `codex-review-gate.yml` | Pull request body closes an open issue in this repository or carries the `no-issue` label. |
 | **main green** | `codex-review-gate.yml` | Quick and CI both passed their latest decided `main` runs, started by a push or by hand, or the pull request carries `main-red-fix` (fixing main's red without adding new failures) or `main-red-approved`. See [retry and refresh timing](#automatic-revert-proposals) and [the switch from dev to main](#the-switch-from-dev-to-main). |
 | **Manifesto freeze** | `codex-review-gate.yml` | The administrator [records the owner's decision](#protected-document-review) for each changed document. |

@@ -30,9 +30,24 @@ Put small related fixes in one pull request by default.
 
 1. Name the branch after one of the issues, and write `Closes #<n>` for each. The merge gate requires the branch's issue to be among them.
 2. Give each issue its own commits, its own `## Done when` and verification in the body, and its own `changelog.d/<issue>.md`. One fix can then be reverted without the others.
-3. If one fix fails a check or gets a P0 or P1 finding that takes more than a quick repair, move it to its own pull request and let the rest go on.
+3. If one fix fails a check or gets a P0 or P1 finding that is not [declined](#declining-a-finding) and takes more than a quick repair, move it to its own pull request and let the rest go on.
 
 Do not hold a finished fix to fill a bundle or combine pull requests already waiting for auto-merge. If a bundle breaks `main`, revert only the responsible commits when known.
+
+## Blocks, masks and approvals
+
+LINA is open by default and [protects actions, not tools](../decisions/0037-protect-actions-not-tools.md). In doubt, act so that it can be undone. Ask once, and only before sending outside, paying or deleting for good. A refusal or a failure stops its own step and nothing else. Automatic masking of content is off: stored messages, screens, answers and mail drafts keep the original text. Only the owner brings masking back, for the scope they name, or adds a limit.
+
+**Test both sides.** When the owner asks for a new block, mask or approval, or for one to be switched on again, the change has a test of the harm it must stop and a test of the normal use it must never stop: everyday Korean, code and work in the person's own space. Stopping normal use is a P1 defect, the same as a security hole.
+
+### Declining a finding
+
+Fix a real defect. Do not patch the code for a theoretical bypass, a double encoding, or a guard that would stop normal use. Decline the finding instead:
+
+1. Answer in the finding's own thread, starting with `Declined: <reason and normal usage harmed>`, then resolve the thread.
+2. If a P0 or P1 finding touches one of the three limits, first have an independent model check it, and put its evidence in the same answer.
+
+The `Automated review` status then stops counting that inline finding. The answer must come from an owner, member or collaborator of the repository and must give a reason. Post a new answer, since editing an old one does not refresh the status. A finding in the body of the review has no thread and cannot be declined. Neither can one be declined in advance: a finding raised again on a new commit needs a new answer.
 
 ## When `main` turns red
 

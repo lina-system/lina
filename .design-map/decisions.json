@@ -2,6 +2,21 @@
   "version": 1,
   "entries": [
     {
+      "id": "open-first-protect-actions-not-tools",
+      "kind": "decided",
+      "date": "2026-12-30",
+      "title": "도구가 아니라 행동을 보호한다",
+      "now": "자동 가림은 전부 끄고 원문을 그대로 둔다. 외부 발송·결제·영구 삭제만 직전에 한 번 묻고, 중단 보장·재전송 금지, 타인 데이터·제외한 방 경계를 지킨다. 가림을 다시 켜거나 바닥선을 늘리려면 오너가 승인한다. 거절과 실패는 그 단계만 멈춘다.",
+      "item_ids": [
+        "core/approval-recovery",
+        "core/lost-access",
+        "core/conversation-turns",
+        "core/messenger-channels",
+        "agents/worker-brief",
+        "pillar/design-map"
+      ]
+    },
+    {
       "id": "v001-telegram-no-scheduled-time",
       "kind": "changed",
       "date": "2026-12-30",
