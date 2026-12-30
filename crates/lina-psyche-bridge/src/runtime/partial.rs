@@ -33,9 +33,14 @@ impl Partial {
         self.0.lock().expect("partial text").text.clone()
     }
 
-    pub fn copying(&self, model: Arc<dyn Model>) -> Arc<dyn Model> {
+    /// `limits` are the longest answer that the conversation began with, and the one it has now.
+    pub fn copying(&self, model: Arc<dyn Model>, limits: (u32, u32)) -> Arc<dyn Model> {
         let text = self.clone();
-        Arc::new(Copying { model, text })
+        Arc::new(Copying {
+            model,
+            text,
+            limits,
+        })
     }
 
     fn change(&self, change: impl FnOnce(&mut Text)) {
@@ -85,6 +90,21 @@ impl Reader {
 struct Copying {
     model: Arc<dyn Model>,
     text: Partial,
+    limits: (u32, u32),
+}
+
+impl Copying {
+    fn limited(&self, request: &Request) -> Request {
+        let (first, now) = self.limits;
+        let mut request = request.clone();
+        // Any other number was made to fit into what the model takes in all.
+        request.max_output = if request.max_output == first {
+            now
+        } else {
+            request.max_output.min(now)
+        };
+        request
+    }
 }
 
 struct Copied<'a> {
@@ -106,11 +126,11 @@ impl Answering for Copied<'_> {
 
 impl Model for Copying {
     fn wire(&self, request: &Request) -> Result<Wire, ModelError> {
-        self.model.wire(request)
+        self.model.wire(&self.limited(request))
     }
 
     fn wire_after(&self, request: &Request, prior: Option<&Receipt>) -> Result<Wire, ModelError> {
-        self.model.wire_after(request, prior)
+        self.model.wire_after(&self.limited(request), prior)
     }
 
     fn diagnostic(&self, error: &ModelError) -> Option<Diagnostic> {

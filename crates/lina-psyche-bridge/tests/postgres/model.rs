@@ -38,6 +38,7 @@ pub enum Answer {
 pub struct Call {
     pub form: Option<String>,
     pub messages: String,
+    pub max_output: Option<i64>,
 }
 
 #[derive(Default)]
@@ -210,6 +211,9 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
     let call = Call {
         form: form.map(|form| form.text_at(&["json_schema", "name"]).unwrap().to_owned()),
         messages: messages.collect::<Vec<_>>().join("\n"),
+        max_output: ["max_completion_tokens", "max_tokens"]
+            .iter()
+            .find_map(|name| body.get(name)?.to_string().parse().ok()),
     };
     let answer = {
         let mut state = lock(state);

@@ -15,7 +15,8 @@ pub(super) const NAME: &str = "lina.notes";
 /// A plug may add 32,000 characters. The rest is for the notes that are not messages.
 const MESSAGES: usize = 20_000;
 const ONE_MESSAGE: usize = 4_000;
-const PLAN: &str = "[LINA] ";
+/// Begins what the agent decided about mails.
+const MAIL: &str = "[LINA] Mail: ";
 const KEPT: &str = "[LINA] They saw this part of it: ";
 
 /// Offers the notes of the current reply.
@@ -111,18 +112,25 @@ pub(super) fn report(id: Uuid, origin: Option<Uuid>, text: &str) -> Note {
 
 /// What the owner is asked to approve because of this message.
 pub(super) fn plan(request: Uuid, text: String) -> Note {
-    note(format!("{PLAN}{text}"), vec![request_source(request)])
+    note(format!("[LINA] {text}"), vec![request_source(request)])
+}
+
+/// What came of the question which mails to prepare, in the words of the agent.
+pub(super) fn mail(request: Uuid, told: &str) -> Note {
+    note(format!("{MAIL}{told}"), vec![request_source(request)])
 }
 
 /// Whether the note tells the agent about mails that it prepared. A message can quote one.
 pub(super) fn is_prepared(note: &Note) -> bool {
-    let text = note.text.strip_prefix(PLAN);
+    let text = note.text.strip_prefix(MAIL);
     text.is_some_and(|text| text.starts_with(PREPARED))
 }
 
 /// Whether the agent wrote what the note says.
 pub(super) fn is_of_agent(note: &Note) -> bool {
-    is_prepared(note) || note.text.starts_with(KEPT)
+    [MAIL, KEPT]
+        .iter()
+        .any(|start| note.text.starts_with(start))
 }
 
 /// Leaves out the messages that have no place in the notes. Nothing else may use them, because

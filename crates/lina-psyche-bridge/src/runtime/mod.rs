@@ -42,7 +42,7 @@ use serde_json::Value;
 use tokio::runtime::{Builder, Runtime};
 
 use crate::database::{
-    Database, SourceState, down, message_source, report_source, request_source, shown_from,
+    Database, REPORT, SourceState, down, message_source, report_source, request_source, shown_from,
     shown_in, shown_source,
 };
 use crate::{MessageStore, PRODUCT_ID};
@@ -362,10 +362,9 @@ impl Inner {
             .filter(|id| !lost.contains(id))
             .collect();
         lost.extend(excluded.iter().cloned());
-        let requests = session::requests(entries);
-        let of_lost = |run: RunId| requests.get(&run).is_some_and(|id| lost.contains(*id));
-        let is_lost = |id: &str| session::is_message(id) && lost.contains(id);
-        for line in taken::lines(&self.key, entries, of_lost, is_lost) {
+        // A report has its own source, and only the person decides about it.
+        let is_lost = |id: &str| !id.starts_with(REPORT) && lost.contains(id);
+        for line in taken::lines(&self.key, entries, |_| false, is_lost) {
             self.database.withdraw(&line.id)?;
         }
         excluded
@@ -447,6 +446,7 @@ impl Inner {
         question: Question,
         check: &dyn Fn() -> Result<(), Fault>,
     ) -> Result<Value, Fault> {
+        check()?;
         let model = &self.settings.model;
         let run = question.private(self.owner.clone(), &model.name, &model.effort);
         let cancel = Cancel::default();
@@ -572,7 +572,7 @@ impl Inner {
             let question = calls::mails(ask, &self.talk()?, found.as_ref(), now);
             let answer = self.ask(question, &|| self.may_go_on(stop))?;
             let read = calls::read_mails(&answer, ask, account, &self.settings.secrets);
-            added.push(notes::plan(ask.request_id, read.told.clone()));
+            added.push(notes::mail(ask.request_id, &read.told));
             mails = Some(read).filter(|mails| !mails.drafts.is_empty());
         }
         not_stopped(stop)?;

@@ -636,6 +636,11 @@ fn a_missing_part_is_named_and_nothing_else_starts_in_its_place() {
     );
     let folder = home.folder.file_name().unwrap().to_str().unwrap();
     assert!(!error.contains(folder), "{error}");
+    let error = refused(
+        &format!("{config}[mail]\naccount_file = no-mail.json\n"),
+        &["mail account file no-mail.json"],
+    );
+    assert!(!error.contains(folder), "{error}");
     refused(
         &config.replace("openai-chat", "telepathy"),
         &["protocol telepathy"],

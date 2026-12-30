@@ -2,7 +2,7 @@
 //! Finds the lines that can repeat what was taken away. Psyche removes a withdrawn message and
 //! exact copies of it, but the agent can say the same in any words, in every reply that saw it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use psys_kit::evidence;
 use psys_record::Entries;
@@ -11,22 +11,21 @@ use psys_types::{Entry, RunId, SessionKey, SourceRef};
 use super::notes;
 
 /// What the agent wrote while it saw a source that `lost` names, and in the runs of `whole`:
-/// its replies, what was kept of stopped ones, and prepared mails. What it wrote after the
-/// withdrawal is clean. What is withdrawn already is left out.
+/// its replies, what was kept of stopped ones, and prepared mails. What it wrote in the runs after
+/// the withdrawal is clean. What is withdrawn already is left out.
 pub(super) fn lines(
     key: &SessionKey,
     entries: &Entries,
     whole: impl Fn(RunId) -> bool,
     lost: impl Fn(&str) -> bool,
 ) -> Vec<SourceRef> {
-    let mut gone = HashSet::new();
+    let mut gone: HashMap<&str, RunId> = HashMap::new();
     let mut seen = HashSet::new();
     let mut found = vec![];
     for item in &entries.items {
         let parts = match &item.event {
             Entry::Withdrawn { source } => {
-                gone.insert(source.id.as_str());
-                seen.remove(source.id.as_str());
+                gone.entry(&source.id).or_insert(item.run);
                 continue;
             }
             Entry::Note(name, note) if name == notes::NAME => {
@@ -38,7 +37,9 @@ pub(super) fn lines(
             Entry::Answer { answer, .. } => answer.blocks.len(),
             _ => continue,
         };
-        if seen.is_empty() && !whole(item.run) {
+        // A run that goes on after the withdrawal can still have the source in mind.
+        let in_mind = |id: &&str| gone.get(id).is_none_or(|run| item.run <= *run);
+        if !seen.iter().any(in_mind) && !whole(item.run) {
             continue;
         }
         let line = evidence::source(key, item, &entries.origins);
@@ -49,6 +50,6 @@ pub(super) fn lines(
             revision: line.revision,
         }));
     }
-    found.retain(|line| !gone.contains(line.id.as_str()));
+    found.retain(|line| !gone.contains_key(line.id.as_str()));
     found
 }

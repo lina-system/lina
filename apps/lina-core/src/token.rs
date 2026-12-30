@@ -53,7 +53,9 @@ impl<'a> Token<'a> {
 
 /// What an error calls a file. It must not show where the owner keeps things.
 pub fn name(path: &Path) -> impl Display {
-    path.file_name().unwrap_or(path.as_os_str()).display()
+    path.file_name()
+        .unwrap_or("(no file name)".as_ref())
+        .display()
 }
 
 fn open_private(path: &Path) -> io::Result<File> {

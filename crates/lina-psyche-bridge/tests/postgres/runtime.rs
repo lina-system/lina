@@ -24,7 +24,7 @@ use crate::support::{Cut, Cutter, TestDb};
 const TOKEN: &str = "runtime-test-token";
 
 fn open(database: Arc<Database>, folder: &Path, model: &Model) -> PsycheRuntime {
-    open_with(database, folder, model, None)
+    open_with(database, folder, model, None, 1_000)
 }
 
 fn open_with(
@@ -32,6 +32,7 @@ fn open_with(
     folder: &Path,
     model: &Model,
     mail: Option<&str>,
+    max_output: u32,
 ) -> PsycheRuntime {
     let worker = folder.join("psyche-worker");
     model::worker(&worker, PSYCHE_VERSION);
@@ -44,7 +45,7 @@ fn open_with(
             name: "test-model".into(),
             key: KEY.into(),
             effort: "none".into(),
-            max_output: 1_000,
+            max_output,
             context: None,
         },
         mail: mail.map(|sender| AccountId::new(sender).unwrap()),
@@ -249,8 +250,12 @@ fn a_withdrawn_message_takes_its_reply_out_of_the_conversation() {
         "Then the colour you look for is ultraviolet.".into(),
     ));
     let (request, _) = host.say("guess my secret");
+    model.answers(Answer::Text("Blue beyond what eyes see.".into()));
+    host.say("in other words?");
     host.server.withdraw(request).unwrap();
-    assert!(!conversation(folder.path()).contains("ultraviolet"));
+    let left = conversation(folder.path());
+    assert!(!left.contains("ultraviolet") && !left.contains("Blue"));
+    assert!(left.contains("in other words?"));
     assert_eq!(host.say("hello").1.answer.as_deref(), Some("Noted."));
     assert!(!model.talk().pop().unwrap().contains("ultraviolet"));
 }
@@ -421,6 +426,7 @@ fn a_mail_is_only_prepared_from_messages_that_the_conversation_was_given() {
         folder.path(),
         &model,
         Some("owner@example"),
+        1_000,
     );
     let mut messages = runtime.messages();
     let mut sent = vec![message("family", 1, None, "dinner at the old harbour")];
@@ -445,4 +451,83 @@ fn a_mail_is_only_prepared_from_messages_that_the_conversation_was_given() {
         call.unwrap().messages.contains("old harbour")
     };
     assert_eq!((asked(Some("mails")), asked(None)), (false, false));
+}
+
+#[test]
+fn a_new_limit_of_an_answer_holds_in_the_same_conversation() {
+    let (test, model) = (TestDb::new(), Model::start());
+    let folder = tempfile::tempdir().unwrap();
+    let database = test.open();
+    for limit in [1_000, 300, 2_000] {
+        let runtime = open_with(database.clone(), folder.path(), &model, None, limit);
+        let host = host(database.clone(), runtime.messages(), runtime);
+        host.say("hello");
+        let state = model.state();
+        let talk = state.calls.iter().rfind(|call| call.form.is_none());
+        assert_eq!(talk.unwrap().max_output, Some(i64::from(limit)));
+    }
+}
+
+#[test]
+fn a_question_about_a_mail_leaves_with_the_room_that_it_is_about() {
+    let (test, model) = (TestDb::new(), Model::start());
+    let folder = tempfile::tempdir().unwrap();
+    let database = test.open();
+    let runtime = open_with(
+        database.clone(),
+        folder.path(),
+        &model,
+        Some("owner@example"),
+        1_000,
+    );
+    let mut messages = runtime.messages();
+    let sent = message("family", 1, None, "dinner at the old harbour");
+    messages
+        .ingest(vec![sent.clone()], SystemTime::now())
+        .unwrap();
+    let host = host(database, messages.clone(), runtime);
+    model.needs("dinner", true, true);
+    let missing = r#"{"mails":[],"missing":"Whom to invite to the port?","work":0}"#;
+    let missing = lina_api::json::Json::parse(missing).unwrap();
+    model.state().forms.push(("mails", missing));
+    host.say("invite them");
+    assert!(model.talk().pop().unwrap().contains("the port?"));
+    messages
+        .exclude(Exclusion::Room(sent.room.clone()))
+        .unwrap();
+    host.say("and now?");
+    let asked = model.talk().pop().unwrap();
+    assert!(!asked.contains("the port?"), "{asked}");
+}
+
+#[test]
+fn the_mark_of_a_withdrawal_is_never_recovered_as_an_answer() {
+    let (test, model) = (TestDb::new(), Model::start());
+    let folder = tempfile::tempdir().unwrap();
+    {
+        let (database, cutter) = test.open_through_cutter();
+        let runtime = open(database.clone(), folder.path(), &model);
+        let mut messages = runtime.messages();
+        let sent = message("family", 1, None, "dinner at the old harbour");
+        messages
+            .ingest(vec![sent.clone()], SystemTime::now())
+            .unwrap();
+        model.searches("dinner");
+        model.answers(Answer::Text("Yes.".into()));
+        {
+            let first = host(database.clone(), messages.clone(), runtime.clone());
+            first.say("is there a dinner?");
+            messages
+                .exclude(Exclusion::Room(sent.room.clone()))
+                .unwrap();
+        }
+        let next = host(database, messages, Lost(runtime, cutter));
+        model.answers(Answer::Text("Yes.".into()));
+        assert_eq!(next.say("is it late?").1.answer, None);
+    }
+    let database = test.open();
+    let runtime = open(database.clone(), folder.path(), &model);
+    let last = host(database, runtime.messages(), runtime);
+    assert_eq!(last.state("is it late?"), "interrupted");
+    assert_eq!(last.answers(), ["Yes."]);
 }
