@@ -19,9 +19,9 @@ agents/
 
 ## Product definition
 
-- `product/` follows the form of [Psyche's `crates/contract`](https://github.com/thisisjun786/psyche/blob/eb775ba4c8323247a3445e61165b89d6907c0ce1/crates/contract/README.md). Its reader refuses the whole folder when it finds a file or field it does not know, so keep notes, prompts and drafts outside.
+- `product/` follows the form of [Psyche's `crates/contract`](https://github.com/thisisjun786/psyche/blob/2b199152bf9871da4202054192f23bb780631c6e/crates/contract/README.md). Its reader refuses the whole folder when it finds a file or field it does not know, so keep notes, prompts and drafts outside.
 - `made_for` is the Psyche version that [`lina-psyche-bridge`](../crates/lina-psyche-bridge/Cargo.toml) pins. Change both in one pull request.
-- `lina_psyche_bridge::read_product` reads the folder with Psyche's own reader and adds the schemas of the seven domains, so `product.yaml` declares none. Only tests call it until the core serves requests ([#3110](https://github.com/lina-system/lina/issues/3110)).
+- `lina_psyche_bridge::read_product` reads the folder with Psyche's own reader and adds the schemas of the seven domains, so `product.yaml` declares none. `lina-core up` reads it at each start.
 - `features` leaves `world` out until World is ready in Psyche ([decision](../.design-map/decisions.json)). `world.yaml` stays for that day.
 - `name` is what people and models read. Storage knows the product by the ID `lina`, which never changes.
 - `lina` is the one agent the installer makes. It has no `voice`: a personal persona is the owner's data. The other default agents and their areas follow in [#3005](https://github.com/lina-system/lina/issues/3005).
@@ -31,7 +31,7 @@ agents/
 
 - `prompts/base/` holds `how-lina-works.md`, `talking-to-the-person.md` and `cards-and-questions.md`. They come before a persona and take precedence over conflicting playbooks, work kits, skills, scenarios or plugins. [Larnax](../docs/README.md#library) owns reusable methods.
 - They are separate files because a goal session leaves out some rules of one of them (`core/src/application/sessions/prompt.rs`).
-- `product/texts/every-agent.md` is the same three texts in that order. `{{shared}}` stands where Psyche puts [the rules every product shares](https://github.com/thisisjun786/psyche/blob/f20d8625fff3bbd0b4aafc1063ed62bb7ec46d47/crates/behavior/shared.md). Make every change in both places. The test below fails when they differ.
+- `product/texts/every-agent.md` is the same three texts in that order. `{{shared}}` stands where Psyche puts [the rules every product shares](https://github.com/thisisjun786/psyche/blob/f20d8625fff3bbd0b4aafc1063ed62bb7ec46d47/crates/behavior/shared.md). `lina-core up` leaves them out for now, and adds that the agent has no tools yet. Make every change in both places. The test below fails when they differ.
 - The texts rely on no screen, because `0.0.1` reaches the person only through Telegram and the terminal ([decision](../.design-map/decisions.json)). A card is one item in whatever form the person sees it.
 - The texts came from Psyche, so the link to the `unslop` skill in `talking-to-the-person.md` is a path in Psyche.
 

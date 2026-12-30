@@ -2,6 +2,7 @@
 //! Reuse a private demo credential. Only publish new credentials after a successful bind.
 //! Other secrets are only read, from files that are as private.
 
+use std::fmt::Display;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -16,7 +17,7 @@ pub struct Token<'a> {
 
 impl<'a> Token<'a> {
     pub fn prepare(path: &'a Path) -> Result<Self, String> {
-        Self::read(path).map_err(|error| format!("cannot use {}: {error}", path.display()))
+        Self::read(path).map_err(|error| format!("cannot use the file {}: {error}", name(path)))
     }
 
     fn read(path: &'a Path) -> io::Result<Self> {
@@ -44,10 +45,17 @@ impl<'a> Token<'a> {
     pub fn publish(self) -> Result<(), String> {
         if let Some(path) = self.new_file {
             write_new(path, &self.value, |temp| fs::remove_file(temp))
-                .map_err(|error| format!("cannot create {}: {error}", path.display()))?;
+                .map_err(|error| format!("cannot create the file {}: {error}", name(path)))?;
         }
         Ok(())
     }
+}
+
+/// What an error calls a file. It must not show where the owner keeps things.
+pub fn name(path: &Path) -> impl Display {
+    path.file_name()
+        .unwrap_or("(no file name)".as_ref())
+        .display()
 }
 
 fn open_private(path: &Path) -> io::Result<File> {
@@ -76,7 +84,7 @@ pub fn read_secret(path: &Path) -> Result<String, String> {
             value => Ok(value.to_owned()),
         }
     };
-    read().map_err(|error| format!("cannot use {}: {error}", path.display()))
+    read().map_err(|error| format!("cannot use the file {}: {error}", name(path)))
 }
 
 fn write_new(
@@ -106,7 +114,7 @@ fn write_new(
     if let Err(error) = remove_temp(&temp) {
         eprintln!(
             "warning: cannot remove temporary token file {}: {error}",
-            temp.display()
+            name(&temp)
         );
     }
     result

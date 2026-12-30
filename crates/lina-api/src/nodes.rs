@@ -67,6 +67,11 @@ impl Job {
         }
     }
 
+    /// The report of what came of it.
+    pub(crate) fn report(&self) -> Uuid {
+        Uuid::derived("report", self.id, 0)
+    }
+
     /// Whether the current plan of its goal has the job.
     pub(crate) fn is_planned(&self, index: usize, goal: &Goal) -> bool {
         let plan = goal.plan_versions().last();
@@ -172,7 +177,7 @@ impl Core {
                 // A correction can change the title later.
                 let own = Own::work(&end, &self.goals[goal].title);
                 job.state = State::Ended(claim, end);
-                let report = Uuid::derived("report", id, 0);
+                let report = job.report();
                 self.push_note(report, text, Origin::Report, at);
                 self.notes.last_mut().expect("the new note").own = Some(own);
                 self.offer_cards(goal, at);

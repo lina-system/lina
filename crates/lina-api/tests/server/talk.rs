@@ -106,6 +106,7 @@ fn a_correction_removes_the_old_answer_and_only_the_latest_message_takes_one() {
     assert_eq!(host.answers(), ["re: dinner for three"]);
     script.with(|state| {
         let replaced = Exchange {
+            request_id: first,
             request: "dinner for two".into(),
             answer: None,
             stopped: false,
@@ -168,6 +169,7 @@ fn a_failed_reply_names_its_class_and_a_slow_one_times_out() {
         ("down", "dependency_down"),
         ("unknown", "outcome_unknown"),
         ("hold", "transient"),
+        ("survives", "outcome_unknown"),
         // Its plan has an empty message, which is refused before it is written.
         ("send", "refused"),
         // It names a goal that waits for no plan.

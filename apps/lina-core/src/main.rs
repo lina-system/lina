@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
-//! The core cannot serve anyone until Psyche is connected: Psyche owns migration
-//! execution, the live registry and the runtime. `up --config FILE` and `--local-demo` show the app API
-//! over a scripted runtime, and `chat` is a terminal client for it.
+//! `up --config FILE` runs the core on Psyche's runtime and PostgreSQL. `--local-demo` shows the same
+//! app API over a scripted runtime, and `chat` is a terminal client for both.
 
 mod background;
 mod bridge;
@@ -9,6 +8,7 @@ mod chat;
 mod config;
 mod demo;
 mod helper;
+mod mail;
 mod token;
 mod up;
 
@@ -16,9 +16,11 @@ use config::Config;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-const NOT_CONNECTED: &str = "lina-core is not connected yet. Psyche is required to serve requests. Use --self-check for offline diagnostics or --local-demo to try the app API without a model.";
-const DEMO_USAGE: &str = "usage: lina-core --local-demo [--listen ADDRESS] [--token-file PATH]";
-const UP_USAGE: &str = "usage: lina-core up --config FILE (local demo without Psyche). apps/lina-core/README.md lists the settings";
+const USAGE: &str = "usage: lina-core up --config FILE | --local-demo | chat --server URL | --self-check. apps/lina-core/README.md explains each";
+const DEMO_USAGE: &str =
+    "usage: lina-core --local-demo [--config FILE | [--listen ADDRESS] [--token-file PATH]]";
+const UP_USAGE: &str =
+    "usage: lina-core up --config FILE. apps/lina-core/README.md lists the settings";
 const CHAT_USAGE: &str = "usage: lina-core chat --server URL [--token-file PATH]";
 
 #[derive(Default)]
@@ -51,7 +53,7 @@ impl Options {
     }
 
     fn serve(self) -> Result<(), String> {
-        let listen = self.address.as_deref().unwrap_or(config::LISTEN);
+        let listen = self.address.as_deref().unwrap_or(config::DEMO_LISTEN);
         demo::serve(listen, &self.token_file()?)
     }
 
@@ -67,16 +69,22 @@ fn main() -> Result<(), String> {
     match args.first().and_then(|arg| arg.to_str()) {
         Some("--self-check") if args.len() == 1 => self_check().map_err(Into::into),
         Some("up") => match &args[1..] {
-            [flag, path] if flag == "--config" => up::run(Config::read(Path::new(path))?),
+            [flag, path] if flag == "--config" => {
+                let (config, core) = Config::core(Path::new(path))?;
+                up::core(config, core)
+            }
             _ => Err(UP_USAGE.into()),
         },
-        Some("--local-demo") => Options::parse(&args[1..], "--listen", DEMO_USAGE)?.serve(),
+        Some("--local-demo") => match &args[1..] {
+            [flag, path] if flag == "--config" => up::demo(Config::demo(Path::new(path))?),
+            options => Options::parse(options, "--listen", DEMO_USAGE)?.serve(),
+        },
         Some("chat") => {
             let options = Options::parse(&args[1..], "--server", CHAT_USAGE)?;
             let server = options.address.as_deref().ok_or(CHAT_USAGE)?;
             chat::run(server, &options.token_file()?)
         }
-        _ => Err(NOT_CONNECTED.into()),
+        _ => Err(USAGE.into()),
     }
 }
 

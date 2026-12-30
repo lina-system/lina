@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
-//! `lina-core up` with the Telegram bridge, a collector and a mail account, as real processes.
+//! `lina-core --local-demo --config` with the Telegram bridge, a collector and a mail account, as real processes.
 
 mod common;
 #[path = "../../../crates/lina-mail/src/tests/server.rs"]
@@ -97,7 +97,7 @@ impl Home {
         let process = Process::start(
             Command::new(self.folder.join("bin/lina-core"))
                 .current_dir(&self.folder)
-                .args(["up", "--config", "lina.conf"])
+                .args(["--local-demo", "--config", "lina.conf"])
                 .stderr(errors),
         );
         let line = process.read("LOCAL DEMO on ");

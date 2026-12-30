@@ -60,10 +60,11 @@ impl fmt::Debug for MailAccount {
 impl MailAccount {
     /// Reads the account file ([format](../README.md)). Nobody but its owner may have access.
     pub fn open(path: &Path, limits: Limits) -> Result<Self, String> {
-        let text = read_private(path)
-            .map_err(|reason| format!("mail account file {}: {reason}", path.display()))?;
-        Self::parse(&text, limits)
-            .map_err(|reason| format!("mail account file {}: {reason}", path.display()))
+        // Only the name, because errors must not show where the owner keeps things.
+        let name = path.file_name().unwrap_or_default().display();
+        let text =
+            read_private(path).map_err(|reason| format!("mail account file {name}: {reason}"))?;
+        Self::parse(&text, limits).map_err(|reason| format!("mail account file {name}: {reason}"))
     }
 
     fn parse(text: &str, limits: Limits) -> Result<Self, String> {

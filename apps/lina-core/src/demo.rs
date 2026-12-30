@@ -4,19 +4,20 @@
 
 use std::env;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use lina_api::backend::{
     AccountId, Accounts, ApprovedSend, Ask, Controller, Evidence, Fault, FaultKind, Finding,
     Finished, JobDraft, MailDraft, MemoryChannels, MemoryStore, RecipientId, Reply, ReplyLog,
     RuntimeBackend, SearchQuery, SendDraft, Step, StepResult, Stop, TargetId,
 };
-use lina_api::client::Client;
 use lina_api::{Config, NodeAccess, Secrets, Server};
 use lina_mail::MailAccount;
 
 use crate::config::FORGETS;
+use crate::mail::Mailbox;
 use crate::token::Token;
+use crate::up;
 
 const ACCOUNT: &str = "local-demo-account";
 const NODE: &str = "local-demo-node";
@@ -25,21 +26,17 @@ const PACE: Duration = Duration::from_millis(20);
 
 struct DemoRuntime {
     /// Sends for real, but only what names this account.
-    mail: Option<MailAccount>,
+    mail: Mailbox,
     /// What the core hides in its answers.
     secrets: Secrets,
 }
 
 impl DemoRuntime {
-    fn mailbox(&self, send: &ApprovedSend) -> Option<&MailAccount> {
-        let named = |mail: &&MailAccount| *mail.id() == send.act.account;
-        self.mail.as_ref().filter(named)
-    }
-
     /// The mail of `ADDRESS SUBJECT / BODY`, or what to answer instead.
     fn draft(&self, line: &str) -> Result<MailDraft, &'static str> {
-        let mail = self.mail.as_ref();
-        let mail = mail.ok_or("[local demo] There is no mail account. [mail] in the config of lina-core up names one.")?;
+        let mail = self.mail.0.as_ref();
+        let mail =
+            mail.ok_or("[local demo] There is no mail account. [mail] in the config names one.")?;
         let parts = || {
             let (address, rest) = line.split_once(' ')?;
             let (subject, body) = rest.split_once(" / ")?;
@@ -104,7 +101,7 @@ fn answer(ask: &Ask) -> String {
 
 impl Accounts for DemoRuntime {
     fn controller(&self, account: &AccountId) -> Option<Controller> {
-        let mail = self.mail.as_ref().is_some_and(|mail| mail.id() == account);
+        let mail = self.mail.of(account).is_some();
         (mail || account.as_str() == ACCOUNT).then_some(Controller::Owner)
     }
 }
@@ -182,14 +179,14 @@ impl RuntimeBackend for DemoRuntime {
     }
 
     fn send(&self, send: &ApprovedSend) -> Result<String, Fault> {
-        match self.mailbox(send) {
+        match self.mail.of(&send.act.account) {
             Some(mail) => mail.send(send),
             None => Ok(format!("local-demo:{}", send.id)),
         }
     }
 
     fn find(&self, send: &ApprovedSend) -> Result<Finding, Fault> {
-        match self.mailbox(send) {
+        match self.mail.of(&send.act.account) {
             Some(mail) => mail.find(send),
             None => Ok(Finding::Inconclusive),
         }
@@ -215,22 +212,6 @@ pub fn default_token_file() -> Result<PathBuf, String> {
         .filter(|home| !home.is_empty())
         .map(|home| Path::new(&home).join(".lina/local-demo.token"))
         .ok_or_else(|| "HOME is not set. Use --token-file.".into())
-}
-
-// Server::start opens the socket before the runtime accepts requests.
-fn wait_until_ready(server: &Server, token: &str) -> std::io::Result<()> {
-    let client = Client::new(&format!("http://{}", server.addr()), token)?;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let response = client.call("GET", "/health/ready", None)?;
-        if response.status == 200 {
-            return Ok(());
-        }
-        if response.code() != Some("not_ready") || Instant::now() >= deadline {
-            return Err(std::io::Error::other("local demo failed to become ready"));
-        }
-        std::thread::sleep(PACE);
-    }
 }
 
 pub fn serve(listen: &str, token_file: &Path) -> Result<(), String> {
@@ -272,10 +253,13 @@ pub fn start(
         config,
         Box::new(MemoryStore::default()),
         Box::new(channels),
-        Box::new(DemoRuntime { mail, secrets }),
+        Box::new(DemoRuntime {
+            mail: Mailbox(mail),
+            secrets,
+        }),
     )
     .map_err(|error| format!("cannot serve on {listen}: {error}"))?;
-    wait_until_ready(&server, &token.value).map_err(|error| error.to_string())?;
+    up::wait_until_ready(&server, &token.value, Duration::from_secs(5))?;
     token.publish()?;
     node_token.publish()?;
     println!("lina-core LOCAL DEMO on http://{}", server.addr());

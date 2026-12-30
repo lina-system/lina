@@ -10,6 +10,7 @@ use std::time::Duration;
 use lina_api::Collector;
 
 use crate::background::{Background, Ending, end};
+use crate::token::name;
 
 const PROGRAM: &str = "lina-helperctl";
 const LIMIT: Duration = Duration::from_secs(5);
@@ -45,7 +46,7 @@ fn ask(program: &Path, ending: &Ending) -> bool {
         Err(error) => error.to_string(),
         Ok(mut child) => match ending.exit(&mut child, LIMIT) {
             Some(status) if status.success() => {
-                let _ = writeln!(io::stdout(), "LINA Helper answers {}", program.display());
+                let _ = writeln!(io::stdout(), "LINA Helper answers {}", name(program));
                 return true;
             }
             Some(status) => status.to_string(),
@@ -61,7 +62,7 @@ fn ask(program: &Path, ending: &Ending) -> bool {
     let _ = writeln!(
         io::stderr(),
         "warning: LINA Helper is not reachable through {} ({problem}). Open the LINA Helper app. Until then its collectors bring in nothing.",
-        program.display()
+        name(program)
     );
     true
 }

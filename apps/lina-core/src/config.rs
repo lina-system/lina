@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
-//! The settings file of `lina-core up` (`apps/lina-core/README.md`).
+//! The settings file of `lina-core up` and of the local demo (`apps/lina-core/README.md`).
 
 use std::fs;
 use std::net::ToSocketAddrs;
+use std::ops::RangeInclusive;
 use std::path::{self, Path, PathBuf};
 use std::time::Duration;
 
 use lina_api::Collector;
 use lina_channels::sdk::{Exclusion, PluginCommand, RoomId, RoomKey, SourceId};
 
-pub const LISTEN: &str = "127.0.0.1:7420";
+use crate::token::name;
+
+/// The demo has an address of its own, so that it never answers in place of the real core.
+pub const DEMO_LISTEN: &str = "127.0.0.1:7420";
+const LISTEN: &str = "127.0.0.1:7430";
 /// The settings that may stand in one section more than once.
 const REPEATABLE: [&str; 3] = ["arg", "env", "exclude_room"];
 /// LINA Helper answers within a minute, also when it cannot read. A batch waits a little longer.
@@ -17,6 +22,8 @@ const BATCH_SECONDS: u64 = 90;
 const PASS_SECONDS: u64 = 600;
 const EVERY_SECONDS: u64 = 60;
 const MOST_SECONDS: u64 = 24 * 60 * 60;
+/// What the model writes and thinks for one answer.
+const MAX_OUTPUT: u64 = 16_000;
 
 /// Why real mail needs a permission of its own.
 pub const FORGETS: &str = "The local demo forgets at exit what it sent, so the same mail could go out twice after a restart";
@@ -28,8 +35,46 @@ pub struct Config {
     pub telegram: Option<Telegram>,
     pub collectors: Vec<Collector>,
     pub excluded: Vec<Exclusion>,
-    /// The account file of `lina-mail`, once the config allows a trial with real mail.
+    /// The account file of `lina-mail`.
     pub mail: Option<PathBuf>,
+}
+
+/// What only the real core needs.
+pub struct Core {
+    /// The folder of everything that has to outlive the process.
+    pub data: PathBuf,
+    /// The folder `agents/product`.
+    pub product: PathBuf,
+    pub postgres: Postgres,
+    pub model: Model,
+    pub worker: PathBuf,
+}
+
+pub enum Postgres {
+    Local {
+        programs: Option<PathBuf>,
+        folder: PathBuf,
+    },
+    Server {
+        url_file: PathBuf,
+        password_file: PathBuf,
+    },
+}
+
+pub struct Model {
+    pub url: String,
+    pub protocol: String,
+    pub name: String,
+    pub key: Key,
+    pub effort: String,
+    pub max_output: u32,
+    pub context: Option<u64>,
+}
+
+pub enum Key {
+    File(PathBuf),
+    /// The name of a variable.
+    Env(String),
 }
 
 pub struct Telegram {
@@ -58,19 +103,86 @@ struct Section<'a> {
     settings: Vec<Setting<'a>>,
 }
 
-impl Config {
-    pub fn read(file: &Path) -> Result<Self, String> {
-        let unreadable = |error| format!("cannot read {}: {error}", file.display());
-        let text = fs::read_to_string(file).map_err(unreadable)?;
-        let absolute = path::absolute(file).map_err(unreadable)?;
-        let folder = absolute.parent().unwrap_or(&absolute);
+const REAL: [&str; 3] = ["postgres", "model", "worker"];
 
-        let mut sections = parse(file, folder, &text)?.into_iter();
-        let top = sections.next().expect("the settings before a section");
-        top.expect(&["listen", "token_file"])?;
+impl Config {
+    /// For `lina-core --local-demo --config FILE`.
+    pub fn demo(file: &Path) -> Result<Self, String> {
+        read(file, |top, sections| {
+            let real = sections.iter().find(|section| REAL.contains(&section.kind));
+            let real = real.map(|section| (section.line, section.kind));
+            let data = top.get("data").map(|setting| (setting.line, "data"));
+            if let Some((line, name)) = data.or(real) {
+                let wrong = format!(
+                    "{name} is for `lina-core up`. The local demo has no model and forgets everything"
+                );
+                return Err(top.error(line, &wrong));
+            }
+            top.expect(&["listen", "token_file"])?;
+            let listen = top.text("listen").unwrap_or_else(|| DEMO_LISTEN.into());
+            Self::common(listen, top.path("token_file")?, &sections, true)
+        })
+    }
+
+    /// For `lina-core up --config FILE`.
+    pub fn core(file: &Path) -> Result<(Self, Core), String> {
+        read(file, |top, sections| {
+            top.expect(&["listen", "token_file", "data", "product"])?;
+            if top.get("data").is_none() {
+                let wrong = "missing data, the folder that LINA keeps everything in. The demo without a model is `lina-core --local-demo --config FILE`";
+                return Err(top.error(top.line, wrong));
+            }
+            let data = top.path("data")?;
+            let (real, common): (Vec<_>, Vec<_>) = sections
+                .into_iter()
+                .partition(|section| REAL.contains(&section.kind) && section.id.is_empty());
+            let section = |kind| real.iter().find(|section| section.kind == kind);
+            let model = section("model").ok_or_else(|| {
+                top.error(
+                    top.line,
+                    "there is no [model] section, and LINA cannot answer without a model",
+                )
+            })?;
+            let core = Core {
+                product: match top.get("product") {
+                    Some(product) => top.folder.join(product.value),
+                    None => beside_core("agents/product")?,
+                },
+                postgres: match section("postgres") {
+                    Some(section) => Postgres::read(section, &data)?,
+                    None => Postgres::Local {
+                        programs: None,
+                        folder: data.join("pg"),
+                    },
+                },
+                model: Model::read(model)?,
+                worker: match section("worker") {
+                    Some(section) => {
+                        section.expect(&["program"])?;
+                        section.path("program")?
+                    }
+                    None => beside_core("psyche-worker")?,
+                },
+                data,
+            };
+            let token_file = match top.get("token_file") {
+                Some(file) => top.folder.join(file.value),
+                None => core.data.join("token"),
+            };
+            let listen = top.text("listen").unwrap_or_else(|| LISTEN.into());
+            Ok((Self::common(listen, token_file, &common, false)?, core))
+        })
+    }
+
+    fn common(
+        listen: String,
+        token_file: PathBuf,
+        sections: &[Section],
+        demo: bool,
+    ) -> Result<Self, String> {
         let mut config = Self {
-            listen: top.text("listen").unwrap_or_else(|| LISTEN.into()),
-            token_file: top.path("token_file")?,
+            listen,
+            token_file,
             telegram: None,
             collectors: vec![],
             excluded: vec![],
@@ -78,8 +190,8 @@ impl Config {
         };
         for section in sections {
             match (section.kind, section.id) {
-                ("telegram", "") => config.telegram = Some(Telegram::read(&section)?),
-                ("mail", "") => config.mail = Some(mail(&section)?),
+                ("telegram", "") => config.telegram = Some(Telegram::read(section)?),
+                ("mail", "") => config.mail = Some(mail(section, demo)?),
                 ("collector", id) if !id.is_empty() => {
                     let source = SourceId::new(id)
                         .map_err(|error| section.error(section.line, &error.to_string()))?;
@@ -89,15 +201,107 @@ impl Config {
                         let room = RoomKey::new(source.clone(), room);
                         config.excluded.push(Exclusion::Room(room));
                     }
-                    config.collectors.push(collector(&section, source)?);
+                    config.collectors.push(collector(section, source)?);
                 }
                 _ => {
-                    let known = "the sections are [telegram], [mail] and [collector SOURCE]";
+                    let known = if demo {
+                        "the sections are [telegram], [mail] and [collector SOURCE]"
+                    } else {
+                        "the sections are [model], [postgres], [worker], [telegram], [mail] and [collector SOURCE]"
+                    };
                     return Err(section.error(section.line, known));
                 }
             }
         }
         Ok(config)
+    }
+}
+
+/// Hands over the settings before the first section, and the sections.
+fn read<T>(
+    file: &Path,
+    build: impl FnOnce(&Section, Vec<Section>) -> Result<T, String>,
+) -> Result<T, String> {
+    let unreadable = |error| format!("cannot read {}: {error}", name(file));
+    let text = fs::read_to_string(file).map_err(unreadable)?;
+    let absolute = path::absolute(file).map_err(unreadable)?;
+    let folder = absolute.parent().unwrap_or(&absolute);
+    let mut sections = parse(file, folder, &text)?;
+    let top = sections.remove(0);
+    build(&top, sections)
+}
+
+fn beside_core(name: &str) -> Result<PathBuf, String> {
+    let program = std::env::current_exe();
+    let program = program.map_err(|error| format!("cannot find {name}: {error}"))?;
+    Ok(program.with_file_name(name))
+}
+
+impl Postgres {
+    fn read(section: &Section, data: &Path) -> Result<Self, String> {
+        section.expect(&["programs", "folder", "url_file", "password_file"])?;
+        let path = |name| {
+            let setting = section.get(name);
+            setting.map(|setting| section.folder.join(setting.value))
+        };
+        if section.get("url_file").is_none() && section.get("password_file").is_none() {
+            return Ok(Self::Local {
+                programs: path("programs"),
+                folder: path("folder").unwrap_or_else(|| data.join("pg")),
+            });
+        }
+        if let Some(local) = section.get("programs").or(section.get("folder")) {
+            let wrong = format!(
+                "{} is for a server that LINA starts, and url_file names one that runs already",
+                local.name
+            );
+            return Err(section.error(local.line, &wrong));
+        }
+        Ok(Self::Server {
+            url_file: section.path("url_file")?,
+            password_file: section.path("password_file")?,
+        })
+    }
+}
+
+impl Model {
+    fn read(section: &Section) -> Result<Self, String> {
+        section.expect(&[
+            "url",
+            "protocol",
+            "name",
+            "key_file",
+            "key_env",
+            "effort",
+            "max_output",
+            "context",
+        ])?;
+        let url = section.required("url")?;
+        if !is_private(url.value) {
+            let wrong = "url is an https:// address, or an http:// address on this machine";
+            return Err(section.error(url.line, wrong));
+        }
+        let key = match (section.get("key_file"), section.get("key_env")) {
+            (Some(file), None) => Key::File(section.folder.join(file.value)),
+            (None, Some(name)) if !name.value.contains('=') => Key::Env(name.value.to_owned()),
+            (None, Some(name)) => {
+                return Err(section.error(name.line, "key_env takes only the name of a variable"));
+            }
+            _ => {
+                let wrong = "the model needs either key_file or key_env";
+                return Err(section.error(section.line, wrong));
+            }
+        };
+        let max_output = section.number("max_output", 1..=1_000_000)?;
+        Ok(Self {
+            url: url.value.to_owned(),
+            protocol: section.required("protocol")?.value.to_owned(),
+            name: section.required("name")?.value.to_owned(),
+            key,
+            effort: section.text("effort").unwrap_or_else(|| "none".into()),
+            max_output: max_output.unwrap_or(MAX_OUTPUT) as u32,
+            context: section.number("context", 1..=100_000_000)?,
+        })
     }
 }
 
@@ -121,9 +325,7 @@ impl Telegram {
         Ok(Self {
             program: match section.get("program") {
                 Some(program) => section.folder.join(program.value),
-                None => std::env::current_exe()
-                    .map_err(|error| format!("cannot find the program lina-telegram: {error}"))?
-                    .with_file_name("lina-telegram"),
+                None => beside_core("lina-telegram")?,
             },
             bot_token_file: section.path("bot_token_file")?,
             owner: owner
@@ -141,15 +343,15 @@ impl Telegram {
             utc_offset: checked("utc_offset", is_offset, "the UTC offset looks like +09:00")?,
             bot_api: checked(
                 "bot_api",
-                is_bot_api,
+                is_private,
                 "bot_api is an https:// address, or an http:// address on this machine",
             )?,
         })
     }
 }
 
-/// Over plain HTTP the bot's token must not leave this machine.
-fn is_bot_api(url: &str) -> bool {
+/// Over plain HTTP the token of the bot or the model must not leave this machine.
+fn is_private(url: &str) -> bool {
     let (rest, port, local) = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
         (Some(rest), _) => (rest, 443, false),
         (_, Some(rest)) => (rest, 80, true),
@@ -188,7 +390,12 @@ fn is_offset(text: &str) -> bool {
 }
 
 /// The path of the account file.
-fn mail(section: &Section) -> Result<PathBuf, String> {
+fn mail(section: &Section, demo: bool) -> Result<PathBuf, String> {
+    if !demo {
+        // The core remembers what it sent, so it needs no trial.
+        section.expect(&["account_file"])?;
+        return section.path("account_file");
+    }
     section.expect(&["account_file", "trial"])?;
     let (line, wrong) = match section.get("trial") {
         Some(trial) if trial.value == "allow" => return section.path("account_file"),
@@ -276,7 +483,7 @@ fn parse<'a>(file: &'a Path, folder: &'a Path, text: &'a str) -> Result<Vec<Sect
 }
 
 fn error(file: &Path, line: usize, wrong: &str) -> String {
-    format!("{}:{line}: {wrong}", file.display())
+    format!("{}:{line}: {wrong}", name(file))
 }
 
 impl<'a> Section<'a> {
@@ -322,16 +529,23 @@ impl<'a> Section<'a> {
     }
 
     fn seconds(&self, name: &str, default: u64) -> Result<Duration, String> {
+        let seconds = self.number(name, 1..=MOST_SECONDS)?;
+        Ok(Duration::from_secs(seconds.unwrap_or(default)))
+    }
+
+    fn number(&self, name: &str, right: RangeInclusive<u64>) -> Result<Option<u64>, String> {
         let Some(setting) = self.get(name) else {
-            return Ok(Duration::from_secs(default));
+            return Ok(None);
         };
-        let seconds = setting.value.parse().ok();
-        seconds
-            .filter(|seconds| (1..=MOST_SECONDS).contains(seconds))
-            .map(Duration::from_secs)
-            .ok_or_else(|| {
-                let wrong = format!("{name} is a number from 1 to {MOST_SECONDS}");
-                self.error(setting.line, &wrong)
-            })
+        let number = setting.value.parse().ok();
+        let number = number.filter(|number| right.contains(number));
+        number.map(Some).ok_or_else(|| {
+            let wrong = format!(
+                "{name} is a number from {} to {}",
+                right.start(),
+                right.end()
+            );
+            self.error(setting.line, &wrong)
+        })
     }
 }

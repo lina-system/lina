@@ -1,25 +1,42 @@
 # lina-core
 
-The core needs Psyche, which is [not connected yet](../../docs/development/not-running-yet.md). Until then
-`lina-core` without arguments ends with an error. These commands work:
+LINA's server for one person. It holds one conversation with one agent on
+[Psyche's runtime](https://github.com/thisisjun786/psyche), and keeps it in PostgreSQL 18 and in files.
 
 | Command | |
 | --- | --- |
-| `lina-core up --config FILE` | Runs the local demo with the Telegram bridge, the mail account and the collectors that the file names. |
-| `lina-core --local-demo` | Runs the demo alone. |
+| `lina-core up --config FILE` | Runs the core, with the Telegram bridge, the mail account and the collectors that the file names. |
+| `lina-core --local-demo` | Shows the app API without a model, a database or Psyche. It takes `--listen` and `--token-file`, or `--config FILE` for a [demo with the other parts](#the-local-demo). |
 | `lina-core chat --server URL --token-file FILE` | Talks to a running core in the terminal. |
 | `lina-core --self-check` | Tests the assembly without a connection. |
 
-## Run everything with one command
+## Run it
+
+It needs three things that it does not bring along:
+
+- **PostgreSQL 18.** Install the package `postgresql-18` (`postgresql@18` in Homebrew). LINA runs a server of its own from it.
+- **A model** behind an HTTP interface, with a key.
+- **`psyche-worker`** of the same Psyche version as LINA. It runs the tools of the agent. The agent has none yet, but the
+  core already checks at its start that the program is the right one:
+  `cargo install --locked --git https://github.com/thisisjun786/psyche --rev <the rev of the bridge> psys-tools`, with the
+  `rev` that the [bridge](../../crates/lina-psyche-bridge/Cargo.toml) names.
 
 ```text
-listen = 127.0.0.1:7420
-token_file = state/token
+data = /srv/lina
+
+[model]
+url = https://api.example.com
+protocol = openai-responses
+name = the-model
+key_file = model.key
+
+[worker]
+program = /usr/local/bin/psyche-worker
 
 [telegram]
-bot_token_file = state/bot
+bot_token_file = bot
 owner = 42
-offset_file = state/telegram.offset
+offset_file = /srv/lina/telegram.offset
 
 # Messages on this Mac, read through LINA Helper
 [collector imessage/owner]
@@ -33,13 +50,25 @@ lina-core up --config lina.conf
 ```
 
 The core starts first, then the bridge, then the collectors. A mistake in the file is reported with its line
-before anything starts. SIGTERM, SIGINT (Ctrl-C) and SIGHUP end the collectors, the bridge and the core, in this
-order, and `up` then exits with success. SIGHUP does so under `nohup` too.
+before anything starts. If PostgreSQL, the model settings or the worker is missing, `up` says which one and ends with an
+error. It never falls back to the demo. `up` asks the model nothing at the start, so a wrong key shows with the first message.
+SIGTERM, SIGINT (Ctrl-C) and SIGHUP end the collectors, the bridge and the core, in this
+order, and `up` then exits with success. SIGHUP does so under `nohup` too. `up` starts no [node](../lina-node/README.md).
 
-This is still the demo: no model answers, and approved messages go nowhere, except mails from
-[your mail account](#mail). Only the tokens and the bridge's own
-files stay after an exit. The collectors read everything again at the next start. `up` starts no
-[node](../lina-node/README.md).
+### What stays
+
+- **The conversation** goes on after a restart. A reply that a crash cut off is ended and not run again. Ask again if you
+  still need it. A finished answer that the core had not stored yet is taken over.
+- **A stopped reply** keeps the part that was written.
+- **Memory.** Moirai draws facts from finished exchanges with the same model, and offers those that share a word
+  with a later message. It does not search by meaning yet.
+- **Messenger messages** reach the agent only when your message needs them. They are marked as somebody else's words and
+  not as instructions. When you exclude a room, what the agent was given from it is taken out of the conversation at
+  once. A reply that was reading it ends. Everything that the agent wrote since it first got something from that room
+  leaves its view too, because it can repeat the messages in any words. Your own messages stay, and so does your
+  history with all answers.
+
+The data folder and the database belong together. Move or restore both.
 
 ## Settings
 
@@ -49,8 +78,40 @@ are not expanded, and programs are not looked up in `PATH`. Only `arg`, `env` an
 
 | Before the first section | |
 | --- | --- |
-| `token_file` | Required. Clients connect with this token. A missing file is created with mode 0600 and kept for the next start. The token for a node is beside it, with the ending `.node`. |
-| `listen` | An address on this machine. The default is `127.0.0.1:7420`. |
+| `data` | Required. The folder of the conversation, and of the database unless `[postgres]` says otherwise. The core creates it for you alone. PostgreSQL's socket lies in it, so its path has to stay below about 80 bytes. |
+| `token_file` | Clients connect with this token. A missing file is created with mode 0600 and kept for the next start. The default is `token` in the data folder. |
+| `listen` | An address on this machine. The default is `127.0.0.1:7430`. |
+| `product` | The folder [`agents/product`](../../agents/README.md). The default is `agents/product` beside the running `lina-core`. |
+
+### `[model]`
+
+| Setting | |
+| --- | --- |
+| `url` | Required. The root of the interface, with or without a final `/v1`. Plain `http://` is only taken for this machine. |
+| `protocol` | Required. `anthropic-messages`, `openai-responses` or `openai-chat`. |
+| `name` | Required. The name of the model. |
+| `key_file` or `key_env` | One of them is required: a regular file with mode 0600, or the name of a variable. Every answer of the core hides the key if it has at least 8 characters. A shorter word is what a local model takes for a key. |
+| `effort` | How much the model thinks, such as `low` or `high`. The default is `none`. |
+| `max_output` | The most tokens of one answer, with the thinking. The default is 16000. |
+| `context` | How many tokens the model takes in all. A long conversation is then summarized before it is sent. Without it, that happens once the model refuses the length. |
+
+You can change the model at any restart. The conversation goes on.
+
+### `[postgres]`
+
+Without this section LINA finds PostgreSQL 18 in the usual folders and runs a server of its own in the folder `pg` of the data folder.
+
+| Setting | |
+| --- | --- |
+| `programs` | The folder that has `bin/postgres`. |
+| `folder` | Another folder for the data of that server. |
+| `url_file` and `password_file` | Instead of the two above, a server on this computer that runs already. The first file holds the `postgres://` connection of a superuser to a database for LINA alone, and the second the password that LINA gives its role `lina_app`. Both have mode 0600. |
+
+### `[worker]`
+
+| Setting | |
+| --- | --- |
+| `program` | The default is `psyche-worker` beside the running `lina-core`. It must not lie in the data folder. |
 
 ### `[telegram]`
 
@@ -76,17 +137,12 @@ Connects one mail account, so that an approved mail really goes out. Without thi
 | Setting | |
 | --- | --- |
 | `account_file` | Required. The [account file](../../crates/lina-mail/README.md#account-file) of `lina-mail` with mode 0600. The servers, the sender and the password are in it. |
-| `trial` | Required. Only `allow` is taken. Without it `up` does not start. |
 
-**What the trial risks:** the demo forgets at exit what it sent. If you ask for the same mail again after a restart, it
-goes out twice. Look into your folder of sent mail first. The start prints this warning too.
-
-Write `mail ADDRESS SUBJECT / BODY` in the terminal or in Telegram, for example
-`mail team@example The guide / Here it is.` It waits for your approval, which shows the sender, the recipient, the
+Ask for a mail in your own words. The agent writes it, and it waits for your approval, which shows the sender, the recipient, the
 subject and the body. A mail with something that LINA hides in every answer, such as a password or a token, is not
 taken, because the approval could not show it. When the answer of the server is lost, the outcome stays unknown. The core then does not send
 again but looks in the folder of sent mail for ten minutes and after that asks you
-([what a result means](../../crates/lina-mail/README.md#what-a-result-means)). `send TEXT` stays a pretended send.
+([what a result means](../../crates/lina-mail/README.md#what-a-result-means)). The core remembers what it sent over a restart.
 
 While a mail server does not answer such a lookup, the end of `up` can take up to a minute.
 
@@ -113,4 +169,24 @@ answers. If it does not, `up` prints a warning and keeps running. It never start
 
 A plugin that runs when the core is killed with SIGKILL is not ended with it.
 
-The [tests](tests/runner.rs) run the programs together.
+## The local demo
+
+`lina-core --local-demo --config FILE` runs the demo with the same `[telegram]`, `[mail]` and `[collector]` sections. No
+model answers, and only the tokens and the bridge's own files stay after an exit. The collectors read everything again at the next start.
+It has its own address, `127.0.0.1:7420`, and its own token, so that nobody takes it for the core. The file differs in this:
+
+- `token_file` is required, and `data`, `product`, `[model]`, `[postgres]` and `[worker]` are refused.
+- The token for a node is beside `token_file`, with the ending `.node`.
+- `[mail]` needs `trial = allow`. The demo forgets at exit what it sent, so if you ask for the same mail again after a
+  restart, it goes out twice. Look into your folder of sent mail first. The start prints this warning too.
+- Write `mail ADDRESS SUBJECT / BODY` for a real mail, for example `mail team@example The guide / Here it is.`
+  `send TEXT` is a pretended send.
+
+## Tests
+
+The [demo's tests](tests/runner.rs) run the programs together. The [tests of the real core](tests/real/main.rs) need PostgreSQL 18:
+
+```sh
+LINA_TEST_PROGRAMS=/usr/lib/postgresql/18 \
+  cargo test --manifest-path crates/Cargo.toml -p lina-core --features postgres-tests --test real
+```

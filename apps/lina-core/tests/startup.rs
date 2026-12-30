@@ -2,8 +2,6 @@
 
 use std::process::{Command, Output};
 
-const NOT_CONNECTED: &str = "lina-core is not connected yet";
-
 fn run_lina_core(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_lina-core"))
         .args(args)
@@ -11,13 +9,13 @@ fn run_lina_core(args: &[&str]) -> Output {
         .expect("run lina-core")
 }
 
-fn assert_not_connected(args: &[&str]) {
+fn assert_usage(args: &[&str]) {
     let output = run_lina_core(args);
     assert!(!output.status.success(), "{args:?} must exit with failure");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains(NOT_CONNECTED),
-        "{args:?} must report not connected, got: {stderr}"
+        stderr.contains("usage: lina-core up"),
+        "{args:?} must say how to use it, got: {stderr}"
     );
 }
 
@@ -37,21 +35,21 @@ fn self_check_runs_the_offline_assembly_check() {
 }
 
 #[test]
-fn normal_and_unknown_arguments_are_not_connected() {
-    assert_not_connected(&[]);
-    assert_not_connected(&["serve"]);
-    assert_not_connected(&["--unknown"]);
+fn missing_and_unknown_arguments_get_the_usage() {
+    assert_usage(&[]);
+    assert_usage(&["serve"]);
+    assert_usage(&["--unknown"]);
 }
 
 #[test]
 fn self_check_must_be_the_only_argument() {
-    assert_not_connected(&["--self-check", "serve"]);
-    assert_not_connected(&["serve", "--self-check"]);
-    assert_not_connected(&["--self-check", "--self-check"]);
+    assert_usage(&["--self-check", "serve"]);
+    assert_usage(&["serve", "--self-check"]);
+    assert_usage(&["--self-check", "--self-check"]);
 }
 
 #[test]
-fn up_requires_an_explicit_valid_config_and_private_token_files() {
+fn the_demo_requires_an_explicit_valid_config_and_private_token_files() {
     use std::fs;
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::Path;
@@ -61,10 +59,11 @@ fn up_requires_an_explicit_valid_config_and_private_token_files() {
     fs::create_dir_all(&dir).unwrap();
     let config = dir.join("core.conf");
     let token = dir.join("token");
-    let args = ["up", "--config", config.to_str().unwrap()];
+    let args = ["--local-demo", "--config", config.to_str().unwrap()];
     for invalid in [
         &["up"][..],
         &["up", "--config"],
+        &["--local-demo", "--config"],
         &["up", "--config", "x", "extra"],
     ] {
         assert!(String::from_utf8_lossy(&run_lina_core(invalid).stderr).contains("usage"));
@@ -118,7 +117,7 @@ fn a_bad_section_names_its_line_before_anything_starts() {
     let rejected = |sections: &str, reason: &str| {
         let text = format!("listen = 127.0.0.1:0\ntoken_file = state/token\n{sections}");
         fs::write(&config, text).unwrap();
-        let output = run_lina_core(&["up", "--config", config.to_str().unwrap()]);
+        let output = run_lina_core(&["--local-demo", "--config", config.to_str().unwrap()]);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(!output.status.success(), "{sections}");
         assert!(stderr.contains(reason), "{sections}: {stderr}");
@@ -199,7 +198,7 @@ fn mail_needs_a_permission_and_a_private_account_file_before_anything_starts() {
         let settings =
             format!("listen = 127.0.0.1:0\ntoken_file = state/token\n[mail]\n{settings}");
         fs::write(&config, settings).unwrap();
-        let output = run_lina_core(&["up", "--config", config.to_str().unwrap()]);
+        let output = run_lina_core(&["--local-demo", "--config", config.to_str().unwrap()]);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(!output.status.success(), "{reason}");
         assert!(stderr.contains(reason), "{reason}: {stderr}");
