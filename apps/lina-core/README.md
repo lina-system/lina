@@ -109,15 +109,20 @@ are not expanded, and programs are not looked up in `PATH`. Only `arg`, `env` an
 
 | Setting | |
 | --- | --- |
-| `url` | Required. The root of the interface, with or without a final `/v1`. Plain `http://` is only taken for this machine. |
+| `url` | Required. The root of the interface, with or without a final `/v1`. Plain `http://` is taken for this machine and for a private network, such as `http://192.168.0.20:11434` or a `.local` name. There the key and the conversation are not encrypted. |
 | `protocol` | Required. `anthropic-messages`, `openai-responses` or `openai-chat`. |
 | `name` | Required. The name of the model. |
-| `key_file` or `key_env` | One of them is required: a regular file with mode 0600, or the name of a variable. The conversation that Psyche records hides the key if it has at least 8 characters. A shorter word is what a local model takes for a key. |
+| `key_file` or `key_env` | One of them is required: a [private file](#private-files), or the name of a variable. The conversation that Psyche records hides the key if it has at least 8 characters. A shorter word is what a local model takes for a key. |
 | `effort` | How much the model thinks, such as `low` or `high`. The default is `none`. |
 | `max_output` | The most tokens of one answer, with the thinking. The default is 16000. |
 | `context` | How many tokens the model takes in all. A long conversation is then summarized before it is sent. Without it, that happens once the model refuses the length. |
 
 You can change the model at any restart. The conversation goes on.
+
+### Private files
+
+A file with a secret may only be open to its owner, with mode 0600 or 0400. A symbolic link to such a file works too.
+A file that its group or anybody else can use is refused.
 
 ### `[postgres]`
 
@@ -127,7 +132,7 @@ Without this section LINA finds PostgreSQL 18 in the usual folders and runs a se
 | --- | --- |
 | `programs` | The folder that has `bin/postgres`. |
 | `folder` | Another folder for the data of that server. |
-| `url_file` and `password_file` | Instead of the two above, a server on this computer that runs already. The first file holds the `postgres://` connection of a superuser to a database for LINA alone, and the second the password that LINA gives its role `lina_app`. Both have mode 0600. |
+| `url_file` and `password_file` | Instead of the two above, a server on this computer that runs already. The first file holds the `postgres://` connection of a superuser to a database for LINA alone, and the second the password that LINA gives its role `lina_app`. Both are [private files](#private-files). |
 
 ### `[worker]`
 
@@ -141,7 +146,7 @@ Starts [`lina-telegram`](../lina-telegram/README.md).
 
 | Setting | |
 | --- | --- |
-| `bot_token_file` | Required. A regular file with mode 0600 that holds the bot's token. |
+| `bot_token_file` | Required. A [private file](#private-files) that holds the bot's token. |
 | `owner` | Required. Your Telegram user id. |
 | `offset_file` | Required. The bridge keeps its place here. The folder must exist. The one of `token_file` always does. |
 | `program` | The default is `lina-telegram` beside the running `lina-core`. |
@@ -158,7 +163,7 @@ Connects one mail account, so that an approved mail really goes out. Without thi
 
 | Setting | |
 | --- | --- |
-| `account_file` | Required. The [account file](../../crates/lina-mail/README.md#account-file) of `lina-mail` with mode 0600. The servers, the sender and the password are in it. |
+| `account_file` | Required. The [account file](../../crates/lina-mail/README.md#account-file) of `lina-mail`, a [private file](#private-files). The servers, the sender and the password are in it. |
 
 Ask for a mail in your own words. The agent writes it, and it waits for your approval, which shows the sender, the recipient, the
 subject and the body as they will go out. If one of several mails cannot be prepared, the others still wait for your

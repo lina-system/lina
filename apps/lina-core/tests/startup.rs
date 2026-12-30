@@ -88,9 +88,9 @@ fn the_demo_requires_an_explicit_valid_config_and_private_token_files() {
     fs::write(&token, "a".repeat(64)).unwrap();
     fs::set_permissions(&token, fs::Permissions::from_mode(0o644)).unwrap();
     rejected();
+    // A link does not hide that others can read the file behind it.
     let other = dir.join("other");
     fs::rename(&token, &other).unwrap();
-    fs::set_permissions(&other, fs::Permissions::from_mode(0o600)).unwrap();
     symlink(&other, &token).unwrap();
     rejected();
     assert!(token.is_symlink());
@@ -104,7 +104,7 @@ fn the_demo_requires_an_explicit_valid_config_and_private_token_files() {
 #[test]
 fn a_bad_section_names_its_line_before_anything_starts() {
     use std::fs;
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("invalid-sections");
@@ -169,9 +169,9 @@ fn a_bad_section_names_its_line_before_anything_starts() {
     fs::set_permissions(&bot, fs::Permissions::from_mode(0o600)).unwrap();
     fs::rename(&bot, dir.join("other")).unwrap();
     rejected(telegram, "cannot use");
-    symlink(dir.join("other"), &bot).unwrap();
+    fs::create_dir(&bot).unwrap();
     rejected(telegram, "regular token file");
-    fs::remove_file(&bot).unwrap();
+    fs::remove_dir(&bot).unwrap();
     fs::write(&bot, "\n").unwrap();
     fs::set_permissions(&bot, fs::Permissions::from_mode(0o600)).unwrap();
     rejected(telegram, "empty");

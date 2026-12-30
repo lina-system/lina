@@ -2,7 +2,7 @@
 //! The settings file of `lina-core up` and of the local demo (`apps/lina-core/README.md`).
 
 use std::fs;
-use std::net::ToSocketAddrs;
+use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
 use std::ops::RangeInclusive;
 use std::path::{self, Path, PathBuf};
 use std::time::Duration;
@@ -277,8 +277,8 @@ impl Model {
             "context",
         ])?;
         let url = section.required("url")?;
-        if !is_private(url.value) {
-            let wrong = "url is an https:// address, or an http:// address on this machine";
+        if !is_address(url.value, is_near) {
+            let wrong = "url is an https:// address, or an http:// address on this machine or in your private network";
             return Err(section.error(url.line, wrong));
         }
         let key = match (section.get("key_file"), section.get("key_env")) {
@@ -350,8 +350,22 @@ impl Telegram {
     }
 }
 
-/// Over plain HTTP the token of the bot or the model must not leave this machine.
+/// Over plain HTTP the token of the bot must not leave this machine.
 fn is_private(url: &str) -> bool {
+    is_address(url, |ip| ip.is_loopback())
+}
+
+/// This machine or a private network, such as the one at home. The owner names the model's server
+/// in the settings, so it may be there. Pages that a worker reads on the web never may.
+fn is_near(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
+    }
+}
+
+/// An `https://` address, or an `http://` one whose host has only addresses that `near` allows.
+fn is_address(url: &str, near: fn(IpAddr) -> bool) -> bool {
     let (rest, port, local) = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
         (Some(rest), _) => (rest, 443, false),
         (_, Some(rest)) => (rest, 80, true),
@@ -369,11 +383,21 @@ fn is_private(url: &str) -> bool {
     } else {
         format!("{host}:{port}")
     };
-    !local
-        || target.to_socket_addrs().is_ok_and(|found| {
+    if !local {
+        return true;
+    }
+    let name = target.rsplit_once(':').map_or("", |(name, _)| name);
+    match target.to_socket_addrs() {
+        Ok(found) => {
             let found: Vec<_> = found.collect();
-            !found.is_empty() && found.iter().all(|address| address.ip().is_loopback())
-        })
+            !found.is_empty() && found.iter().all(|address| near(address.ip()))
+        }
+        // Such a name only exists on the local link, and its machine can be off for now.
+        Err(_) if name.to_ascii_lowercase().ends_with(".local") => {
+            near(Ipv4Addr::new(169, 254, 0, 1).into())
+        }
+        Err(_) => false,
+    }
 }
 
 fn is_offset(text: &str) -> bool {
@@ -547,5 +571,40 @@ impl<'a> Section<'a> {
             );
             self.error(setting.line, &wrong)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_model_may_run_in_the_private_network_but_plain_http_never_goes_to_the_internet() {
+        for near in [
+            "http://127.0.0.1:11434/v1",
+            "http://192.168.0.20:11434/v1",
+            "http://10.1.2.3:8000",
+            "http://172.16.0.9",
+            "http://172.31.255.1:1234/v1",
+            "http://[fd00::20]:11434",
+            "http://no-such-model-server.local:11434",
+            "https://api.example/v1",
+        ] {
+            assert!(is_address(near, is_near), "{near}");
+        }
+        for far in [
+            "http://192.0.2.1:11434",
+            "http://no-such-host.invalid",
+            "http://8.8.8.8/v1",
+            "http://172.32.0.1",
+            "http://[2001:db8::1]:11434",
+            "http://key@192.168.0.20",
+            "ftp://192.168.0.20",
+        ] {
+            assert!(!is_address(far, is_near), "{far}");
+        }
+        // The bridge refuses such an address of the bot itself.
+        assert!(!is_private("http://192.168.0.20:8081"));
+        assert!(!is_private("http://no-such-model-server.local:8081"));
     }
 }

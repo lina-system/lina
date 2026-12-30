@@ -433,10 +433,10 @@ pub struct Research {
     pub workers: Vec<String>,
     /// What they were asked.
     pub brief: String,
-    /// What they say came of it. It proves nothing by itself.
+    /// What they say came of it, and what could not be reached. It proves nothing by itself.
     pub report: String,
     /// The addresses that they read, from the records and not from the report. It is empty when
-    /// one of them read none.
+    /// none of them read one.
     pub sources: Vec<String>,
 }
 
@@ -458,6 +458,59 @@ impl Reply {
             | Self::Mail { text, .. }
             | Self::Researched { text, .. } => text,
         }
+    }
+
+    pub(crate) fn with_note(mut self, note: &str) -> Self {
+        let (Self::Text(text)
+        | Self::Goal { text, .. }
+        | Self::Mail { text, .. }
+        | Self::Researched { text, .. }) = &mut self;
+        *text = format!("{}\n\n{note}", text.trim_end());
+        self
+    }
+
+    /// Takes these steps out of the plan, with what they send or have a node do, and the sends and
+    /// jobs at these places.
+    pub(crate) fn leave_out(
+        &mut self,
+        lost: &HashSet<StepId>,
+        sends_at: &HashSet<usize>,
+        jobs_at: &HashSet<usize>,
+    ) {
+        fn keep<T>(
+            all: &mut Vec<T>,
+            at: &HashSet<usize>,
+            lost: &HashSet<StepId>,
+            step: fn(&T) -> StepId,
+        ) {
+            let mut index = 0..;
+            all.retain(|one| {
+                let here = index.next().is_some_and(|index| at.contains(&index));
+                !here && !lost.contains(&step(one))
+            });
+        }
+        let steps = match self {
+            Self::Text(_) => return,
+            Self::Goal {
+                steps, sends, jobs, ..
+            } => {
+                keep(sends, sends_at, lost, |send| send.step);
+                keep(jobs, jobs_at, lost, |job| job.step);
+                steps
+            }
+            Self::Mail {
+                steps, sends, jobs, ..
+            } => {
+                keep(sends, sends_at, lost, |mail| mail.send.step);
+                keep(jobs, jobs_at, lost, |job| job.step);
+                steps
+            }
+            Self::Researched { steps, sends, .. } => {
+                keep(sends, sends_at, lost, |mail| mail.send.step);
+                steps
+            }
+        };
+        steps.retain(|step| !lost.contains(&step.id));
     }
 
     /// Every step keeps its number and its place.
