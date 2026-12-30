@@ -11,6 +11,7 @@ Regression for #195: a pull request that touches MANIFESTO.md or MANIFESTO.ko.md
 Regression for #595: ARCHITECTURE.md and ARCHITECTURE.ko.md are frozen behind their own label.
 Regression for #451: a failed read of the open pull requests or of dev's runs says gh's error and judges none,
 and a dev push sweep sets dev green alone, from the open-list read.
+Regression for #2952: a "Declined: <reason>" answer from a maintainer clears that one inline finding.
 Regression for #83: an unchanged status is not posted again, a failed post logs gh's stderr,
 and one failure does not stop the other pull requests.
 """
@@ -114,6 +115,59 @@ def test_failure_counts_blocking_findings_and_names_the_first():
     comments = [*comments, _finding(8, HEAD, 0, "Second blocker")]
     status = gate.review_status(HEAD, reviews, comments, issue_comments)
     assert status.description == "2 P0/P1 finding(s) on 0e96e7e; first: Gate attribution"
+
+
+def _answer(to: int, body: str, association: str = "MEMBER") -> dict[str, Any]:
+    return {"id": 100 + to, "user": {"login": "someone"}, "author_association": association,
+            "in_reply_to_id": to, "pull_request_review_id": 50, "body": body}
+
+
+REASON = "Declined: the double-encoded form never reaches this call, and the rule would hide ordinary code."
+P1 = _finding(6, HEAD, 1, "Gate attribution")
+DECLINES = {
+    "owner": ([P1, _answer(6, REASON, "OWNER")], "success"),
+    "member": ([P1, _answer(6, REASON)], "success"),
+    "collaborator": ([P1, _answer(6, REASON, "COLLABORATOR")], "success"),
+    "any case, reason on the next line": ([P1, _answer(6, "declined:\n\n일상 대화를 가린다")], "success"),
+    "P0": ([_finding(6, HEAD, 0, "Blocker"), _answer(6, REASON)], "success"),
+    "contributor": ([P1, _answer(6, REASON, "CONTRIBUTOR")], "failure"),
+    "stranger": ([P1, _answer(6, REASON, "NONE")], "failure"),
+    "no association": ([P1, {**_answer(6, REASON), "author_association": None}], "failure"),
+    "no reason": ([P1, _answer(6, "Declined:")], "failure"),
+    "blank reason": ([P1, _answer(6, "Declined:  \n ")], "failure"),
+    "reason without a word": ([P1, _answer(6, "Declined: ...")], "failure"),
+    "word later in the answer": ([P1, _answer(6, "Not Declined: still open")], "failure"),
+    "ordinary answer": ([P1, _answer(6, "Fixed in abc1234.")], "failure"),
+    "not an answer": ([P1, {**_answer(6, REASON), "in_reply_to_id": None}], "failure"),
+    "answer to another finding": ([P1, _finding(7, HEAD, 2, "Minor"), _answer(7, REASON)], "failure"),
+}
+
+
+@pytest.mark.parametrize("comments,expected", DECLINES.values(), ids=DECLINES.keys())
+def test_only_a_maintainers_reason_declines_an_inline_finding(comments, expected):
+    status = gate.review_status(HEAD, [_review(HEAD)], comments, [_summary(HEAD, findings=True)])
+    assert status.state == expected
+    assert len(status.description) <= gate.DESCRIPTION_LIMIT
+
+
+def test_declining_one_of_two_findings_leaves_the_other_blocking():
+    comments = [P1, _finding(8, HEAD, 1, "Second blocker"), _answer(6, REASON)]
+    status = gate.review_status(HEAD, [_review(HEAD)], comments, [])
+    assert status == gate.Status("failure", "1 P0/P1 finding(s) on 0e96e7e; first: Second blocker")
+    status = gate.review_status(HEAD, [_review(HEAD)], [*comments, _answer(8, REASON)], [])
+    assert status == gate.Status("success", "Automated review passed on 0e96e7e: no P0/P1 findings left; 2 declined")
+
+
+def test_a_declined_inline_finding_does_not_clear_the_review_body():
+    review = {**_review(HEAD), "body": _badge(1, "Keep the deleted cases")}
+    status = gate.review_status(HEAD, [review], [P1, _answer(6, REASON)], [])
+    assert status == gate.Status("failure", "1 P0/P1 finding(s) on 0e96e7e; first: Keep the deleted cases")
+
+
+def test_a_finding_raised_again_on_a_new_review_needs_its_own_answer():
+    comments = [_finding(6, OLD, 1, "Gate attribution"), _answer(6, REASON),
+                _finding(9, HEAD, 1, "Gate attribution", review=2)]
+    assert gate.review_status(HEAD, [_review(OLD), _review(HEAD, rid=2)], comments, []).state == "failure"
 
 
 def test_no_major_issues_comment_older_than_the_head_does_not_count():

@@ -20,6 +20,7 @@ CODEX_BOT = "chatgpt-codex-connector[bot]"
 REVIEW_CONTEXT = "Automated review"
 LINKED_CONTEXT = "Linked issue"
 BLOCKING = frozenset({0, 1})
+MAINTAINERS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 NO_ISSUE_LABEL = "no-issue"
 TRUNK_CONTEXTS = ("dev green", "main green")
 # The trunk's name before the switch to main. Its push runs keep that name after the rename.
@@ -53,6 +54,7 @@ _BADGE = re.compile(r"!\[P([0-3]) Badge\]")
 _TITLE = re.compile(r"!\[P[0-3] Badge\][^\n]*?(?:</sub>)+\s*(.+?)\s*\*\*")
 _STATE = re.compile(r"<!--\s*codex-review-state:v1\s*(\{.*?\})\s*-->", re.DOTALL)
 _NO_MAJOR = re.compile(r"(?:\bno|n[’']t find any) major issues", re.IGNORECASE)
+_DECLINED = re.compile(r"\s*declined:.*\w", re.IGNORECASE | re.DOTALL)
 _BRANCH_ISSUE = re.compile(r"^[a-z]+/(\d+)-")
 _HTTP_STATUS = re.compile(r"HTTP (\d{3})")
 
@@ -70,19 +72,27 @@ def _limit(text: str) -> str:
 def _is_bot(item: dict[str, Any]) -> bool:
     return (item.get("user") or {}).get("login") == CODEX_BOT
 
+def _declined(review_comments: list[dict[str, Any]]) -> set[int]:
+    """The inline comments a maintainer answered with ``Declined: <reason>``."""
+    return {c["in_reply_to_id"] for c in review_comments
+            if c.get("in_reply_to_id") and c.get("author_association") in MAINTAINERS and _DECLINED.match(c.get("body") or "")}
+
 def review_status(head_sha: str, reviews: list[dict[str, Any]], review_comments: list[dict[str, Any]], issue_comments: list[dict[str, Any]]) -> Status:
     short = head_sha[:7]
     newest = max((r for r in reviews if _is_bot(r) and r.get("commit_id") == head_sha), key=lambda r: r["id"], default=None)
     clean = [c for c in issue_comments if _is_bot(c) and _NO_MAJOR.search(c.get("body") or "") and short in (c.get("body") or "")]
     findings: list[Finding] = []
+    declined = 0
     if newest is not None and not any(c["created_at"] > newest["submitted_at"] for c in clean):
         inline = sorted(
             (c for c in review_comments if _is_bot(c) and not c.get("in_reply_to_id") and c.get("pull_request_review_id") == newest["id"]),
             key=lambda c: c["id"],
         )
+        answered = _declined(review_comments)
+        declined = sum(c["id"] in answered for c in inline)
         findings = [
             Finding(int(m.group(1)), t.group(1).strip() if (t := _TITLE.search(text[m.start():])) else "(untitled finding)")
-            for text in [newest.get("body") or "", *(c.get("body") or "" for c in inline)]
+            for text in [newest.get("body") or "", *(c.get("body") or "" for c in inline if c["id"] not in answered)]
             for m in _BADGE.finditer(text)
         ]
         if blocking := [f for f in findings if f.priority in BLOCKING]:
@@ -96,7 +106,7 @@ def review_status(head_sha: str, reviews: list[dict[str, Any]], review_comments:
                 state = {}
             break
     if newest is not None or (state.get("commit_sha") == head_sha and state.get("status") == "completed") or clean:
-        tail = f"; {len(findings)} P2/P3 finding(s)" if findings else ""
+        tail = (f" left; {declined} declined" if declined else "") + (f"; {len(findings)} P2/P3 finding(s)" if findings else "")
         return Status("success", _limit(f"Automated review passed on {short}: no P0/P1 findings{tail}"))
     if state.get("commit_sha") == head_sha and state.get("status") == "failed":
         return Status("pending", f"Automated review could not finish on {short}; re-request review")
