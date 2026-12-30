@@ -175,10 +175,7 @@ impl RuntimeBackend for DemoRuntime {
     }
 
     fn find(&self, send: &ApprovedSend) -> Result<Finding, Fault> {
-        match self.mail.of(&send.act.account) {
-            Some(mail) => mail.find(send),
-            None => Ok(Finding::Inconclusive),
-        }
+        self.mail.find(send)
     }
 
     /// The demo's node returns only text, so an empty one is all it can find wrong.

@@ -15,24 +15,18 @@ impl Mailbox {
     pub fn of(&self, account: &AccountId) -> Option<&MailAccount> {
         self.0.as_ref().filter(|mail| mail.id() == account)
     }
+
+    /// Without the account nobody can tell, and the owner is asked.
+    pub fn find(&self, send: &ApprovedSend) -> Result<Finding, Fault> {
+        self.of(&send.act.account)
+            .map_or(Ok(Finding::Inconclusive), |mail| mail.find(send))
+    }
 }
 
 /// Psyche decides and writes, and an approved mail goes out from the account.
 pub struct Agent {
     pub psyche: PsycheRuntime,
     pub mail: Mailbox,
-}
-
-impl Agent {
-    fn mailbox(&self, send: &ApprovedSend) -> Result<&MailAccount, Fault> {
-        let named = self.mail.of(&send.act.account);
-        named.ok_or_else(|| {
-            Fault::new(
-                FaultKind::Refused,
-                "the account of this send is not connected",
-            )
-        })
-    }
 }
 
 impl Accounts for Agent {
@@ -59,14 +53,17 @@ impl RuntimeBackend for Agent {
     }
 
     fn send(&self, send: &ApprovedSend) -> Result<String, Fault> {
-        self.mailbox(send)?.send(send)
+        let Some(mail) = self.mail.of(&send.act.account) else {
+            return Err(Fault::new(
+                FaultKind::Refused,
+                "the account of this send is not connected",
+            ));
+        };
+        mail.send(send)
     }
 
     fn find(&self, send: &ApprovedSend) -> Result<Finding, Fault> {
-        // Without the account nobody can tell, and the owner is asked.
-        self.mail
-            .of(&send.act.account)
-            .map_or(Ok(Finding::Inconclusive), |mail| mail.find(send))
+        self.mail.find(send)
     }
 
     fn verify(&self, work: &Finished, stop: &Stop) -> Result<Evidence, Fault> {

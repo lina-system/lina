@@ -143,18 +143,16 @@ fn read_private(path: &Path) -> Result<String, String> {
     Ok(text)
 }
 
-/// Every field must be known and named once, so a typing error cannot go unnoticed.
+/// Every field must be known, so a typing error cannot go unnoticed. The parser refuses a repeated one.
 fn only(json: &Json, names: &[&str]) -> Result<(), String> {
     let Json::Object(fields) = json else {
         return Err("it must hold JSON objects".into());
     };
-    for (i, (name, _)) in fields.iter().enumerate() {
-        if !names.contains(&name.as_str()) {
-            return Err(format!("a field is none of {}", names.join(", ")));
-        }
-        if fields[..i].iter().any(|(earlier, _)| earlier == name) {
-            return Err(format!("`{name}` is there twice"));
-        }
+    if fields
+        .iter()
+        .any(|(name, _)| !names.contains(&name.as_str()))
+    {
+        return Err(format!("a field is none of {}", names.join(", ")));
     }
     Ok(())
 }
