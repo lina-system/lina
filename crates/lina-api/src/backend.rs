@@ -16,7 +16,9 @@ use crate::digest::sha256;
 /// The domain types in these traits, so an adapter needs only this crate.
 pub use crate::ids::Uuid;
 pub use lina_channels::sdk::{ChannelMessage, ChannelStore, SearchQuery, SourceId};
-pub use lina_goals::sdk::{Evidence, Step, StepId};
+pub use lina_goals::sdk::{
+    Access, Condition, Evidence, Input, OutputType, Step, StepId, StepKind, TypedOutput,
+};
 pub use lina_permissions::sdk::{
     AccountId, Accounts, Attachment, ContentDigest, Controller, Finding, OutwardAct, RecipientId,
     TargetId,
@@ -107,7 +109,8 @@ pub enum Entry {
     },
     /// Written before anything is sent. It uses up the approval and starts the attempt.
     Decided {
-        approve: bool,
+        /// What goes out. `None` when the owner rejected it.
+        send: Option<Dispatch>,
         at: u64,
     },
     Sent {
@@ -147,6 +150,97 @@ pub enum Entry {
     Commanded {
         at: u64,
     },
+    /// The owner withdrew the request behind an open goal, so nothing goes on for it.
+    Dropped {
+        at: u64,
+    },
+}
+
+/// Names a send without saying what it is. It outlives the withdrawal of the request, so that
+/// nothing goes out twice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Dispatch {
+    /// SHA-256 of the goal and everything the owner approved.
+    pub act: [u8; 32],
+    /// SHA-256 of the goal and the receiver.
+    pub receiver: [u8; 32],
+    /// Counts from 1 within one act.
+    pub attempt: u32,
+}
+
+/// Stands where the text of a withdrawn request was.
+pub const WITHDRAWN: &str = "[withdrawn]";
+
+impl Entry {
+    /// The entry without anything that a person, an agent or a receiver wrote or is named by.
+    /// Its shape stays, so a journal with such entries still replays to the same goals, cards
+    /// and sends.
+    pub fn redacted(&self) -> Self {
+        let gone = || WITHDRAWN.to_owned();
+        let mut entry = self.clone();
+        match &mut entry {
+            Self::Asked { text, .. } => *text = gone(),
+            Self::Kept {
+                text,
+                forwarded_from,
+                ..
+            } => {
+                *text = gone();
+                *forwarded_from = forwarded_from.as_ref().map(|_| gone());
+            }
+            Self::Delta(text) => text.clear(),
+            Self::Ended { outcome, .. } => match outcome {
+                Outcome::Reply(reply) => reply.redact(),
+                Outcome::Failed(fault) => fault.message = gone(),
+                Outcome::Stopped | Outcome::TimedOut | Outcome::Interrupted => {}
+            },
+            Self::Sent {
+                result: SendResult::Accepted(reference),
+                ..
+            }
+            | Self::Checked {
+                proof: Evidence::Verified(reference),
+                ..
+            } => *reference = gone(),
+            Self::Job {
+                step: JobStep::Ended(end),
+                ..
+            } => {
+                end.digest = [0; 32];
+                end.result = end.result.as_ref().map(|_| gone());
+            }
+            Self::Sent { .. }
+            | Self::Checked { .. }
+            | Self::Job { .. }
+            | Self::Decided { .. }
+            | Self::OutcomeAsked { .. }
+            | Self::OutcomeAnswered { .. }
+            | Self::Alerted { .. }
+            | Self::Judged { .. }
+            | Self::Commanded { .. }
+            | Self::Dropped { .. } => {}
+        }
+        entry
+    }
+
+    /// Whether a withdrawal takes something from the entry.
+    pub fn has_content(&self) -> bool {
+        self.redacted() != *self
+    }
+
+    /// Whether something goes out because of the entry. It must not once the request is withdrawn.
+    pub fn starts_send(&self) -> bool {
+        matches!(self, Self::Decided { send: Some(_), .. })
+    }
+}
+
+/// An entry as the journal still has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Logged {
+    pub key: LogKey,
+    pub entry: Entry,
+    /// The request was withdrawn, and `entry` is what [`Entry::redacted`] leaves of it.
+    pub withdrawn: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -219,12 +313,16 @@ pub enum Appended {
 
 /// The core's journal. It has one writer at a time.
 ///
-/// A `Transient` error means that nothing was written. After any other error the
+/// A `Transient` or `Refused` error means that nothing was written. After any other error the
 /// core stops taking requests until it restarts and reads the journal again.
 pub trait StoreBackend: Send {
     /// Take the write lock, migrate, and return every entry in the order it was written.
-    fn open(&mut self) -> Result<Vec<(LogKey, Entry)>, Fault>;
-    fn append(&mut self, key: LogKey, entry: &Entry) -> Result<Appended, Fault>;
+    fn open(&mut self) -> Result<Vec<Logged>, Fault>;
+
+    /// `request` is the message the content comes from. When the owner withdrew it, only
+    /// [`Entry::redacted`] is written, and an entry that [starts a send](Entry::starts_send) is
+    /// refused.
+    fn append(&mut self, key: LogKey, request: Uuid, entry: &Entry) -> Result<Appended, Fault>;
 }
 
 /// A finished request and its answer, oldest first.
@@ -318,6 +416,64 @@ impl Reply {
     pub fn text(&self) -> &str {
         match self {
             Self::Text(text) | Self::Goal { text, .. } | Self::Mail { text, .. } => text,
+        }
+    }
+
+    /// Every step keeps its number and its place. Each send gets a receiver of its own, because
+    /// two sends to one receiver could block each other.
+    fn redact(&mut self) {
+        let step = |step: &mut Step| {
+            *step = Step {
+                kind: step.kind.clone(),
+                replaces: step.replaces,
+                after: std::mem::take(&mut step.after),
+                ..Step::new(step.id)
+            }
+        };
+        let send = |send: &mut SendDraft| {
+            *send = SendDraft {
+                step: send.step,
+                account: AccountId::new(WITHDRAWN).expect("valid id"),
+                target: TargetId::new(WITHDRAWN).expect("valid id"),
+                recipient: RecipientId::new(format!("{WITHDRAWN} {}", send.step))
+                    .expect("valid id"),
+                body: WITHDRAWN.into(),
+            }
+        };
+        let (text, steps, jobs) = match self {
+            Self::Text(text) => {
+                *text = WITHDRAWN.into();
+                return;
+            }
+            Self::Goal {
+                text,
+                steps,
+                sends,
+                jobs,
+                ..
+            } => {
+                sends.iter_mut().for_each(send);
+                (text, steps, jobs)
+            }
+            Self::Mail {
+                text,
+                steps,
+                sends,
+                jobs,
+                ..
+            } => {
+                for mail in sends {
+                    send(&mut mail.send);
+                    mail.subject.clear();
+                    mail.attachments.clear();
+                }
+                (text, steps, jobs)
+            }
+        };
+        *text = WITHDRAWN.into();
+        steps.iter_mut().for_each(step);
+        for job in jobs {
+            job.brief = WITHDRAWN.into();
         }
     }
 
@@ -621,18 +777,35 @@ pub struct MemoryStore {
 struct Journal {
     writer: u64,
     keys: HashSet<LogKey>,
-    entries: Vec<(LogKey, Entry)>,
+    /// Each with the request it comes from.
+    entries: Vec<(Uuid, Logged)>,
+    withdrawn: HashSet<Uuid>,
+}
+
+impl MemoryStore {
+    /// Forgets what came from the request, as Psyche's storage does when its source is withdrawn.
+    /// A running core still has it in memory until it reads the journal again.
+    pub fn withdraw(&self, request: Uuid) {
+        let mut journal = self.journal.lock().expect("journal");
+        journal.withdrawn.insert(request);
+        for (from, logged) in &mut journal.entries {
+            if *from == request && logged.entry.has_content() {
+                logged.entry = logged.entry.redacted();
+                logged.withdrawn = true;
+            }
+        }
+    }
 }
 
 impl StoreBackend for MemoryStore {
-    fn open(&mut self) -> Result<Vec<(LogKey, Entry)>, Fault> {
+    fn open(&mut self) -> Result<Vec<Logged>, Fault> {
         let mut journal = self.journal.lock().expect("journal");
         journal.writer += 1;
         self.writer = journal.writer;
-        Ok(journal.entries.clone())
+        Ok(journal.entries.iter().map(|(_, l)| l.clone()).collect())
     }
 
-    fn append(&mut self, key: LogKey, entry: &Entry) -> Result<Appended, Fault> {
+    fn append(&mut self, key: LogKey, request: Uuid, entry: &Entry) -> Result<Appended, Fault> {
         let mut journal = self.journal.lock().expect("journal");
         if journal.writer != self.writer {
             return Err(Fault::new(
@@ -640,10 +813,26 @@ impl StoreBackend for MemoryStore {
                 "another core took over the journal",
             ));
         }
-        if !journal.keys.insert(key) {
+        if journal.keys.contains(&key) {
             return Ok(Appended::Exists);
         }
-        journal.entries.push((key, entry.clone()));
+        let gone = journal.withdrawn.contains(&request);
+        if gone && entry.starts_send() {
+            return Err(Fault::new(FaultKind::Refused, "the request was withdrawn"));
+        }
+        let withdrawn = gone && entry.has_content();
+        let entry = if withdrawn {
+            entry.redacted()
+        } else {
+            entry.clone()
+        };
+        journal.keys.insert(key);
+        let logged = Logged {
+            key,
+            entry,
+            withdrawn,
+        };
+        journal.entries.push((request, logged));
         Ok(Appended::New)
     }
 }

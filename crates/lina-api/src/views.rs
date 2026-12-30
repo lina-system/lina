@@ -391,6 +391,7 @@ impl Core {
             }
             (CardState::Unknown, _) => "It may have been sent. The receiver has to be checked.",
             (CardState::NotSent, _) => "It was approved but did not go out.",
+            (CardState::Withdrawn, _) if card.withdrawn => "You withdrew the request behind it.",
             (CardState::Withdrawn, _) => "The request behind it was corrected.",
             _ => "",
         };
@@ -452,9 +453,13 @@ impl Core {
         let state = question_state(card);
         let open = state == "waiting";
         let target = card.target();
+        let which = if card.withdrawn {
+            "that you approved among those you sent".to_owned()
+        } else {
+            format!("from {} at {target}", card.act.account)
+        };
         let text = format!(
-            "Approve only if you found the message from {} at {target}. Nothing is sent, whatever you answer. If you reject, it stays unknown and you are not asked again.",
-            card.act.account
+            "Approve only if you found the message {which}. Nothing is sent, whatever you answer. If you reject, it stays unknown and you are not asked again."
         );
         let words = Json::object([
             ("action", "Confirm that a message was sent".into()),

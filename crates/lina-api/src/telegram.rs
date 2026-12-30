@@ -223,7 +223,7 @@ impl Core {
         match *source {
             Source::Reply(turn) => {
                 let row = &self.turns[turn];
-                if row.telegram != Some(bot) {
+                if row.telegram != Some(bot) || row.withdrawn {
                     return None;
                 }
                 match (&self.thread.turns()[turn].state, &row.failure) {
@@ -334,6 +334,9 @@ impl Core {
         match self.cards[card].state {
             CardState::Open => "It still waits for your answer.",
             CardState::Rejected => "Rejected. Nothing was sent.",
+            CardState::Withdrawn if self.cards[card].withdrawn => {
+                "You withdrew the request behind it. Nothing was sent."
+            }
             CardState::Withdrawn => "The request behind it was corrected. Nothing was sent.",
             CardState::Sending => "Approved. It is being sent.",
             CardState::Unknown => "Approved, but it is unknown whether it went out.",

@@ -175,7 +175,7 @@ pub struct RoomContext {
     pub after: Vec<StoredMessage>,
 }
 
-/// Loses everything on exit. For tests, until Psyche's storage is connected.
+/// Loses everything on exit. A store that keeps the messages reads them back into one of these.
 #[derive(Clone, Debug)]
 pub struct MemoryChannelStore {
     holder: Holder,
@@ -194,6 +194,37 @@ impl MemoryChannelStore {
             incomplete: BTreeMap::new(),
             cursors: BTreeMap::new(),
         }
+    }
+
+    /// What storing `messages` would change: the latest version of each message that is new or
+    /// edited, once. For a store that has to write it down before it shows it.
+    pub fn changes(&self, messages: Vec<ChannelMessage>) -> (Vec<ChannelMessage>, IngestReport) {
+        let mut report = IngestReport::default();
+        let mut changes = BTreeMap::<MessageUid, ChannelMessage>::new();
+        for message in messages {
+            // The owner may have excluded the room since the pass began.
+            if !self.policy.allows(&message.room) {
+                report.excluded += 1;
+                continue;
+            }
+            let uid = message.uid();
+            let stored = || self.messages.get(&uid).map(|stored| &stored.message);
+            match changes.get(&uid).or_else(stored) {
+                Some(kept) if kept.edited_us >= message.edited_us => {
+                    report.duplicate += 1;
+                    continue;
+                }
+                Some(_) => report.revised += 1,
+                None => report.stored += 1,
+            }
+            changes.insert(uid, message);
+        }
+        (changes.into_values().collect(), report)
+    }
+
+    /// Whether the message is stored, also when the owner excluded it.
+    pub fn contains(&self, uid: &MessageUid) -> bool {
+        self.messages.contains_key(uid)
     }
 
     /// The only way to the messages for a read. Oldest first.
@@ -236,25 +267,11 @@ impl ChannelStore for MemoryChannelStore {
         messages: Vec<ChannelMessage>,
         received_at: SystemTime,
     ) -> Result<IngestReport, Infallible> {
-        let mut report = IngestReport::default();
-        for message in messages {
-            // The owner may have excluded the room since the pass began.
-            if !self.policy.allows(&message.room) {
-                report.excluded += 1;
-                continue;
-            }
-            let uid = message.uid();
-            match self.messages.get(&uid) {
-                Some(kept) if kept.message.edited_us >= message.edited_us => {
-                    report.duplicate += 1;
-                    continue;
-                }
-                Some(_) => report.revised += 1,
-                None => report.stored += 1,
-            }
+        let (changes, report) = self.changes(messages);
+        for message in changes {
             let original = message.original(self.holder.clone(), received_at);
-            self.messages
-                .insert(uid, StoredMessage { message, original });
+            let stored = StoredMessage { message, original };
+            self.messages.insert(stored.message.uid(), stored);
         }
         Ok(report)
     }

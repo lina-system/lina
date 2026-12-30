@@ -55,6 +55,27 @@ impl PassCode {
         .unwrap_or(Self::Other)
     }
 
+    /// The code whose [`as_str`](Self::as_str) this is, for a store that reads it back.
+    pub fn parse(code: &str) -> Option<Self> {
+        [
+            Self::AuthExpired,
+            Self::CredentialMissing,
+            Self::GrantRefused,
+            Self::RateLimited,
+            Self::Unavailable,
+            Self::Other,
+            Self::NotStarted,
+            Self::TimedOut,
+            Self::Truncated,
+            Self::Malformed,
+            Self::TooLarge,
+            Self::UnsupportedVersion,
+            Self::WrongSource,
+        ]
+        .into_iter()
+        .find(|known| known.as_str() == code)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::AuthExpired => "auth_expired",
