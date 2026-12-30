@@ -19,7 +19,6 @@ use crate::channels::Messengers;
 use crate::commands::Commands;
 use crate::digest::{hex, sha256};
 use crate::feed::Feed;
-use crate::mask::Secrets;
 use crate::nodes::Job;
 use crate::telegram::{Alert, Note, Origin, Source, cut};
 use crate::{Delivery, LinaCoreService, Review, Work};
@@ -58,8 +57,6 @@ pub struct Config {
     pub lookup_pause: Duration,
     /// How long after the send began the core gives up and asks the owner.
     pub lookup_limit: Duration,
-    /// What no answer may show. The core adds its own tokens.
-    pub secrets: Secrets,
 }
 
 impl Default for Config {
@@ -73,7 +70,6 @@ impl Default for Config {
             node_lease: Duration::from_secs(15),
             lookup_pause: Duration::from_secs(5),
             lookup_limit: Duration::from_secs(600),
-            secrets: Secrets::default(),
         }
     }
 }
@@ -241,7 +237,6 @@ pub(crate) struct Engine {
     changed: Arc<Condvar>,
     runtime: Box<dyn RuntimeBackend>,
     pub(crate) messengers: Messengers,
-    pub(crate) secrets: Secrets,
     /// What each Telegram bot listed last.
     pub(crate) commands: Mutex<HashMap<i64, Commands>>,
 }
@@ -1478,7 +1473,6 @@ impl Engine {
     ) -> io::Result<Self> {
         let changed = Arc::new(Condvar::new());
         Ok(Self {
-            secrets: config.secrets.clone(),
             core: Mutex::new(Core::new(config, store, changed.clone())?),
             changed,
             runtime,

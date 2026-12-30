@@ -4,7 +4,6 @@ use std::ops::Deref;
 use std::str::FromStr;
 use std::time::{Duration, SystemTime};
 
-use crate::redact::redact;
 use crate::sdk::{Holder, OriginalRef};
 
 const MAX_ID_BYTES: usize = 512;
@@ -159,7 +158,7 @@ pub enum MessageError {
     FutureTime,
 }
 
-/// A checked message with known secrets masked. Its fields can be read and not changed.
+/// A checked message with its text as it was written. Its fields can be read and not changed.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ChannelMessage(MessageDraft);
 
@@ -176,8 +175,8 @@ impl ChannelMessage {
                 return Err(MessageError::FutureTime);
             }
         }
-        // PostgreSQL text cannot hold a NUL, and one could split a secret's label.
-        let clean = |text: &str| redact(&text.replace('\0', ""));
+        // PostgreSQL text cannot hold a NUL. Everything else stays as it was written.
+        let clean = |text: &str| text.replace('\0', "");
         draft.body = clean(&draft.body);
         for name in [&mut draft.room_name, &mut draft.author.name]
             .into_iter()

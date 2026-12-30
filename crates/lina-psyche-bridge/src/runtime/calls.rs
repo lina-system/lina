@@ -2,7 +2,6 @@
 //! Short questions to the model beside the conversation. Each answer is JSON of a fixed shape and
 //! does nothing by itself: a search only reads, and a mail waits for the owner's approval.
 
-use lina_api::Secrets;
 use lina_api::backend::{
     AccountId, Ask, Fault, FaultKind, Finished, Found, MailDraft, RecipientId, SearchQuery,
     SendDraft, StepResult, TargetId, Uuid,
@@ -243,31 +242,42 @@ pub(super) struct Mails {
     pub told: String,
 }
 
-pub(super) fn read_mails(
-    value: &Value,
-    ask: &Ask,
-    account: &AccountId,
-    secrets: &Secrets,
-) -> Mails {
-    let nothing = |why: &str| Mails {
-        drafts: vec![],
-        revises: None,
-        told: format!("No mail was prepared and none will go out. {why}"),
-    };
+impl Mails {
+    pub fn nothing(why: &str) -> Self {
+        Self {
+            drafts: vec![],
+            revises: None,
+            told: format!("No mail was prepared and none will go out. {why}"),
+        }
+    }
+}
+
+/// A mail that cannot be prepared is named with the reason. The others still wait for approval.
+pub(super) fn read_mails(value: &Value, ask: &Ask, account: &AccountId) -> Mails {
     let list = value["mails"].as_array().map_or(&[][..], Vec::as_slice);
     if list.is_empty() {
         let missing = value["missing"].as_str().unwrap_or_default();
-        return nothing(&format!("Ask the person: {}", clip(missing, 500)));
-    }
-    if list.len() > MAILS {
-        return nothing(&format!("At most {MAILS} mails can be prepared at once."));
+        return Mails::nothing(&format!("Ask the person: {}", clip(missing, 500)));
     }
     let mut drafts = vec![];
-    for (index, mail) in list.iter().enumerate() {
-        match draft(index, mail, account, secrets) {
+    let mut skipped = String::new();
+    for mail in list {
+        let draft = if drafts.len() < MAILS {
+            draft(drafts.len() as u64 + 1, mail, account)
+        } else {
+            Err("No more mails can be prepared at once.")
+        };
+        match draft {
             Ok(draft) => drafts.push(draft),
-            Err(why) => return nothing(why),
+            Err(why) => {
+                let part = |name: &str| clip(mail[name].as_str().unwrap_or_default(), 200);
+                let named = json!({ "to": part("to"), "subject": part("subject") });
+                skipped.push_str(&format!("\nNot prepared: {named}. {why}"));
+            }
         }
+    }
+    if drafts.is_empty() {
+        return Mails::nothing(&skipped);
     }
     let work = value["work"].as_u64().and_then(|work| {
         let index = usize::try_from(work.checked_sub(1)?).ok()?;
@@ -287,19 +297,15 @@ pub(super) fn read_mails(
         revises: work.map(|goal| goal.goal),
         told: format!(
             "{PREPARED}, and the person sees each one with a request for approval \
-             next to your reply. None went out. Say briefly what waits for approval. {}",
+             next to your reply. None went out. Say briefly what waits for approval \
+             and name each mail that was not prepared. {}{skipped}",
             Value::from(list)
         ),
         drafts,
     }
 }
 
-fn draft(
-    index: usize,
-    mail: &Value,
-    account: &AccountId,
-    secrets: &Secrets,
-) -> Result<MailDraft, &'static str> {
+fn draft(step: u64, mail: &Value, account: &AccountId) -> Result<MailDraft, &'static str> {
     const ADDRESS: &str = "The address of the receiver is not valid. Ask the person for it.";
     let text = |name: &str| mail[name].as_str().unwrap_or_default().trim();
     let (to, subject, body) = (text("to"), text("subject"), text("body"));
@@ -309,21 +315,15 @@ fn draft(
     if !whole || to.contains(|c: char| c.is_whitespace() || c.is_control() || "<>,;".contains(c)) {
         return Err(ADDRESS);
     }
-    if body.is_empty() || subject.contains(char::is_control) {
-        return Err("The mail has no text, or its subject has more than one line.");
-    }
-    let all = format!("{to}\n{subject}\n{body}");
-    if [to, subject, body, &all]
-        .iter()
-        .any(|text| secrets.hides(text))
-    {
-        return Err(
-            "It has something that LINA hides in every answer, so the person could not see what they approve.",
-        );
+    // The core refuses a whole reply with a subject that breaks the line or turns the text around.
+    let breaks =
+        |c: char| c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    if body.is_empty() || subject.contains(breaks) {
+        return Err("The mail has no text, or its subject is not one plain line.");
     }
     Ok(MailDraft {
         send: SendDraft {
-            step: index as u64 + 1,
+            step,
             account: account.clone(),
             target: TargetId::new("mail").expect("valid target"),
             recipient: RecipientId::new(to).map_err(|_| ADDRESS)?,
@@ -390,37 +390,72 @@ mod tests {
         }
     }
 
-    fn read(mails: Value, secrets: &Secrets) -> Mails {
+    fn read(mails: Value) -> Mails {
         let value = json!({ "mails": mails, "missing": "the address", "work": 1 });
         let account = AccountId::new("me@example.org").unwrap();
-        read_mails(&value, &ask(), &account, secrets)
+        read_mails(&value, &ask(), &account)
+    }
+
+    fn mail(to: &str, subject: &str, body: &str) -> Value {
+        json!({ "to": to, "subject": subject, "body": body })
     }
 
     #[test]
-    fn only_a_mail_the_owner_can_check_becomes_a_draft() {
-        let mail = |to: &str, subject: &str, body: &str| json!({ "to": to, "subject": subject, "body": body });
-        let secrets = Secrets::new(["hidden-value".to_owned()]);
+    fn a_mail_that_cannot_be_prepared_takes_no_other_with_it() {
         let good = mail("kim@example.org", "Hello", "It works.");
-        let read_good = read(json!([good]), &secrets);
+        let also = mail("lee@example.org", "Dinner", "At eight.");
+        let read_good = read(json!([good]));
         assert_eq!(read_good.drafts.len(), 1);
         assert_eq!(read_good.revises, None, "there is no such work");
         assert!(read_good.told.contains("None went out"));
+        assert!(!read_good.told.contains("Not prepared"));
         for bad in [
-            mail("Kim", "Hello", "It works."),
-            mail("kim@example.org, lee@example.org", "Hello", "It works."),
+            mail("Kim", "Broken", "It works."),
+            mail("kim@example.org, lee@example.org", "Broken", "It works."),
             mail(
                 "kim@example.org",
-                "Hello\nBcc: lee@example.org",
+                "Broken\nBcc: lee@example.org",
                 "It works.",
             ),
-            mail("kim@example.org", "Hello", " "),
-            mail("kim@example.org", "Hello", "Take the hidden-value."),
+            mail("kim@example.org", "Broken \u{202e}fdp.exe", "It works."),
+            mail("kim@example.org", "Broken", " "),
         ] {
-            // One bad mail takes the others with it, so that no half of a request goes out.
-            let mails = read(json!([good, bad]), &secrets);
+            let mails = read(json!([good, bad, also]));
+            let left: Vec<_> = mails
+                .drafts
+                .iter()
+                .map(|draft| (draft.send.step, draft.send.body.as_str()))
+                .collect();
+            assert_eq!(left, [(1, "It works."), (2, "At eight.")], "{bad}");
+            assert!(mails.told.starts_with(PREPARED));
+            let (_, skipped) = mails.told.split_once("Not prepared: ").unwrap();
+            assert!(skipped.contains("Broken"), "{skipped}");
+
+            let mails = read(json!([bad]));
             assert!(mails.drafts.is_empty(), "{bad}");
             assert!(mails.told.contains("none will go out"));
         }
-        assert!(read(json!([]), &secrets).told.contains("the address"));
+        let many = read(Value::from(vec![good; MAILS + 2]));
+        assert_eq!(many.drafts.len(), MAILS);
+        assert_eq!(many.told.matches("Not prepared").count(), 2);
+        assert!(read(json!([])).told.contains("the address"));
+    }
+
+    #[test]
+    fn a_mail_is_prepared_as_it_was_written_whatever_it_mentions() {
+        for text in [
+            "와이파이 비번: sunny-day-2026",
+            "비밀번호: 1234, 현관 암호: 5678*",
+            "The door password: open sesame",
+            "Authorization: Bearer abc.def.ghi",
+            "ghp_0123456789abcdefghijABCDEFGHIJ456789",
+            "https://me:pw@example.org/a?access_token=abc&b=1",
+        ] {
+            let mails = read(json!([mail("kim@example.org", text, text)]));
+            let [draft] = &mails.drafts[..] else {
+                panic!("not prepared: {text}");
+            };
+            assert_eq!((&*draft.subject, &*draft.send.body), (text, text));
+        }
     }
 }

@@ -25,7 +25,6 @@ mod feed;
 mod http;
 mod ids;
 pub mod json;
-mod mask;
 mod nodes;
 mod server;
 mod telegram;
@@ -36,7 +35,6 @@ pub use commands::{Commands, HELP as MESSENGER_HELP};
 pub use delivery::Delivery;
 pub use engine::{Config, NodeAccess};
 pub use ids::random_token;
-pub use mask::Secrets;
 pub use server::Server;
 
 #[derive(Default)]
