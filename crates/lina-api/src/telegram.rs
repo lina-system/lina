@@ -267,7 +267,7 @@ impl Core {
         self.cards.iter().find_map(|card| {
             let code = if card.question() == note {
                 "send_unknown"
-            } else if Uuid::derived("altered", card.id, 0) == note {
+            } else if card.altered() == note {
                 "send_altered"
             } else {
                 return None;

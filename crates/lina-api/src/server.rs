@@ -15,7 +15,7 @@ use lina_talk::sdk::STARTED_EVENT;
 use crate::backend::{Channels, Fault, JobEnd, RuntimeBackend, StoreBackend, Uuid};
 use crate::digest::{sha256, unhex};
 use crate::engine::{Accepted, Config, Core, End, Engine, Phase, Refusal, now};
-use crate::http::{self, Request};
+use crate::http::{self, BODY, Request};
 use crate::ids::random_token;
 use crate::json::Json;
 use crate::nodes::{Claim, Poll, stale};
@@ -266,7 +266,7 @@ fn route(
         ["goals", "items", item, "answer"] => {
             request.expect("POST")?;
             client(request)?;
-            let body = request.body(reader)?;
+            let body = request.body(reader, BODY)?;
             answer(shared, item_id(item)?, &body).map(Answer::Json)
         }
         ["channels", path @ ..] => {
@@ -289,15 +289,11 @@ fn route(
                     "only the Telegram bridge uses this route",
                 ));
             }
-            let body = json(&request.text(reader, LARGE_BODY)?)?;
+            let body = request.body(reader, LARGE_BODY)?;
             take(&shared.engine, &body).map(Answer::Json)
         }
         _ => Err(not_found()),
     }
-}
-
-fn json(text: &str) -> Result<Json, Refusal> {
-    Json::parse(text).ok_or_else(|| Refusal::new(400, "invalid_request", "the body is not JSON"))
 }
 
 /// The routes of a joined node. Its token names it.
@@ -326,7 +322,7 @@ fn node(
     }
     request.expect("POST")?;
     let text = request.text(reader, LARGE_BODY)?;
-    let body = json(&text)?;
+    let body = http::json(&text)?;
     let invalid = |message: &str| Refusal::new(422, "invalid_node_body", message);
     let uuid = |body: &Json, name: &str| {
         body.text_at(&[name])
@@ -469,7 +465,7 @@ fn talk(
         [] => {
             request.expect("POST")?;
             client(request)?;
-            let body = request.body(reader)?;
+            let body = request.body(reader, BODY)?;
             let (id, text) = message(&body, &["id", "parts", "after_this"])?;
             let id = match id {
                 Some(id) => id,
@@ -483,7 +479,7 @@ fn talk(
         ["messages", old, "correct"] => {
             request.expect("POST")?;
             client(request)?;
-            let body = request.body(reader)?;
+            let body = request.body(reader, BODY)?;
             let (id, text) = message(&body, &["id", "parts"])?;
             let id = id.ok_or_else(|| invalid_talk("a correction needs an id"))?;
             let accepted = engine.ask(id, &text, Some(old), None)?;

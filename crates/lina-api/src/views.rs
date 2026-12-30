@@ -234,11 +234,7 @@ impl Core {
                 .filter(planned)
                 .any(|card| card.state == state)
         };
-        let steps = &goal
-            .plan_versions()
-            .last()
-            .expect("a goal has a plan")
-            .steps;
+        let steps = &goal.plan().steps;
         let failed = steps
             .iter()
             .any(|step| self.job_failure(index, step.id).is_some());
@@ -265,7 +261,7 @@ impl Core {
     /// Why a finished result does not complete the goal.
     fn review_failure(&self, index: usize) -> Option<&'static str> {
         let goal = &self.goals[index].work.goal;
-        let record = goal.record(goal.plan_versions().len());
+        let record = goal.record(goal.plan_version());
         match (record.verification, record.review) {
             (Some(Evidence::Missing | Evidence::Unreadable), _) => {
                 Some("the result could not be verified")
@@ -332,11 +328,7 @@ impl Core {
             return why("checks", failure);
         }
         let goal = &row.work.goal;
-        let steps = &goal
-            .plan_versions()
-            .last()
-            .expect("a goal has a plan")
-            .steps;
+        let steps = &goal.plan().steps;
         steps
             .iter()
             .filter_map(|step| {

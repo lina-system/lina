@@ -110,8 +110,14 @@ impl Goal {
             .unwrap_or(StepState::Removed)
     }
 
-    pub(crate) fn plan(&self) -> &PlanVersion {
+    /// The current plan. A goal starts with one and never loses it.
+    pub fn plan(&self) -> &PlanVersion {
         self.plans.last().unwrap()
+    }
+
+    /// The number of the current plan, counted from one.
+    pub fn plan_version(&self) -> usize {
+        self.plans.len()
     }
 
     /// Supply the whole graph in dependency order. Reject invalid edits before cancelling anything.

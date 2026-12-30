@@ -9,7 +9,7 @@ use crate::engine::Refusal;
 use crate::json::Json;
 
 const HEAD: u64 = 16 * 1024;
-const BODY: usize = 64 * 1024;
+pub(crate) const BODY: usize = 64 * 1024;
 const PATIENCE: Duration = Duration::from_secs(10);
 
 pub(crate) struct Request {
@@ -154,9 +154,12 @@ impl Request {
             .map(|(_, value)| value.as_str())
     }
 
-    pub(crate) fn body(&self, reader: &mut BufReader<TcpStream>) -> Result<Json, Refusal> {
-        let text = self.text(reader, BODY)?;
-        Json::parse(&text).ok_or_else(|| bad("the body is not JSON"))
+    pub(crate) fn body(
+        &self,
+        reader: &mut BufReader<TcpStream>,
+        limit: usize,
+    ) -> Result<Json, Refusal> {
+        json(&self.text(reader, limit)?)
     }
 
     pub(crate) fn text(
@@ -189,6 +192,10 @@ impl Request {
             .map_err(|_| bad("the body is cut off"))?;
         Ok(bytes)
     }
+}
+
+pub(crate) fn json(text: &str) -> Result<Json, Refusal> {
+    Json::parse(text).ok_or_else(|| bad("the body is not JSON"))
 }
 
 pub(crate) fn prepare(stream: &TcpStream) -> io::Result<()> {

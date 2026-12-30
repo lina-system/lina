@@ -74,9 +74,8 @@ impl Job {
 
     /// Whether the current plan of its goal has the job.
     pub(crate) fn is_planned(&self, index: usize, goal: &Goal) -> bool {
-        let plan = goal.plan_versions().last();
-        self.goal == index
-            && plan.is_some_and(|plan| plan.steps.iter().any(|step| step.id == self.draft.step))
+        let steps = &goal.plan().steps;
+        self.goal == index && steps.iter().any(|step| step.id == self.draft.step)
     }
 
     /// The hash of the runtime inputs, as the node computes it for a tool without a checkout or kit.
@@ -236,32 +235,32 @@ impl Core {
             .any(|job| job.goal == goal && matches!(job.state, State::Started(_)))
     }
 
+    fn job_of(&self, goal: usize, step: StepId) -> Option<&Job> {
+        self.jobs
+            .iter()
+            .find(|job| job.goal == goal && job.draft.step == step)
+    }
+
     /// Why the work of a step cannot go on by itself.
     pub(crate) fn job_failure(&self, goal: usize, step: StepId) -> Option<String> {
-        let job = self
-            .jobs
-            .iter()
-            .find(|job| job.goal == goal && job.draft.step == step)?;
-        match &job.state {
+        match &self.job_of(goal, step)?.state {
             State::Ended(_, end) if !end.finished => Some(end.failure()),
             _ => None,
         }
     }
 
     pub(crate) fn job_result(&self, goal: usize, step: StepId) -> Option<StepResult> {
-        self.jobs
-            .iter()
-            .find(|job| (job.goal, job.draft.step) == (goal, step))
-            .and_then(|job| match &job.state {
-                State::Ended(_, end) if end.finished => Some(StepResult::Job {
-                    step,
-                    tool: job.draft.tool.clone(),
-                    brief: job.draft.brief.clone(),
-                    report: end.result.clone().unwrap_or_default(),
-                    digest: end.digest,
-                }),
-                _ => None,
-            })
+        let job = self.job_of(goal, step)?;
+        match &job.state {
+            State::Ended(_, end) if end.finished => Some(StepResult::Job {
+                step,
+                tool: job.draft.tool.clone(),
+                brief: job.draft.brief.clone(),
+                report: end.result.clone().unwrap_or_default(),
+                digest: end.digest,
+            }),
+            _ => None,
+        }
     }
 
     fn poll_answer(&self, run: Json, stop: Vec<Uuid>) -> Json {
