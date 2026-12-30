@@ -9,7 +9,7 @@ use psys_outlets::BoxFuture;
 use psys_outlets::outlets::{Cx, Heard, HeardIn, Note, Plug, PlugError, Seen, SourceRef};
 
 use super::calls::PREPARED;
-use crate::database::{message_source, report_source, request_source, shown_source};
+use crate::database::{MESSAGE, message_source, report_source, request_source, shown_source};
 
 pub(super) const NAME: &str = "lina.notes";
 /// A plug may add 32,000 characters. The rest is for the notes that are not messages.
@@ -93,13 +93,14 @@ pub(super) fn arrival(ask: &Ask, now: i64) -> Note {
     note(text, vec![request_source(ask.request_id)])
 }
 
-/// What the person saw of the reply that they stopped. It can repeat its question and everything
-/// in `given`, so it falls with them.
+/// What the person saw of the reply that they stopped. It falls with its question and with what
+/// that reply was given. `given` has the sources of every reply.
 pub(super) fn kept(ask: &Ask, given: &[String]) -> Option<Note> {
     let last = ask.earlier.last().filter(|last| last.stopped)?;
     let text = clip(last.answer.as_deref()?, ONE_MESSAGE);
     let mut from = vec![request_source(last.request_id)];
-    from.extend_from_slice(given);
+    let of_reply = format!("/{}", last.request_id);
+    from.extend(given.iter().filter(|id| id.ends_with(&of_reply)).cloned());
     Some(note(format!("{KEPT}{text}"), from))
 }
 
@@ -131,6 +132,35 @@ pub(super) fn is_of_agent(note: &Note) -> bool {
     [MAIL, KEPT]
         .iter()
         .any(|start| note.text.starts_with(start))
+}
+
+pub(super) fn is_kept(note: &Note) -> bool {
+    note.text.starts_with(KEPT)
+}
+
+/// What the agent wrote into the prepared mails, or asks the person about them.
+pub(super) fn mail_text(note: &Note) -> String {
+    if !is_prepared(note) {
+        let asked = note.text.split_once("Ask the person: ");
+        return asked.map_or("", |(_, text)| text).to_owned();
+    }
+    let list = note.text.split_once("approval. ");
+    let list = list.map_or("", |(_, list)| list);
+    let list: serde_json::Value = serde_json::from_str(list).unwrap_or_default();
+    let bodies = list.as_array().into_iter().flatten();
+    let bodies = bodies.filter_map(|mail| mail["body"].as_str());
+    bodies.collect::<Vec<_>>().join("\n")
+}
+
+/// What somebody wrote in an outside message, if the note has one.
+pub(super) fn message_body(note: &Note) -> Option<String> {
+    let mut from = note.from.iter();
+    if !from.any(|from| from.id.starts_with(MESSAGE)) {
+        return None;
+    }
+    let body = &note.text[note.text.find('{')?..];
+    let body: serde_json::Value = serde_json::from_str(body).ok()?;
+    Some(body["text"].as_str()?.to_owned())
 }
 
 /// Leaves out the messages that have no place in the notes. Nothing else may use them, because

@@ -43,8 +43,8 @@ use serde_json::Value;
 use tokio::runtime::{Builder, Runtime};
 
 use crate::database::{
-    Database, REPORT, SourceState, down, message_source, report_source, request_source, shown_from,
-    shown_in, shown_source,
+    Database, MESSAGE, REPORT, SourceState, down, message_source, report_source, request_source,
+    shown_from, shown_in, shown_source,
 };
 use crate::{MessageStore, PRODUCT_ID};
 use calls::{Mails, Question};
@@ -91,14 +91,18 @@ pub struct RuntimeSettings {
 /// What a reply was given from messengers, for an exclusion that comes from another thread.
 #[derive(Default)]
 struct Shown {
-    /// Every source that is not withdrawn.
+    /// What each reply was given from each room, unless it is withdrawn.
     given: Vec<String>,
+    /// The messages themselves that the conversation was given and still has.
+    messages: HashSet<String>,
     /// The request that a reply is being made for, from the search on. It reads everything that
     /// the conversation was given.
     replying: Option<Uuid>,
     /// Something it reads was withdrawn, so the reply must not go on.
     revoked: bool,
-    /// Something was withdrawn since the last reply began, whose text can still repeat it.
+    /// The request of the last reply that began to speak.
+    spoke: Option<Uuid>,
+    /// Something was withdrawn that the text of the last reply can still repeat.
     tainted: bool,
     /// A withdrawal failed half way. The conversation has to open again, which finishes it.
     unsettled: bool,
@@ -116,8 +120,8 @@ struct Inner {
     session: Mutex<Option<Session>>,
     live: Mutex<Option<psys_runtime::Live>>,
     shown: Mutex<Shown>,
-    /// Held during a withdrawal. No reply begins before it is complete. Whoever takes it
-    /// holds no other lock.
+    /// Held during a withdrawal. No reply begins or is given messages before it is complete.
+    /// Whoever takes it holds no other lock but `session`, which a withdrawal never takes.
     withdrawal: Mutex<()>,
     /// The request whose message asks for a mail.
     mail: Mutex<Option<Uuid>>,
@@ -293,8 +297,33 @@ impl Inner {
         }
         if session.is_none() {
             *session = Some(Session::open(self)?);
+            let given = self.messages_given();
+            let mut shown = self.shown();
+            // Without the list a withdrawal could miss a reply, so the next try opens again.
+            shown.unsettled |= given.is_err();
+            shown.messages = given?;
         }
         Ok(session.as_mut().expect("a session"))
+    }
+
+    /// The messages in the notes that the conversation still has.
+    fn messages_given(&self) -> Result<HashSet<String>, Fault> {
+        let entries = session::read(self)?.ok_or_else(session::broken)?;
+        let gone = entries.items.iter().filter_map(|item| match &item.event {
+            Entry::Withdrawn { source } => Some(&source.id),
+            _ => None,
+        });
+        let gone: HashSet<_> = gone.collect();
+        let notes = entries.items.iter().filter_map(|item| match &item.event {
+            Entry::Note(name, note) if name == notes::NAME => Some(note),
+            _ => None,
+        });
+        let left = notes.filter(|note| !note.from.iter().any(|from| gone.contains(&from.id)));
+        let given = left.flat_map(|note| &note.from).map(|from| &from.id);
+        Ok(given
+            .filter(|id| id.starts_with(MESSAGE))
+            .cloned()
+            .collect())
     }
 
     /// Withdraws what was given from an excluded room. The messages stay stored, so that the owner
@@ -311,8 +340,10 @@ impl Inner {
                 .filter(|source| covers(exclusion, source))
                 .cloned()
                 .collect();
-            shown.revoked |= shown.replying.is_some() && !covered.is_empty();
-            shown.tainted |= !covered.is_empty();
+            // A reply reads everything that the conversation was given.
+            if shown.replying.is_some() && !covered.is_empty() {
+                (shown.revoked, shown.tainted) = (true, true);
+            }
             covered
         };
         if sources.is_empty() {
@@ -322,13 +353,20 @@ impl Inner {
         // The mark of a withdrawn source says that the lines are done, so they come first.
         let done = self
             .forget_lines(|_| false, is_gone)
-            .and_then(|()| sources.iter().try_for_each(|source| self.forget(source)));
+            .and_then(|()| sources.iter().try_for_each(|source| self.forget(source)))
+            .and_then(|()| self.messages_given());
         let mut shown = self.shown();
-        match &done {
-            Ok(()) => shown.given.retain(|given| !is_gone(given)),
-            Err(_) => shown.unsettled = true,
+        match done {
+            Ok(messages) => {
+                shown.given.retain(|given| !is_gone(given));
+                shown.messages = messages;
+                Ok(())
+            }
+            Err(fault) => {
+                (shown.unsettled, shown.tainted) = (true, true);
+                Err(fault)
+            }
         }
-        done
     }
 
     /// Before a conversation opens again, takes out what repeats something that was withdrawn or
@@ -366,7 +404,7 @@ impl Inner {
         // A report has its own source, and only the person decides about it.
         let is_lost = |id: &str| !id.starts_with(REPORT) && lost.contains(id);
         let worker = |key: &SessionKey| research::worker_entries(self, key);
-        for line in taken::lines(&self.key, entries, |_| false, is_lost, worker)? {
+        for line in taken::find(&self.key, entries, |_| false, is_lost, worker)?.lines {
             self.database.withdraw(&line.id)?;
         }
         excluded
@@ -374,7 +412,7 @@ impl Inner {
             .try_for_each(|id| self.database.withdraw(id))
     }
 
-    /// Takes the lines out of the open conversation that [`taken::lines`] finds.
+    /// Takes the lines out of the open conversation that [`taken::find`] finds.
     fn forget_lines(
         &self,
         whole: impl Fn(RunId) -> bool,
@@ -387,7 +425,16 @@ impl Inner {
             return Ok(());
         };
         let worker = |key: &SessionKey| research::worker_entries(self, key);
-        for source in taken::lines(&self.key, &entries, whole, lost, worker)? {
+        let taken = taken::find(&self.key, &entries, whole, lost, worker)?;
+        {
+            // It can have been stopped, and then the next message tells what the person saw of it.
+            let mut shown = self.shown();
+            let text = self.partial.last();
+            shown.tainted |= shown
+                .spoke
+                .is_some_and(|request| taken.has_reply(&entries, request, &text));
+        }
+        for source in taken.lines {
             match self.runtime.block_on(live.forget(source)) {
                 Ok(()) => {}
                 Err(psys_runtime::Error::Closed) => return Ok(()),
@@ -488,12 +535,21 @@ impl Inner {
     /// Leaves out what the owner excluded since the search, and makes the rest known as given to
     /// this reply. An exclusion after that finds it here.
     fn give(&self, request: Uuid, found: &Found) -> Result<Found, Fault> {
+        // A withdrawal has either taken the message already, or finds it among the given ones.
+        let _complete = self.withdrawal.lock().expect("withdrawal");
         let mut found = found.clone();
         let mut shown = self.shown();
-        let policy = self.messages().exclusions()?;
-        found
-            .messages
-            .retain(|message| policy.allows(&message.room));
+        {
+            // One that is excluded or withdrawn since is not there any more.
+            let store = self.messages();
+            let mut still = vec![];
+            for message in std::mem::take(&mut found.messages) {
+                if store.room_context(&message.uid(), 0, 0)?.is_some() {
+                    still.push(message);
+                }
+            }
+            found.messages = still;
+        }
         notes::fit(&mut found);
         let mut sources = vec![];
         let mut gone = vec![];
@@ -513,6 +569,9 @@ impl Inner {
             .messages
             .retain(|message| !gone.contains(&shown_source(&message.room, request)));
         shown.given.extend(sources);
+        let given = found.messages.iter();
+        let given = given.map(|message| message_source(&message.uid()));
+        shown.messages.extend(given);
         Ok(found)
     }
 
@@ -592,6 +651,7 @@ impl Inner {
             }
             // From here on the last reply is this one.
             shown.tainted = false;
+            shown.spoke = Some(ask.request_id);
         }
         session.notes.set(added);
         let text = self.say(session, &ask.text, log, stop)?;
@@ -858,20 +918,28 @@ impl Messages {
     /// Removes a message for good, also from the conversation it was given to.
     pub fn withdraw(&self, message: &MessageUid) -> Result<(), Fault> {
         let _alone = self.0.0.withdrawal.lock().expect("withdrawal");
-        {
-            // Which replies read this message is not kept, so any running one ends.
-            let mut shown = self.0.0.shown();
-            shown.revoked |= shown.replying.is_some();
-            shown.tainted = true;
-        }
         let source = message_source(message);
+        {
+            // Only a conversation that was given the message can build on it.
+            let mut shown = self.0.0.shown();
+            if shown.replying.is_some() && shown.messages.contains(&source) {
+                (shown.revoked, shown.tainted) = (true, true);
+            }
+        }
         let done = self
             .0
             .0
             .forget_lines(|_| false, |lost| lost == source)
             .and_then(|()| self.store().withdraw(message))
             .and_then(|()| self.0.0.forget(&source));
-        self.0.0.shown().unsettled |= done.is_err();
+        let mut shown = self.0.0.shown();
+        match &done {
+            Ok(()) => {
+                shown.messages.remove(&source);
+            }
+            Err(_) => (shown.unsettled, shown.tainted) = (true, true),
+        }
+        drop(shown);
         done
     }
 }

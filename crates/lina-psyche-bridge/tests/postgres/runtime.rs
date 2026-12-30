@@ -250,12 +250,13 @@ fn a_withdrawn_message_takes_its_reply_out_of_the_conversation() {
         "Then the colour you look for is ultraviolet.".into(),
     ));
     let (request, _) = host.say("guess my secret");
-    model.answers(Answer::Text("Blue beyond what eyes see.".into()));
-    host.say("in other words?");
+    // Neither given the message nor a quote of it.
+    model.answers(Answer::Text("Your train leaves at nine.".into()));
+    host.say("when is my train?");
     host.server.withdraw(request).unwrap();
     let left = conversation(folder.path());
-    assert!(!left.contains("ultraviolet") && !left.contains("Blue"));
-    assert!(left.contains("in other words?"));
+    assert!(!left.contains("ultraviolet"));
+    assert!(left.contains("when is my train?") && left.contains("leaves at nine"));
     assert_eq!(host.say("hello").1.answer.as_deref(), Some("Noted."));
     assert!(!model.talk().pop().unwrap().contains("ultraviolet"));
     drop(host);
@@ -610,4 +611,166 @@ fn a_changed_mail_begins_from_the_prepared_one_until_its_room_is_excluded() {
         .exclude(Exclusion::Room(sent.room.clone()))
         .unwrap();
     assert!(!ask("change the subject again", false).contains("the port at eight"));
+}
+
+/// What the owner said, what the model answers, and what it is searched for.
+fn exchange(host: &Host, model: &Model, text: &str, answer: &str, search: Option<&str>) {
+    if let Some(words) = search {
+        model.searches(words);
+    }
+    model.answers(Answer::Text(answer.into()));
+    assert_eq!(host.say(text).1.answer.as_deref(), Some(answer));
+}
+
+const FROM_A: &str = "민아 님이 항구 식당을 잡았대요.";
+const QUOTE_OF_A: &str = "네, 토요일 저녁은 오래된 항구에서 먹자고 했어요.";
+const FROM_B: &str = "팀 회의는 화요일 세 시예요.";
+const CHAT: &str = "네. 우산을 챙기시는 게 좋겠어요.";
+const CODE: &str = "Use `fn main() {}` and then run it.";
+
+/// Reads rooms A and B, talks about other things, and quotes A again without a search.
+fn talk_about_two_rooms(host: &Host, model: &Model) {
+    exchange(host, model, "저녁 어디서 먹어?", FROM_A, Some("저녁"));
+    exchange(host, model, "회의는 언제야?", FROM_B, Some("회의"));
+    exchange(host, model, "내일 비 와?", CHAT, None);
+    exchange(host, model, "뭐라고 했더라?", QUOTE_OF_A, None);
+    exchange(host, model, "How does a program begin?", CODE, None);
+}
+
+fn two_rooms() -> [ChannelMessage; 2] {
+    [
+        message("family", 1, None, "토요일 저녁은 오래된 항구에서 먹자"),
+        message("team", 2, None, "회의는 화요일 세 시"),
+    ]
+}
+
+#[test]
+fn an_excluded_room_takes_only_the_replies_that_read_or_quote_it() {
+    for while_off in [false, true] {
+        let (test, model) = (TestDb::new(), Model::start());
+        let folder = tempfile::tempdir().unwrap();
+        let database = test.open();
+        let runtime = open(database.clone(), folder.path(), &model);
+        let mut messages = runtime.messages();
+        let [a, b] = two_rooms();
+        let room = Exclusion::Room(a.room.clone());
+        messages.ingest(vec![a, b], SystemTime::now()).unwrap();
+        let mut host = host(database.clone(), messages.clone(), runtime);
+        talk_about_two_rooms(&host, &model);
+        if while_off {
+            drop((host, messages));
+            let mut store = MessageStore::open(database.clone()).unwrap();
+            store.exclude(room).unwrap();
+            drop(store);
+            let runtime = open(database.clone(), folder.path(), &model);
+            host = self::host(database, runtime.messages(), runtime);
+        } else {
+            messages.exclude(room).unwrap();
+        }
+
+        // Nothing new comes from the room either.
+        model.searches("저녁");
+        host.say("그럼 이제는?");
+        let asked = model.talk().pop().unwrap();
+        for gone in ["항구", FROM_A, QUOTE_OF_A] {
+            assert!(!asked.contains(gone), "{while_off} {gone}: {asked}");
+        }
+        for stays in [FROM_B, CHAT, CODE, "회의는 화요일 세 시", "뭐라고 했더라?"] {
+            assert!(asked.contains(stays), "{while_off} {stays}: {asked}");
+        }
+    }
+}
+
+#[test]
+fn a_withdrawn_short_message_takes_only_the_reply_that_read_it() {
+    let (test, model) = (TestDb::new(), Model::start());
+    let folder = tempfile::tempdir().unwrap();
+    let database = test.open();
+    let runtime = open(database.clone(), folder.path(), &model);
+    let mut messages = runtime.messages();
+    let short = message("family", 1, None, "네.");
+    let uid = short.uid();
+    messages.ingest(vec![short], SystemTime::now()).unwrap();
+    let host = host(database, messages.clone(), runtime);
+    exchange(
+        &host,
+        &model,
+        "민아가 답했어?",
+        "좋다고 하네요.",
+        Some("네"),
+    );
+    exchange(&host, &model, "내일 비 와?", CHAT, None);
+    messages.withdraw(&uid).unwrap();
+    host.say("그럼 이제는?");
+    let asked = model.talk().pop().unwrap();
+    assert!(!asked.contains("좋다고 하네요."), "{asked}");
+    assert!(asked.contains(CHAT), "{asked}");
+}
+
+#[test]
+fn a_withdrawal_ends_a_running_reply_only_if_the_conversation_has_the_message() {
+    let (test, model) = (TestDb::new(), Model::start());
+    let folder = tempfile::tempdir().unwrap();
+    let database = test.open();
+    let runtime = open(database.clone(), folder.path(), &model);
+    let mut messages = runtime.messages();
+    let [read, unread] = two_rooms();
+    let uids = [read.uid(), unread.uid()];
+    messages
+        .ingest(vec![read, unread], SystemTime::now())
+        .unwrap();
+    let host = host(database, messages.clone(), runtime);
+    exchange(&host, &model, "저녁 어디서 먹어?", FROM_A, Some("저녁"));
+
+    let id = Uuid::random().unwrap();
+    model.answers(Answer::Hang("우산은 ".into()));
+    thread::scope(|scope| {
+        let held = scope.spawn(|| host.talk(id, "내일 비 와?", None));
+        eventually(|| {
+            let history = host.client.history("lina").unwrap();
+            history.body.to_string().contains("우산은")
+        });
+        messages.withdraw(&uids[1]).unwrap();
+        // Longer than a reply takes to notice that it has to end.
+        thread::sleep(std::time::Duration::from_millis(500));
+        assert!(!held.is_finished() && model.state().left == 0);
+        messages.withdraw(&uids[0]).unwrap();
+        assert_eq!(held.join().unwrap().answer, None);
+    });
+    assert!(!conversation(folder.path()).contains("항구"));
+}
+
+#[test]
+fn a_stopped_reply_stays_known_unless_it_quotes_the_excluded_room() {
+    for (begun, stays) in [
+        ("우산을 꼭 챙기 ", true),
+        ("토요일 저녁은 오래된 항구에서 ", false),
+    ] {
+        let (test, model) = (TestDb::new(), Model::start());
+        let folder = tempfile::tempdir().unwrap();
+        let database = test.open();
+        let runtime = open(database.clone(), folder.path(), &model);
+        let mut messages = runtime.messages();
+        let [a, b] = two_rooms();
+        let room = Exclusion::Room(a.room.clone());
+        messages.ingest(vec![a, b], SystemTime::now()).unwrap();
+        let host = host(database, messages.clone(), runtime);
+        exchange(&host, &model, "저녁 어디서 먹어?", FROM_A, Some("저녁"));
+        exchange(&host, &model, "회의는 언제야?", FROM_B, Some("회의"));
+        let id = Uuid::random().unwrap();
+        model.answers(Answer::Hang(begun.into()));
+        thread::scope(|scope| {
+            let held = scope.spawn(|| host.talk(id, "이어서 말해 줘", None));
+            eventually(|| {
+                let history = host.client.history("lina").unwrap();
+                history.body.to_string().contains(begun.trim())
+            });
+            host.client.stop("lina", &message_id(id)).unwrap();
+            held.join().unwrap();
+        });
+        messages.exclude(room).unwrap();
+        host.say("그럼 이제는?");
+        let asked = model.talk().pop().unwrap();
+        assert_eq!(asked.contains(begun.trim()), stays, "{asked}");
+    }
 }
