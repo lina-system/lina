@@ -49,11 +49,12 @@ impl LinaDomain {
             Self::Talk => &[
                 "CREATE TABLE messages (conversation_id text, turn_index bigint, role text, \
                  agent_id text, state text, masked_body text, deadline timestamptz)",
-                // The core's journal in the order it was written. A row names no person and quotes
+                // The core's journal in the order it was written. `write_id` names one attempt to
+                // write a row, so a writer knows its own row from one that another put there. A row names no person and quotes
                 // nobody, so its source is the ledger's and outlives a withdrawal. `request_id` is
                 // the message, goal or card, and `origin_id` the message its content comes from.
-                "CREATE TABLE journal (global_seq bigint, request_id uuid, log_seq bigint, \
-                 origin_id uuid, kind text, content boolean, shape text)",
+                "CREATE TABLE journal (global_seq bigint, write_id uuid, request_id uuid, \
+                 log_seq bigint, origin_id uuid, kind text, content boolean, shape text)",
                 // The whole entry, under the source of the message in `origin_id`.
                 "CREATE TABLE contents (request_id uuid, log_seq bigint, body text)",
                 // Which session of the agent runtime continues a conversation.

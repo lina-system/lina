@@ -144,3 +144,62 @@ fn a_send_is_not_repeated_after_the_request_for_the_first_one_was_withdrawn() {
     assert_eq!(host.answer(&card, "approve").code(), Some("send_blocked"));
     script.with(|state| assert_eq!(state.sends.len(), 1));
 }
+
+#[test]
+fn the_sends_of_two_withdrawn_plans_of_one_goal_still_replay() {
+    for sent in [true, false] {
+        let (store, script) = (MemoryStore::default(), Script::default());
+        let host = Host::start(&store, &script);
+        let busy = || Err(fault(FaultKind::Transient));
+        script.with(|state| {
+            state.judgments = std::iter::repeat_with(busy).take(100).collect();
+            if !sent {
+                state.send_results = [Err(fault(FaultKind::OutcomeUnknown))].into();
+            }
+        });
+        let (first, _) = host.say("send the salary");
+        approve(&host);
+        let second = Uuid::random().unwrap();
+        // Both replies call their step 1.
+        let other = host.talk(second, "work on the rent", Some(first));
+        assert_eq!(other.fault, None);
+        let third = Uuid::random().unwrap();
+        host.talk(third, "send the rent", Some(second));
+        if sent {
+            approve(&host);
+            script.with(|state| assert_eq!(state.sends.len(), 2));
+        }
+        drop(host);
+        for request in [first, second, third] {
+            store.withdraw(request);
+            Host::start(&store, &script);
+        }
+    }
+}
+
+#[test]
+fn a_running_core_stops_looking_for_a_send_once_its_request_is_withdrawn() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let config = lina_api::Config {
+        lookup_pause: std::time::Duration::from_millis(300),
+        ..Default::default()
+    };
+    let host = Host::open(store.clone(), &script, config);
+    eventually(|| host.get("/health/ready").status == 200);
+    script.with(|state| state.send_results = [Err(fault(FaultKind::OutcomeUnknown))].into());
+    let (request, _) = host.say("send the salary");
+    approve(&host);
+    store.withdraw(request);
+    script.with(|state| {
+        assert_eq!(state.finds, 0);
+        state.finding = Some(Finding::NotAccepted);
+    });
+    eventually(|| host.open_cards().len() == 1);
+    let (history, cards) = (host.history(), host.open_cards());
+    assert_eq!(script.with(|state| state.finds), 0);
+    drop(host);
+    let host = Host::start(&store, &script);
+    assert_eq!(host.open_cards(), cards);
+    assert_eq!(host.history().last(), history.last());
+    script.with(|state| assert_eq!((state.finds, state.sends.len()), (0, 1)));
+}

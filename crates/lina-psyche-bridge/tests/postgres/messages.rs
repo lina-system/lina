@@ -167,25 +167,25 @@ fn a_pass_is_stored_with_its_cursor_or_not_at_all() {
     owner.run("GRANT UPDATE ON product_lina_channels.passes TO lina_app");
     assert_eq!(owner.count("product_lina_channels.originals"), 1);
 
-    // The commit does not arrive.
-    cutter.arm("product_lina_channels.passes", Cut::BeforeCommit);
-    assert_eq!(kind(store.store_batch(next(), now())), FaultKind::Transient);
-    assert!(!cutter.is_armed());
-    assert_eq!(seen(&store), before);
-
-    // It does, but its answer does not. What the store shows is what the database has.
-    cutter.arm("product_lina_channels.passes", Cut::AfterCommit);
-    assert_eq!(kind(store.store_batch(next(), now())), FaultKind::Transient);
-    assert!(!cutter.is_armed());
-    let report = store.store_batch(next(), now()).unwrap();
-    assert_eq!((report.stored, report.revised, report.duplicate), (0, 0, 2));
-    assert_eq!(store.cursor(&source()).unwrap().as_deref(), Some("2"));
-    assert_eq!(bodies(&store), ["one, edited", "two"]);
+    // The commit does not arrive, or its answer does not. Either way the pass is stored once.
+    for (cut, place) in [(Cut::BeforeCommit, 2), (Cut::AfterCommit, 3)] {
+        let messages = vec![
+            message("a", 1, Some(place), "one, edited"),
+            message("a", place, None, "new"),
+        ];
+        cutter.arm("product_lina_channels.passes", cut);
+        let cursor = place.to_string();
+        let report = store.store_batch(batch(messages, &cursor), now()).unwrap();
+        assert!(!cutter.is_armed());
+        assert_eq!((report.stored, report.revised, report.duplicate), (1, 1, 0));
+        assert_eq!(store.cursor(&source()).unwrap(), Some(cursor));
+    }
+    assert_eq!(bodies(&store), ["new", "new", "one, edited"]);
     let after = seen(&store);
     drop(store);
     assert_eq!(seen(&MessageStore::open(test.open()).unwrap()), after);
-    assert_eq!(owner.count("product_lina_channels.originals"), 2);
-    assert_eq!(owner.count("product_lina_channels.details"), 2);
+    assert_eq!(owner.count("product_lina_channels.originals"), 3);
+    assert_eq!(owner.count("product_lina_channels.details"), 3);
     assert_eq!(owner.count("product_lina_channels.passes"), 1);
 }
 
@@ -196,20 +196,18 @@ fn a_withdrawn_message_does_not_come_back_and_does_not_stop_the_others() {
     let mut store = MessageStore::open(database.clone()).unwrap();
     let old = vec![message("a", 1, None, "one"), message("a", 2, None, "two")];
     store.store_batch(batch(old, "1"), now()).unwrap();
-    database
-        .withdraw_message(&message("a", 1, None, "").uid())
-        .unwrap();
-    database
-        .withdraw_message(&message("a", 3, None, "").uid())
-        .unwrap();
+    store.withdraw(&message("a", 1, None, "").uid()).unwrap();
+    assert_eq!(bodies(&store), ["two"]);
+    store.withdraw(&message("a", 3, None, "").uid()).unwrap();
 
     let next = vec![
+        message("a", 1, None, "one"),
         message("a", 1, Some(4), "one, edited"),
         message("a", 3, None, "never seen"),
         message("a", 4, None, "four"),
     ];
     let report = store.store_batch(batch(next, "2"), now()).unwrap();
-    assert_eq!((report.stored, report.revised, report.excluded), (1, 0, 2));
+    assert_eq!((report.stored, report.revised, report.excluded), (1, 0, 3));
     assert_eq!(bodies(&store), ["four", "two"]);
     let after = seen(&store);
     drop(store);
@@ -222,29 +220,36 @@ fn a_withdrawn_message_does_not_come_back_and_does_not_stop_the_others() {
 }
 
 #[test]
-fn only_one_store_writes_messages_and_a_new_one_reads_them_again_first() {
+fn a_store_that_lost_its_lock_shows_and_changes_nothing_until_it_has_read_again() {
     let test = TestDb::new();
     let mut first = MessageStore::open(test.open()).unwrap();
-    first
-        .ingest(vec![message("a", 1, None, "one")], now())
-        .unwrap();
+    let one = vec![message("a", 1, None, "one"), message("b", 1, None, "other")];
+    first.store_batch(batch(one, "1"), now()).unwrap();
     let refused = MessageStore::open(test.open()).err().unwrap();
     assert!(refused.message.contains("another LINA"), "{refused}");
+    // Where the first one starts to collect.
+    assert_eq!(first.cursor(&source()).unwrap().as_deref(), Some("1"));
 
     test.end_writers();
     let mut second = MessageStore::open(test.open()).unwrap();
-    second
-        .ingest(vec![message("a", 1, Some(2), "edited")], now())
-        .unwrap();
-    assert!(
-        first
-            .ingest(vec![message("a", 2, None, "two")], now())
-            .is_err()
-    );
+    let edited = vec![message("a", 1, Some(2), "edited")];
+    second.store_batch(batch(edited, "3"), now()).unwrap();
+    second.exclude(Exclusion::Room(room("b"))).unwrap();
+    let late = || batch(vec![message("a", 2, None, "two")], "2");
+    assert!(first.store_batch(late(), now()).is_err());
+    assert!(first.search(&SearchQuery::default()).is_err());
+    assert!(first.exclusions().is_err());
     drop(second);
-    let report = first
-        .ingest(vec![message("a", 1, None, "one")], now())
-        .unwrap();
-    assert_eq!(report.duplicate, 1);
+
+    // A read is enough to go on, but what was collected before belongs to an old cursor.
     assert_eq!(bodies(&first), ["edited"]);
+    assert_eq!(kind(first.store_batch(late(), now())), FaultKind::Transient);
+    // Without a cursor it can take nothing back.
+    let mut pushed = late();
+    pushed.cursor = None;
+    assert_eq!(first.store_batch(pushed, now()).unwrap().stored, 1);
+    assert_eq!(first.cursor(&source()).unwrap().as_deref(), Some("3"));
+    let next = batch(vec![message("a", 4, None, "four")], "4");
+    first.store_batch(next, now()).unwrap();
+    assert_eq!(bodies(&first), ["edited", "four", "two"]);
 }

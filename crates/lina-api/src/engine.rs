@@ -841,7 +841,12 @@ impl Core {
             }
             let attempt = earlier.count() as u64;
             let id = Uuid::derived(&format!("card/{}", draft.step), row.id, attempt);
-            let act = act_of(&row.work, mail);
+            let mut act = act_of(&row.work, mail);
+            if row.withdrawn {
+                // The contents that told the sends apart are gone. Alike, they would block each other.
+                let receiver = format!("{WITHDRAWN} {id}");
+                act.recipients = [permit::RecipientId::new(receiver).expect("valid id")].into();
+            }
             self.cards.push(Card {
                 id,
                 goal,
@@ -1186,6 +1191,10 @@ impl Core {
         };
         self.append_or_stop(key, &entry)?;
         self.commit(key, entry)
+    }
+
+    fn is_withdrawn(&mut self, card: usize) -> Result<bool, Fault> {
+        self.store.is_withdrawn(self.cards[card].origin)
     }
 
     /// For a request that its sender repeats after a fault.
@@ -1551,12 +1560,26 @@ impl Engine {
                 continue;
             }
             let send = core.approved(card);
-            drop(core);
-            let result = self.look_up(&send);
-            core = self.core();
-            if core.closing || core.phase != Phase::Ready || !open(&core.cards[card]) {
+            let mut withdrawn = core.is_withdrawn(card);
+            let mut result = None;
+            if let Ok(false) = withdrawn {
+                drop(core);
+                result = self.look_up(&send);
+                core = self.core();
+                if core.closing || core.phase != Phase::Ready || !open(&core.cards[card]) {
+                    continue;
+                }
+                withdrawn = core.is_withdrawn(card);
+            }
+            if let Ok(true) = withdrawn {
+                // As after a restart, only the owner can tell now.
+                core.cards[card].withdrawn = true;
+                let _ = core.record_card(card, Entry::OutcomeAsked { at: now() });
+                self.changed.notify_all();
                 continue;
             }
+            // Without an answer from the store it is looked for again later.
+            result = result.filter(|_| withdrawn.is_ok());
             let limit = core.config.lookup_limit.as_millis() as u64;
             // A failure is kept in the phase, which every reader sees.
             let _ = match result {

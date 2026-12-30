@@ -32,6 +32,10 @@ impl StoreBackend for Broken {
         }
         self.inner.append(key, request, entry)
     }
+
+    fn is_withdrawn(&mut self, request: Uuid) -> Result<bool, Fault> {
+        self.inner.is_withdrawn(request)
+    }
 }
 
 #[test]

@@ -154,12 +154,7 @@ impl Database {
         self.withdraw(&request_source(request))
     }
 
-    /// Removes a messenger message for good. It is not stored again when it is collected again.
-    pub fn withdraw_message(&self, message: &MessageUid) -> Result<(), Fault> {
-        self.withdraw(&message_source(message))
-    }
-
-    fn withdraw(&self, source: &str) -> Result<(), Fault> {
+    pub(crate) fn withdraw(&self, source: &str) -> Result<(), Fault> {
         let done = self.runtime.block_on(self.seat.withdraw(source));
         done.map_err(|error| Fault::new(FaultKind::Transient, error.0))
     }

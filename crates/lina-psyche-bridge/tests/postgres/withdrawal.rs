@@ -217,3 +217,33 @@ fn a_withdrawal_during_the_writing_leaves_no_text_and_loses_no_entry() {
     assert_eq!(texts, 100);
     assert_eq!(entries.len() as i64, 100 + approved);
 }
+
+#[test]
+fn a_reply_leaves_no_name_of_an_agent_or_a_tool_behind() {
+    let test = TestDb::new();
+    let database = test.open();
+    let mut store = JournalStore::new(database.clone());
+    store.open().unwrap();
+    let request = Uuid::random().unwrap();
+    let mut step = Step::new(1);
+    step.kind = StepKind::Delegated("salary@office".into());
+    let reply = Reply::Goal {
+        text: "salary".into(),
+        revises: None,
+        steps: vec![step, Step::new(2)],
+        sends: vec![],
+        jobs: vec![JobDraft {
+            step: 2,
+            tool: "salary tool".into(),
+            brief: "salary".into(),
+        }],
+    };
+    let outcome = Outcome::Reply(reply);
+    let end = Entry::Ended { outcome, at: 1 };
+    store
+        .append(key(request, LogKey::END), request, &end)
+        .unwrap();
+    database.withdraw_request(request).unwrap();
+    assert_eq!(rows_with(&test.owner(), "salary"), Vec::<String>::new());
+    assert_eq!(store.open().unwrap()[0].entry, end.redacted());
+}

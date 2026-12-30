@@ -276,3 +276,67 @@ fn a_number_that_does_not_fit_is_refused_and_stores_nothing() {
     let read: Vec<_> = read.map(|logged| (logged.key, logged.entry)).collect();
     assert_eq!(read, kept);
 }
+
+/// The first core approves a send and loses its connection at that very commit. Before it learns
+/// that, a second core takes over, answers the card and stops.
+fn sends_after_a_takeover(cut: Cut, answer: &str) -> (usize, Vec<String>) {
+    let (test, script) = (TestDb::new(), Script::default());
+    let (database, cutter) = test.open_through_cutter();
+    let first = host(JournalStore::new(database), &script);
+    first.say("send once");
+    let card = first.open_cards().remove(0);
+    script.with(|state| state.finding = Some(Finding::NotAccepted));
+    cutter.hold_news(true);
+    cutter.arm("product_lina_permissions.dispatches", cut);
+    std::thread::scope(|scope| {
+        let approval = scope.spawn(|| first.answer(&card, "approve"));
+        eventually(|| !cutter.is_armed());
+        let second = host(JournalStore::new(test.open()), &script);
+        let card = second.open_cards().remove(0);
+        assert_eq!(second.answer(&card, answer).status, 200);
+        drop(second);
+        cutter.hold_news(false);
+        assert_ne!(approval.join().unwrap().status, 200);
+    });
+    let rows = "SELECT event FROM product_lina_permissions.dispatches ORDER BY card_id, log_seq";
+    let rows = test.owner().rows(rows);
+    let mut events: Vec<String> = rows.iter().map(|row| row.get(0)).collect();
+    events.sort();
+    (script.with(|state| state.sends.len()), events)
+}
+
+#[test]
+fn a_core_that_lost_its_connection_during_an_approval_sends_nothing() {
+    let (sends, events) = sends_after_a_takeover(Cut::BeforeCommit, "reject");
+    assert_eq!((sends, events), (0, vec!["rejected".into()]));
+    let (sends, events) = sends_after_a_takeover(Cut::AfterCommit, "approve");
+    assert_eq!(sends, 1);
+    assert_eq!(
+        events,
+        ["approved", "approved", "not_sent", "sent", "unknown"]
+    );
+}
+
+#[test]
+fn a_lost_commit_is_not_taken_for_what_another_writer_put_there() {
+    let test = TestDb::new();
+    let (database, cutter) = test.open_through_cutter();
+    let mut first = JournalStore::new(database);
+    first.open().unwrap();
+    let request = id();
+    cutter.hold_news(true);
+    cutter.arm("product_lina_talk.journal", Cut::BeforeCommit);
+    let result = std::thread::scope(|scope| {
+        let write = scope.spawn(|| first.append(key(request, 0), request, &asked("mine")));
+        eventually(|| !cutter.is_armed());
+        let mut second = JournalStore::new(test.open());
+        second.open().unwrap();
+        second
+            .append(key(request, 0), request, &asked("theirs"))
+            .unwrap();
+        drop(second);
+        cutter.hold_news(false);
+        write.join().unwrap()
+    });
+    assert_eq!(result, Ok(Appended::Exists));
+}

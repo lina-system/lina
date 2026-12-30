@@ -4,7 +4,8 @@
 //!
 //! Each message has a source of its own, so the owner can withdraw one without the others.
 
-use std::collections::HashSet;
+use std::cell::{RefCell, RefMut};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -20,15 +21,23 @@ use crate::writer::{Failure, Lock, Writer};
 /// Cursors and exclusions belong to no message and are never withdrawn.
 const STATE: &str = "lina:channels/v1";
 const GRACE: Duration = Duration::from_millis(500);
-/// How often a batch is started again because one of its messages was withdrawn meanwhile.
+/// How often a change is tried when a message was withdrawn meanwhile or the connection ended.
 const ATTEMPTS: usize = 3;
 
 /// The [`ChannelStore`] of the owner's messages. Only one can be open at a time.
-pub struct MessageStore {
+///
+/// It answers only while it holds the write lock. Otherwise another LINA may have changed the
+/// messages or the exclusions, so it takes the lock back and reads everything again, or fails.
+pub struct MessageStore(RefCell<State>);
+
+struct State {
     writer: Writer,
     shown: MemoryChannelStore,
-    /// Whether `shown` is what the database has. If not, the next change reads it again first.
+    /// Whether `shown` is what the database has. If not, it is read again before anything else.
     current: bool,
+    /// The cursor that each account's next batch starts from, as this store last gave it out or
+    /// stored it.
+    given: HashMap<SourceId, Option<String>>,
 }
 
 /// How a pass over an account went.
@@ -47,15 +56,33 @@ fn micros(at: SystemTime) -> SystemTime {
 impl MessageStore {
     /// Takes the write lock and reads everything back.
     pub fn open(database: Arc<Database>) -> Result<Self, Fault> {
-        let mut store = Self {
+        let mut state = State {
             writer: Writer::new(database, Lock::Messages),
             shown: MemoryChannelStore::new(Holder::Owner),
             current: false,
+            given: HashMap::new(),
         };
-        store.read()?;
-        Ok(store)
+        state.read()?;
+        Ok(Self(RefCell::new(state)))
     }
 
+    /// Removes a message for good. It is not stored again when it is collected again.
+    pub fn withdraw(&mut self, message: &MessageUid) -> Result<(), Fault> {
+        let state = self.0.get_mut();
+        // Whatever comes of it, what is shown may still have the message.
+        state.current = false;
+        state.writer.database.withdraw(&message_source(message))?;
+        state.read()
+    }
+
+    fn state(&self) -> Result<RefMut<'_, State>, Fault> {
+        let mut state = self.0.borrow_mut();
+        state.ready()?;
+        Ok(state)
+    }
+}
+
+impl State {
     fn read(&mut self) -> Result<(), Fault> {
         self.current = false;
         self.writer.open(GRACE)?;
@@ -72,7 +99,6 @@ impl MessageStore {
         Ok(())
     }
 
-    /// Whoever changes something has to see what the database has.
     fn ready(&mut self) -> Result<(), Fault> {
         if self.current && self.writer.holds() {
             return Ok(());
@@ -80,59 +106,77 @@ impl MessageStore {
         self.read()
     }
 
-    /// After a commit whose answer was lost, only the database knows. Reading it again now keeps
-    /// what is shown right. If that fails too, the next change does it.
-    fn after(&mut self, what: &str, failure: Failure) -> Fault {
-        if !matches!(failure, Failure::Rejected(_)) {
-            self.current = false;
-            let _ = self.read();
+    /// Whether to do the same change once more. After the connection ended nobody knows whether
+    /// it was stored, but doing it twice is the same as doing it once.
+    fn again(&mut self, what: &str, failure: Failure, attempt: usize) -> Result<(), Fault> {
+        if matches!(failure, Failure::Rejected(_)) {
+            return Err(fault(what, failure));
         }
-        fault(what, failure)
+        self.current = false;
+        if attempt == ATTEMPTS {
+            return Err(fault(what, failure));
+        }
+        self.read()
+    }
+
+    /// Another LINA may have collected the account while this one did not hold the lock. The
+    /// cursor of an older batch would take it back.
+    fn is_next(&self, pass: &Pass) -> bool {
+        let Ok(cursor) = self.shown.cursor(&pass.source);
+        let given = self.given.get(&pass.source);
+        // Without a cursor it takes nothing back. The last case is this very batch, stored by a
+        // commit whose answer was lost.
+        pass.cursor.is_none() || given.is_none_or(|given| *given == cursor) || cursor == pass.cursor
     }
 
     fn write(
         &mut self,
-        messages: Vec<ChannelMessage>,
+        mut messages: Vec<ChannelMessage>,
         received_at: SystemTime,
-        pass: Option<Pass>,
+        mut pass: Option<Pass>,
     ) -> Result<IngestReport, Fault> {
         self.ready()?;
         let received_at = micros(received_at);
-        let (mut changes, mut report) = self.shown.changes(messages);
         let seat = self.writer.database.seat();
-        // A stored message has a source already.
-        let mut known: HashSet<_> = changes
-            .iter()
-            .map(ChannelMessage::uid)
-            .filter(|uid| self.shown.contains(uid))
-            .collect();
-        let mut removed = false;
-        for attempt in 1.. {
+        let mut withdrawn = 0;
+        let mut first = None;
+        let mut attempt = 0;
+        let (changes, report) = loop {
+            attempt += 1;
+            if let Some(pass) = &mut pass {
+                if !self.is_next(pass) {
+                    return Err(Fault::new(
+                        FaultKind::Transient,
+                        "another LINA collected this account meanwhile; collect it again",
+                    ));
+                }
+                let Ok(policy) = self.shown.exclusions();
+                pass.cursor = pass
+                    .cursor
+                    .take()
+                    .filter(|_| policy.allows_source(&pass.source));
+            }
+            let (changes, _) = self.shown.changes(messages.clone());
             let mut gone = HashSet::new();
             for uid in changes.iter().map(ChannelMessage::uid) {
-                if known.contains(&uid) {
+                // A stored message has a source already, unless an attempt just failed.
+                if attempt == 1 && self.shown.contains(&uid) {
                     continue;
                 }
-                match self.writer.database.register(&message_source(&uid))? {
-                    SourceState::Live => known.insert(uid),
-                    SourceState::Withdrawn => gone.insert(uid),
-                };
+                if self.writer.database.register(&message_source(&uid))? != SourceState::Live {
+                    gone.insert(uid);
+                }
             }
-            changes.retain(|message| {
-                let uid = message.uid();
-                if !gone.contains(&uid) {
-                    return true;
-                }
-                // The owner does not want it, as if its room was excluded.
-                report.excluded += 1;
-                if self.shown.contains(&uid) {
-                    report.revised -= 1;
-                    removed = true;
-                } else {
-                    report.stored -= 1;
-                }
-                false
-            });
+            // The owner does not want them, as if their room was excluded.
+            let before = messages.len();
+            messages.retain(|message| !gone.contains(&message.uid()));
+            withdrawn += (before - messages.len()) as u64;
+            if gone.iter().any(|uid| self.shown.contains(uid)) {
+                self.read()?;
+            }
+            let (changes, report) = self.shown.changes(messages.clone());
+            // What a lost commit stored is no duplicate for the caller.
+            let report = first.take().unwrap_or(report);
             let done = self.writer.run(IsolationLevel::ReadCommitted, async |tx| {
                 for message in &changes {
                     store_message(tx, seat, message, received_at).await?;
@@ -143,13 +187,21 @@ impl MessageStore {
                 Ok(())
             });
             match done {
-                Ok(()) => break,
+                Ok(()) => break (changes, report),
                 // One was withdrawn since. Asking for each again finds out which.
-                Err(failure) if failure.no_source() && attempt < ATTEMPTS => known.clear(),
-                Err(failure) => return Err(self.after("storing messages", failure)),
+                Err(failure) if failure.no_source() && attempt < ATTEMPTS => {}
+                Err(failure) => {
+                    self.again("storing messages", failure, attempt)?;
+                    first = Some(report);
+                }
             }
+        };
+        if let Some(pass) = &pass
+            && pass.cursor.is_some()
+        {
+            self.given.insert(pass.source.clone(), pass.cursor.clone());
         }
-        let shown = match pass {
+        let Ok(_) = match pass {
             None => self.shown.ingest(changes, received_at),
             Some(pass) => {
                 let batch = PluginBatch {
@@ -164,13 +216,48 @@ impl MessageStore {
                 self.shown.store_batch(batch, received_at)
             }
         };
-        let Ok(_) = shown;
-        if removed {
-            // An earlier version of a withdrawn message is still shown.
-            self.current = false;
-            self.read()?;
+        Ok(IngestReport {
+            excluded: report.excluded + withdrawn,
+            ..report
+        })
+    }
+
+    fn change(&mut self, exclusion: Exclusion, exclude: bool) -> Result<bool, Fault> {
+        self.ready()?;
+        let (instance, room) = match &exclusion {
+            Exclusion::Source(source) => (source.as_str(), None),
+            Exclusion::Room(key) => (key.source.as_str(), Some(key.room.as_str())),
+        };
+        let seat = self.writer.database.seat();
+        let Ok(before) = self.shown.exclusions();
+        let changed = before.exclusions().any(|known| known == exclusion) != exclude;
+        for attempt in 1.. {
+            let done = self.writer.run(IsolationLevel::ReadCommitted, async |tx| {
+                let sql = if exclude {
+                    "INSERT INTO product_lina_channels.exclusions
+                             (seat, source, instance, room_id)
+                         SELECT $1::bigint, $2::text, $3::text, $4::text
+                         WHERE NOT EXISTS (SELECT FROM product_lina_channels.exclusions
+                                           WHERE instance = $3::text
+                                             AND room_id IS NOT DISTINCT FROM $4::text)"
+                } else {
+                    "DELETE FROM product_lina_channels.exclusions
+                         WHERE seat = $1 AND source = $2 AND instance = $3
+                           AND room_id IS NOT DISTINCT FROM $4::text"
+                };
+                tx.execute(sql, &[&seat, &STATE, &instance, &room]).await
+            });
+            match done {
+                Ok(_) => break,
+                Err(failure) => self.again("storing an exclusion", failure, attempt)?,
+            }
         }
-        Ok(report)
+        let Ok(_) = if exclude {
+            self.shown.exclude(exclusion)
+        } else {
+            self.shown.include(&exclusion)
+        };
+        Ok(changed)
     }
 }
 
@@ -404,16 +491,16 @@ impl ChannelStore for MessageStore {
     type Error = Fault;
 
     fn exclusions(&self) -> Result<ChannelExclusionPolicy, Fault> {
-        let Ok(policy) = self.shown.exclusions();
+        let Ok(policy) = self.state()?.shown.exclusions();
         Ok(policy)
     }
 
     fn exclude(&mut self, exclusion: Exclusion) -> Result<bool, Fault> {
-        self.change(exclusion, true)
+        self.0.get_mut().change(exclusion, true)
     }
 
     fn include(&mut self, exclusion: &Exclusion) -> Result<bool, Fault> {
-        self.change(exclusion.clone(), false)
+        self.0.get_mut().change(exclusion.clone(), false)
     }
 
     fn ingest(
@@ -421,11 +508,13 @@ impl ChannelStore for MessageStore {
         messages: Vec<ChannelMessage>,
         received_at: SystemTime,
     ) -> Result<IngestReport, Fault> {
-        self.write(messages, received_at, None)
+        self.0.get_mut().write(messages, received_at, None)
     }
 
     fn cursor(&self, source: &SourceId) -> Result<Option<String>, Fault> {
-        let Ok(cursor) = self.shown.cursor(source);
+        let mut state = self.state()?;
+        let Ok(cursor) = state.shown.cursor(source);
+        state.given.insert(source.clone(), cursor.clone());
         Ok(cursor)
     }
 
@@ -434,28 +523,27 @@ impl ChannelStore for MessageStore {
         batch: PluginBatch,
         received_at: SystemTime,
     ) -> Result<IngestReport, Fault> {
-        self.ready()?;
-        let policy = self.exclusions()?;
         let pass = Pass {
-            cursor: batch.cursor.filter(|_| policy.allows_source(&batch.source)),
             source: batch.source,
+            cursor: batch.cursor,
             status: batch.status,
         };
-        self.write(batch.messages, received_at, Some(pass))
+        let state = self.0.get_mut();
+        state.write(batch.messages, received_at, Some(pass))
     }
 
     fn incomplete(&self) -> Result<Vec<(SourceId, PassCode)>, Fault> {
-        let Ok(incomplete) = self.shown.incomplete();
+        let Ok(incomplete) = self.state()?.shown.incomplete();
         Ok(incomplete)
     }
 
     fn list_rooms(&self) -> Result<Vec<RoomSummary>, Fault> {
-        let Ok(rooms) = self.shown.list_rooms();
+        let Ok(rooms) = self.state()?.shown.list_rooms();
         Ok(rooms)
     }
 
     fn search(&self, query: &SearchQuery) -> Result<Page, Fault> {
-        let Ok(page) = self.shown.search(query);
+        let Ok(page) = self.state()?.shown.search(query);
         Ok(page)
     }
 
@@ -465,41 +553,7 @@ impl ChannelStore for MessageStore {
         before: usize,
         after: usize,
     ) -> Result<Option<RoomContext>, Fault> {
-        let Ok(context) = self.shown.room_context(uid, before, after);
+        let Ok(context) = self.state()?.shown.room_context(uid, before, after);
         Ok(context)
-    }
-}
-
-impl MessageStore {
-    fn change(&mut self, exclusion: Exclusion, exclude: bool) -> Result<bool, Fault> {
-        self.ready()?;
-        let (instance, room) = match &exclusion {
-            Exclusion::Source(source) => (source.as_str(), None),
-            Exclusion::Room(key) => (key.source.as_str(), Some(key.room.as_str())),
-        };
-        let seat = self.writer.database.seat();
-        let done = self.writer.run(IsolationLevel::ReadCommitted, async |tx| {
-            let sql = if exclude {
-                "INSERT INTO product_lina_channels.exclusions (seat, source, instance, room_id)
-                     SELECT $1::bigint, $2::text, $3::text, $4::text
-                     WHERE NOT EXISTS (SELECT FROM product_lina_channels.exclusions
-                                       WHERE instance = $3::text
-                                         AND room_id IS NOT DISTINCT FROM $4::text)"
-            } else {
-                "DELETE FROM product_lina_channels.exclusions
-                     WHERE seat = $1 AND source = $2 AND instance = $3
-                       AND room_id IS NOT DISTINCT FROM $4::text"
-            };
-            tx.execute(sql, &[&seat, &STATE, &instance, &room]).await
-        });
-        if let Err(failure) = done {
-            return Err(self.after("storing an exclusion", failure));
-        }
-        let Ok(changed) = if exclude {
-            self.shown.exclude(exclusion)
-        } else {
-            self.shown.include(&exclusion)
-        };
-        Ok(changed)
     }
 }

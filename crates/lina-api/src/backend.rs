@@ -321,8 +321,12 @@ pub trait StoreBackend: Send {
 
     /// `request` is the message the content comes from. When the owner withdrew it, only
     /// [`Entry::redacted`] is written, and an entry that [starts a send](Entry::starts_send) is
-    /// refused.
+    /// refused. A store that cannot tell whether such an entry was stored, or that another writer
+    /// may have replaced since, returns `DependencyDown`, so nothing goes out.
     fn append(&mut self, key: LogKey, request: Uuid, entry: &Entry) -> Result<Appended, Fault>;
+
+    /// Whether the owner withdrew the request, also since the journal was read.
+    fn is_withdrawn(&mut self, request: Uuid) -> Result<bool, Fault>;
 }
 
 /// A finished request and its answer, oldest first.
@@ -419,12 +423,14 @@ impl Reply {
         }
     }
 
-    /// Every step keeps its number and its place. Each send gets a receiver of its own, because
-    /// two sends to one receiver could block each other.
+    /// Every step keeps its number and its place.
     fn redact(&mut self) {
         let step = |step: &mut Step| {
             *step = Step {
-                kind: step.kind.clone(),
+                kind: match step.kind {
+                    StepKind::Worker => StepKind::Worker,
+                    StepKind::Delegated(_) => StepKind::Delegated(WITHDRAWN.into()),
+                },
                 replaces: step.replaces,
                 after: std::mem::take(&mut step.after),
                 ..Step::new(step.id)
@@ -435,8 +441,7 @@ impl Reply {
                 step: send.step,
                 account: AccountId::new(WITHDRAWN).expect("valid id"),
                 target: TargetId::new(WITHDRAWN).expect("valid id"),
-                recipient: RecipientId::new(format!("{WITHDRAWN} {}", send.step))
-                    .expect("valid id"),
+                recipient: RecipientId::new(WITHDRAWN).expect("valid id"),
                 body: WITHDRAWN.into(),
             }
         };
@@ -473,6 +478,7 @@ impl Reply {
         *text = WITHDRAWN.into();
         steps.iter_mut().for_each(step);
         for job in jobs {
+            job.tool = WITHDRAWN.into();
             job.brief = WITHDRAWN.into();
         }
     }
@@ -798,6 +804,11 @@ impl MemoryStore {
 }
 
 impl StoreBackend for MemoryStore {
+    fn is_withdrawn(&mut self, request: Uuid) -> Result<bool, Fault> {
+        let journal = self.journal.lock().expect("journal");
+        Ok(journal.withdrawn.contains(&request))
+    }
+
     fn open(&mut self) -> Result<Vec<Logged>, Fault> {
         let mut journal = self.journal.lock().expect("journal");
         journal.writer += 1;

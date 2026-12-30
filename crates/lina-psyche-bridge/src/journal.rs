@@ -35,6 +35,8 @@ pub struct JournalStore {
 /// An entry as it goes into the tables.
 struct Written {
     global_seq: i64,
+    /// Only this attempt to write the entry has it.
+    write_id: String,
     request_id: String,
     log_seq: i64,
     origin_id: String,
@@ -105,15 +107,15 @@ impl JournalStore {
             .writer
             .run(IsolationLevel::ReadCommitted, async |tx| {
                 tx.query_opt(
-                    "SELECT global_seq FROM product_lina_talk.journal
+                    "SELECT write_id::text FROM product_lina_talk.journal
                      WHERE request_id = $1::text::uuid AND log_seq = $2",
                     &[&written.request_id, &written.log_seq],
                 )
                 .await
             })
             .map_err(|_| unknown(lost()))?;
-        match found.map(|row| row.get::<_, i64>(0)) {
-            Some(place) if place == written.global_seq => Ok(Appended::New),
+        match found.map(|row| row.get::<_, String>(0)) {
+            Some(id) if id == written.write_id => Ok(Appended::New),
             Some(_) => Ok(Appended::Exists),
             None => Err(lost()),
         }
@@ -128,6 +130,12 @@ fn lost() -> Fault {
 }
 
 impl StoreBackend for JournalStore {
+    fn is_withdrawn(&mut self, request: Uuid) -> Result<bool, Fault> {
+        let state = self.writer.database.register(&request_source(request))?;
+        self.sources.insert(request, state);
+        Ok(state == SourceState::Withdrawn)
+    }
+
     fn open(&mut self) -> Result<Vec<Logged>, Fault> {
         self.next = None;
         self.writer.open(GRACE)?;
@@ -184,6 +192,15 @@ impl StoreBackend for JournalStore {
                 }
                 Failure::Unsure => {
                     self.next = None;
+                    if entry.starts_send() {
+                        // Another core may have taken over since, found that nothing went out and
+                        // offered the send again. Even if this was stored, only a core that reads
+                        // the journal can know whether it may go on.
+                        return Err(down(
+                            "the connection to PostgreSQL ended while the approval was stored; \
+                             nothing was sent",
+                        ));
+                    }
                     self.settle(&written)
                 }
             };
@@ -210,6 +227,9 @@ fn write(next: i64, key: LogKey, request: Uuid, entry: &Entry) -> Result<Written
     let mails = mails.into_iter();
     Ok(Written {
         global_seq: next,
+        write_id: Uuid::random()
+            .map_err(|error| down(error.to_string()))?
+            .to_string(),
         request_id: key.request_id.to_string(),
         log_seq: place(key.log_seq)?,
         origin_id: request.to_string(),
@@ -238,9 +258,10 @@ async fn insert(
     let new = tx
         .execute(
             "INSERT INTO product_lina_talk.journal
-                 (seat, source, global_seq, request_id, log_seq, origin_id, kind, content, shape)
+                 (seat, source, global_seq, request_id, log_seq, origin_id, kind, content, shape,
+                  write_id)
              SELECT $1::bigint, $2::text, $3::bigint, $4::text::uuid, $5::bigint, $6::text::uuid,
-                    $7::text, $8::boolean, $9::text
+                    $7::text, $8::boolean, $9::text, $10::text::uuid
              WHERE NOT EXISTS (SELECT FROM product_lina_talk.journal
                                WHERE request_id = $4::text::uuid AND log_seq = $5::bigint)",
             &[
@@ -253,6 +274,7 @@ async fn insert(
                 &row.kind,
                 &row.content,
                 &row.shape,
+                &row.write_id,
             ],
         )
         .await?;

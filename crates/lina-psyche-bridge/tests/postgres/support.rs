@@ -4,7 +4,7 @@
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
 use lina_api::backend::Uuid;
@@ -147,10 +147,14 @@ pub enum Cut {
 
 type Armed = Arc<Mutex<Option<(&'static str, Cut)>>>;
 
+/// While it is held, LINA does not learn that its connection has ended.
+type News = Arc<(Mutex<bool>, Condvar)>;
+
 /// Stands between LINA and PostgreSQL.
 pub struct Cutter {
     address: SocketAddr,
     armed: Armed,
+    news: News,
 }
 
 impl Cutter {
@@ -158,17 +162,22 @@ impl Cutter {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let armed = Armed::default();
-        let state = armed.clone();
+        let news = News::default();
+        let state = (armed.clone(), news.clone());
         thread::spawn(move || {
             for client in listener.incoming().flatten() {
                 let Ok(server) = TcpStream::connect(&server) else {
                     return;
                 };
                 let state = state.clone();
-                thread::spawn(move || pass(client, server, &state));
+                thread::spawn(move || pass(client, server, &state.0, &state.1));
             }
         });
-        Self { address, armed }
+        Self {
+            address,
+            armed,
+            news,
+        }
     }
 
     /// Cuts the connection once, at the next commit of a transaction that names `table`.
@@ -176,12 +185,18 @@ impl Cutter {
         *self.armed.lock().unwrap() = Some((table, cut));
     }
 
+    /// Keeps the news of the cut from LINA, as a slow network does.
+    pub fn hold_news(&self, held: bool) {
+        *self.news.0.lock().unwrap() = held;
+        self.news.1.notify_all();
+    }
+
     pub fn is_armed(&self) -> bool {
         self.armed.lock().unwrap().is_some()
     }
 }
 
-fn pass(mut client: TcpStream, mut server: TcpStream, armed: &Armed) {
+fn pass(mut client: TcpStream, mut server: TcpStream, armed: &Armed, news: &News) {
     let back = (server.try_clone().unwrap(), client.try_clone().unwrap());
     // Answers go back as long as nobody holds this.
     let answers = Arc::new(Mutex::new(()));
@@ -195,6 +210,7 @@ fn pass(mut client: TcpStream, mut server: TcpStream, armed: &Armed) {
                 break;
             }
         }
+        let _open = held.lock().unwrap();
         let _ = client.shutdown(Shutdown::Both);
     });
     let mut buffer = [0; 1 << 16];
@@ -206,16 +222,19 @@ fn pass(mut client: TcpStream, mut server: TcpStream, armed: &Armed) {
             let mut state = armed.lock().unwrap();
             if let Some((_, cut)) = state.filter(|(table, _)| has(table)) {
                 *state = None;
+                drop(state);
                 let _shut = answers.lock().unwrap();
                 if cut == Cut::AfterCommit {
                     server.write_all(&buffer[..size]).unwrap();
                     // PostgreSQL ends the session once it has done the commit before it.
                     server.write_all(b"X\0\0\0\x04").unwrap();
                 }
-                client.shutdown(Shutdown::Both).unwrap();
                 if cut == Cut::BeforeCommit {
                     server.shutdown(Shutdown::Both).unwrap();
                 }
+                let held = news.0.lock().unwrap();
+                drop(news.1.wait_while(held, |held| *held).unwrap());
+                client.shutdown(Shutdown::Both).unwrap();
                 return;
             }
             sent.clear();
