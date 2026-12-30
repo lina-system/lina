@@ -86,7 +86,7 @@ RULES = [
     Rule("tool field", re.compile(r"\b(invalid_runner|unknown_runner|NoRunner|MachineRunner)\b|machine-runner|of this runner\b|no runner of this name"),
          "a node's coding tool is a tool: the field tool, the list tools, invalid_tool and unknown_tool"),
     # Only of a goal decision: "a tier-2 supplier" is ordinary English.
-    Rule("tier", re.compile(r"\bagent's tier-[23]\b|\btier-[23]\s+(?:(?:`\w+`|agent|goal)\s+)?`?"
+    Rule("tier", re.compile(r"\b[Aa]gent['’]s\s+`?tier-[23]\b|\btier-[23]`?\s+(?:(?:`\w+`|agent|goal)\s+)?`?"
                             r"(?:decisions?|decided|entry|entries|choices?|judge?ments?|notices?|approvals?|why)\b"),
          "say proxy judgment for tier 2 and the approval floor for tier 3",
          ("agent-runtime/",)),

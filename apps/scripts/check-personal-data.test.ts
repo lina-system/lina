@@ -79,6 +79,7 @@ test("allows CSS at-rules in prose", () => {
     "Use @media for print.",
     "Load it with @import, then order it with @layer (@supports and @container also work).",
     "Declare @font-face and @keyframes once.",
+    "@Media is the same rule, and @position-try and @function are newer ones.",
   ].join("\n");
 
   expect(scanText(text, "DESIGN.md", "")).toEqual([]);

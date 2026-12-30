@@ -112,6 +112,8 @@ def test_the_new_names_pass(tmp_path: Path):
     ("Notified by tier-2 `plan` decisions.", "tier"),
     ("What an agent's tier-3", "tier"),
     ("To-dos for tier-3 agent decisions.", "tier"),
+    ("A `tier-3` decision needs why.", "tier"),
+    ("Agent\u2019s tier-3 rests on it.", "tier"),
     ("Refuse a tier-3 entry without why.", "tier"),
     ("The tier-2 judgment reads the goal.", "tier"),
 ])
