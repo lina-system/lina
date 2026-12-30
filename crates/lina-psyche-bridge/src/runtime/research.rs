@@ -13,7 +13,9 @@ use psys_kit::{children, hands};
 use psys_permission::{Gate, Rules};
 use psys_record::{Entries, WITHDRAWN};
 use psys_runtime::children::worker::Worker;
-use psys_runtime::{ChildHands, Error, WorkerMode, WorkerReceipt, WorkerSpec, delegate_tool};
+use psys_runtime::{
+    ChildHands, Decision, Error, WorkerMode, WorkerReceipt, WorkerSpec, delegate_tool,
+};
 use psys_tools::Access;
 use psys_tools::catalog::{self, Action};
 use psys_types::{
@@ -22,7 +24,7 @@ use psys_types::{
 };
 
 use super::session;
-use super::{Inner, notes, seconds};
+use super::{Inner, notes};
 use crate::database::down;
 
 const ROLE: &str = include_str!("../../../../agents/prompts/workers/research.md");
@@ -39,10 +41,13 @@ pub(super) const TOLD: &str = "\
 You can have the web searched. When an answer needs facts from the web, call delegate with \"mode\": \
 \"read_only\" and \"tools\": [\"web_search\", \"web_fetch\"], and put everything the worker has to know \
 into the task, because it sees nothing of this conversation. Leave out private things that the \
-question does not need. Any other call is refused. Never call web_search or web_fetch yourself. \
+question does not need. The name is always \"reader\", also for several workers. Any other call is refused. Never call web_search or web_fetch yourself. \
 The worker cannot read files, run commands or change anything. \
-When it could not reach a source, say once what is missing and why. \
-LINA lists the pages that were read below your reply, so do not claim that a source is confirmed.";
+LINA lists below your reply which pages were read, which could not be reached and why. Do not list \
+them yourself, and do not claim that a source is confirmed.";
+/// The name goes into the name of the worker's record, which a withdrawal does not remove. So it
+/// must not say what the question is about.
+const NAME: &str = "reader";
 
 fn is_only_web(tools: &[String]) -> bool {
     !tools.is_empty() && tools.iter().all(|tool| catalog::is_web(tool))
@@ -68,13 +73,36 @@ pub(super) fn is_open(opening: &Opening) -> bool {
 }
 
 /// Decides without the owner, so it never asks.
-struct OnlyWeb {
+#[derive(Clone)]
+pub(super) struct OnlyWeb {
     conversation: SessionKey,
     grant: ChildGrant,
     tools: Vec<Tool>,
 }
 
 impl OnlyWeb {
+    pub fn new(conversation: &SessionKey, opening: &Opening) -> Self {
+        Self {
+            conversation: conversation.clone(),
+            grant: opening.grant.clone(),
+            tools: opening.tools.clone(),
+        }
+    }
+
+    pub fn gate(&self) -> Gate {
+        Gate::new(Box::new(self.clone()))
+    }
+
+    /// The runtime asks before it repeats a call that was cut off. Reading the web again does no
+    /// harm, and what was withdrawn meanwhile can make any research look like a repeat.
+    pub fn may_repeat(&self, call: &Call) -> Decision {
+        if call.act.kind == Kind::Child && self.is_research(&call.args) {
+            Decision::Yes
+        } else {
+            Decision::No
+        }
+    }
+
     /// Both what the call names and what the worker would really get. A read-only worker could
     /// otherwise read the files of the owner.
     fn is_research(&self, args: &str) -> bool {
@@ -82,8 +110,12 @@ impl OnlyWeb {
             return false;
         };
         let named = spec.tools.as_deref().is_some_and(is_only_web);
+        let plain = spec.name == NAME
+            && (&spec.role, &spec.folder, &spec.model, &spec.effort)
+                == (&None, &None, &None, &None);
         let given = spec.grant(&self.grant, &self.tools, 0, |_| true, hands::classify);
         spec.mode == Some(WorkerMode::ReadOnly)
+            && plain
             && named
             && given.is_some_and(|grant| is_only_web(&grant.tools))
     }
@@ -100,14 +132,6 @@ impl Rules for OnlyWeb {
         };
         Some(allowed)
     }
-}
-
-pub(super) fn gate(conversation: &SessionKey, opening: &Opening) -> Gate {
-    Gate::new(Box::new(OnlyWeb {
-        conversation: conversation.clone(),
-        grant: opening.grant.clone(),
-        tools: opening.tools.clone(),
-    }))
 }
 
 /// Runs the calls of a worker in `psyche-worker`, away from everything but the web.
@@ -144,6 +168,8 @@ struct Reached {
     read: Vec<String>,
     /// What it could not reach, with the reason.
     missed: Vec<(String, String)>,
+    /// When it read the last one, in seconds.
+    at: i64,
 }
 
 fn call<'a>(items: &'a [Item], id: &str) -> Option<(&'a str, &'a str)> {
@@ -204,8 +230,11 @@ impl Reached {
             };
             if *how != How::Done {
                 reached.missed.push((what, why(*how, text)));
-            } else if tool == "web_fetch" && !reached.read.contains(&what) {
-                reached.read.push(what);
+            } else if tool == "web_fetch" {
+                reached.at = (item.at.0 / 1000) as i64;
+                if !reached.read.contains(&what) {
+                    reached.read.push(what);
+                }
             }
         }
         reached
@@ -218,6 +247,7 @@ impl Reached {
             }
         }
         self.missed.extend(other.missed);
+        self.at = self.at.max(other.at);
     }
 
     /// What LINA writes below the reply. The missing sources are named once and all together.
@@ -225,8 +255,8 @@ impl Reached {
         let mut text = if self.read.is_empty() {
             "No page was read, so no source confirms this.".to_owned()
         } else {
-            let today = notes::utc(seconds());
-            let mut text = format!("Pages read on {}:", &today[..10]);
+            let day = notes::utc(self.at);
+            let mut text = format!("Pages read on {}:", &day[..10]);
             for url in &self.read {
                 text.push_str(&format!("\n- {url}"));
             }
@@ -278,19 +308,24 @@ pub(super) fn of_run(
         let reached = worker.as_ref().map(Reached::of).unwrap_or_default();
         receipts.push((WorkerReceipt::read(&of_run, start, &[]), reached));
     }
-    // A worker that broke off and was asked again does not count beside the one that ended.
-    if receipts
-        .iter()
-        .any(|(receipt, _)| receipt.how == Some(ChildHow::Done))
-    {
-        receipts.retain(|(receipt, _)| receipt.how == Some(ChildHow::Done));
-    }
+    // A worker that broke off does not count once another one ended with the same task.
+    let is_done = |receipt: &WorkerReceipt| receipt.how == Some(ChildHow::Done);
+    let task = |receipt: &WorkerReceipt| Some(receipt.spec.as_ref()?.task.trim().to_owned());
+    let done = receipts.iter().filter(|(receipt, _)| is_done(receipt));
+    let done: Vec<_> = done.filter_map(|(receipt, _)| task(receipt)).collect();
+    receipts.retain(|(receipt, _)| {
+        is_done(receipt) || !task(receipt).is_some_and(|task| done.contains(&task))
+    });
     let (mut briefs, mut reports, mut workers) = (vec![], vec![], vec![]);
     let mut reached = Reached::default();
     let mut every_read = true;
     for (receipt, of_worker) in receipts {
-        every_read &= !of_worker.read.is_empty();
+        every_read &= is_done(&receipt) && !of_worker.read.is_empty();
         reached.add(of_worker);
+        if !is_done(&receipt) {
+            let why = "the worker broke off".to_owned();
+            reached.missed.push(("a part of the research".into(), why));
+        }
         workers.push(receipt.worker.name);
         briefs.extend(receipt.spec.map(|spec| spec.task));
         reports.push(receipt.summary);
@@ -452,6 +487,7 @@ mod tests {
                 r#","mode":"edit","tools":["web_fetch","write"]"#,
                 r#","tools":["web_fetch"]"#,
                 r#","mode":"read_only","tools":["web_fetch"],"folder":"..""#,
+                r#","mode":"read_only","tools":["web_fetch"],"role":"doctor of Mina""#,
             ] {
                 assert_eq!(delegate(bad), Some(false), "{bad}");
             }
@@ -460,6 +496,9 @@ mod tests {
                 assert_eq!(may(&rules, "child-1", tool, "{}"), Some(web), "{tool}");
             }
         }
+        let named = r#"{"name":"mina","task":"look","mode":"read_only","tools":["web_fetch"]}"#;
+        let ours = rules(tools(), folder.to_str().unwrap());
+        assert_eq!(may(&ours, "conversation", "delegate", named), Some(false));
         // What the worker would get counts too, and here it would get nothing.
         let nothing = rules(vec![delegate_tool()], folder.to_str().unwrap());
         let args = r#"{"name":"reader","task":"look","mode":"read_only","tools":["web_fetch"]}"#;
@@ -475,7 +514,7 @@ mod tests {
             items.push(Item {
                 seq,
                 run,
-                at: psys_types::At(0),
+                at: psys_types::At(86_400_000),
                 revision: 0,
                 event,
             });
@@ -525,6 +564,7 @@ mod tests {
         });
         assert_eq!(reached.read, ["https://a.example/", "https://c.example/"]);
         let told = reached.told();
+        assert!(told.starts_with("Pages read on 1970-01-02:"), "{told}");
         let missing = "Could not be reached:\n- https://b.example/: the server answered HTTP 403";
         assert!(told.ends_with(missing), "{told}");
     }

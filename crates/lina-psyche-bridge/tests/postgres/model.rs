@@ -156,7 +156,7 @@ pub fn delegate(task: &str) -> Answer {
 
 pub fn fetch(url: &str) -> Answer {
     let args = Json::object([("url", url.into())]);
-    Answer::Tool("I open it.".into(), "web_fetch", args)
+    Answer::Tool(format!("I open {url}."), "web_fetch", args)
 }
 
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {

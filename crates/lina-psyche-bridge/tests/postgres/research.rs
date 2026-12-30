@@ -6,13 +6,14 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use lina_api::backend::*;
 use lina_api::json::Json;
 use lina_psyche_bridge::{Database, PSYCHE_VERSION, PsycheRuntime};
 
 use crate::common::{Host, eventually, message_id};
+use crate::messages::message;
 use crate::model::{Answer, Model, delegate, fetch};
 use crate::runtime::{Lost, conversation, host, open};
 use crate::site::{Page, Site};
@@ -267,6 +268,106 @@ fn a_stop_ends_the_worker_and_shows_nothing_of_it() {
     let next = host.say("never mind").1.answer;
     assert_eq!(next.as_deref(), Some("Noted."), "the conversation goes on");
     assert_eq!(place.model.worker().len(), 1, "the worker does not");
+}
+
+#[test]
+fn research_that_was_stopped_can_be_asked_for_again_also_after_a_withdrawal() {
+    let place = Place::new();
+    let host = place.host();
+    place.site.text("museum.example/hours", "Open from nine.");
+    let slow = "https://museum.example/slow";
+    place.site.page("museum.example/slow", Page::Hang);
+    let id = Uuid::random().unwrap();
+    place.model.researches("the hours", &[slow], "", "");
+    thread::scope(|scope| {
+        let held = scope.spawn(|| host.talk(id, "when does it open?", None));
+        eventually(|| !place.site.visits().asked.is_empty());
+        host.client.stop("lina", &message_id(id)).unwrap();
+        held.join().unwrap();
+    });
+    place.model.state().answers.clear();
+    place.model.state().worker.clear();
+    // The same task again, and then another one that a withdrawn task could have been. It needs
+    // another page, because Psyche hides every copy of what was withdrawn.
+    let prices = "https://museum.example/prices";
+    place.site.text("museum.example/prices", "Ten euros.");
+    for (task, page, withdraw) in [("the hours", OPENS, false), ("the prices", prices, true)] {
+        if withdraw {
+            host.server.withdraw(id).unwrap();
+        }
+        place
+            .model
+            .researches(task, &[page], &format!("I know {task}."), "It is known.");
+        let reply = host.say(task).1.answer.unwrap();
+        assert!(reply.ends_with(&format!("\n- {page}")), "{task}: {reply}");
+        eventually(|| host.goal() == shown("done", 1));
+    }
+}
+
+#[test]
+fn a_worker_that_broke_off_is_named_and_leaves_the_goal_open() {
+    let place = Place::new();
+    let host = place.host();
+    place.site.text("museum.example/hours", "Open from nine.");
+    place.site.text("museum.example/about", "A museum.");
+    {
+        let mut state = place.model.state();
+        let page = "https://museum.example/prices";
+        state
+            .answers
+            .extend([delegate("the hours"), delegate("the prices")]);
+        state.answers.push_back(Answer::Text("At nine.".into()));
+        state
+            .worker
+            .extend([fetch(OPENS), Answer::Text("At nine.".into())]);
+        // It reads a page too, but never comes to an end by itself and uses up its turns.
+        state
+            .worker
+            .push_back(fetch("https://museum.example/about"));
+        state.worker.extend((0..40).map(|_| fetch(page)));
+    }
+    let reply = host.say("when is it open, and for how much?").1.answer;
+    let reply = reply.unwrap();
+    let read = format!("\n- {OPENS}\n- https://museum.example/about\n");
+    assert!(reply.contains(&read), "{reply}");
+    for missing in [
+        "- https://museum.example/prices: the server answered HTTP 404",
+        "- a part of the research: the worker broke off",
+    ] {
+        assert_eq!(reply.matches(missing).count(), 1, "{reply}");
+    }
+    eventually(|| host.goal() == shown("stuck", 0));
+}
+
+#[test]
+fn a_judgment_that_is_made_again_sees_nothing_that_was_withdrawn() {
+    let place = Place::new();
+    let database = place.test.open();
+    let runtime = open_on(
+        database.clone(),
+        place.folder.path(),
+        &place.model,
+        &place.site,
+    );
+    let mut messages = runtime.messages();
+    let room = message("family", 1, None, "a violet marigold");
+    let uid = room.uid().clone();
+    messages.ingest(vec![room], SystemTime::now()).unwrap();
+    let host = host(database, runtime.messages(), runtime);
+    place.site.text("museum.example/hours", "Open from nine.");
+    place.model.searches("marigold");
+    // The first judgment never gets an answer, so the core makes another one.
+    place.model.state().held = Some("judgment");
+    place
+        .model
+        .researches("violet shows", &[OPENS], "Violet.", "Yes.");
+    host.say("is there a show like what Mina wrote?");
+    eventually(|| place.model.asked("judgment") == 1);
+    messages.withdraw(&uid).unwrap();
+    drop((host, messages));
+    let next = place.host();
+    eventually(|| next.goal() == shown("stuck", 1));
+    assert_eq!(place.model.asked("judgment"), 1);
 }
 
 #[test]

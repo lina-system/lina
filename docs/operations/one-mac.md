@@ -13,10 +13,10 @@ in one folder. For a Linux server, use [the other guide](install.md).
    brew install postgresql@18
    ```
 
-2. Get this repository, and make a folder for LINA with the key of your model in it:
+2. Get this repository, and make a folder beside it for your settings and data, with the key of your model in it:
 
    ```sh
-   git clone https://github.com/lina-system/lina.git
+   git clone https://github.com/lina-system/lina.git ~/lina-source
    mkdir -m 700 ~/lina
    (umask 077; pbpaste > ~/lina/model.key)   # after you copied the key
    ```
@@ -39,7 +39,7 @@ in one folder. For a Linux server, use [the other guide](install.md).
 
 ## Run it
 
-From the repository:
+From `~/lina-source`:
 
 ```sh
 scripts/dev/up-local.sh

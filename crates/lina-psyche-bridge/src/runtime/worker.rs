@@ -23,7 +23,7 @@ pub(super) fn check(program: &Path, work: &Path, private: &Path) -> Result<PathB
     // Only the name, because errors must not show where the owner keeps things.
     let named = program.file_name().unwrap_or_default().display();
     let install = format!(
-        "build it with `scripts/dev/build-local.sh` in LINA's sources, or name the program of Psyche \
+        "build it with `scripts/dev/up-local.sh --build-only` in LINA's sources, or name the program of Psyche \
          {PSYCHE_VERSION}"
     );
     let program = checked_worker(program, work, private).map_err(|unbound| {

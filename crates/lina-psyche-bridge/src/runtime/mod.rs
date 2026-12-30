@@ -679,12 +679,10 @@ impl Inner {
                     EventKind::Failure(_) => {
                         failure = Some(session::gone(&live));
                     }
-                    // The runtime asks before it repeats what an earlier run left open. The owner
-                    // asks again in their own words.
-                    EventKind::Question { id, .. } => {
-                        let no = live.answer(id, psys_runtime::Decision::No);
+                    EventKind::Question { id, call, .. } => {
+                        let answer = live.answer(id, session.web.may_repeat(&call));
                         self.runtime
-                            .block_on(no)
+                            .block_on(answer)
                             .map_err(|error| session::fault(&live, &error))?;
                     }
                     _ => {}
@@ -829,6 +827,12 @@ impl RuntimeBackend for PsycheRuntime {
     }
 
     fn judge(&self, work: &Finished, stop: &Stop) -> Result<bool, Fault> {
+        // The proof can be older than a withdrawal, which took the records but not `work`.
+        let of_web = |result: &StepResult| matches!(result, StepResult::Research(_));
+        if work.results.iter().any(of_web) && research::verify(&self.0, work)? == Evidence::Missing
+        {
+            return Ok(false);
+        }
         let answer = self.0.ask(calls::judgment(work), &|| not_stopped(stop))?;
         Ok(answer["accepted"] == true)
     }

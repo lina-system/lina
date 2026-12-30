@@ -7,7 +7,8 @@
 //! needs a page, the worker of the test reads it and leaves everything else to the real one.
 
 use std::fs;
-use std::process::Command;
+use std::io::Write;
+use std::process::{Command, Stdio};
 
 use lina_psyche_bridge::PSYCHE_VERSION;
 
@@ -59,6 +60,75 @@ impl Scene {
         let talk = || self.home.model.talk().len();
         wait("the model to be asked", || talk() == times);
     }
+}
+
+impl Home {
+    /// Makes the records of the conversation this many days older, while no core runs. Returns the
+    /// day that they are from now.
+    fn age(&self, days: u64) -> String {
+        const AT: &str = r#"\"at\":"#;
+        const SUM: &str = r#","sha256":""#;
+        let mut first = u64::MAX;
+        for owner in fs::read_dir(self.folder.join("data/psyche/sessions")).unwrap() {
+            for file in fs::read_dir(owner.unwrap().path()).unwrap().flatten() {
+                let Ok(text) = fs::read_to_string(file.path()) else {
+                    continue;
+                };
+                let mut aged = String::new();
+                for line in text.lines() {
+                    let Some((payload, _)) = line.rsplit_once(SUM) else {
+                        aged.push_str(&format!("{line}\n"));
+                        continue;
+                    };
+                    let mut parts = payload.split(AT);
+                    let mut payload = parts.next().unwrap().to_owned();
+                    for part in parts {
+                        let end = part.find(|c: char| !c.is_ascii_digit()).unwrap();
+                        let at = part[..end].parse::<u64>().unwrap() - days * 86_400_000;
+                        first = first.min(at);
+                        payload.push_str(&format!("{AT}{at}{}", &part[end..]));
+                    }
+                    let sum = sha256(&format!("{payload}}}"));
+                    aged.push_str(&format!("{payload}{SUM}{sum}\"}}\n"));
+                }
+                fs::write(file.path(), aged).unwrap();
+            }
+        }
+        let first = (first / 1000).to_string();
+        // BSD and GNU name the option differently.
+        let day = ["-r", "-d"].iter().find_map(|option| {
+            let time = first.clone();
+            let time = if *option == "-d" {
+                format!("@{time}")
+            } else {
+                time
+            };
+            let date = Command::new("date")
+                .args(["-u", option, &time, "+%F"])
+                .output();
+            date.ok().filter(|date| date.status.success())
+        });
+        String::from_utf8(day.unwrap().stdout)
+            .unwrap()
+            .trim()
+            .into()
+    }
+}
+
+fn sha256(text: &str) -> String {
+    let mut sum = Command::new("shasum")
+        .args(["-a", "256"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    sum.stdin
+        .take()
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+    let sum = String::from_utf8(sum.wait_with_output().unwrap().stdout).unwrap();
+    sum[..64].into()
 }
 
 impl Core {
@@ -121,11 +191,19 @@ fn scene_2_a_restarted_core_remembers_what_it_was_told_before() {
     let scene = Scene::new(|_| String::new());
     let model = &scene.home.model;
     let core = scene.home.up();
+    model.state().held = Some("moirai_draw");
     scene.answers("How nice.");
     scene.asks(1, "My sister Mina lives in Busan.", "How nice.");
-    wait("the memory", || model.asked("moirai_verify") > 0);
+    wait("the memory", || model.asked("moirai_draw") > 0);
+    core.terminate();
+    // Nothing was remembered yet, so the next core reads it from the records of three days ago.
+    assert_eq!(model.asked("moirai_verify"), 0);
+    let told_on = scene.home.age(3);
+
+    let core = scene.home.up();
     scene.answers("You are welcome.");
     scene.asks(2, "Thank you.", "You are welcome.");
+    wait("the memory", || model.asked("moirai_verify") > 0);
     core.terminate();
 
     let core = scene.home.up();
@@ -137,6 +215,7 @@ fn scene_2_a_restarted_core_remembers_what_it_was_told_before() {
         .filter(|line| line.contains(r#""kind":"moirai""#));
     let memory = memories.next().unwrap_or_else(|| panic!("none in {asked}"));
     assert!(memory.contains("lives in Busan"), "{memory}");
+    assert!(memory.contains(&told_on), "not {told_on}: {memory}");
     core.terminate();
 }
 

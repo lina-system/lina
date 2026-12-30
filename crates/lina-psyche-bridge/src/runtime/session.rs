@@ -24,7 +24,7 @@ use tokio::time::timeout;
 use super::Inner;
 use super::notes::{self, Notes};
 use super::partial::Longest;
-use super::research;
+use super::research::{self, OnlyWeb};
 use crate::database::{REPORT, SHOWN, down, request_source};
 use lina_channels::sdk::ChannelStore;
 
@@ -40,6 +40,8 @@ pub(super) struct Session {
     pub events: Events,
     last: Option<RunId>,
     pub notes: Notes,
+    /// What the conversation may do by itself.
+    pub web: OnlyWeb,
     /// The reports of earlier work that the conversation has.
     pub told: HashSet<String>,
     background: Background,
@@ -290,6 +292,7 @@ impl Session {
                 "lina-core: this conversation began without web research and goes on without it"
             );
         }
+        let web = OnlyWeb::new(&inner.key, &opening);
         let engines = engines();
         let rights = engines.clone();
         let allows = move |engine: &str, owner: &_, kind: &str| rights.allows(engine, owner, kind);
@@ -331,7 +334,7 @@ impl Session {
             let (model, conversation) = (inner.model.clone(), inner.key.clone());
             inner.partial.copying(model, conversation, longest)
         };
-        let mut parts = Parts::new(copied, research::gate(&inner.key, &opening), move |key| {
+        let mut parts = Parts::new(copied, web.gate(), move |key| {
             match files.resume(key) {
                 Err(error) if error.kind() == ErrorKind::NotFound => files.create(key),
                 other => other,
@@ -372,6 +375,7 @@ impl Session {
             last: None,
             live: live.clone(),
             notes,
+            web,
             told: HashSet::new(),
             background: Background::new(
                 false,

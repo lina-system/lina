@@ -79,8 +79,9 @@ When an answer needs facts from the web, the agent gives the question to a worke
   record of the worker's calls, not from what the worker says.
 - The research is a goal with one step. It is done when every named page is in that record and the result fits the
   request. Without a page that was read it stays open.
-- `/stop` ends the worker with the reply. A reply with its workers takes at most five minutes.
+- `/stop` ends the worker with the reply. A worker has five minutes, and a reply with everything in it ten.
 - When you withdraw the message or exclude a room that the reply had read, what the worker was asked and found goes too.
+  Psyche keeps hiding exact copies of it in this conversation, so a page with the same text does not count as read again.
 - A conversation that began before this version has no worker and goes on without one. `up` says so at its start. The same
   holds after you move the data folder.
 
