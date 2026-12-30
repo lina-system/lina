@@ -11,6 +11,7 @@
 #[allow(dead_code)]
 #[path = "../../../lina-api/tests/server/common.rs"]
 mod common;
+mod home;
 mod journal;
 mod local;
 mod messages;

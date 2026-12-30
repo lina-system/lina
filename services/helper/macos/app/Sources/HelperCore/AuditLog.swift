@@ -64,14 +64,20 @@ public final class AuditLog: @unchecked Sendable {
         lastCleanup = now
     }
 
+    /// What every entry says about who asked.
+    private static func fields(of peer: Peer) -> [String: JSONValue] {
+        var fields: [String: JSONValue] = ["uid": .number(Double(peer.uid))]
+        if let pid = peer.pid { fields["pid"] = .number(Double(pid)) }
+        if let exe = peer.executable { fields["exe"] = .string(exe) }
+        if let team = peer.identity.team { fields["team"] = .string(team) }
+        return fields
+    }
+
     public func record(request: Request?, peer: Peer, response: Response, elapsed: Double, now: Date = Date()) throws {
         lock.lock(); defer { lock.unlock() }
         if !Calendar.current.isDate(now, inSameDayAs: lastCleanup) { try cleanupLocked(now: now) }
         let iso = ISO8601DateFormatter(); iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        var peerJSON: [String: JSONValue] = ["uid": .number(Double(peer.uid))]
-        if let pid = peer.pid { peerJSON["pid"] = .number(Double(pid)) }
-        if let exe = peer.executable { peerJSON["exe"] = .string(exe) }
-        if let team = peer.identity.team { peerJSON["team"] = .string(team) }
+        var peerJSON = Self.fields(of: peer)
         if let ssh = request?.sshClient { peerJSON["ssh"] = .string(ssh) }
         if let parent = request?.parentPID { peerJSON["parent_pid"] = .number(Double(parent)) }
         var entry: [String: JSONValue] = ["t": .string(iso.string(from: now)), "id": .string(request?.id ?? ""),
@@ -92,10 +98,7 @@ public final class AuditLog: @unchecked Sendable {
         let iso = ISO8601DateFormatter(); iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let method = request?["method"]?.string ?? "unknown"
         let action = method == "call" ? "cua.call:" + (request?["name"]?.string ?? "unknown") : "cua." + method
-        var peerJSON: [String: JSONValue] = ["uid": .number(Double(peer.uid))]
-        if let pid = peer.pid { peerJSON["pid"] = .number(Double(pid)) }
-        if let exe = peer.executable { peerJSON["exe"] = .string(exe) }
-        if let team = peer.identity.team { peerJSON["team"] = .string(team) }
+        var peerJSON = Self.fields(of: peer)
         if let parent = peer.parentPID { peerJSON["parent_pid"] = .number(Double(parent)) }
         if let exe = peer.parentExecutable { peerJSON["parent_exe"] = .string(exe) }
         // Opaque methods may use non-object args; redact those too.

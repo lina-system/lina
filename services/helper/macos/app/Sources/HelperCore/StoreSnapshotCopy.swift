@@ -274,25 +274,24 @@ public enum StoreSnapshotCopy {
         return StoreFingerprint(main: main, wal: wal, shm: shm)
     }
 
+    /// Returns `nil` when a file that is not required does not exist.
+    private static func openForReading(_ path: String, required: Bool) throws -> Int32? {
+        let fd = open(path, O_RDONLY | O_CLOEXEC)
+        if fd >= 0 { return fd }
+        switch errno {
+        case EACCES, EPERM: throw ChannelReadError.grantRefused
+        case ENOENT where !required: return nil
+        case ENOENT: throw ChannelReadError.storeMissing
+        default: throw ChannelReadError.storeUnreadable
+        }
+    }
+
     private static func captureFileFingerprint(
         at path: String,
         required: Bool,
         headerLength: Int
     ) throws -> FileFingerprint? {
-        let fd = open(path, O_RDONLY | O_CLOEXEC)
-        if fd < 0 {
-            let err = errno
-            if err == EACCES || err == EPERM {
-                throw ChannelReadError.grantRefused
-            }
-            if err == ENOENT {
-                if required {
-                    throw ChannelReadError.storeMissing
-                }
-                return nil
-            }
-            throw ChannelReadError.storeUnreadable
-        }
+        guard let fd = try openForReading(path, required: required) else { return nil }
         defer { close(fd) }
         return try captureFingerprint(fd: fd, headerLength: headerLength)
     }
@@ -338,20 +337,7 @@ public enum StoreSnapshotCopy {
         required: Bool,
         headerLength: Int
     ) throws -> FileFingerprint? {
-        let srcFD = open(source, O_RDONLY | O_CLOEXEC)
-        if srcFD < 0 {
-            let err = errno
-            if err == EACCES || err == EPERM {
-                throw ChannelReadError.grantRefused
-            }
-            if err == ENOENT {
-                if required {
-                    throw ChannelReadError.storeMissing
-                }
-                return nil
-            }
-            throw ChannelReadError.storeUnreadable
-        }
+        guard let srcFD = try openForReading(source, required: required) else { return nil }
         defer { close(srcFD) }
 
         let fingerprint = try captureFingerprint(fd: srcFD, headerLength: headerLength)

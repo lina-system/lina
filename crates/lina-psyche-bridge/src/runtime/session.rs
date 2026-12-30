@@ -66,7 +66,6 @@ fn engines() -> Engines {
 
 pub(super) fn sessions(inner: &Inner) -> Sessions {
     Sessions::at(inner.settings.folder.join("sessions"))
-        .with_hidden(inner.settings.model.secret().into_iter().collect())
 }
 
 pub(super) fn read(inner: &Inner) -> Result<Option<Entries>, Fault> {
@@ -411,7 +410,6 @@ impl Session {
         parts.summary_model = Some(summary);
         parts.private_model = Some(inner.model.clone());
         parts.context_window = settings.model.context;
-        parts.hidden = settings.model.secret().into_iter().collect();
         parts.classify = hands::classify;
         if can_research {
             parts.child_hands = Some(research::child_hands(inner, &opening)?);
