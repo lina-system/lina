@@ -569,7 +569,13 @@ impl Inner {
         let wants_mail = self.mail.lock().expect("mail").take() == Some(ask.request_id);
         let mut mails = None;
         if let Some(account) = self.settings.mail.as_ref().filter(|_| wants_mail) {
-            let question = calls::mails(ask, &self.talk()?, found.as_ref(), now);
+            let question = calls::mails(
+                ask,
+                &self.talk()?,
+                &session::prepared(self)?,
+                found.as_ref(),
+                now,
+            );
             let answer = self.ask(question, &|| self.may_go_on(stop))?;
             let read = calls::read_mails(&answer, ask, account, &self.settings.secrets);
             added.push(notes::mail(ask.request_id, &read.told));

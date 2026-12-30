@@ -579,3 +579,35 @@ fn a_new_limit_fits_into_the_context_and_holds_for_summaries() {
     assert!(limits.len() > 4, "no summary: {limits:?}");
     assert!(limits.iter().all(|limit| *limit == 300), "{limits:?}");
 }
+
+#[test]
+fn a_changed_mail_begins_from_the_prepared_one_until_its_room_is_excluded() {
+    let (test, model) = (TestDb::new(), Model::start());
+    let folder = tempfile::tempdir().unwrap();
+    let database = test.open();
+    let mail = Some("owner@example.org");
+    let runtime = open_with(database.clone(), folder.path(), &model, mail, (1_000, None));
+    let mut messages = runtime.messages();
+    let sent = message("family", 1, None, "dinner at the old harbour");
+    messages
+        .ingest(vec![sent.clone()], SystemTime::now())
+        .unwrap();
+    let host = host(database, messages.clone(), runtime);
+    let ask = |text: &str, search: bool| {
+        model.needs(if search { "dinner" } else { "" }, search, true);
+        let mails = r#"{"mails":[{"to":"kim@example.org","subject":"Dinner","body":"Come to the port at eight."}],"missing":"","work":0}"#;
+        let mails = lina_api::json::Json::parse(mails).unwrap();
+        model.state().forms.push(("mails", mails));
+        host.say(text);
+        let state = model.state();
+        let mut asked = state.calls.iter().rev();
+        let asked = asked.find(|call| call.form.as_deref() == Some("mails"));
+        asked.unwrap().messages.clone()
+    };
+    assert!(!ask("invite Kim", true).contains("the port at eight"));
+    assert!(ask("change only the subject", false).contains("the port at eight"));
+    messages
+        .exclude(Exclusion::Room(sent.room.clone()))
+        .unwrap();
+    assert!(!ask("change the subject again", false).contains("the port at eight"));
+}

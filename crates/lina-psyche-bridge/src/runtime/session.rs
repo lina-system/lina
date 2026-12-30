@@ -89,6 +89,31 @@ pub(super) fn requests(entries: &Entries) -> HashMap<RunId, &str> {
     requests
 }
 
+/// The notes about the latest prepared mails that the conversation still has, oldest first.
+pub(super) fn prepared(inner: &Inner) -> Result<Vec<String>, Fault> {
+    const LATEST: usize = 3;
+    let Some(entries) = read(inner)? else {
+        return Ok(vec![]);
+    };
+    let notes = entries
+        .items
+        .iter()
+        .rev()
+        .filter_map(|item| match &item.event {
+            Entry::Note(name, note)
+                if name == notes::NAME
+                    && notes::is_prepared(note)
+                    && !entries.withdrawn.contains(&item.seq) =>
+            {
+                Some(note.text.clone())
+            }
+            _ => None,
+        });
+    let mut notes: Vec<_> = notes.take(LATEST).collect();
+    notes.reverse();
+    Ok(notes)
+}
+
 /// The settings of a conversation never change once it has begun, except for its model. The
 /// longest answer is changed on the way to the model.
 fn opening(inner: &Inner, recorded: Option<&Entries>) -> Result<Opening, Fault> {
