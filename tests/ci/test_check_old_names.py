@@ -109,11 +109,20 @@ def test_the_new_names_pass(tmp_path: Path):
     ('if (event.source === "work") refresh();', "events source"),
     ('Refusal::bad_request("invalid_runner", "x")', "tool field"),
     ("A tier-3 decision needs why.", "tier"),
+    ("Notified by tier-2 `plan` decisions.", "tier"),
+    ("What an agent's tier-3", "tier"),
+    ("Refuse a tier-3 entry without why.", "tier"),
+    ("The tier-2 judgment reads the goal.", "tier"),
 ])
 def test_an_old_name_fails_and_the_message_names_the_line(tmp_path: Path, line: str, kind: str):
     proc = _check(tmp_path, {"src/back.txt": f"fine\n{line}\n"})
     assert proc.returncode == 1, proc.stderr
     assert f"src/back.txt:2: old {kind} name" in proc.stderr
+
+
+def test_tier_outside_goal_decisions_passes(tmp_path: Path):
+    proc = _check(tmp_path, {"docs/a.md": "The tier-2 supplier ships parts.\nA tier-3 data centre.\n"})
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_engine_lockfile_is_checked_and_notices_are_preserved(tmp_path: Path):

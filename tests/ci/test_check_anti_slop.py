@@ -52,6 +52,8 @@ RULE_FIXTURES: dict[str, RuleFixture] = {
             "expect(() => parse(input)).toThrowErrorMatchingSnapshot();\n",
             'expect(() => parse(input)).toThrowErrorMatchingInlineSnapshot(`"bad input"`);\n',
             'await expect(html).toMatchFileSnapshot("./page.html");\n',
+            "await expect(page).toMatchAriaSnapshot(`- button`);\n",
+            "expect(toDomainSnapshot(model)).toMatchSnapshot();\n",
         ],
         [
             'expect(tree.textContent).toBe("ready");\n',
@@ -59,6 +61,7 @@ RULE_FIXTURES: dict[str, RuleFixture] = {
             'const hint = "avoid toMatchInlineSnapshot()";\n',
             "expect(() => parse(input)).toThrowError(/bad input/);\n",
             "const state = store.takeSnapshot();\n",
+            "expect(toDomainSnapshot(model)).toEqual({ id: 1 });\n",
         ],
     ),
     "rust-ignored-test": RuleFixture(
