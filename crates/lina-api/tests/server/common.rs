@@ -37,6 +37,7 @@ pub struct State {
     pub judged: usize,
     /// Closed: a start, a stopped `hold` or a send waits.
     pub start_shut: bool,
+    pub starts: usize,
     pub hold_shut: bool,
     pub send_shut: bool,
 }
@@ -75,6 +76,7 @@ impl Accounts for Script {
 
 impl RuntimeBackend for Script {
     fn start(&self) -> Result<(), Fault> {
+        self.with(|state| state.starts += 1);
         self.until(|state| !state.start_shut);
         Ok(())
     }

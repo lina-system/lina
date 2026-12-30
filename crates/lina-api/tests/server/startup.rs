@@ -17,20 +17,24 @@ struct Broken {
 }
 
 impl StoreBackend for Broken {
-    fn open(&mut self) -> Result<Vec<(LogKey, Entry)>, Fault> {
+    fn open(&mut self) -> Result<Vec<Logged>, Fault> {
         if self.at == 0 {
             return Err(fault(self.fault));
         }
         self.inner.open()
     }
 
-    fn append(&mut self, key: LogKey, entry: &Entry) -> Result<Appended, Fault> {
+    fn append(&mut self, key: LogKey, request: Uuid, entry: &Entry) -> Result<Appended, Fault> {
         self.at -= 1;
         if self.at == 0 {
             self.at = 1;
             return Err(fault(self.fault));
         }
-        self.inner.append(key, entry)
+        self.inner.append(key, request, entry)
+    }
+
+    fn is_withdrawn(&mut self, request: Uuid) -> Result<bool, Fault> {
+        self.inner.is_withdrawn(request)
     }
 }
 

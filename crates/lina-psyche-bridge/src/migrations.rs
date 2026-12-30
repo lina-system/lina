@@ -49,6 +49,17 @@ impl LinaDomain {
             Self::Talk => &[
                 "CREATE TABLE messages (conversation_id text, turn_index bigint, role text, \
                  agent_id text, state text, masked_body text, deadline timestamptz)",
+                // The core's journal in the order it was written. `write_id` names one attempt to
+                // write a row, so a writer knows its own row from one that another put there. A row names no person and quotes
+                // nobody, so its source is the ledger's and outlives a withdrawal. `request_id` is
+                // the message, goal or card, and `origin_id` the message its content comes from.
+                "CREATE TABLE journal (global_seq bigint, write_id uuid, request_id uuid, \
+                 log_seq bigint, origin_id uuid, kind text, content boolean, shape text)",
+                // The whole entry, under the source of the message in `origin_id`.
+                "CREATE TABLE contents (request_id uuid, log_seq bigint, body text)",
+                // Which session of the agent runtime continues a conversation.
+                "CREATE TABLE runtime_sessions (conversation_id text, agent_id text, \
+                 session_id text, bound_at timestamptz)",
             ],
             Self::Goals => &[
                 "CREATE TABLE goals (goal_id text, owner_id text, agent_id text, \
@@ -60,6 +71,13 @@ impl LinaDomain {
                 "CREATE TABLE originals (holder_kind text, holder_id text, instance text, \
                  native_event_id text, revision text, observed_at timestamptz, \
                  received_at timestamptz, masked_body text)",
+                // What a messenger message has besides its original, under the same source.
+                "CREATE TABLE details (room_id text, room_name text, author_id text, \
+                 author_name text, sent_us bigint, edited_us bigint, attachments jsonb)",
+                // How the last pass over an account went. No code means that it was complete.
+                "CREATE TABLE passes (instance text, cursor text, code text, stored_at timestamptz)",
+                // Without a room it is the whole account.
+                "CREATE TABLE exclusions (instance text, room_id text)",
             ],
             // Routine expiry clears raw_ref and records when. The source and
             // derivatives stay live until an explicit withdrawal.
@@ -73,6 +91,14 @@ impl LinaDomain {
                 "CREATE TABLE approvals (approval_id text, agent_id text, act_key text, state text)",
                 "CREATE TABLE attempts (act_key text, attempt bigint, agent_id text, \
                  account_id text, authority_kind text, authority_id text, state text)",
+                // What happened to each send, one row per event, under the ledger's source. The
+                // hashes tell whether two sends are the same without saying what they are.
+                "CREATE TABLE dispatches (card_id uuid, log_seq bigint, event text, at_ms bigint, \
+                 attempt bigint, act_hash bytea, receiver_hash bytea)",
+                // What a reply asked to send, under the source of its request.
+                "CREATE TABLE mails (request_id uuid, log_seq bigint, position bigint, content text)",
+                "CREATE TABLE mail_files (request_id uuid, log_seq bigint, mail bigint, \
+                 position bigint, content bytea)",
             ],
             // Only the holder's handles and grants belong here. Sign-in
             // values never leave the credential provider for storage.

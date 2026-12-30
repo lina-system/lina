@@ -88,7 +88,9 @@
   "rust_crates": {
     "crates/lina-contract": [],
     "crates/lina-psyche-bridge": [
-      "lina-contract"
+      "lina-contract",
+      "lina-api",
+      "lina-channels"
     ],
     "crates/lina-identity": [
       "lina-contract"
@@ -161,7 +163,10 @@
       "psys-storage",
       "psys-tools",
       "psys-types",
-      "tempfile"
+      "serde_json",
+      "tempfile",
+      "tokio",
+      "tokio-postgres"
     ],
     "crates/lina-mail": [
       "async-imap",

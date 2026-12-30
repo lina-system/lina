@@ -12,3 +12,4 @@ mod results;
 mod startup;
 mod talk;
 mod telegram;
+mod withdrawal;

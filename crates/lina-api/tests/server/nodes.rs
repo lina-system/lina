@@ -223,7 +223,7 @@ fn a_result_under_the_hash_of_an_old_claim_is_refused() {
     drop(host);
     let journal = store.clone().open().unwrap().into_iter();
     let hashes: Vec<String> = journal
-        .filter_map(|(_, entry)| match entry {
+        .filter_map(|logged| match logged.entry {
             Entry::Job {
                 step: JobStep::Claimed { claim_hash, .. },
                 ..

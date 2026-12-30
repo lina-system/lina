@@ -127,6 +127,8 @@ pub(crate) struct Turn {
     kept: Option<String>,
     pub(crate) failure: Option<Fault>,
     pub(crate) telegram: Option<i64>,
+    /// The owner withdrew the message, and the texts here only stand for what was there.
+    pub(crate) withdrawn: bool,
     id: TurnId,
     started: bool,
     /// Nothing runs for it any more.
@@ -141,6 +143,10 @@ pub(crate) struct GoalRow {
     /// The request was corrected. Nothing goes on until a reply brings the new plan.
     pub(crate) held: bool,
     pub(crate) title: String,
+    /// The message whose reply brought the current plan.
+    pub(crate) origin: Uuid,
+    /// The owner withdrew that message, so the plan has no content any more.
+    withdrawn: bool,
     sends: Vec<MailDraft>,
     next_seq: u64,
     pub(crate) at: u64,
@@ -177,6 +183,11 @@ pub(crate) struct Card {
     pub(crate) step: StepId,
     pub(crate) act: permit::OutwardAct,
     pub(crate) mail: MailDraft,
+    /// The message whose reply asked for the send.
+    origin: Uuid,
+    /// The owner withdrew that message. Only `dispatch` still tells what went out.
+    pub(crate) withdrawn: bool,
+    dispatch: Option<Dispatch>,
     /// All that the owner reads before they approve: the subject, the files and the body.
     pub(crate) body: String,
     pub(crate) state: CardState,
@@ -282,6 +293,42 @@ fn act_of(work: &Work, mail: &MailDraft) -> permit::OutwardAct {
     }
 }
 
+/// What the journal keeps of a send for good.
+fn dispatch_of(goal: Uuid, act: &permit::OutwardAct, attempt: u32) -> Dispatch {
+    // The lengths keep two different acts from reading alike.
+    fn hash<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> [u8; 32] {
+        let mut text = vec![];
+        for part in parts {
+            text.extend((part.len() as u64).to_be_bytes());
+            text.extend(part);
+        }
+        sha256(&text)
+    }
+    let goal = goal.bytes();
+    let to = hash(act.recipients.iter().map(|one| one.as_str().as_bytes()));
+    let files = act.attachments.iter().flat_map(|file| {
+        [
+            file.name.as_bytes(),
+            file.mime.as_bytes(),
+            &file.digest.0[..],
+        ]
+    });
+    let files = hash(files);
+    Dispatch {
+        act: hash([
+            &goal[..],
+            act.account.as_str().as_bytes(),
+            act.target.as_str().as_bytes(),
+            &to,
+            act.subject.as_bytes(),
+            &act.body.0,
+            &files,
+        ]),
+        receiver: hash([&goal[..], act.target.as_str().as_bytes(), &to]),
+        attempt,
+    }
+}
+
 /// A plain message shows only its body.
 fn shown(mail: &MailDraft, act: &permit::OutwardAct) -> String {
     let mut head = String::new();
@@ -311,6 +358,9 @@ impl Card {
     }
 
     pub(crate) fn target(&self) -> String {
+        if self.withdrawn {
+            return "a receiver that you withdrew".into();
+        }
         let recipients: Vec<_> = self
             .act
             .recipients
@@ -378,8 +428,35 @@ impl Core {
         }
     }
 
+    /// The message that the content of an entry comes from.
+    fn origin(&self, key: LogKey, entry: &Entry) -> Uuid {
+        let id = key.request_id;
+        let origin = match entry {
+            Entry::Decided { .. }
+            | Entry::Sent { .. }
+            | Entry::OutcomeAsked { .. }
+            | Entry::OutcomeAnswered { .. } => self.card(id).map(|card| self.cards[card].origin),
+            Entry::Job { .. } => {
+                let job = self.jobs.iter().find(|job| job.id == id);
+                job.map(|job| job.origin)
+            }
+            Entry::Checked { .. } | Entry::Judged { .. } | Entry::Dropped { .. } => {
+                let goal = self.goals.iter().find(|row| row.id == id);
+                goal.map(|row| row.origin)
+            }
+            Entry::Asked { .. }
+            | Entry::Kept { .. }
+            | Entry::Delta(_)
+            | Entry::Ended { .. }
+            | Entry::Alerted { .. }
+            | Entry::Commanded { .. } => None,
+        };
+        origin.unwrap_or(id)
+    }
+
     fn append(&mut self, key: LogKey, entry: &Entry) -> Result<(), Fault> {
-        let fault = match self.store.append(key, entry) {
+        let origin = self.origin(key, entry);
+        let fault = match self.store.append(key, origin, entry) {
             Ok(Appended::New) => return Ok(()),
             Ok(Appended::Exists) => Fault::new(
                 FaultKind::DependencyDown,
@@ -387,7 +464,7 @@ impl Core {
             ),
             Err(fault) => fault,
         };
-        if fault.kind != FaultKind::Transient {
+        if !matches!(fault.kind, FaultKind::Transient | FaultKind::Refused) {
             self.fail(fault.clone());
         }
         Err(fault)
@@ -398,7 +475,7 @@ impl Core {
         let mut result = self.append(key, entry);
         for _ in 0..2 {
             if !matches!(&result, Err(fault) if fault.kind == FaultKind::Transient) {
-                return result;
+                break;
             }
             std::thread::sleep(Duration::from_millis(20));
             result = self.append(key, entry);
@@ -409,7 +486,8 @@ impl Core {
         result
     }
 
-    fn apply(&mut self, key: LogKey, entry: Entry) -> Result<(), &'static str> {
+    /// `withdrawn` is only true for what the journal has left of an entry.
+    fn apply(&mut self, key: LogKey, entry: Entry, withdrawn: bool) -> Result<(), &'static str> {
         match entry {
             Entry::Asked {
                 text,
@@ -419,7 +497,9 @@ impl Core {
                 telegram,
             } => {
                 self.apply_asked(key.request_id, text, corrects, at, deadline)?;
-                self.turns.last_mut().expect("the new turn").telegram = telegram;
+                let turn = self.turns.last_mut().expect("the new turn");
+                turn.telegram = telegram;
+                turn.withdrawn = withdrawn;
                 Ok(())
             }
             Entry::Kept {
@@ -448,7 +528,7 @@ impl Core {
             }
             Entry::Ended { outcome, at } => {
                 let turn = *self.by_request.get(&key.request_id).ok_or("no such turn")?;
-                self.apply_ended(turn, outcome, at)
+                self.apply_ended(turn, outcome, at, withdrawn)
             }
             Entry::Checked { proof, at } => {
                 self.apply_review(key.request_id, Review::Core(proof), at)
@@ -457,9 +537,10 @@ impl Core {
                 let agent = self.config.agent.clone();
                 self.apply_review(key.request_id, Review::Agent(&agent, accepted), at)
             }
-            Entry::Decided { approve, at } => {
+            Entry::Dropped { at } => self.apply_dropped(key.request_id, at),
+            Entry::Decided { send, at } => {
                 let card = self.card(key.request_id).ok_or("no such card")?;
-                self.apply_decided(card, approve, at)
+                self.apply_decided(card, send, at)
             }
             Entry::Sent { result, at } => {
                 let card = self.card(key.request_id).ok_or("no such card")?;
@@ -515,6 +596,7 @@ impl Core {
             kept: None,
             failure: None,
             telegram: None,
+            withdrawn: false,
             id,
             started: false,
             over: false,
@@ -551,6 +633,14 @@ impl Core {
         row.held = false;
         row.work.goal.stop();
         self.end_goal_work(goal, at);
+    }
+
+    fn apply_dropped(&mut self, id: Uuid, at: u64) -> Result<(), &'static str> {
+        let goal = self.goals.iter().position(|row| row.id == id);
+        let goal = goal.ok_or("no such goal")?;
+        self.goals[goal].next_seq += 1;
+        self.stop_goal(goal, at);
+        Ok(())
     }
 
     fn end_goal_work(&mut self, goal: usize, at: u64) {
@@ -594,7 +684,13 @@ impl Core {
         }
     }
 
-    fn apply_ended(&mut self, turn: usize, outcome: Outcome, at: u64) -> Result<(), &'static str> {
+    fn apply_ended(
+        &mut self,
+        turn: usize,
+        outcome: Outcome,
+        at: u64,
+        withdrawn: bool,
+    ) -> Result<(), &'static str> {
         const LATE: &str = "the turn had ended";
         let id = self.turns[turn].id;
         // Ahead of the approvals that the reply speaks of.
@@ -615,8 +711,8 @@ impl Core {
                         }
                     }
                     Some(plan) => match self.target(turn, plan.revises)? {
-                        None => self.open_goal(turn, plan, at)?,
-                        Some(goal) => self.revise_goal(goal, turn, plan, at)?,
+                        None => self.open_goal(turn, plan, at, withdrawn)?,
+                        Some(goal) => self.revise_goal(goal, turn, plan, at, withdrawn)?,
                     },
                 }
                 self.turns[turn].answer = Some(text);
@@ -648,7 +744,13 @@ impl Core {
         Ok(())
     }
 
-    fn open_goal(&mut self, turn: usize, plan: Plan, at: u64) -> Result<(), &'static str> {
+    fn open_goal(
+        &mut self,
+        turn: usize,
+        plan: Plan,
+        at: u64,
+        withdrawn: bool,
+    ) -> Result<(), &'static str> {
         let work = self
             .service
             .open_goal(
@@ -667,6 +769,8 @@ impl Core {
             turn,
             held: false,
             title: self.turns[turn].text.clone(),
+            origin: self.turns[turn].request,
+            withdrawn,
             sends: plan.sends,
             next_seq: 0,
             at,
@@ -687,6 +791,7 @@ impl Core {
         turn: usize,
         mut plan: Plan,
         at: u64,
+        withdrawn: bool,
     ) -> Result<(), &'static str> {
         const BROKEN: &str = "the goal cannot take the plan";
         let row = &mut self.goals[goal];
@@ -703,6 +808,8 @@ impl Core {
         row.title.clone_from(request);
         row.turn = turn;
         row.held = false;
+        row.origin = self.turns[turn].request;
+        row.withdrawn = withdrawn;
         row.sends = plan.sends;
         for job in plan.jobs {
             self.push_job(goal, job);
@@ -734,7 +841,12 @@ impl Core {
             }
             let attempt = earlier.count() as u64;
             let id = Uuid::derived(&format!("card/{}", draft.step), row.id, attempt);
-            let act = act_of(&row.work, mail);
+            let mut act = act_of(&row.work, mail);
+            if row.withdrawn {
+                // The contents that told the sends apart are gone. Alike, they would block each other.
+                let receiver = format!("{WITHDRAWN} {id}");
+                act.recipients = [permit::RecipientId::new(receiver).expect("valid id")].into();
+            }
             self.cards.push(Card {
                 id,
                 goal,
@@ -742,6 +854,9 @@ impl Core {
                 body: shown(mail, &act),
                 act,
                 mail: mail.clone(),
+                origin: row.origin,
+                withdrawn: row.withdrawn,
+                dispatch: None,
                 state: CardState::Open,
                 lookup: Lookup::Going,
                 started_at: 0,
@@ -760,12 +875,22 @@ impl Core {
         }
     }
 
-    fn apply_decided(&mut self, card: usize, approve: bool, at: u64) -> Result<(), &'static str> {
+    fn apply_decided(
+        &mut self,
+        card: usize,
+        send: Option<Dispatch>,
+        at: u64,
+    ) -> Result<(), &'static str> {
         let row = &mut self.cards[card];
         if row.state != CardState::Open {
             return Err("the card was closed");
         }
-        if approve {
+        if let Some(send) = send {
+            let goal = self.goals[row.goal].id;
+            if !row.withdrawn && dispatch_of(goal, &row.act, send.attempt) != send {
+                return Err("another send was approved");
+            }
+            row.dispatch = Some(send);
             let work = &mut self.goals[row.goal].work;
             let run = work
                 .goal
@@ -884,10 +1009,14 @@ impl Core {
         }
         row.lookup = Lookup::Asked;
         row.asked_at = Some(at);
-        let text = format!(
-            "I could not find out whether the message to {} went out. Look there, then answer the question in your list. I will not send it again by myself.",
-            row.target()
-        );
+        let text = if row.withdrawn {
+            "I could not find out whether a message that you approved went out. You withdrew the request behind it, so I no longer know whom it was for. Look at what you sent, then answer the question in your list. I will not send it again by myself.".into()
+        } else {
+            format!(
+                "I could not find out whether the message to {} went out. Look there, then answer the question in your list. I will not send it again by myself.",
+                row.target()
+            )
+        };
         let question = row.question();
         self.push_note(question, text, Origin::Report, at);
         self.card_changed(card, at);
@@ -1064,6 +1193,10 @@ impl Core {
         self.commit(key, entry)
     }
 
+    fn is_withdrawn(&mut self, card: usize) -> Result<bool, Fault> {
+        self.store.is_withdrawn(self.cards[card].origin)
+    }
+
     /// For a request that its sender repeats after a fault.
     pub(crate) fn record(&mut self, key: LogKey, entry: Entry) -> Result<(), Fault> {
         self.append(key, &entry)?;
@@ -1074,15 +1207,36 @@ impl Core {
         self.by_request.contains_key(&request)
     }
 
-    /// Memory that disagrees with the written journal must not serve anyone.
     fn commit(&mut self, key: LogKey, entry: Entry) -> Result<(), Fault> {
-        self.apply(key, entry).map_err(|reason| {
+        self.replay(key, entry, false)
+    }
+
+    /// Memory that disagrees with the written journal must not serve anyone.
+    fn replay(&mut self, key: LogKey, entry: Entry, withdrawn: bool) -> Result<(), Fault> {
+        self.apply(key, entry, withdrawn).map_err(|reason| {
             let fault = Fault::new(
                 FaultKind::DependencyDown,
                 format!("the journal does not add up: {reason}"),
             );
             self.fail(fault.clone());
             fault
+        })
+    }
+
+    /// Whether `send` could repeat one whose request was withdrawn. The outbox compares contents,
+    /// which are gone there.
+    fn repeats_withdrawn(&self, send: &Dispatch) -> bool {
+        self.cards.iter().any(|card| {
+            let Some(earlier) = card.dispatch.filter(|_| card.withdrawn) else {
+                return false;
+            };
+            match card.state {
+                CardState::Sent => earlier.act == send.act,
+                CardState::Sending | CardState::Unknown => {
+                    earlier.act == send.act || earlier.receiver == send.receiver
+                }
+                _ => false,
+            }
         })
     }
 
@@ -1381,8 +1535,9 @@ impl Engine {
         let mut core = self.core();
         while !core.closing {
             let first = core.config.lookup_pause;
-            let open =
-                |card: &Card| card.state == CardState::Unknown && card.lookup == Lookup::Going;
+            let open = |card: &Card| {
+                card.state == CardState::Unknown && card.lookup == Lookup::Going && !card.withdrawn
+            };
             let ready = core.phase == Phase::Ready;
             let due = core
                 .cards
@@ -1405,10 +1560,17 @@ impl Engine {
                 continue;
             }
             let send = core.approved(card);
-            drop(core);
-            let result = self.look_up(&send);
-            core = self.core();
-            if core.closing || core.phase != Phase::Ready || !open(&core.cards[card]) {
+            let result;
+            (core, result) = self.look_up(core, card, &send);
+            if core.closing || core.phase != Phase::Ready {
+                continue;
+            }
+            if core.cards[card].withdrawn {
+                let _ = core.record_card(card, Entry::OutcomeAsked { at: now() });
+                self.changed.notify_all();
+                continue;
+            }
+            if !open(&core.cards[card]) {
                 continue;
             }
             let limit = core.config.lookup_limit.as_millis() as u64;
@@ -1428,8 +1590,31 @@ impl Engine {
         }
     }
 
-    /// `None` when the receiver's record does not tell. It stays unknown, which blocks a repeat.
-    fn look_up(&self, send: &ApprovedSend) -> Option<SendResult> {
+    /// Looks for a send without holding the core. `None` when the receiver's record does not tell.
+    /// It stays unknown, which blocks a repeat. A card whose request was withdrawn meanwhile is
+    /// marked so, and then only the owner can tell, as after a restart.
+    fn look_up<'a>(
+        &'a self,
+        mut core: MutexGuard<'a, Core>,
+        card: usize,
+        send: &ApprovedSend,
+    ) -> (MutexGuard<'a, Core>, Option<SendResult>) {
+        let mut result = None;
+        let mut withdrawn = core.is_withdrawn(card);
+        if let Ok(false) = withdrawn {
+            drop(core);
+            result = self.find(send);
+            core = self.core();
+            withdrawn = core.is_withdrawn(card);
+        }
+        if let Ok(true) = withdrawn {
+            core.cards[card].withdrawn = true;
+        }
+        // Without an answer from the store it is looked for again later.
+        (core, result.filter(|_| matches!(withdrawn, Ok(false))))
+    }
+
+    fn find(&self, send: &ApprovedSend) -> Option<SendResult> {
         match guarded(|| self.runtime.find(send)) {
             Ok(permit::Finding::Accepted) => Some(SendResult::Accepted(
                 "found in the receiver's record".into(),
@@ -1555,8 +1740,8 @@ impl Engine {
         *core = Core::new(config, store, self.changed.clone())
             .map_err(|error| Fault::new(FaultKind::DependencyDown, error.to_string()))?;
         core.closing = closing;
-        for (key, entry) in entries {
-            core.commit(key, entry)?;
+        for logged in entries {
+            core.replay(logged.key, logged.entry, logged.withdrawn)?;
         }
         if let Some(last) = core.turns.len().checked_sub(1)
             && core.pending(last)
@@ -1572,13 +1757,31 @@ impl Engine {
             {
                 continue;
             }
-            let send = core.approved(card);
-            drop(core);
-            let result = self.look_up(&send);
-            core = self.core();
+            let mut result = None;
+            if !core.cards[card].withdrawn {
+                let send = core.approved(card);
+                (core, result) = self.look_up(core, card, &send);
+            }
             if let Some(result) = result {
                 core.record_send(card, result)?;
+            } else if core.cards[card].withdrawn && core.cards[card].lookup == Lookup::Going {
+                // Nothing is left to compare the receiver's record with, so only the owner can tell.
+                core.record_card(card, Entry::OutcomeAsked { at: now() })?;
             }
+        }
+        // Written down, so that every later start stops them at the same place in the journal.
+        for goal in 0..core.goals.len() {
+            let row = &core.goals[goal];
+            if !row.withdrawn || row.work.goal.status() != GoalStatus::Open {
+                continue;
+            }
+            let key = LogKey {
+                request_id: row.id,
+                log_seq: row.next_seq,
+            };
+            let entry = Entry::Dropped { at: now() };
+            core.append_or_stop(key, &entry)?;
+            core.commit(key, entry)?;
         }
         core.phase = Phase::Ready;
         Ok(())
@@ -1732,7 +1935,7 @@ impl Engine {
         if core.cards[card].state != CardState::Open {
             return Err(not_open());
         }
-        if approve {
+        let send = if approve {
             let act = core.cards[card].act.clone();
             drop(core);
             let controller = self.runtime.controller(&act.account);
@@ -1763,15 +1966,24 @@ impl Engine {
             outbox
                 .approve(&permit::Asker::OwnerCard, trial.clone(), act.clone())
                 .map_err(|_| not_open())?;
-            outbox
+            let blocked =
+                |blocked: permit::Blocked| Refusal::new(409, "send_blocked", blocked.to_string());
+            let attempt = outbox
                 .begin(&act, Some(&trial), &Checked(&act.account))
-                .map_err(|blocked| Refusal::new(409, "send_blocked", blocked.to_string()))?;
-        }
+                .map_err(blocked)?;
+            let send = dispatch_of(core.goals[row.goal].id, &act, attempt.number);
+            if core.repeats_withdrawn(&send) {
+                return Err(blocked(permit::Blocked::OutcomeUnknown));
+            }
+            Some(send)
+        } else {
+            None
+        };
         let key = LogKey {
             request_id: id,
             log_seq: core.cards[card].next_seq,
         };
-        let entry = Entry::Decided { approve, at: now() };
+        let entry = Entry::Decided { send, at: now() };
         core.append(key, &entry)?;
         core.commit(key, entry)?;
         let send = core.approved(card);

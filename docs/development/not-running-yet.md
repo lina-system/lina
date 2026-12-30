@@ -49,8 +49,9 @@ curl --data-binary @crates/lina-channels/tests/fixtures/imessage.jsonl \
 [`lina-mail`](../../crates/lina-mail/README.md) sends an approved mail and checks it in the folder of sent mail.
 The demo sends real mail only with `lina-core up` and a config that [allows a trial](../../apps/lina-core/README.md#mail).
 
-Connecting Psyche means implementing `RuntimeBackend`, `StoreBackend` and the messenger store `ChannelStore` for
-[lina-api](../../crates/lina-api/src/backend.rs).
+Connecting Psyche means implementing the traits in [lina-api](../../crates/lina-api/src/backend.rs).
+The [bridge](../../crates/lina-psyche-bridge/src/lib.rs) implements `StoreBackend` and the messenger store `ChannelStore`
+on PostgreSQL 18, but no program opens them yet. `RuntimeBackend` is missing.
 [A test](../../tests/ci/test_core_api_contract.py) compares the demo's answers with `contracts/openapi/`.
 
 This list follows the dependencies in `5075d9bb5`, before the split. When a check runs again,

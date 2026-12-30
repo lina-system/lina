@@ -47,6 +47,8 @@ enum State {
 pub(crate) struct Job {
     pub(crate) id: Uuid,
     pub(crate) goal: usize,
+    /// The message whose reply asked for the work.
+    pub(crate) origin: Uuid,
     draft: JobDraft,
     state: State,
     /// Counts the claims.
@@ -104,6 +106,7 @@ impl Core {
         self.jobs.push(Job {
             id: Uuid::derived("run", self.goals[goal].id, draft.step),
             goal,
+            origin: self.goals[goal].origin,
             draft,
             state: State::Queued,
             generation: 0,

@@ -3,11 +3,31 @@
 //!
 //! LINA supplies its product definition and seven schemas. Psyche reads the definition, and owns
 //! storage, migration execution, backup, restore and withdrawal.
+//!
+//! [`Database`] opens the storage. [`JournalStore`] and [`MessageStore`] keep the core's journal
+//! and the messenger messages in it. None of them may be used inside an async runtime, because
+//! they wait on their own.
 
+#[cfg(unix)]
+mod codec;
+#[cfg(unix)]
+mod database;
+#[cfg(unix)]
+mod journal;
+#[cfg(unix)]
+mod messages;
 mod migrations;
 mod product;
 mod schema;
+#[cfg(unix)]
+mod writer;
 
+#[cfg(unix)]
+pub use database::{Database, Place};
+#[cfg(unix)]
+pub use journal::JournalStore;
+#[cfg(unix)]
+pub use messages::MessageStore;
 pub use migrations::product_schemas;
 pub use product::{PRODUCT_ID, PSYCHE_VERSION, read_product};
 pub use psys_contract::{Contract, Fault, Feature, Unreadable};

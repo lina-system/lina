@@ -14,6 +14,7 @@ jobs:
   detect: {stages: [pull_request, push, schedule], minutes: 1}
   lint: {stages: [pull_request, push, schedule], minutes: 3}
   ci-scripts: {stages: [pull_request, push, schedule], minutes: 3}
+  storage: {stages: [pull_request, push, schedule], minutes: 4}
   browser: {stages: [pull_request, push, schedule], minutes: 4}
   browser-service: {stages: [pull_request, push, schedule], minutes: 5}
   helper-macos: {stages: [pull_request, push, schedule], minutes: 4}

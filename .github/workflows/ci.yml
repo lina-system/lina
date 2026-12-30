@@ -207,6 +207,55 @@ jobs:
       - name: Check the checkout is clean
         uses: ./.github/actions/check-clean-worktree
 
+  storage:
+    name: Storage tests (PostgreSQL 18)
+    needs: detect
+    if: >-
+      !cancelled() && (inputs.probe_job == 'Storage tests (PostgreSQL 18)' ||
+        (!inputs.probe_job && (needs.detect.result != 'success' || needs.detect.outputs.ci_scripts == 'true')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15 # It builds Psyche's engines without a cache.
+    services:
+      postgres:
+        image: postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
+        env:
+          POSTGRES_PASSWORD: for-tests-only
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      LINA_TEST_POSTGRES: postgres://postgres:for-tests-only@127.0.0.1:55432/postgres
+      LINA_TEST_PROGRAMS: /usr/lib/postgresql/18
+    steps:
+      - *validate-target
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # untagged (actions/checkout#2537)
+        with: *checkout
+
+      # LINA starts a server of its own in one test. The package must not start another one.
+      - name: Install PostgreSQL's programs
+        uses: ./.github/actions/retry
+        with:
+          command: |
+            set -e
+            sudo mkdir -p /etc/postgresql-common
+            echo "create_main_cluster = false" | sudo tee /etc/postgresql-common/createcluster.conf
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends -o Dpkg::Options::=--force-confold postgresql-common
+            sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+            sudo apt-get install -y -qq --no-install-recommends postgresql-18
+
+      - name: Test the stores on PostgreSQL 18
+        run: |
+          cargo test --manifest-path crates/Cargo.toml --locked -p lina-psyche-bridge --features postgres-tests --test postgres
+          cargo clippy --manifest-path crates/Cargo.toml --locked -p lina-psyche-bridge --features postgres-tests --all-targets -- -D warnings
+
+      - name: Check the checkout is clean
+        uses: ./.github/actions/check-clean-worktree
+
   browser:
     name: Browser task suite
     needs: detect
@@ -480,7 +529,7 @@ jobs:
 
   pr-ok:
     name: PR OK
-    needs: [detect, lint, ci-scripts, app, app-glasses, helper-macos, browser, browser-service]
+    needs: [detect, lint, ci-scripts, storage, app, app-glasses, helper-macos, browser, browser-service]
     if: always() && !inputs.probe_job && github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -502,6 +551,7 @@ jobs:
           outputs = needs["detect"]["outputs"]
           checks = {
               "ci-scripts": "ci_scripts",
+              "storage": "ci_scripts",
               "app": "app",
               "app-glasses": "glasses",
               "helper-macos": "helper",

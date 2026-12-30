@@ -13,6 +13,7 @@ from tests.ci import _gha_expr as gha
 _WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml"
 _FLAGS = {
     "ci-scripts": "ci_scripts",
+    "storage": "ci_scripts",
     "app": "app",
     "app-glasses": "glasses",
     "helper-macos": "helper",
@@ -36,7 +37,10 @@ def gate():
 
 
 def needs_for(*selected):
-    outputs = {flag: "true" if job in selected else "false" for job, flag in _FLAGS.items()}
+    """One flag can select several jobs. Naming one of them selects them all."""
+    flags = {_FLAGS[job] for job in selected}
+    selected = {job for job, flag in _FLAGS.items() if flag in flags}
+    outputs = {flag: "true" if flag in flags else "false" for flag in _FLAGS.values()}
     return {
         "detect": {"result": "success", "outputs": outputs},
         "lint": {"result": "success"},
