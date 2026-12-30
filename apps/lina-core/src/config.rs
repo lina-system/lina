@@ -587,7 +587,7 @@ mod tests {
             "http://172.16.0.9",
             "http://172.31.255.1:1234/v1",
             "http://[fd00::20]:11434",
-            "http://no-such-model-server.local:11434",
+            "http://no_such_model.local:11434",
             "https://api.example/v1",
         ] {
             assert!(is_address(near, is_near), "{near}");
@@ -605,6 +605,6 @@ mod tests {
         }
         // The bridge refuses such an address of the bot itself.
         assert!(!is_private("http://192.168.0.20:8081"));
-        assert!(!is_private("http://no-such-model-server.local:8081"));
+        assert!(!is_private("http://no_such_model.local:8081"));
     }
 }
