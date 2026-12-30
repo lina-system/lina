@@ -334,7 +334,7 @@ fn oversized_input_is_bounded_and_never_reported_as_complete() {
 }
 
 #[test]
-fn a_secret_is_neither_shown_nor_found() {
+fn a_message_that_mentions_a_password_is_kept_as_written_and_found() {
     let store = store_of(&[&line(
         "a",
         "1",
@@ -342,16 +342,16 @@ fn a_secret_is_neither_shown_nor_found() {
         r"pass\u0000word: hunter2 for the router",
     )]);
     let page = store.recent_messages(None, 1).unwrap();
-    assert_eq!(
-        page.messages[0].message.body,
-        "password: [redacted] for the router"
-    );
+    // PostgreSQL text cannot hold a NUL.
+    let body = &page.messages[0].message.body;
+    assert_eq!(body, "password: hunter2 for the router");
+    // A log still shows no text of a message.
     assert!(!format!("{page:?}").contains("router"));
     let query = SearchQuery {
         text: "hunter2".into(),
         ..SearchQuery::default()
     };
-    assert!(found(&store, query).is_empty());
+    assert_eq!(found(&store, query), ["1"]);
 }
 
 #[test]

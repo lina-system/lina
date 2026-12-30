@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use lina_api::backend::*;
 use lina_api::client::Client;
-use lina_api::{Config, Secrets, Server};
+use lina_api::{Config, Server};
 
 use super::server::{After, Provider};
 use super::{OWNER, file, start};
@@ -100,10 +100,8 @@ impl Host {
             account,
             approved: Mutex::default(),
         });
-        let secrets = runtime.account.iter().flat_map(|account| account.secrets());
         let config = Config {
             lookup_pause: Duration::from_millis(20),
-            secrets: Secrets::new(secrets),
             ..Config::default()
         };
         let server = Server::start(

@@ -9,7 +9,7 @@ use std::time::SystemTime;
 
 use lina_api::backend::*;
 use lina_api::client::Client;
-use lina_api::{Config, Secrets, Server};
+use lina_api::{Config, Server};
 use lina_channels::sdk::Exclusion;
 use lina_psyche_bridge::{
     Database, JournalStore, MessageStore, ModelSettings, PSYCHE_VERSION, PsycheRuntime,
@@ -49,7 +49,6 @@ fn open_with(
             context,
         },
         mail: mail.map(|sender| AccountId::new(sender).unwrap()),
-        secrets: Secrets::default(),
     };
     PsycheRuntime::open(database, settings).unwrap()
 }
@@ -611,6 +610,90 @@ fn a_changed_mail_begins_from_the_prepared_one_until_its_room_is_excluded() {
         .exclude(Exclusion::Room(sent.room.clone()))
         .unwrap();
     assert!(!ask("change the subject again", false).contains("the port at eight"));
+}
+
+#[test]
+fn a_mail_that_cannot_be_prepared_leaves_the_others_and_the_answer() {
+    let (test, model) = (TestDb::new(), Model::start());
+    let folder = tempfile::tempdir().unwrap();
+    let database = test.open();
+    let mail = Some("owner@example.org");
+    let runtime = open_with(database.clone(), folder.path(), &model, mail, (1_000, None));
+    let messages = runtime.messages();
+    let host = host(database, messages, runtime);
+    let form = |json: &str| ("mails", lina_api::json::Json::parse(json).unwrap());
+
+    model.needs("", false, true);
+    model.state().forms.push(form(
+        r#"{"mails":[
+            {"to":"kim@example.org","subject":"Dinner","body":"At eight."},
+            {"to":"Lee","subject":"Lunch","body":"At noon."},
+            {"to":"park@example.org","subject":"Wi-Fi","body":"와이파이 비번: sunny-day"}
+        ],"missing":"","work":0}"#,
+    ));
+    model.answers(Answer::Text("Two mails wait for you.".into()));
+    let (_, talk) = host.say("write to Kim, Lee and Park");
+    assert_eq!(talk.answer.as_deref(), Some("Two mails wait for you."));
+    let told = model.talk().pop().unwrap();
+    assert!(
+        told.contains("Not prepared") && told.contains("Lunch"),
+        "{told}"
+    );
+    let cards = host.client.items("kind=todo&on_person=true").unwrap().body;
+    let cards = cards.get("items").unwrap().list().iter();
+    let cards: Vec<_> = cards
+        .map(|card| {
+            card.text_at(&["todo", "approval", "words", "text"])
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(cards.len(), 2, "{cards:?}");
+    assert!(cards.iter().any(|card| card.contains("At eight.")));
+    assert!(
+        cards
+            .iter()
+            .any(|card| card.contains("와이파이 비번: sunny-day"))
+    );
+
+    // The model cannot write the mails at all, also when it is asked again.
+    model.needs("", false, true);
+    let broken = [form("{}"), form("{}")];
+    model.state().forms.extend(broken);
+    model.answers(Answer::Text("I could not write it.".into()));
+    let (_, talk) = host.say("write to Choi");
+    assert_eq!(talk.answer.as_deref(), Some("I could not write it."));
+
+    // The model does not answer that question.
+    model.needs("", false, true);
+    model.state().down = Some("mails");
+    model.answers(Answer::Text("That did not work.".into()));
+    let (_, talk) = host.say("write to Jung");
+    assert_eq!(talk.answer.as_deref(), Some("That did not work."));
+    assert!(model.talk().pop().unwrap().contains("No mail was prepared"));
+    assert_eq!(host.open_cards().len(), 2);
+}
+
+#[test]
+fn an_answer_is_shown_as_the_model_wrote_it() {
+    let (test, model) = (TestDb::new(), Model::start());
+    let folder = tempfile::tempdir().unwrap();
+    let database = test.open();
+    let runtime = open(database.clone(), folder.path(), &model);
+    let messages = runtime.messages();
+    let host = host(database, messages, runtime);
+    let answers = [
+        "와이파이 비번: sunny-day-2026",
+        "암호: 내일 정하자",
+        "interface Login { password: string }",
+        "ghp_a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    ];
+    for answer in answers {
+        model.answers(Answer::Text(answer.into()));
+        let (_, talk) = host.say("what was it?");
+        assert_eq!(talk.answer.as_deref(), Some(answer));
+        assert_eq!(talk.deltas.concat(), answer);
+    }
+    assert_eq!(host.answers(), answers);
 }
 
 /// What the owner said, what the model answers, and what it is searched for.

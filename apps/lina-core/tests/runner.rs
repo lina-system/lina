@@ -248,9 +248,8 @@ fn one_command_brings_collected_messages_to_the_terminal_and_telegram() {
     home.telegram.says(12, "find Friday");
     home.telegram
         .shown("I found 1 messages.\nmina: the launch is on Friday");
-    // The core knows the bot's token only to hide it.
-    chat.enter(&format!("my token is {BOT_TOKEN}"));
-    assert!(!chat.read("You said: my token is").contains("test-secret"));
+    chat.enter("와이파이 비번: sunny-day, page_token=CAUQAA");
+    chat.read("You said: 와이파이 비번: sunny-day, page_token=CAUQAA");
 }
 
 #[test]
@@ -275,7 +274,7 @@ fn a_killed_bridge_comes_back_and_answers() {
 }
 
 #[test]
-fn a_restarted_bridge_keeps_the_token_that_the_core_hides() {
+fn a_restarted_bridge_keeps_the_token_that_the_core_began_with() {
     let home = Home::new("other-token");
     home.configure("");
     let _core = home.up();
@@ -449,21 +448,6 @@ fn a_mail_goes_out_once_and_only_after_the_approval() {
         chat.enter(line);
         chat.read("mail ADDRESS SUBJECT / BODY");
     }
-    // An approval would show them as hidden, and the mail would still carry them.
-    for hidden in [
-        PASSWORD,
-        &token,
-        BOT_TOKEN,
-        "ghp_0123456789abcdefghijABCDEFGHIJ456789",
-    ] {
-        for line in [
-            format!("mail team@example The guide / It is {hidden}"),
-            format!("mail team@example {hidden} / Here it is."),
-        ] {
-            chat.enter(&line);
-            chat.read("hides in every answer");
-        }
-    }
     chat.enter("/goals");
     chat.read("No active goals.");
 
@@ -510,12 +494,23 @@ fn a_mail_goes_out_once_and_only_after_the_approval() {
     core.goal(&token, "send see you at nine", "done");
     assert_eq!(received(&provider), 1);
 
-    // As the provider shows the password, and without its spaces.
-    for password in [PASSWORD.to_owned(), PASSWORD.replace(' ', "")] {
-        chat.enter(&format!("my password is {password}"));
-        let shown = chat.read("You said: my password is");
-        assert!(!shown.contains("efgh"), "{shown}");
-    }
+    // What it mentions does not keep a mail back.
+    let line = "mail team@example 와이파이 비번: sunny / password: string, page_token=CAUQAA";
+    chat.enter(line);
+    chat.read("Something waits for your approval");
+    chat.enter("/approvals");
+    chat.read("Subject: 와이파이 비번: sunny");
+    chat.read("\"password: string, page_token=CAUQAA\"");
+    chat.enter("/approve 1");
+    chat.read("Approved and sent.");
+    core.goal(&token, line, "done");
+    provider.with(|state| {
+        let mail = String::from_utf8(state.received[1].clone()).unwrap();
+        assert!(
+            mail.contains("password: string, page_token=CAUQAA"),
+            "{mail}"
+        );
+    });
 }
 
 #[test]

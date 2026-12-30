@@ -26,8 +26,6 @@ unknown or missing, and when a value is damaged. No error shows what is in it.
 - `sent_folder` is optional. Without it, the folder that the server marks as `\Sent` is used. Write the name as the IMAP
   server lists it, for example `&vPSwuA-` and not its Korean form.
 
-Give `MailAccount::secrets` to `lina_api::Secrets`, so that no text that leaves the core shows the password.
-
 ## What a result means
 
 | What happened | Result of `send` |

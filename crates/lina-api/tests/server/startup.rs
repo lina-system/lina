@@ -232,7 +232,7 @@ fn a_journal_that_fails_ends_the_reply_that_is_still_open() {
     eventually(|| {
         let history = host.client.history("lina").unwrap().body;
         let reply = history.get("reply").and_then(|reply| reply.list().first());
-        reply.is_some_and(|reply| reply.text_at(&["content"]) == Some("a "))
+        reply.is_some_and(|reply| reply.text_at(&["content"]) == Some("a part"))
     });
     assert!(host.say("next").1.refused.is_some());
     let fault = faults.recv_timeout(Duration::from_secs(10)).unwrap();

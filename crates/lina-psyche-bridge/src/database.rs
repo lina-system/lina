@@ -15,6 +15,7 @@ use psys_types::{Owner, SourceRef};
 use tokio::runtime::{Builder, Runtime};
 use tokio_postgres::{Client, Config, NoTls};
 
+use crate::product::instructions;
 use crate::{PRODUCT_ID, read_product};
 
 /// The one seat of an installation. Like the product ID it must never change.
@@ -145,7 +146,7 @@ impl Database {
             runtime,
             owner,
             app,
-            instructions: contract.texts.every_agent.unwrap_or_default(),
+            instructions: instructions(&contract),
         }))
     }
 
@@ -193,7 +194,7 @@ impl Database {
             .with_kind_policy(allows))
     }
 
-    /// What every agent of the product is told, from the product definition.
+    /// What the agent is told, from the product definition.
     pub(crate) fn instructions(&self) -> &str {
         &self.instructions
     }

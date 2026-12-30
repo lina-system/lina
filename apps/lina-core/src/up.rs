@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use lina_api::backend::{ChannelStore, Fault, MemoryChannels};
 use lina_api::client::Client;
-use lina_api::{Collectors, Secrets, Server};
+use lina_api::{Collectors, Server};
 use lina_mail::{Limits, MailAccount};
 use lina_psyche_bridge::{
     Database, JournalStore, ModelSettings, Place, PsycheRuntime, RuntimeSettings,
@@ -33,14 +33,7 @@ pub fn demo(config: Config) -> Result<(), String> {
     let channels = MemoryChannels::default();
     exclude(&channels, &config)?;
     let mail = outside.mail.take();
-    let secrets = outside.secrets.clone();
-    let server = demo::start(
-        &config.listen,
-        &config.token_file,
-        secrets,
-        channels.clone(),
-        mail,
-    )?;
+    let server = demo::start(&config.listen, &config.token_file, channels.clone(), mail)?;
     outside.attend(config, &server, channels)
 }
 
@@ -51,11 +44,7 @@ pub fn core(config: Config, core: Core) -> Result<(), String> {
     let mut outside = Outside::open(&config)?;
     let token = Token::prepare(&config.token_file)?;
     let model = model(core.model)?;
-    let mut hidden = vec![token.value.clone()];
-    hidden.extend(model.secret());
-    let place = place(core.postgres, &mut hidden)?;
-    let secrets = outside.secrets.and(hidden);
-    outside.secrets = secrets.clone();
+    let place = place(core.postgres)?;
     let sender = outside.mail.as_ref().map(|mail| mail.id().clone());
 
     // Dropped in reverse: the server, the conversation, the database.
@@ -66,7 +55,6 @@ pub fn core(config: Config, core: Core) -> Result<(), String> {
         worker: core.worker,
         model,
         mail: sender.clone(),
-        secrets: secrets.clone(),
     };
     let psyche = PsycheRuntime::open(database.clone(), settings).map_err(problem)?;
     let journal = JournalStore::new(database);
@@ -79,10 +67,7 @@ pub fn core(config: Config, core: Core) -> Result<(), String> {
     let server = Server::start(
         config.listen.as_str(),
         token.value.clone(),
-        lina_api::Config {
-            secrets,
-            ..lina_api::Config::default()
-        },
+        lina_api::Config::default(),
         Box::new(journal),
         Box::new(messages.clone()),
         Box::new(agent),
@@ -102,7 +87,7 @@ pub fn core(config: Config, core: Core) -> Result<(), String> {
     outside.attend(config, &server, messages)
 }
 
-fn place(postgres: Postgres, hidden: &mut Vec<String>) -> Result<Place, String> {
+fn place(postgres: Postgres) -> Result<Place, String> {
     match postgres {
         Postgres::Local {
             programs: Some(programs),
@@ -115,12 +100,10 @@ fn place(postgres: Postgres, hidden: &mut Vec<String>) -> Result<Place, String> 
         Postgres::Server {
             url_file,
             password_file,
-        } => {
-            let owner = token::read_secret(&url_file)?;
-            let password = token::read_secret(&password_file)?;
-            hidden.extend([owner.clone(), password.clone()]);
-            Ok(Place::Server { owner, password })
-        }
+        } => Ok(Place::Server {
+            owner: token::read_secret(&url_file)?,
+            password: token::read_secret(&password_file)?,
+        }),
     }
 }
 
@@ -181,7 +164,6 @@ where
 struct Outside {
     bot_token: Option<String>,
     mail: Option<MailAccount>,
-    secrets: Secrets,
     signals: UnixStream,
 }
 
@@ -198,14 +180,11 @@ impl Outside {
             .as_ref()
             .map(|file| MailAccount::open(file, Limits::default()))
             .transpose()?;
-        let secrets = mail.iter().flat_map(MailAccount::secrets);
-        let secrets = Secrets::new(secrets.chain(bot_token.clone()));
         let signals =
             end_signals().map_err(|error| format!("cannot listen for signals: {error}"))?;
         Ok(Self {
             bot_token,
             mail,
-            secrets,
             signals,
         })
     }

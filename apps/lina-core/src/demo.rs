@@ -11,7 +11,7 @@ use lina_api::backend::{
     Finished, JobDraft, MailDraft, MemoryChannels, MemoryStore, RecipientId, Reply, ReplyLog,
     RuntimeBackend, SearchQuery, SendDraft, Step, StepResult, Stop, TargetId,
 };
-use lina_api::{Config, NodeAccess, Secrets, Server};
+use lina_api::{Config, NodeAccess, Server};
 use lina_mail::MailAccount;
 
 use crate::config::FORGETS;
@@ -27,8 +27,6 @@ const PACE: Duration = Duration::from_millis(20);
 struct DemoRuntime {
     /// Sends for real, but only what names this account.
     mail: Mailbox,
-    /// What the core hides in its answers.
-    secrets: Secrets,
 }
 
 impl DemoRuntime {
@@ -49,15 +47,6 @@ impl DemoRuntime {
         };
         let malformed = "[local demo] Write it as: mail ADDRESS SUBJECT / BODY";
         let (address, subject, body) = parts().ok_or(malformed)?;
-        let whole = format!("{address}\n{subject}\n{body}");
-        if [address, subject, body, &whole]
-            .iter()
-            .any(|text| self.secrets.hides(text))
-        {
-            return Err(
-                "[local demo] I do not send this. It has something that LINA hides in every answer, so you could not see what you approve.",
-            );
-        }
         Ok(MailDraft {
             send: SendDraft {
                 step: 1,
@@ -216,7 +205,7 @@ pub fn default_token_file() -> Result<PathBuf, String> {
 
 pub fn serve(listen: &str, token_file: &Path) -> Result<(), String> {
     let channels = MemoryChannels::default();
-    start(listen, token_file, Secrets::default(), channels, None)?.wait();
+    start(listen, token_file, channels, None)?.wait();
     Ok(())
 }
 
@@ -224,7 +213,6 @@ pub fn serve(listen: &str, token_file: &Path) -> Result<(), String> {
 pub fn start(
     listen: &str,
     token_file: &Path,
-    secrets: Secrets,
     channels: MemoryChannels,
     mail: Option<MailAccount>,
 ) -> Result<Server, String> {
@@ -236,7 +224,6 @@ pub fn start(
     if token.value == node_token.value {
         return Err("the demo and node need distinct tokens".into());
     }
-    let secrets = secrets.and([token.value.clone(), node_token.value.clone()]);
     let config = Config {
         nodes: vec![NodeAccess {
             id: NODE.into(),
@@ -244,7 +231,6 @@ pub fn start(
         }],
         // The node is on this machine, so silence soon means that it is gone.
         node_lease: Duration::from_secs(6),
-        secrets: secrets.clone(),
         ..Config::default()
     };
     let server = Server::start(
@@ -255,7 +241,6 @@ pub fn start(
         Box::new(channels),
         Box::new(DemoRuntime {
             mail: Mailbox(mail),
-            secrets,
         }),
     )
     .map_err(|error| format!("cannot serve on {listen}: {error}"))?;

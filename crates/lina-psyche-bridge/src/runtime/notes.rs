@@ -144,9 +144,10 @@ pub(super) fn mail_text(note: &Note) -> String {
         let asked = note.text.split_once("Ask the person: ");
         return asked.map_or("", |(_, text)| text).to_owned();
     }
-    let list = note.text.split_once("approval. ");
-    let list = list.map_or("", |(_, list)| list);
-    let list: serde_json::Value = serde_json::from_str(list).unwrap_or_default();
+    // The list can have more text after it.
+    let list = note.text.find("[{").map_or("", |start| &note.text[start..]);
+    let mut list = serde_json::Deserializer::from_str(list).into_iter::<serde_json::Value>();
+    let list = list.next().and_then(Result::ok).unwrap_or_default();
     let bodies = list.as_array().into_iter().flatten();
     let bodies = bodies.filter_map(|mail| mail["body"].as_str());
     bodies.collect::<Vec<_>>().join("\n")
@@ -256,5 +257,27 @@ mod tests {
         ] {
             assert_eq!(utc(seconds), text);
         }
+    }
+
+    #[test]
+    fn a_prepared_mail_is_read_back_from_its_note() {
+        let ask = Ask {
+            request_id: Uuid::random().unwrap(),
+            agent: "lina".into(),
+            text: "write to Kim".into(),
+            earlier: vec![],
+            corrected: vec![],
+            reports: vec![],
+            found: None,
+        };
+        let mails = serde_json::json!({ "mails": [
+            { "to": "kim@example.org", "subject": "Dinner", "body": "At [eight]." },
+            { "to": "Lee", "subject": "Lunch", "body": "At noon." },
+        ] });
+        let account = lina_api::backend::AccountId::new("me@example.org").unwrap();
+        let told = super::super::calls::read_mails(&mails, &ask, &account).told;
+        let note = mail(ask.request_id, &told);
+        assert!(is_prepared(&note) && note.text.contains("Not prepared"));
+        assert_eq!(mail_text(&note), "At [eight].");
     }
 }
