@@ -305,7 +305,7 @@ fn a_late_and_an_interrupted_reply_are_marked() {
 }
 
 #[test]
-fn the_mark_on_finished_work_hides_secrets_before_it_is_cut() {
+fn the_mark_on_finished_work_keeps_its_words_and_is_cut_like_the_text() {
     let (store, script) = (MemoryStore::default(), Script::default());
     let host = open(&store, &script, Duration::from_secs(15));
     let work = |request: &str, exit: &str, result: &str| {
@@ -317,19 +317,12 @@ fn the_mark_on_finished_work_hides_secrets_before_it_is_cut() {
         host.receipt(&send, "received", "null");
         send
     };
-    // Cut first, the start of the token would be left at the end of either text.
-    let long = "x".repeat(4090) + " " + TOKEN;
-    let send = work(&format!("work {TOKEN}"), "0", &long);
+    let long = "x".repeat(4090) + " password: hunter2";
+    let send = work("work password: string", "0", &long);
     assert_eq!(text(&send, &["own", "code"]), "work_finished");
-    assert_eq!(text(&send, &["own", "title"]), "work [redacted]");
+    assert_eq!(text(&send, &["own", "title"]), "work password: string");
     let detail = text(&send, &["own", "detail"]);
-    assert_eq!(detail, "x".repeat(4090) + " [red…");
-    assert!(!send.to_string().contains(TOKEN));
-
-    // The whole text hides everything after a key that has no end. The result alone does not look like one.
-    let send = work("work -----BEGIN RSA PRIVATE KEY-----", "0", "MIIEabc");
-    assert_eq!(text(&send, &["text"]), "Finished \"work [redacted]");
-    assert_eq!(send.get("own"), None);
+    assert_eq!(detail, "x".repeat(4090) + " pass…");
 
     let send = work("work hard", "3", "");
     assert_eq!(

@@ -112,7 +112,7 @@ are not expanded, and programs are not looked up in `PATH`. Only `arg`, `env` an
 | `url` | Required. The root of the interface, with or without a final `/v1`. Plain `http://` is taken for this machine and for a private network, such as `http://192.168.0.20:11434` or a `.local` name. There the key and the conversation are not encrypted. |
 | `protocol` | Required. `anthropic-messages`, `openai-responses` or `openai-chat`. |
 | `name` | Required. The name of the model. |
-| `key_file` or `key_env` | One of them is required: a [private file](#private-files), or the name of a variable. Every answer of the core hides the key if it has at least 8 characters. A shorter word is what a local model takes for a key. |
+| `key_file` or `key_env` | One of them is required: a [private file](#private-files), or the name of a variable. The conversation that Psyche records hides the key if it has at least 8 characters. A shorter word is what a local model takes for a key. |
 | `effort` | How much the model thinks, such as `low` or `high`. The default is `none`. |
 | `max_output` | The most tokens of one answer, with the thinking. The default is 16000. |
 | `context` | How many tokens the model takes in all. A long conversation is then summarized before it is sent. Without it, that happens once the model refuses the length. |
@@ -166,8 +166,8 @@ Connects one mail account, so that an approved mail really goes out. Without thi
 | `account_file` | Required. The [account file](../../crates/lina-mail/README.md#account-file) of `lina-mail`, a [private file](#private-files). The servers, the sender and the password are in it. |
 
 Ask for a mail in your own words. The agent writes it, and it waits for your approval, which shows the sender, the recipient, the
-subject and the body. A mail with something that LINA hides in every answer, such as a password or a token, is not
-taken, because the approval could not show it. When the answer of the server is lost, the outcome stays unknown. The core then does not send
+subject and the body as they will go out. If one of several mails cannot be prepared, the others still wait for your
+approval, and the agent tells you which one is missing and why. When the answer of the server is lost, the outcome stays unknown. The core then does not send
 again but looks in the folder of sent mail for ten minutes and after that asks you
 ([what a result means](../../crates/lina-mail/README.md#what-a-result-means)). The core remembers what it sent over a restart.
 

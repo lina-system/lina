@@ -65,11 +65,19 @@ pub(super) fn tools() -> Vec<Tool> {
     tools
 }
 
+pub(super) fn is_delegate(tool: &str) -> bool {
+    tool == delegate_tool().name
+}
+
+/// Whether the tool is there for research, and does nothing in a conversation without it.
+pub(super) fn is_part(tool: &str) -> bool {
+    catalog::is_web(tool) || is_delegate(tool)
+}
+
 /// Whether the conversation can delegate. One that began with an earlier LINA has no tools and
 /// never gets any.
 pub(super) fn is_open(opening: &Opening) -> bool {
-    let delegate = delegate_tool().name;
-    opening.tools.iter().any(|tool| tool.name == delegate)
+    opening.tools.iter().any(|tool| is_delegate(&tool.name))
 }
 
 /// Decides without the owner, so it never asks.

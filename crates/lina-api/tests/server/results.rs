@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
-//! What stays true while replies are stopped, corrected and followed by others, how work
-//! completes its goal, and what may not leave the core.
+//! What stays true while replies are stopped, corrected and followed by others, and how work
+//! completes its goal.
 
 use std::thread;
 use std::time::{Duration, Instant};
 
+use lina_api::Config;
 use lina_api::backend::*;
 use lina_api::json::Json;
-use lina_api::{Config, Secrets};
 
 use crate::common::*;
 use crate::nodes::open;
@@ -155,7 +155,7 @@ fn a_stopped_reply_keeps_what_was_written_also_when_the_next_message_comes_at_on
             let history = host.client.history("lina").unwrap().body;
             history
                 .get("reply")
-                .is_some_and(|reply| reply.list()[0].text_at(&["content"]) == Some("a "))
+                .is_some_and(|reply| reply.list()[0].text_at(&["content"]) == Some("a part"))
         });
         host.client.stop("lina", &message_id(id)).unwrap();
         // Before the runtime has let go of the stopped reply.
@@ -294,51 +294,4 @@ fn the_next_reply_knows_the_reports_and_the_messages_it_asked_for() {
     });
     host.say("thanks");
     script.with(|state| assert_eq!(state.asks.last().unwrap().found, None));
-}
-
-#[test]
-fn nothing_the_core_answers_shows_a_registered_or_well_known_secret() {
-    let (store, script) = (MemoryStore::default(), Script::default());
-    let host = open(&store, &script, LEASE);
-    let key = format!("ghp_{}", "a1".repeat(18));
-    // Both are known to the core itself: one by its form, one because it is the core's own.
-    let (_, talk) = host.say(&format!("use {key} and {TOKEN} now"));
-    let answer = talk.answer.unwrap();
-    assert_eq!(answer, "re: use [redacted] and [redacted] now");
-    host.say(&format!("send {key}"));
-    host.say("work quietly");
-    host.work(&format!("the token is {TOKEN}, password: {key}"));
-    for path in ["/api/lina/agents/lina/talk", "/api/lina/goals/items"] {
-        let shown = host.get(path).body.to_string();
-        assert!(shown.contains("[redacted]"), "{path}");
-        for secret in [&*key, TOKEN] {
-            assert!(!shown.contains(secret), "{path}: {shown}");
-        }
-    }
-    let claim = || {
-        let answer = host.raw(&format!(
-            "POST /api/lina/telegram/outbox/claim HTTP/1.1\r\nX-Lina-Token: {TOKEN}\r\nX-Lina-Client: telegram\r\nContent-Length: 9\r\n\r\n{{\"bot\":7}}"
-        ));
-        answer.split_once("\r\n\r\n").unwrap().1.to_owned()
-    };
-    for what in ["the card", "the report"] {
-        let sent = claim();
-        assert!(sent.contains("[redacted]"), "{what}: {sent}");
-        assert!(
-            !sent.contains(&key) && !sent.contains(TOKEN),
-            "{what}: {sent}"
-        );
-    }
-}
-
-#[test]
-fn a_secret_that_only_the_host_knows_is_masked_too() {
-    let config = Config {
-        secrets: Secrets::new(["correct horse".into()]),
-        ..Config::default()
-    };
-    let host = Host::open(MemoryStore::default(), &Script::default(), config);
-    eventually(|| host.get("/health/ready").status == 200);
-    let (_, talk) = host.say("the word is correct horse");
-    assert_eq!(talk.answer.as_deref(), Some("re: the word is [redacted]"));
 }

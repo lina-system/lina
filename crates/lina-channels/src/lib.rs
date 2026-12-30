@@ -8,7 +8,6 @@ mod json;
 mod message;
 mod plugin;
 mod process;
-mod redact;
 mod store;
 
 /// Public operations available to the app API.

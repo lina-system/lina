@@ -201,20 +201,11 @@ impl Core {
         self.talk_changed(at);
     }
 
-    /// Masked before it is cut or split, which could leave a part of a secret that nobody
-    /// recognises. `None` when the alert no longer holds or belongs to another bot.
+    /// `None` when the alert no longer holds or belongs to another bot.
     fn alert_text(&self, source: &Source, bot: i64) -> Option<(String, Option<Own>)> {
         let is_note = matches!(source, Source::Note(_));
-        let mask = |text: &str| self.config.secrets.mask(text);
         let fit = |text: &str| if is_note { cut(text) } else { text.to_owned() };
         let (text, own) = self.alert_words(source, bot)?;
-        let text = mask(&text);
-        // The words around a secret can be what gives it away, so the mark shows nothing that the whole text hides.
-        // Without the mark the bridge shows the text.
-        let own = own.map(|own| own.map(mask)).filter(|own| {
-            let mut parts = own.title.iter().chain(&own.detail);
-            parts.all(|part| text.contains(part.as_str()))
-        });
         Some((fit(&text), own.map(|own| own.map(fit))))
     }
 
@@ -355,7 +346,6 @@ impl Engine {
         match body.text_at(&["kind"]) {
             Some("message") => Ok(match self.telegram_message(key, body)? {
                 Some(answer) => {
-                    let answer = self.secrets.mask(&answer);
                     let parts: Vec<Json> = parts(&answer).into_iter().map(Into::into).collect();
                     accepted.with("answer", parts)
                 }

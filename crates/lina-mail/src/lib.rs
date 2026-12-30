@@ -45,14 +45,6 @@ impl MailAccount {
         &self.id
     }
 
-    /// What no text that leaves the core may show, for `lina_api::Secrets`.
-    pub fn secrets(&self) -> Vec<String> {
-        let shown = &self.password;
-        // Providers show app passwords in groups and take them without the spaces too.
-        let joined: String = shown.split_whitespace().collect();
-        vec![shown.clone(), joined]
-    }
-
     /// For `RuntimeBackend::send`. Sends once. It returns the `Message-ID` only when the mail is in
     /// the folder of sent mail as approved. Any error but `OutcomeUnknown` promises that nothing
     /// went out.

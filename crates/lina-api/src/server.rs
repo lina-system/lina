@@ -18,7 +18,6 @@ use crate::engine::{Accepted, Config, Core, End, Engine, Phase, Refusal, now};
 use crate::http::{self, Request};
 use crate::ids::random_token;
 use crate::json::Json;
-use crate::mask::{Pieces, Secrets};
 use crate::nodes::{Claim, Poll, stale};
 use crate::views::ItemFilter;
 use crate::ws::{self, Frame};
@@ -55,7 +54,7 @@ impl Server {
     pub fn start(
         listen: impl ToSocketAddrs,
         token: String,
-        mut config: Config,
+        config: Config,
         store: Box<dyn StoreBackend>,
         channels: Channels,
         runtime: Box<dyn RuntimeBackend>,
@@ -73,9 +72,6 @@ impl Server {
                 "plain HTTP carries the token, so only a loopback address is served",
             ));
         }
-        let tokens = config.nodes.iter().map(|node| node.token.clone());
-        let tokens: Vec<_> = tokens.chain([token.clone()]).collect();
-        config.secrets = std::mem::take(&mut config.secrets).and(tokens);
         let listener = TcpListener::bind(addrs.as_slice())?;
         let addr = listener.local_addr()?;
         let shared = Arc::new(Shared {
@@ -182,20 +178,13 @@ fn serve(shared: &Shared, stream: TcpStream) {
     let Some(request) = Request::read(&mut reader) else {
         return;
     };
-    let secrets = &shared.engine.secrets;
-    // A node gets its brief and its claim as they are. Everyone else reads masked text.
-    let is_node = matches!(&request, Ok(request) if request.path.starts_with(&["api", "lina", "node"].map(String::from)));
     let result = request.and_then(|request| route(shared, &request, &mut reader, &mut out));
     // The peer may be gone. What it asked for is recorded either way.
     let _ = match result {
-        Ok(Answer::Json(body)) if is_node => http::respond(&mut out, 200, Some(&body)),
-        Ok(Answer::Json(body)) => http::respond(&mut out, 200, Some(&secrets.mask_json(body))),
+        Ok(Answer::Json(body)) => http::respond(&mut out, 200, Some(&body)),
         Ok(Answer::Empty) => http::respond(&mut out, 204, None),
         Ok(Answer::Streamed) => Ok(()),
-        Err(mut refusal) => {
-            refusal.message = secrets.mask(&refusal.message);
-            http::refuse(&mut out, &refusal)
-        }
+        Err(refusal) => http::refuse(&mut out, &refusal),
     };
     http::finish(out);
 }
@@ -594,7 +583,7 @@ fn answer(shared: &Shared, item: Uuid, body: &Json) -> Result<Json, Refusal> {
         return Err(bad("not_an_option", "this item takes no answer"));
     };
     if let Some(seen) = body.get("target")
-        && seen.text() != Some(&shared.engine.secrets.mask(target))
+        && seen.text() != Some(target)
     {
         return Err(Refusal::new(
             409,
@@ -655,7 +644,6 @@ fn items(core: &Core, request: &Request) -> Result<Json, Refusal> {
 /// The events of one reply, in the frames of `AgentTalkEvent`.
 struct Frames<'a> {
     out: &'a mut TcpStream,
-    secrets: &'a Secrets,
     run: String,
     session: String,
     seq: i64,
@@ -663,7 +651,6 @@ struct Frames<'a> {
 
 impl Frames<'_> {
     fn send(&mut self, event: &str, data: Json) -> io::Result<()> {
-        let data = self.secrets.mask_json(data);
         write!(self.out, "event: {event}\ndata: {data}\n\n")
     }
 
@@ -709,7 +696,6 @@ fn follow(engine: &Engine, accepted: &Accepted, out: &mut TcpStream) -> io::Resu
     }
     let mut frames = Frames {
         out,
-        secrets: &engine.secrets,
         run: accepted.request.to_string(),
         session,
         seq: 0,
@@ -721,7 +707,6 @@ fn follow(engine: &Engine, accepted: &Accepted, out: &mut TcpStream) -> io::Resu
     let reply = format!("{message}:reply");
     let id = || ("message_id", Json::from(reply.as_str()));
     let (mut running, mut seen) = (false, 0);
-    let mut pieces = Pieces::default();
     loop {
         let progress = engine.progress(accepted.turn, running, seen);
         if progress.started && !running {
@@ -733,15 +718,7 @@ fn follow(engine: &Engine, accepted: &Accepted, out: &mut TcpStream) -> io::Resu
             frames.run_event("message.started", &[("message", assistant)])?;
         }
         seen += progress.deltas.len();
-        let ready = progress
-            .deltas
-            .iter()
-            .filter_map(|delta| pieces.push(&engine.secrets, delta));
-        let mut ready: Vec<_> = ready.collect();
-        if progress.end.is_some() {
-            ready.extend(pieces.end(&engine.secrets));
-        }
-        for delta in ready {
+        for delta in progress.deltas {
             frames.run_event("assistant.delta", &[id(), ("delta", delta.into())])?;
         }
         let Some(end) = progress.end else {
