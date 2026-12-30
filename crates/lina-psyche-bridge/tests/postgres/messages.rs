@@ -19,7 +19,7 @@ fn room(name: &str) -> RoomKey {
     RoomKey::new(source(), RoomId::new(name).unwrap())
 }
 
-fn message(room_name: &str, id: i64, edited: Option<i64>, body: &str) -> ChannelMessage {
+pub fn message(room_name: &str, id: i64, edited: Option<i64>, body: &str) -> ChannelMessage {
     let draft = MessageDraft {
         room: room(room_name),
         room_name: Some(format!("the room {room_name}")),

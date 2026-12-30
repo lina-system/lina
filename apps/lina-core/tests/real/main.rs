@@ -97,6 +97,22 @@ impl Home {
         fs::set_permissions(self.folder.join(name), mode).unwrap();
     }
 
+    /// Writes an account file for a provider that the test plays.
+    fn mail(&self) -> Provider {
+        let provider = Provider::start(Tls::None);
+        let host = |port| format!(r#"{{"host":"127.0.0.1","port":{port},"tls":"none"}}"#);
+        self.private(
+            "mail.json",
+            &format!(
+                r#"{{"sender":"owner@example","username":"owner","password":"{}","smtp":{},"imap":{}}}"#,
+                PASSWORD.replace('"', "\\\""),
+                host(provider.smtp),
+                host(provider.imap),
+            ),
+        );
+        provider
+    }
+
     fn configure(&self, more: &str) {
         self.write("lina.conf", &self.config(more));
     }
@@ -289,6 +305,20 @@ impl Core {
     }
 }
 
+/// The answer to the question which mails to prepare.
+fn mails(body: &str) -> Json {
+    let mail = Json::object([
+        ("to", "team@example".into()),
+        ("subject", "The guide".into()),
+        ("body", body.into()),
+    ]);
+    Json::object([
+        ("mails", vec![mail].into()),
+        ("missing", "".into()),
+        ("work", Json::Int(0)),
+    ])
+}
+
 #[test]
 fn a_killed_core_ends_the_open_reply_and_the_conversation_goes_on() {
     let home = Home::new();
@@ -450,6 +480,67 @@ fn a_room_that_the_settings_exclude_is_taken_back_before_the_core_is_ready() {
 }
 
 #[test]
+fn short_answers_quotes_and_prepared_mails_leave_with_the_room() {
+    let home = Home::new();
+    home.collect();
+    let _provider = home.mail();
+    let settings = fs::read_to_string(home.folder.join("lina.conf")).unwrap();
+    let mail = "[mail]\naccount_file = mail.json\n";
+    home.write("lina.conf", &format!("{settings}{mail}"));
+    let core = home.up();
+    core.finds("harbour");
+    home.model.needs("harbour", true, true);
+    let body = "See you at the old harbour.";
+    home.model.state().forms.push(("mails", mails(body)));
+    home.model.answers(Answer::Text("B7.".into()));
+    core.say("tell the team where");
+    let asked = home.model.talk().pop().unwrap();
+    assert!(asked.contains(body), "{asked}");
+    home.model.answers(Answer::Text("Harbour.".into()));
+    core.say("in one word?");
+    home.model.answers(Answer::Text("Good night.".into()));
+    core.say("sleep well");
+
+    core.exclude("family");
+    home.model.answers(Answer::Text("B7.".into()));
+    assert_eq!(core.say("and now?"), "B7.");
+    let asked = home.model.talk().pop().unwrap();
+    for gone in ["arbour", "B7"] {
+        assert!(!asked.contains(gone), "{gone}: {asked}");
+    }
+    for stays in ["tell the team where", "in one word?", "Good night."] {
+        assert!(asked.contains(stays), "{stays}: {asked}");
+    }
+    core.terminate();
+}
+
+#[test]
+fn an_exclusion_also_ends_a_reply_that_is_still_looking_for_what_it_needs() {
+    let home = Home::new();
+    home.collect();
+    let core = home.up();
+    core.finds("harbour");
+    home.model.searches("harbour");
+    core.say("where is dinner?");
+    home.model.state().held = Some("needs");
+    let asked = home.model.asked("needs");
+    thread::scope(|scope| {
+        let said = scope.spawn(|| {
+            core.client
+                .talk("lina", &id(), "who said so?", None, |_, _| {})
+        });
+        wait("the question", || home.model.asked("needs") > asked);
+        core.exclude("family");
+        wait("the model to be left", || home.model.state().left == 1);
+        said.join().unwrap().unwrap();
+    });
+    let turns = core.turns();
+    assert_eq!(turns.last().unwrap().1, "", "{turns:?}");
+    assert_eq!(home.model.talk().len(), 1);
+    core.terminate();
+}
+
+#[test]
 fn a_reply_ends_when_a_room_it_reads_is_excluded() {
     let home = Home::new();
     home.collect();
@@ -472,32 +563,15 @@ fn a_reply_ends_when_a_room_it_reads_is_excluded() {
 #[test]
 fn a_mail_goes_out_once_after_the_approval_and_stays_known() {
     let home = Home::new();
-    let provider = Provider::start(Tls::None);
-    let host = |port| format!(r#"{{"host":"127.0.0.1","port":{port},"tls":"none"}}"#);
-    home.private(
-        "mail.json",
-        &format!(
-            r#"{{"sender":"owner@example","username":"owner","password":"{}","smtp":{},"imap":{}}}"#,
-            PASSWORD.replace('"', "\\\""),
-            host(provider.smtp),
-            host(provider.imap),
-        ),
-    );
+    let provider = home.mail();
     // No trial = allow, unlike the demo, which forgets what it sent.
     home.configure("[mail]\naccount_file = mail.json\n");
     let core = home.up();
     home.model.needs("", false, true);
-    let mail = Json::object([
-        ("to", "team@example".into()),
-        ("subject", "The guide".into()),
-        ("body", "Here it is.".into()),
-    ]);
-    let mails = Json::object([
-        ("mails", vec![mail].into()),
-        ("missing", "".into()),
-        ("work", Json::Int(0)),
-    ]);
-    home.model.state().forms.push(("mails", mails));
+    home.model
+        .state()
+        .forms
+        .push(("mails", mails("Here it is.")));
     core.say("send the guide to the team");
     let asked = home.model.talk().pop().unwrap();
     assert!(asked.contains("None went out"), "{asked}");
@@ -558,6 +632,12 @@ fn a_missing_part_is_named_and_nothing_else_starts_in_its_place() {
         &config.replace("key_file = key", "key_env = LINA_TEST_NO_SUCH_KEY"),
         &["LINA_TEST_NO_SUCH_KEY"],
     );
+    let error = refused(
+        &config.replace("key_file = key", "key_file = no-key"),
+        &["the file no-key"],
+    );
+    let folder = home.folder.file_name().unwrap().to_str().unwrap();
+    assert!(!error.contains(folder), "{error}");
     refused(
         &config.replace("openai-chat", "telepathy"),
         &["protocol telepathy"],
@@ -576,7 +656,6 @@ fn a_missing_part_is_named_and_nothing_else_starts_in_its_place() {
     );
     home.worker("0.0.0");
     let error = refused(&config, &["not the psyche-worker of Psyche"]);
-    let folder = home.folder.file_name().unwrap().to_str().unwrap();
     assert!(!error.contains(folder), "{error}");
     assert_eq!(home.model.state().calls.len(), 0);
 }

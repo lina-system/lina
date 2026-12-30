@@ -104,7 +104,7 @@ fn corrected(ask: &Ask) -> String {
         .collect()
 }
 
-/// Begins the note about prepared mails, and no other text of LINA has it.
+/// Begins the note about prepared mails.
 pub(super) const PREPARED: &str = "These mails are prepared";
 
 /// What a message needs before it is answered.

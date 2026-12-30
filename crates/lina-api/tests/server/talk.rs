@@ -169,6 +169,7 @@ fn a_failed_reply_names_its_class_and_a_slow_one_times_out() {
         ("down", "dependency_down"),
         ("unknown", "outcome_unknown"),
         ("hold", "transient"),
+        ("survives", "outcome_unknown"),
         // Its plan has an empty message, which is refused before it is written.
         ("send", "refused"),
         // It names a goal that waits for no plan.

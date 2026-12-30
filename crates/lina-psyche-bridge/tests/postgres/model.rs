@@ -47,6 +47,8 @@ pub struct State {
     /// The next answers of one form. Without one nothing is needed and nothing is remembered.
     pub forms: Vec<(&'static str, Json)>,
     pub calls: Vec<Call>,
+    /// The next question of this form gets no answer.
+    pub held: Option<&'static str>,
     /// How many clients left before their answer had ended.
     pub left: usize,
 }
@@ -213,6 +215,10 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
         let mut state = lock(state);
         state.calls.push(call.clone());
         match &call.form {
+            Some(form) if state.held == Some(form.as_str()) => {
+                state.held = None;
+                Answer::Hang(String::new())
+            }
             Some(form) => Answer::Text(formed(&mut state, form, &call).to_string()),
             None => state
                 .answers

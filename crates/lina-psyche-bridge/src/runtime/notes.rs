@@ -8,12 +8,14 @@ use lina_api::backend::{Ask, ChannelMessage, Found, Uuid};
 use psys_outlets::BoxFuture;
 use psys_outlets::outlets::{Cx, Heard, HeardIn, Note, Plug, PlugError, Seen, SourceRef};
 
+use super::calls::PREPARED;
 use crate::database::{message_source, report_source, request_source, shown_source};
 
 pub(super) const NAME: &str = "lina.notes";
 /// A plug may add 32,000 characters. The rest is for the notes that are not messages.
 const MESSAGES: usize = 20_000;
 const ONE_MESSAGE: usize = 4_000;
+const PLAN: &str = "[LINA] ";
 
 /// Offers the notes of the current reply.
 #[derive(Clone, Default)]
@@ -111,7 +113,13 @@ pub(super) fn report(id: Uuid, origin: Option<Uuid>, text: &str) -> Note {
 
 /// What the owner is asked to approve because of this message.
 pub(super) fn plan(request: Uuid, text: String) -> Note {
-    note(format!("[LINA] {text}"), vec![request_source(request)])
+    note(format!("{PLAN}{text}"), vec![request_source(request)])
+}
+
+/// Whether the note tells the agent about mails that it prepared. A message can quote one.
+pub(super) fn is_prepared(note: &Note) -> bool {
+    let text = note.text.strip_prefix(PLAN);
+    text.is_some_and(|text| text.starts_with(PREPARED))
 }
 
 /// One note for each message, so that withdrawing one leaves the others.

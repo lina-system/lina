@@ -76,7 +76,9 @@ pub fn read_secret(path: &Path) -> Result<String, String> {
             value => Ok(value.to_owned()),
         }
     };
-    read().map_err(|error| format!("cannot use {}: {error}", path.display()))
+    // Only the name, because errors must not show where the owner keeps things.
+    let name = path.file_name().unwrap_or_default().display();
+    read().map_err(|error| format!("cannot use the file {name}: {error}"))
 }
 
 fn write_new(

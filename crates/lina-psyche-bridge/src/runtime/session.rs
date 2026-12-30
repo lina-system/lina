@@ -20,8 +20,8 @@ use psys_runtime::{Error, Events, How, Icarus, Live, Module, Parts, Stopped, Sum
 use psys_types::{ChildGrant, Entry, Instructions, Lane, Limits, Opening, RunId};
 use tokio::time::timeout;
 
+use super::Inner;
 use super::notes::{self, Notes};
-use super::{Inner, calls};
 use crate::database::{MESSAGE, REPORT, SHOWN, down, request_source};
 use lina_channels::sdk::ChannelStore;
 
@@ -144,7 +144,7 @@ fn opening(inner: &Inner, recorded: Option<&Entries>) -> Result<Opening, Fault> 
 }
 
 /// Whether the source is a message of somebody else, or that it was given.
-fn is_message(source: &str) -> bool {
+pub(super) fn is_message(source: &str) -> bool {
     source.starts_with(SHOWN) || source.starts_with(MESSAGE)
 }
 
@@ -213,7 +213,7 @@ pub(super) fn answer_to(inner: &Inner, request: Uuid) -> Result<Option<String>, 
     for item in entries.items.iter().filter(|item| of_request(&item.run)) {
         match &item.event {
             // The answer counts on mails that only a new reply can bring.
-            Entry::Note(_, note) if note.text.contains(calls::PREPARED) => return Ok(None),
+            Entry::Note(_, note) if notes::is_prepared(note) => return Ok(None),
             Entry::Ended { answer: ended, .. } => answer.clone_from(ended),
             _ => {}
         }
@@ -231,6 +231,9 @@ impl Session {
         let rights = engines.clone();
         let allows = move |engine: &str, owner: &_, kind: &str| rights.allows(engine, owner, kind);
         let seat = Arc::new(runtime.block_on(inner.database.engine_seat(allows))?);
+        if let Some(entries) = &recorded {
+            inner.withdraw_lines(entries, &seat)?;
+        }
         let recall = Recall::new(seat.clone());
         let notes = Notes::default();
 
@@ -389,13 +392,10 @@ impl Session {
         for exclusion in policy.exclusions() {
             inner.take_back(&exclusion)?;
         }
-        // What was withdrawn while no conversation was open.
-        inner.forget_replies(|_| false, |id| is_message(id) && withdrawn.contains(id))?;
 
         // The message is a line of the session itself and does not fall with its request.
         let requests = requests(&entries);
         let of_withdrawn = |run: RunId| requests.get(&run).is_some_and(|id| withdrawn.contains(id));
-        inner.forget_replies(of_withdrawn, |_| false)?;
         let forgotten = entries.items.iter().filter(|item| {
             matches!(item.event, Entry::Words(_))
                 && !entries.withdrawn.contains(&item.seq)

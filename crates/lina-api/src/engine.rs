@@ -1535,7 +1535,9 @@ impl Engine {
             // Written nowhere on shutdown: the next start closes the turn as interrupted.
             if !core.closing && core.phase == Phase::Ready && core.pending(turn) {
                 let at = now();
-                let outcome = if at >= deadline {
+                let unsure = |fault: &Fault| fault.kind == FaultKind::OutcomeUnknown;
+                // Being out of time says nothing about what may still run.
+                let outcome = if at >= deadline && !result.as_ref().is_err_and(unsure) {
                     Outcome::TimedOut
                 } else {
                     result

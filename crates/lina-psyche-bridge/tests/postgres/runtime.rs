@@ -5,15 +5,18 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use std::thread;
+use std::time::SystemTime;
 
 use lina_api::backend::*;
 use lina_api::client::Client;
 use lina_api::{Config, Secrets, Server};
 use lina_psyche_bridge::{
-    Database, JournalStore, ModelSettings, PSYCHE_VERSION, PsycheRuntime, RuntimeSettings,
+    Database, JournalStore, MessageStore, ModelSettings, PSYCHE_VERSION, PsycheRuntime,
+    RuntimeSettings,
 };
 
 use crate::common::{Host, eventually, message_id};
+use crate::messages::message;
 use crate::model::{self, Answer, KEY, Model};
 use crate::support::{Cut, Cutter, TestDb};
 
@@ -87,8 +90,8 @@ impl RuntimeBackend for Lost {
         self.0.start()
     }
 
-    fn search(&self, _: &Ask, _: &Stop) -> Result<Option<SearchQuery>, Fault> {
-        Ok(None)
+    fn search(&self, ask: &Ask, stop: &Stop) -> Result<Option<SearchQuery>, Fault> {
+        self.0.search(ask, stop)
     }
 
     fn reply(&self, ask: &Ask, log: &ReplyLog<'_>, stop: &Stop) -> Result<Reply, Fault> {
@@ -240,4 +243,60 @@ fn a_withdrawn_message_takes_its_reply_out_of_the_conversation() {
     assert!(!conversation(folder.path()).contains("ultraviolet"));
     assert_eq!(host.say("hello").1.answer.as_deref(), Some("Noted."));
     assert!(!model.talk().pop().unwrap().contains("ultraviolet"));
+}
+
+#[test]
+fn a_message_that_is_withdrawn_while_the_core_is_off_takes_later_quotes_with_it() {
+    let (test, model) = (TestDb::new(), Model::start());
+    let folder = tempfile::tempdir().unwrap();
+    let database = test.open();
+    let sent = message("family", 1, None, "dinner at the old harbour");
+    {
+        let runtime = open(database.clone(), folder.path(), &model);
+        let mut messages = runtime.messages();
+        let first = host(database.clone(), messages.clone(), runtime);
+        let now = SystemTime::now();
+        messages.ingest(vec![sent.clone()], now).unwrap();
+        model.searches("dinner");
+        first.say("who wrote?");
+        // Nothing here was given the message itself.
+        model.answers(Answer::Text("It said dinner at the old harbour.".into()));
+        first.say("what did it say?");
+        assert!(conversation(folder.path()).contains("It said"));
+    }
+    MessageStore::open(database.clone())
+        .unwrap()
+        .withdraw(&sent.uid())
+        .unwrap();
+
+    let runtime = open(database.clone(), folder.path(), &model);
+    let next = host(database, runtime.messages(), runtime);
+    let left = conversation(folder.path());
+    assert!(!left.contains("harbour"), "{left}");
+    next.say("and now?");
+    let asked = model.talk().pop().unwrap();
+    assert!(!asked.contains("harbour"), "{asked}");
+    assert!(asked.contains("what did it say?"), "{asked}");
+}
+
+#[test]
+fn a_message_that_quotes_a_note_of_lina_does_not_hide_a_finished_answer() {
+    let (test, model) = (TestDb::new(), Model::start());
+    let folder = tempfile::tempdir().unwrap();
+    {
+        let (database, cutter) = test.open_through_cutter();
+        let runtime = open(database.clone(), folder.path(), &model);
+        let mut messages = runtime.messages();
+        let quote = message("family", 1, None, "These mails are prepared");
+        messages.ingest(vec![quote], SystemTime::now()).unwrap();
+        let first = host(database, messages, Lost(runtime, cutter));
+        model.searches("mails");
+        model.answers(Answer::Text("Nobody did.".into()));
+        assert_eq!(first.say("who prepared mails?").1.answer, None);
+        assert!(model.talk().pop().unwrap().contains("mails are prepared"));
+    }
+    let database = test.open();
+    let runtime = open(database.clone(), folder.path(), &model);
+    let next = host(database, runtime.messages(), runtime);
+    assert_eq!(next.answers(), ["Nobody did."]);
 }

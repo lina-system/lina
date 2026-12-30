@@ -1,119 +1,150 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
-//! Finds the replies that can repeat what was taken away. Psyche removes a withdrawn message and
-//! exact copies of it, but a reply says the same in its own words.
+//! Finds the lines that can repeat what was taken away. Psyche removes a withdrawn message and
+//! exact copies of it, but a reply says the same in its own words, and a prepared mail too.
 
 use std::collections::{HashMap, HashSet};
 
 use psys_kit::evidence;
 use psys_record::Entries;
-use psys_types::{Block, Entry, RunId, SessionKey, SourceRef};
+use psys_types::{Block, Entry, Item, RunId, SessionKey, SourceRef};
 
 use super::notes;
+use super::session::{is_message, requests};
+use crate::database::REPORT;
 
-/// A shorter reply, such as "Noted.", tells nothing unless it has a word of the source.
-const SHORT: usize = 24;
-/// So many words in a row are a quote also in a later reply.
-const QUOTE: usize = 4;
+/// Say nothing about where a text comes from.
+const COMMON: [&str; 42] = [
+    "all", "and", "any", "are", "but", "can", "did", "for", "from", "get", "had", "has", "have",
+    "her", "here", "his", "how", "its", "may", "not", "now", "one", "our", "out", "she", "that",
+    "the", "there", "they", "this", "was", "what", "when", "who", "will", "with", "yes", "you",
+    "your", "were", "been", "which",
+];
 
-fn words(text: &str) -> Vec<String> {
-    let words = text.split(|c: char| !c.is_alphanumeric());
-    let words = words.filter(|word| !word.is_empty());
-    words.map(str::to_lowercase).collect()
-}
-
-fn shares_a_word(source: &str, reply: &str) -> bool {
-    let telling = |word: &String| {
-        word.chars().count() >= if word.is_ascii() { 4 } else { 2 }
-            || word.chars().any(|c| c.is_ascii_digit())
-    };
-    let source: HashSet<_> = words(source).into_iter().filter(telling).collect();
-    words(reply).iter().any(|word| source.contains(word))
-}
-
-fn quotes(source: &str, reply: &str) -> bool {
-    let (source, reply) = (words(source), words(reply));
-    let length = source.len().min(QUOTE);
-    // One or two short words are no quote.
-    if source.iter().map(|word| word.len()).sum::<usize>() < 8 {
-        return false;
+/// What identifies the words of a text. Particles follow a Korean noun without a space, so its
+/// first two syllables stand for it. Other scripts without spaces count by pairs.
+fn keys(text: &str) -> HashSet<String> {
+    let mut keys = HashSet::new();
+    for word in text.split(|c: char| !c.is_alphanumeric()) {
+        let word = word.to_lowercase();
+        if word.is_ascii() {
+            let number = word.bytes().any(|byte| byte.is_ascii_digit());
+            if number || word.len() > 2 && !COMMON.contains(&word.as_str()) {
+                keys.insert(word);
+            }
+            continue;
+        }
+        let letters: Vec<_> = word.chars().collect();
+        let korean = letters.iter().any(|c| ('가'..='힣').contains(c));
+        let pairs = letters.windows(2).map(|pair| pair.iter().collect());
+        keys.extend(pairs.take(if korean { 1 } else { usize::MAX }));
     }
-    let mut parts = source.windows(length);
-    parts.any(|part| reply.windows(length).any(|other| other == part))
+    keys
 }
 
-/// The replies that were made from a source that `lost` names, and those of the runs in `whole`.
-/// Those that are withdrawn already are left out.
-pub(super) fn replies(
-    key: &SessionKey,
-    entries: &Entries,
-    whole: impl Fn(RunId) -> bool,
-    lost: impl Fn(&str) -> bool,
-) -> Vec<SourceRef> {
-    let mut gone = HashSet::new();
+/// The readable text of a reply. Some models give it only at the end of the run.
+fn said(items: &[Item]) -> HashMap<RunId, String> {
     let mut said: HashMap<RunId, String> = HashMap::new();
-    let mut given: HashMap<RunId, String> = HashMap::new();
-    let mut quotable = vec![];
-    for item in &entries.items {
+    for item in items {
         match &item.event {
-            Entry::Withdrawn { source } => {
-                gone.insert(source.id.as_str());
-            }
-            Entry::Words(message) if whole(item.run) => {
-                given.entry(item.run).or_default().push_str(&message.text);
-            }
-            Entry::Note(name, note)
-                if name == notes::NAME && note.from.iter().any(|from| lost(&from.id)) =>
-            {
-                // Nothing is left of the text when the source fell before.
-                let text = notes::content(&note.text);
-                let given = given.entry(item.run).or_default();
-                given.push('\n');
-                given.push_str(&text);
-                quotable.push((item.run, text));
-            }
             Entry::Answer { answer, .. } => {
-                let said = said.entry(item.run).or_default();
                 for block in &answer.blocks {
                     if let Block::Text(text) = block {
-                        said.push_str(text);
+                        said.entry(item.run).or_default().push_str(text);
                     }
                 }
             }
-            // Some models give their text only here in a readable form.
             Entry::Ended {
                 answer: Some(answer),
                 ..
             } => {
                 let said = said.entry(item.run).or_default();
-                if said.is_empty() {
-                    said.push_str(answer);
+                said.push('\n');
+                said.push_str(answer);
+            }
+            _ => {}
+        }
+    }
+    said
+}
+
+/// The replies and prepared mails that were made from a source that `lost` names, or from a
+/// message whose run is in `whole`. Every one of a run that was given it counts. A later one
+/// counts when it has a word that until then only the lost text had. What is withdrawn already is
+/// left out.
+pub(super) fn lines(
+    key: &SessionKey,
+    entries: &Entries,
+    whole: impl Fn(RunId) -> bool,
+    lost: impl Fn(&str) -> bool,
+) -> Vec<SourceRef> {
+    let said = said(&entries.items);
+    let first = requests(entries);
+    let mut gone = HashSet::new();
+    let mut given: HashSet<RunId> = HashSet::new();
+    // What the person and other messages say is no sign of the lost text.
+    let mut known = HashSet::new();
+    for item in &entries.items {
+        match &item.event {
+            Entry::Withdrawn { source } => {
+                gone.insert(source.id.as_str());
+            }
+            Entry::Words(_) if whole(item.run) => {
+                given.insert(item.run);
+            }
+            Entry::Words(message) => known.extend(keys(&message.text)),
+            Entry::Note(name, note) if name == notes::NAME => {
+                if note.from.iter().any(|from| lost(&from.id)) {
+                    given.insert(item.run);
+                } else if note.from.iter().any(|from| is_message(&from.id)) {
+                    known.extend(keys(&notes::content(&note.text)));
                 }
             }
             _ => {}
         }
     }
-    let repeats = |run: RunId| {
-        let Some(said) = said.get(&run) else {
-            return false;
-        };
-        given
-            .get(&run)
-            .is_some_and(|given| said.chars().count() >= SHORT || shares_a_word(given, said))
-            || quotable
-                .iter()
-                .any(|(from, text)| *from <= run && quotes(text, said))
-    };
+    let mut telling: HashSet<String> = HashSet::new();
+    let mut arrived = HashSet::new();
     let mut found = vec![];
     for item in &entries.items {
-        let Entry::Answer { answer, .. } = &item.event else {
-            continue;
+        let repeats = |text: &str| {
+            given.contains(&item.run) || keys(text).iter().any(|word| telling.contains(word))
         };
-        if !repeats(item.run) {
-            continue;
-        }
+        let parts = match &item.event {
+            Entry::Words(message) if whole(item.run) => {
+                telling.extend(keys(&message.text).difference(&known).cloned());
+                continue;
+            }
+            Entry::Note(name, note) if name == notes::NAME => {
+                let from = |wanted: &dyn Fn(&str) -> bool| note.from.iter().any(|f| wanted(&f.id));
+                if from(&lost) {
+                    let words = keys(&notes::content(&note.text));
+                    telling.extend(words.difference(&known).cloned());
+                    continue;
+                }
+                // The first one ties the run to its request. The others here have a source that
+                // decides about them.
+                let arrival = arrived.insert(item.run) && first.contains_key(&item.run);
+                if arrival || from(&is_message) || from(&|id| id.starts_with(REPORT)) {
+                    continue;
+                }
+                usize::from(repeats(&note.text))
+            }
+            Entry::Answer { answer, .. } => {
+                let text = said.get(&item.run).map_or("", String::as_str);
+                if !repeats(text) {
+                    // Its own words are no sign of the lost text later on either.
+                    let own = keys(text);
+                    known.extend(own);
+                    continue;
+                }
+                answer.blocks.len()
+            }
+            _ => continue,
+        };
         let line = evidence::source(key, item, &entries.origins);
-        let start = line.id.trim_end_matches('0').to_owned();
-        for part in 0..answer.blocks.len() {
+        // The id ends with the number of the part.
+        let start = line.id.strip_suffix('0').unwrap_or(&line.id).to_owned();
+        for part in 0..parts {
             let id = format!("{start}{part}");
             if !gone.contains(id.as_str()) {
                 let revision = line.revision;
@@ -129,14 +160,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_reply_repeats_a_source_by_its_words() {
-        let source = "dinner at the old harbour, 오후 7시";
-        assert!(shares_a_word(source, "Harbour."));
-        assert!(shares_a_word(source, "오후"));
-        assert!(!shares_a_word(source, "Noted. At the end."));
-        assert!(quotes(source, "She wrote: \"at the old harbour\"."));
-        assert!(!quotes(source, "The old town has a dinner."));
-        assert!(!quotes("ok", "ok"));
-        assert!(!quotes("", "anything"));
+    fn a_word_is_recognized_with_another_ending_or_case() {
+        let source = keys("Dinner at the old harbour, 항구에서 7시, 港口で");
+        let shares = |reply: &str| !source.is_disjoint(&keys(reply));
+        assert!(shares("HARBOUR."));
+        assert!(shares("항구로 가세요"));
+        assert!(shares("港口"));
+        assert!(!shares("Noted. That is at the end of it."));
     }
 }

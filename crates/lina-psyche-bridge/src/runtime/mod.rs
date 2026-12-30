@@ -13,6 +13,7 @@ mod session;
 mod taken;
 mod worker;
 
+use std::collections::{BTreeSet, HashSet};
 use std::fs::DirBuilder;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
@@ -27,13 +28,16 @@ use lina_channels::sdk::{
     RoomContext, RoomSummary,
 };
 use psys_model::{Connection, Gateway};
+use psys_outlets::commit::RecordReader;
 use psys_outlets::model::Model;
 use psys_outlets::past::{By, Past, What};
 use psys_outlets::run::Host;
 use psys_outlets::thinking::{EFFORTS, Protocol};
+use psys_record::{Entries, WITHDRAWN};
 use psys_runtime::host::private::PrivateHost;
 use psys_runtime::{EventKind, Stopped};
-use psys_types::{At, Cancel, Delivery, Owner, RunId, SessionKey};
+use psys_seat_pg::PostgresSeat;
+use psys_types::{At, Cancel, Delivery, Entry, Owner, RunId, SessionKey};
 use serde_json::Value;
 use tokio::runtime::{Builder, Runtime};
 
@@ -88,8 +92,9 @@ pub struct RuntimeSettings {
 struct Shown {
     /// Every source that is not withdrawn.
     given: Vec<String>,
-    /// A reply is being written. It reads everything that the conversation was given.
-    replying: bool,
+    /// The request that a reply is being made for, from the search on. It reads everything that
+    /// the conversation was given.
+    replying: Option<Uuid>,
     /// Something it reads was withdrawn, so the reply must not go on.
     revoked: bool,
     /// Something was withdrawn since the last reply began, whose text can still repeat it.
@@ -142,6 +147,13 @@ fn stopped() -> Fault {
     Fault::new(FaultKind::Refused, "the reply was stopped")
 }
 
+fn not_stopped(stop: &Stop) -> Result<(), Fault> {
+    if stop.is_set() {
+        return Err(stopped());
+    }
+    Ok(())
+}
+
 fn revoked() -> Fault {
     Fault::new(
         FaultKind::Refused,
@@ -150,7 +162,8 @@ fn revoked() -> Fault {
 }
 
 fn private_folder(path: &Path) -> Result<PathBuf, Fault> {
-    let named = |error| down(format!("cannot use the folder {}: {error}", path.display()));
+    // Without the path, because errors must not show where the owner keeps things.
+    let named = |error| down(format!("cannot use the data folder: {error}"));
     let mut folder = DirBuilder::new();
     folder.recursive(true).mode(0o700);
     folder.create(path).map_err(named)?;
@@ -276,6 +289,10 @@ impl Inner {
     /// Withdraws what was given from an excluded room. The messages stay stored, so that the owner
     /// can allow the room again.
     fn take_back(&self, exclusion: &Exclusion) -> Result<(), Fault> {
+        if self.live.lock().expect("live session").is_none() {
+            // The next opening reads the exclusions.
+            return Ok(());
+        }
         let sources: Vec<_> = {
             let mut shown = self.shown();
             let given = shown.given.iter();
@@ -283,7 +300,7 @@ impl Inner {
                 .filter(|source| covers(exclusion, source))
                 .cloned()
                 .collect();
-            shown.revoked |= shown.replying && !covered.is_empty();
+            shown.revoked |= shown.replying.is_some() && !covered.is_empty();
             shown.tainted |= !covered.is_empty();
             covered
         };
@@ -291,7 +308,7 @@ impl Inner {
             return Ok(());
         }
         // Before the messages, because their text tells what repeats them.
-        self.forget_replies(
+        self.forget_lines(
             |_| false,
             |source| sources.iter().any(|gone| gone == source),
         )?;
@@ -302,9 +319,51 @@ impl Inner {
         Ok(())
     }
 
-    /// Takes the replies out of the conversation that [`taken::replies`] finds. Without an open
-    /// conversation the next opening does it.
-    fn forget_replies(
+    /// Before a conversation opens again, takes out what repeats something that was withdrawn or
+    /// excluded meanwhile. The opening itself removes the texts that tell which lines these are, so
+    /// the lines are withdrawn on the seat, and the opening removes them together.
+    fn withdraw_lines(&self, entries: &Entries, seat: &PostgresSeat) -> Result<(), Fault> {
+        const BATCH: usize = 256;
+        let mut lost = HashSet::new();
+        let mut sources = BTreeSet::new();
+        for item in &entries.items {
+            match &item.event {
+                Entry::Withdrawn { source } => {
+                    lost.insert(source.id.clone());
+                }
+                Entry::Note(name, note) if name == notes::NAME => {
+                    sources.extend(note.from.iter().cloned());
+                }
+                _ => {}
+            }
+        }
+        let sources: Vec<_> = sources.into_iter().collect();
+        for batch in sources.chunks(BATCH) {
+            let fallen = self.runtime.block_on(seat.fallen(batch));
+            let fallen = fallen.map_err(|error| Fault::new(FaultKind::Transient, error.0))?;
+            lost.extend(fallen.into_iter().map(|source| source.id));
+        }
+        let policy = self.messages().exclusions()?;
+        let excluded: Vec<_> = sources
+            .into_iter()
+            .map(|source| source.id)
+            .filter(|id| policy.exclusions().any(|exclusion| covers(&exclusion, id)))
+            .filter(|id| !lost.contains(id))
+            .collect();
+        lost.extend(excluded.iter().cloned());
+        let requests = session::requests(entries);
+        let of_lost = |run: RunId| requests.get(&run).is_some_and(|id| lost.contains(*id));
+        let is_lost = |id: &str| session::is_message(id) && lost.contains(id);
+        for line in taken::lines(&self.key, entries, of_lost, is_lost) {
+            self.database.withdraw(&line.id)?;
+        }
+        excluded
+            .iter()
+            .try_for_each(|id| self.database.withdraw(id))
+    }
+
+    /// Takes the lines out of the open conversation that [`taken::lines`] finds.
+    fn forget_lines(
         &self,
         whole: impl Fn(RunId) -> bool,
         lost: impl Fn(&str) -> bool,
@@ -315,7 +374,7 @@ impl Inner {
         let Some(entries) = session::read(self)? else {
             return Ok(());
         };
-        for source in taken::replies(&self.key, &entries, whole, lost) {
+        for source in taken::lines(&self.key, &entries, whole, lost) {
             match self.runtime.block_on(live.forget(source)) {
                 Ok(()) => {}
                 Err(psys_runtime::Error::Closed) => return Ok(()),
@@ -332,7 +391,7 @@ impl Inner {
         let source = request_source(request);
         let requests = session::requests(&entries);
         let of_request = |run: RunId| requests.get(&run).is_some_and(|id| *id == source);
-        self.forget_replies(of_request, |_| false)
+        self.forget_lines(of_request, |_| false)
     }
 
     /// First on the seat, where it holds from then on also without an open conversation.
@@ -352,29 +411,37 @@ impl Inner {
         }
     }
 
-    /// Runs `work` until it ends. A stop cancels it, and it still ends by itself.
-    fn until_stopped<T>(&self, work: impl Future<Output = T>, cancel: &Cancel, stop: &Stop) -> T {
+    /// Runs `work` until it ends. It is cancelled once `check` fails, and still ends by itself.
+    fn until_failed<T>(
+        &self,
+        work: impl Future<Output = T>,
+        cancel: &Cancel,
+        check: &dyn Fn() -> Result<(), Fault>,
+    ) -> T {
         let mut work = pin!(work);
         loop {
             let step = async { tokio::time::timeout(TICK, &mut work).await };
             if let Ok(done) = self.runtime.block_on(step) {
                 return done;
             }
-            if stop.is_set() {
+            if check().is_err() {
                 cancel.cancel();
             }
         }
     }
 
-    fn ask(&self, question: Question, stop: &Stop) -> Result<Value, Fault> {
+    /// Asks beside the conversation, as long as `check` allows it.
+    fn ask(
+        &self,
+        question: Question,
+        check: &dyn Fn() -> Result<(), Fault>,
+    ) -> Result<Value, Fault> {
         let model = &self.settings.model;
         let run = question.private(self.owner.clone(), &model.name, &model.effort);
         let cancel = Cancel::default();
         let work = self.private.private(run, None, &cancel);
-        let end = self.until_stopped(work, &cancel, stop).end;
-        if stop.is_set() {
-            return Err(stopped());
-        }
+        let end = self.until_failed(work, &cancel, check).end;
+        check()?;
         calls::answer(end)
     }
 
@@ -434,6 +501,20 @@ impl Inner {
         Ok(found)
     }
 
+    /// Whether the reply may go on.
+    fn may_go_on(&self, stop: &Stop) -> Result<(), Fault> {
+        not_stopped(stop)?;
+        self.not_revoked()
+    }
+
+    /// Begins the reply to the request, unless its search did.
+    fn begin(&self, request: Uuid) {
+        let mut shown = self.shown();
+        if shown.replying != Some(request) {
+            (shown.replying, shown.revoked) = (Some(request), false);
+        }
+    }
+
     fn not_revoked(&self) -> Result<(), Fault> {
         if self.shown().revoked {
             return Err(revoked());
@@ -476,14 +557,12 @@ impl Inner {
         let mut mails = None;
         if let Some(account) = self.settings.mail.as_ref().filter(|_| wants_mail) {
             let question = calls::mails(ask, &self.talk()?, found.as_ref(), now);
-            let answer = self.ask(question, stop)?;
+            let answer = self.ask(question, &|| self.may_go_on(stop))?;
             let read = calls::read_mails(&answer, ask, account, &self.settings.secrets);
             added.push(notes::plan(ask.request_id, read.told.clone()));
             mails = Some(read).filter(|mails| !mails.drafts.is_empty());
         }
-        if stop.is_set() {
-            return Err(stopped());
-        }
+        not_stopped(stop)?;
         {
             let mut shown = self.shown();
             if shown.revoked {
@@ -560,7 +639,13 @@ impl Inner {
                         };
                         // The reply counts as it ended, also if its last piece was not stored.
                         let _ = write(&mut reader);
-                        return Ok(answer);
+                        // Psyche takes a short answer such as "Yes." for a copy of a withdrawn one.
+                        let whole = self.partial.last();
+                        return Ok(if answer.contains(WITHDRAWN) && !whole.is_empty() {
+                            whole
+                        } else {
+                            answer
+                        });
                     }
                     EventKind::Failure(_) => {
                         failure = Some(session::gone(&live));
@@ -570,11 +655,7 @@ impl Inner {
                 Ok(None) => return Err(failure.unwrap_or_else(|| session::gone(&live))),
                 Err(_) => {}
             }
-            let result = if stop.is_set() {
-                Err(stopped())
-            } else {
-                self.not_revoked().and_then(|()| write(&mut reader))
-            };
+            let result = self.may_go_on(stop).and_then(|()| write(&mut reader));
             if let Err(fault) = result {
                 self.halt(session)?;
                 return Err(fault);
@@ -607,10 +688,12 @@ impl PsycheRuntime {
         }
         let now = seconds();
         let question = calls::needs(ask, &inner.talk()?, &rooms, mail, now);
-        let answer = match inner.ask(question, stop) {
+        let answer = match inner.ask(question, &|| inner.may_go_on(stop)) {
             Ok(answer) => answer,
             // The conversation goes on without what the model could not decide.
-            Err(fault) if fault.kind == FaultKind::Refused && !stop.is_set() => return Ok(None),
+            Err(fault) if fault.kind == FaultKind::Refused && inner.may_go_on(stop).is_ok() => {
+                return Ok(None);
+            }
             Err(fault) => return Err(fault),
         };
         let needs = calls::read_needs(&answer, &rooms, mail, now);
@@ -646,17 +729,19 @@ impl RuntimeBackend for PsycheRuntime {
     }
 
     fn search(&self, ask: &Ask, stop: &Stop) -> Result<Option<SearchQuery>, Fault> {
-        self.needs(ask, stop)
+        self.0.begin(ask.request_id);
+        let needs = self.needs(ask, stop);
+        if needs.is_err() {
+            self.0.shown().replying = None;
+        }
+        needs
     }
 
     fn reply(&self, ask: &Ask, log: &ReplyLog<'_>, stop: &Stop) -> Result<Reply, Fault> {
-        {
-            let mut shown = self.0.shown();
-            (shown.replying, shown.revoked) = (true, false);
-        }
+        self.0.begin(ask.request_id);
         let reply = self.0.converse(ask, log, stop);
         // Until here an exclusion has to stop the reply. After it, forgetting is enough.
-        self.0.shown().replying = false;
+        self.0.shown().replying = None;
         if let Err(revoked) = self.0.not_revoked() {
             // It can have ended just before, with a text that nobody gets.
             self.0.forget_reply_to(ask.request_id)?;
@@ -683,7 +768,7 @@ impl RuntimeBackend for PsycheRuntime {
     }
 
     fn judge(&self, work: &Finished, stop: &Stop) -> Result<bool, Fault> {
-        let answer = self.0.ask(calls::judgment(work), stop)?;
+        let answer = self.0.ask(calls::judgment(work), &|| not_stopped(stop))?;
         Ok(answer["accepted"] == true)
     }
 }
@@ -699,15 +784,16 @@ impl Messages {
 
     /// Removes a message for good, also from the conversation it was given to.
     pub fn withdraw(&self, message: &MessageUid) -> Result<(), Fault> {
-        self.store().withdraw(message)?;
         {
             // Which replies read this message is not kept, so any running one ends.
             let mut shown = self.0.0.shown();
-            shown.revoked |= shown.replying;
+            shown.revoked |= shown.replying.is_some();
             shown.tainted = true;
         }
         let source = message_source(message);
-        self.0.0.forget_replies(|_| false, |lost| lost == source)?;
+        // Before the message, because its text tells what repeats it.
+        self.0.0.forget_lines(|_| false, |lost| lost == source)?;
+        self.store().withdraw(message)?;
         self.0.0.forget(&message_source(message))
     }
 }

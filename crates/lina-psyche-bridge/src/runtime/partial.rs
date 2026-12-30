@@ -28,6 +28,11 @@ impl Partial {
         *self.0.lock().expect("partial text") = Text::default();
     }
 
+    /// The text of the last attempt.
+    pub fn last(&self) -> String {
+        self.0.lock().expect("partial text").text.clone()
+    }
+
     pub fn copying(&self, model: Arc<dyn Model>) -> Arc<dyn Model> {
         let text = self.clone();
         Arc::new(Copying { model, text })
