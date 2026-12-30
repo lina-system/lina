@@ -26,7 +26,7 @@
 
 ### 코어 기반과 프시케 연결 (Foundation) — `module`
 
-코어를 시작하고 프시케에 연결한다. 새 `lina-core`는 프시케 없이 맥 한 대용 데모만 켠다. forge는 프시케로 옮긴다.
+코어를 시작하고 프시케에 연결한다. 새 `lina-core up`은 프시케의 실행·기억·저장으로 대화하고, 데모는 `--local-demo`로 따로 켠다. forge는 프시케로 옮긴다.
 
 - **Live paths:** `core/Cargo.toml`, `core/build.rs`, `core/src/lib.rs`, `core/src/main.rs`, `core/src/adapters.rs`, `core/src/adapters/`, `core/src/application.rs`, `core/src/application/`, `core/src/platform.rs`, `core/src/platform/`, `core/src/cli.rs`, `core/src/cli/`, `core/src/forge.rs`, `core/src/forge/`, `core/tests/`, `crates/Cargo.toml`, `crates/Cargo.lock`, `crates/lina-psyche-bridge/`, `crates/lina-api/`, `apps/lina-core/`
 
@@ -91,7 +91,7 @@
 
 ### 기기와 실행 (Services) — `module`
 
-노드, 텔레그램, 브라우저와 macOS 도우미를 새 apps/로 모은다. 새 노드와 텔레그램은 새 코어의 데모와 연결해 시험했다.
+노드, 텔레그램, 브라우저와 macOS 도우미를 새 apps/로 모은다. 새 텔레그램은 `lina-core up`과, 새 노드는 데모와 연결해 시험했다.
 
 - **Live paths:** `services/node/`, `services/telegram/`, `services/browser/`, `services/helper/macos/`, `core/src/platform/nodes/`, `apps/lina-node/`, `apps/lina-telegram/`
 
