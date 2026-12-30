@@ -1,17 +1,18 @@
 # What does not run yet
 
-LINA is keeping its conversations, goals, app API and device services for a new core built on
-[Psyche](https://github.com/thisisjun786/psyche). Until then, this checkout cannot build a working
-server. A green app check says nothing about a conversation with a real server.
+LINA is moving its conversations, goals, app API and device services to a new core built on
+[Psyche](https://github.com/thisisjun786/psyche). [`lina-core up`](../../apps/lina-core/README.md) already holds a conversation
+on it, with messenger search, approved mail and Telegram. The web and native apps still expect the server of the root workspace,
+which does not build. A green app check says nothing about a conversation with a real server.
 
 The [replacement workspace](../../crates/Cargo.toml) builds separately from the root workspace.
 From `crates/`, run `cargo check --locked` and `cargo test --locked`. These cover the eleven libraries
-and the three entry points under `apps/lina-*`. `lina-core` exits with an error
-until it can start a real service. [`lina-telegram`](../../apps/lina-telegram/README.md) and
-[`lina-node`](../../apps/lina-node/README.md) run, but only the demo below offers
-their routes. The table below describes the original sources and tests.
+and the three entry points under `apps/lina-*`. [`lina-telegram`](../../apps/lina-telegram/README.md) works with
+`lina-core up`. [`lina-node`](../../apps/lina-node/README.md) runs, but only the demo below gives it work. The new core also
+has no tools, no web research and no recall by meaning yet ([#3110](https://github.com/lina-system/lina/issues/3110)).
+The table below describes the original sources and tests.
 
-`lina-core --local-demo` runs too, but it is not a server for anyone. It runs the new
+`lina-core --local-demo` is not a server for anyone. It runs the
 app API over a scripted runtime: no model answers, an exit loses everything and an approved
 message goes nowhere. Talk to it from a second terminal:
 
@@ -30,8 +31,8 @@ LINA_NODE_TOKEN=$(cat ~/.lina/local-demo.token.node) cargo run --manifest-path c
   --serve 127.0.0.1:7420 local-demo-node <state folder> demo /absolute/path/to/worker
 ```
 
-`lina-core up --config FILE` runs the same demo together with the Telegram bridge and messenger collectors
-([settings](../../apps/lina-core/README.md)). To start the bridge by hand instead:
+`lina-core --local-demo --config FILE` runs the demo together with the Telegram bridge and messenger collectors
+([settings](../../apps/lina-core/README.md#the-local-demo)). To start the bridge by hand instead:
 `lina-telegram` connects with `--core http://127.0.0.1:7420/api/lina` and the demo's own token file.
 Then replies to Telegram messages, approval requests and finished work go to Telegram. They are in the
 conversation as well, which `/history` shows in the terminal.
@@ -47,11 +48,10 @@ curl --data-binary @crates/lina-channels/tests/fixtures/imessage.jsonl \
 [A test](../../apps/lina-core/tests/apps.rs) runs the four programs together.
 
 [`lina-mail`](../../crates/lina-mail/README.md) sends an approved mail and checks it in the folder of sent mail.
-The demo sends real mail only with `lina-core up` and a config that [allows a trial](../../apps/lina-core/README.md#mail).
+The demo sends real mail only with a config that [allows a trial](../../apps/lina-core/README.md#the-local-demo).
 
-Connecting Psyche means implementing the traits in [lina-api](../../crates/lina-api/src/backend.rs).
-The [bridge](../../crates/lina-psyche-bridge/src/lib.rs) implements `StoreBackend` and the messenger store `ChannelStore`
-on PostgreSQL 18, but no program opens them yet. `RuntimeBackend` is missing.
+The [bridge](../../crates/lina-psyche-bridge/src/lib.rs) connects Psyche by implementing the traits in
+[lina-api](../../crates/lina-api/src/backend.rs): the stores on PostgreSQL 18, and the agent on Psyche's runtime.
 [A test](../../tests/ci/test_core_api_contract.py) compares the demo's answers with `contracts/openapi/`.
 
 This list follows the dependencies in `5075d9bb5`, before the split. When a check runs again,

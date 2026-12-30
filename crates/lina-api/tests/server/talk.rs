@@ -106,6 +106,7 @@ fn a_correction_removes_the_old_answer_and_only_the_latest_message_takes_one() {
     assert_eq!(host.answers(), ["re: dinner for three"]);
     script.with(|state| {
         let replaced = Exchange {
+            request_id: first,
             request: "dinner for two".into(),
             answer: None,
             stopped: false,

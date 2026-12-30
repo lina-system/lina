@@ -3,7 +3,7 @@
 Sends an approved mail from one account over SMTP and looks it up in the account's folder of sent mail over IMAP.
 `MailAccount::send` and `MailAccount::find` are made for the methods of the same names in
 [`RuntimeBackend`](../lina-api/src/backend.rs). [`lina-core up`](../../apps/lina-core/README.md#mail) uses them when its
-config allows a trial.
+config names an account.
 
 ## Account file
 

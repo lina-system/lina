@@ -248,10 +248,11 @@ jobs:
             sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
             sudo apt-get install -y -qq --no-install-recommends postgresql-18
 
-      - name: Test the stores on PostgreSQL 18
+      - name: Test the stores and the core on PostgreSQL 18
         run: |
           cargo test --manifest-path crates/Cargo.toml --locked -p lina-psyche-bridge --features postgres-tests --test postgres
-          cargo clippy --manifest-path crates/Cargo.toml --locked -p lina-psyche-bridge --features postgres-tests --all-targets -- -D warnings
+          cargo test --manifest-path crates/Cargo.toml --locked -p lina-core --features postgres-tests --test real
+          cargo clippy --manifest-path crates/Cargo.toml --locked -p lina-psyche-bridge -p lina-core --features lina-psyche-bridge/postgres-tests,lina-core/postgres-tests --all-targets -- -D warnings
 
       - name: Check the checkout is clean
         uses: ./.github/actions/check-clean-worktree

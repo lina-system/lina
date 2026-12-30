@@ -13,3 +13,12 @@ lina-channels = { path = "../../crates/lina-channels" }
 lina-mail = { path = "../../crates/lina-mail" }
 lina-psyche-bridge = { path = "../../crates/lina-psyche-bridge" }
 signal-hook = { version = "0.4.7", default-features = false }
+
+[features]
+# Tests that need a PostgreSQL 18. `tests/real/main.rs` says how to run them.
+postgres-tests = []
+
+[[test]]
+name = "real"
+path = "tests/real/main.rs"
+required-features = ["postgres-tests"]

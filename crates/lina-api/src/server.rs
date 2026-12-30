@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use lina_talk::sdk::STARTED_EVENT;
 
-use crate::backend::{Channels, JobEnd, RuntimeBackend, StoreBackend, Uuid};
+use crate::backend::{Channels, Fault, JobEnd, RuntimeBackend, StoreBackend, Uuid};
 use crate::digest::{sha256, unhex};
 use crate::engine::{Accepted, Config, Core, End, Engine, Phase, Refusal, now};
 use crate::http::{self, Request};
@@ -106,6 +106,12 @@ impl Server {
 
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// Withdraws a message of the owner: its text, the reply and what it asked to send leave the
+    /// journal, the runtime and the memory of this process. That something was sent stays.
+    pub fn withdraw(&self, request: Uuid) -> Result<(), Fault> {
+        self.shared.engine.withdraw(request)
     }
 
     /// Serves until the process ends.

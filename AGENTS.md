@@ -4,8 +4,8 @@ LINA owns the apps, conversations, goals, app API, node, Telegram bridge and dev
 [Psyche](https://github.com/thisisjun786/psyche) owns the runtime, memory and world engines, storage,
 masking, shared agent instructions, tool library and mock gateway.
 
-The replacement Rust workspace builds in `crates/`. Its binaries cannot serve requests yet.
-Keep the root workspace and its tests as reference until the new core connects to Psyche.
+The replacement Rust workspace builds in `crates/`. `lina-core up` runs one conversation on Psyche's runtime.
+Keep the root workspace and its tests as reference until the new core has replaced them.
 See [what does not run yet](docs/development/not-running-yet.md) for the remaining dependencies.
 
 Start with the [documentation map](docs/README.md) for the design rules and the primary docs for your task.

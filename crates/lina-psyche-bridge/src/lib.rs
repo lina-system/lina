@@ -5,8 +5,8 @@
 //! storage, migration execution, backup, restore and withdrawal.
 //!
 //! [`Database`] opens the storage. [`JournalStore`] and [`MessageStore`] keep the core's journal
-//! and the messenger messages in it. None of them may be used inside an async runtime, because
-//! they wait on their own.
+//! and the messenger messages in it. [`PsycheRuntime`] is the agent. None of them may be used
+//! inside an async runtime, because they wait on their own.
 
 #[cfg(unix)]
 mod codec;
@@ -18,6 +18,8 @@ mod journal;
 mod messages;
 mod migrations;
 mod product;
+#[cfg(unix)]
+mod runtime;
 mod schema;
 #[cfg(unix)]
 mod writer;
@@ -31,4 +33,6 @@ pub use messages::MessageStore;
 pub use migrations::product_schemas;
 pub use product::{PRODUCT_ID, PSYCHE_VERSION, read_product};
 pub use psys_contract::{Contract, Fault, Feature, Unreadable};
+#[cfg(unix)]
+pub use runtime::{Messages, ModelSettings, PsycheRuntime, RuntimeSettings};
 pub use schema::LinaDomain;

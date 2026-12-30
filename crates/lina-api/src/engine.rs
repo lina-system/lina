@@ -227,6 +227,8 @@ pub(crate) struct Core {
     reviewing: Option<(usize, Stop)>,
     pub(crate) feed: Feed,
     pub(crate) closing: bool,
+    /// The owner withdrew a request, so everything is built again from the journal.
+    reread: bool,
     changed: Arc<Condvar>,
 }
 
@@ -357,6 +359,11 @@ impl Card {
         Uuid::derived("outcome", self.id, 0)
     }
 
+    /// The report that something else arrived than what the owner approved.
+    fn altered(&self) -> Uuid {
+        Uuid::derived("altered", self.id, 0)
+    }
+
     pub(crate) fn target(&self) -> String {
         if self.withdrawn {
             return "a receiver that you withdrew".into();
@@ -402,6 +409,7 @@ impl Core {
             reviewing: None,
             feed: Feed::new(Uuid::random()?),
             closing: false,
+            reread: false,
             changed,
         })
     }
@@ -973,7 +981,7 @@ impl Core {
             SendResult::Accepted(reference) => self.prove_send(goal, reference, at),
             SendResult::Altered => {
                 row.lookup = Lookup::Altered;
-                let id = Uuid::derived("altered", row.id, 0);
+                let id = row.altered();
                 let text = format!(
                     "What arrived at {} is not what you approved. I will not send it again, and the goal is not done.",
                     row.target()
@@ -1255,6 +1263,7 @@ impl Core {
     /// Everything the reply to `turn` can build on, apart from messenger messages.
     fn request(&self, turn: usize) -> Ask {
         let earlier = (0..turn).map(|i| Exchange {
+            request_id: self.turns[i].request,
             request: self.turns[i].text.clone(),
             answer: self.shown_answer(i).map(str::to_owned),
             stopped: self.turns[i].kept.is_some(),
@@ -1267,6 +1276,8 @@ impl Core {
             .filter(is_report)
             .take(REPORTS)
             .map(|note| WorkReport {
+                id: note.id,
+                origin: self.reported(note.id),
                 after: note.after.min(turn),
                 text: cut(&note.text),
             })
@@ -1294,6 +1305,14 @@ impl Core {
                 .collect(),
             found: None,
         }
+    }
+
+    /// The message whose reply asked for the work that the report `id` is about.
+    fn reported(&self, id: Uuid) -> Option<Uuid> {
+        let card = |card: &&Card| card.question() == id || card.altered() == id;
+        let job = |job: &&Job| job.report() == id;
+        let card = self.cards.iter().find(card).map(|card| card.origin);
+        card.or_else(|| self.jobs.iter().find(job).map(|job| job.origin))
     }
 
     fn next_turn(&self) -> Option<usize> {
@@ -1455,6 +1474,11 @@ impl Engine {
     /// Starts up and then runs one reply at a time until the core closes. This
     /// one thread is why a conversation never has two runs.
     pub(crate) fn run(&self) {
+        while self.start_up() && self.converse() {}
+    }
+
+    /// Whether the core is ready and not already closing.
+    fn start_up(&self) -> bool {
         while let Err(fault) = self.start() {
             let mut core = self.core();
             let retry = fault.kind == FaultKind::Transient;
@@ -1463,16 +1487,25 @@ impl Engine {
             } else {
                 Phase::Down(fault)
             };
+            self.changed.notify_all();
             if !retry || core.closing {
-                return;
+                return false;
             }
             if self.wait(core, RETRY).closing {
-                return;
+                return false;
             }
         }
         self.changed.notify_all();
+        true
+    }
+
+    /// Runs replies until the core closes. Returns whether the journal has to be read again first.
+    fn converse(&self) -> bool {
         let mut core = self.core();
         while !core.closing {
+            if core.reread {
+                return true;
+            }
             let Some(turn) = core.next_turn() else {
                 core = self.changed.wait(core).expect("core state");
                 continue;
@@ -1516,6 +1549,37 @@ impl Engine {
                 core.talk_changed(now());
             }
             self.changed.notify_all();
+        }
+        false
+    }
+
+    /// Removes what a request brought in and everything made from it, also from memory. A reply
+    /// that runs is ended, because it may build on the text. Returns once nothing has it any more.
+    pub(crate) fn withdraw(&self, request: Uuid) -> Result<(), Fault> {
+        let mut core = self.core();
+        let busy = |why: &str| Err(Fault::new(FaultKind::Transient, why));
+        if core.phase != Phase::Ready || core.closing {
+            return busy("the core is not ready");
+        }
+        if core
+            .cards
+            .iter()
+            .any(|card| card.state == CardState::Sending)
+        {
+            return busy("an approved message is going out; try it again in a moment");
+        }
+        core.store.withdraw(request)?;
+        core.stop_runtime();
+        core.phase = Phase::Starting(None);
+        core.reread = true;
+        self.changed.notify_all();
+        loop {
+            match &core.phase {
+                Phase::Ready => return Ok(()),
+                Phase::Down(fault) => return Err(fault.clone()),
+                Phase::Starting(_) if core.closing => return busy("the core is shutting down"),
+                Phase::Starting(_) => core = self.changed.wait(core).expect("core state"),
+            }
         }
     }
 
@@ -1746,7 +1810,15 @@ impl Engine {
         if let Some(last) = core.turns.len().checked_sub(1)
             && core.pending(last)
         {
-            core.end_turn(last, Outcome::Interrupted, now())?;
+            let request = core.turns[last].request;
+            drop(core);
+            let recovered = guarded(|| self.runtime.recover(request));
+            core = self.core();
+            let outcome = match recovered {
+                Ok(Some(reply)) if check(&core, last, &reply).is_ok() => Outcome::Reply(reply),
+                _ => Outcome::Interrupted,
+            };
+            core.end_turn(last, outcome, now())?;
         }
         for card in 0..core.cards.len() {
             if core.cards[card].state == CardState::Sending {

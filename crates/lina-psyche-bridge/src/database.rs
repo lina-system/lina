@@ -7,11 +7,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use lina_api::backend::{Fault, FaultKind, Uuid};
-use lina_channels::sdk::MessageUid;
+use lina_channels::sdk::{MessageUid, RoomKey, SourceId};
 use psys_seat_pg::{PostgresSeat, local_config};
 use psys_storage::products;
 use psys_storage::server::{self, Lease, Server};
-use psys_types::SourceRef;
+use psys_types::{Owner, SourceRef};
 use tokio::runtime::{Builder, Runtime};
 use tokio_postgres::{Client, Config, NoTls};
 
@@ -47,8 +47,9 @@ pub enum Place {
 }
 
 impl Place {
-    /// `~/.lina/pg` with the PostgreSQL 18 that is installed in one of the usual folders.
-    pub fn local(home: &Path) -> Result<Self, Fault> {
+    /// A server in the folder `root`, with the PostgreSQL 18 that is installed in one of the usual
+    /// folders.
+    pub fn local(root: PathBuf) -> Result<Self, Fault> {
         const FOLDERS: [&str; 4] = [
             "/usr/lib/postgresql/18",
             "/usr/pgsql-18",
@@ -60,10 +61,7 @@ impl Place {
             .map(PathBuf::from)
             .find(|folder| folder.join("bin/postgres").is_file())
             .ok_or_else(|| no_programs(&format!("in {}", FOLDERS.join(", "))))?;
-        Ok(Self::Local {
-            programs,
-            root: home.join(".lina/pg"),
-        })
+        Ok(Self::Local { programs, root })
     }
 }
 
@@ -80,7 +78,9 @@ pub struct Database {
     seat: PostgresSeat,
     _lease: Option<Lease>,
     pub(crate) runtime: Runtime,
+    owner: Config,
     app: Config,
+    instructions: String,
 }
 
 /// Whether a source takes rows.
@@ -143,13 +143,15 @@ impl Database {
             seat,
             _lease: lease,
             runtime,
+            owner,
             app,
+            instructions: contract.texts.every_agent.unwrap_or_default(),
         }))
     }
 
     /// Removes everything the request brought in: its text, the reply and what it asked to send.
-    /// That something was sent stays. A running core has to be restarted, because it still has
-    /// the text in memory.
+    /// That something was sent stays. A running core still has the text in memory, so ask
+    /// `lina_api::Server::withdraw` instead when there is one.
     pub fn withdraw_request(&self, request: Uuid) -> Result<(), Fault> {
         self.withdraw(&request_source(request))
     }
@@ -179,6 +181,23 @@ impl Database {
         self.seat.product_seat_id()
     }
 
+    /// Another handle on the same seat, for Psyche's engines. It belongs to the runtime that this
+    /// is called in, and writes only what `allows` lets through.
+    pub(crate) async fn engine_seat(
+        &self,
+        allows: impl Fn(&str, &Owner, &str) -> bool + Send + Sync + 'static,
+    ) -> Result<PostgresSeat, Fault> {
+        let seat = PostgresSeat::open(self.owner.clone(), SEAT).await;
+        Ok(seat
+            .map_err(|error| down(error.0))?
+            .with_kind_policy(allows))
+    }
+
+    /// What every agent of the product is told, from the product definition.
+    pub(crate) fn instructions(&self) -> &str {
+        &self.instructions
+    }
+
     /// A new connection of the ordinary role.
     pub(crate) async fn connect(&self) -> Result<Client, Fault> {
         connect(&self.app).await
@@ -189,12 +208,41 @@ impl Database {
 pub(crate) const LEDGER: &str = "lina:ledger/v1";
 
 pub(crate) fn request_source(request: Uuid) -> String {
-    format!("lina:request/{request}")
+    format!("{REQUEST}{request}")
 }
 
 pub(crate) fn message_source(message: &MessageUid) -> String {
     format!("lina:message/{message}")
 }
+
+/// What one reply was given from one room. It is withdrawn when the owner excludes the room, and
+/// the message itself stays stored for the day they allow it again.
+pub(crate) fn shown_source(room: &RoomKey, request: Uuid) -> String {
+    format!("{}{request}", shown_in(room))
+}
+
+pub(crate) fn shown_in(room: &RoomKey) -> String {
+    let id = hex(room.room.as_str());
+    format!("{}{id}/", shown_from(&room.source))
+}
+
+pub(crate) fn shown_from(account: &SourceId) -> String {
+    format!("{SHOWN}{}/", hex(account.as_str()))
+}
+
+pub(crate) const SHOWN: &str = "lina:shown/";
+
+/// An id may have any character, also the one that separates the parts.
+fn hex(id: &str) -> String {
+    id.bytes().map(|byte| format!("{byte:02x}")).collect()
+}
+
+pub(crate) fn report_source(report: Uuid) -> String {
+    format!("{REPORT}{report}")
+}
+
+pub(crate) const REPORT: &str = "lina:report/";
+pub(crate) const REQUEST: &str = "lina:request/";
 
 pub(crate) fn down(message: impl Into<String>) -> Fault {
     Fault::new(FaultKind::DependencyDown, message)

@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
+//! The conversation on Psyche's runtime beside LINA's journal, with a model that the test plays.
+
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+use std::thread;
+
+use lina_api::backend::*;
+use lina_api::client::Client;
+use lina_api::{Config, Secrets, Server};
+use lina_psyche_bridge::{
+    Database, JournalStore, ModelSettings, PSYCHE_VERSION, PsycheRuntime, RuntimeSettings,
+};
+
+use crate::common::{Host, eventually};
+use crate::model::{self, Answer, KEY, Model};
+use crate::support::{Cut, Cutter, TestDb};
+
+const TOKEN: &str = "runtime-test-token";
+
+fn open(database: Arc<Database>, folder: &Path, model: &Model) -> PsycheRuntime {
+    let worker = folder.join("psyche-worker");
+    model::worker(&worker, PSYCHE_VERSION);
+    let settings = RuntimeSettings {
+        folder: folder.join("psyche"),
+        worker,
+        model: ModelSettings {
+            url: model.url.clone(),
+            protocol: "openai-chat".into(),
+            name: "test-model".into(),
+            key: KEY.into(),
+            effort: "none".into(),
+            max_output: 1_000,
+            context: None,
+        },
+        mail: None,
+        secrets: Secrets::default(),
+    };
+    PsycheRuntime::open(database, settings).unwrap()
+}
+
+fn host(
+    database: Arc<Database>,
+    channels: impl ChannelStore<Error = Fault> + Send + 'static,
+    runtime: impl RuntimeBackend + 'static,
+) -> Host {
+    let server = Server::start(
+        "127.0.0.1:0",
+        TOKEN.into(),
+        Config::default(),
+        Box::new(JournalStore::new(database)),
+        Box::new(channels),
+        Box::new(runtime),
+    )
+    .unwrap();
+    let client = Client::new(&format!("http://{}", server.addr()), TOKEN).unwrap();
+    let host = Host { server, client };
+    eventually(|| host.get("/health/ready").status == 200);
+    host
+}
+
+fn conversation(folder: &Path) -> String {
+    let mut text = String::new();
+    for owner in fs::read_dir(folder.join("psyche/sessions"))
+        .unwrap()
+        .flatten()
+    {
+        for file in fs::read_dir(owner.path()).unwrap().flatten() {
+            text.push_str(&fs::read_to_string(file.path()).unwrap_or_default());
+        }
+    }
+    text
+}
+
+/// Loses the connection of the journal right before the finished reply is stored.
+struct Lost(PsycheRuntime, Cutter);
+
+impl Accounts for Lost {
+    fn controller(&self, _: &AccountId) -> Option<Controller> {
+        None
+    }
+}
+
+impl RuntimeBackend for Lost {
+    fn start(&self) -> Result<(), Fault> {
+        self.0.start()
+    }
+
+    fn search(&self, _: &Ask, _: &Stop) -> Result<Option<SearchQuery>, Fault> {
+        Ok(None)
+    }
+
+    fn reply(&self, ask: &Ask, log: &ReplyLog<'_>, stop: &Stop) -> Result<Reply, Fault> {
+        let reply = self.0.reply(ask, log, stop);
+        self.1.arm("product_lina_talk.journal", Cut::BeforeCommit);
+        reply
+    }
+
+    fn send(&self, _: &ApprovedSend) -> Result<String, Fault> {
+        unreachable!()
+    }
+
+    fn find(&self, _: &ApprovedSend) -> Result<Finding, Fault> {
+        unreachable!()
+    }
+
+    fn verify(&self, _: &Finished, _: &Stop) -> Result<Evidence, Fault> {
+        unreachable!()
+    }
+
+    fn judge(&self, _: &Finished, _: &Stop) -> Result<bool, Fault> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn an_answer_that_the_journal_missed_is_taken_over_and_not_asked_for_again() {
+    let (test, model) = (TestDb::new(), Model::start());
+    let folder = tempfile::tempdir().unwrap();
+    model.answers(Answer::Text("A table for two.".into()));
+    {
+        let (database, cutter) = test.open_through_cutter();
+        let runtime = open(database.clone(), folder.path(), &model);
+        let messages = runtime.messages();
+        let first = host(database, messages, Lost(runtime, cutter));
+        let (_, talk) = first.say("dinner for two");
+        assert_eq!(talk.answer, None, "{:?}", talk.fault);
+    }
+
+    let database = test.open();
+    let runtime = open(database.clone(), folder.path(), &model);
+    let next = host(database, runtime.messages(), runtime);
+    assert_eq!(next.answers(), ["A table for two."]);
+    assert_eq!(next.state("dinner for two"), "complete");
+    assert_eq!(model.talk().len(), 1);
+}
+
+#[test]
+fn a_withdrawn_message_leaves_the_conversation_and_its_memory() {
+    let (test, model) = (TestDb::new(), Model::start());
+    let folder = tempfile::tempdir().unwrap();
+    let database = test.open();
+    let runtime = open(database.clone(), folder.path(), &model);
+    let first = host(database.clone(), runtime.messages(), runtime);
+    let told = "My safe opens with the violet key.";
+    let (safe, _) = first.say(told);
+    eventually(|| model.asked("moirai_verify") > 0);
+    let (boat, _) = first.say("My boat is called Marigold.");
+    assert!(conversation(folder.path()).contains("violet"));
+
+    // A reply that is being written may build on the text, so it ends.
+    model.answers(Answer::Hang("The violet key ".into()));
+    thread::scope(|scope| {
+        let held = scope.spawn(|| first.say("which key was it?").1);
+        eventually(|| model.talk().len() == 3);
+        first.server.withdraw(safe).unwrap();
+        assert_eq!(held.join().unwrap().answer, None);
+    });
+    assert!(!conversation(folder.path()).contains("violet"));
+    first.say("and the safe?");
+    let asked = model.talk().pop().unwrap();
+    assert!(!asked.contains("violet"), "{asked}");
+    assert!(asked.contains("Marigold"), "{asked}");
+
+    // Also when it was withdrawn while the core did not run.
+    drop(first);
+    database.withdraw_request(boat).unwrap();
+    let runtime = open(database.clone(), folder.path(), &model);
+    let next = host(database, runtime.messages(), runtime);
+    assert!(!conversation(folder.path()).contains("Marigold"));
+    next.say("My boat and my safe?");
+    let asked = model.talk().pop().unwrap();
+    assert!(
+        !asked.contains("Marigold") && !asked.contains("violet"),
+        "{asked}"
+    );
+}
+
+#[test]
+fn a_model_that_was_gone_answers_again_without_a_restart() {
+    let (test, model) = (TestDb::new(), Model::start());
+    let folder = tempfile::tempdir().unwrap();
+    let database = test.open();
+    let runtime = open(database.clone(), folder.path(), &model);
+    let host = host(database, runtime.messages(), runtime);
+    model.answers(Answer::Refused(401));
+    let (request, talk) = host.say("hello");
+    assert_eq!(talk.answer, None);
+    let fault = talk.fault.unwrap();
+    assert!(
+        ["transient", "refused"].contains(&fault.as_str()),
+        "{fault}"
+    );
+    let again = host.talk(Uuid::random().unwrap(), "hello?", Some(request));
+    assert_eq!(again.answer.as_deref(), Some("Noted."), "{:?}", again.fault);
+}

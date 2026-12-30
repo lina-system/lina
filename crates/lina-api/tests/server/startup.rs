@@ -36,6 +36,10 @@ impl StoreBackend for Broken {
     fn is_withdrawn(&mut self, request: Uuid) -> Result<bool, Fault> {
         self.inner.is_withdrawn(request)
     }
+
+    fn withdraw(&mut self, request: Uuid) -> Result<(), Fault> {
+        StoreBackend::withdraw(&mut self.inner, request)
+    }
 }
 
 #[test]
@@ -235,4 +239,51 @@ fn a_journal_that_fails_ends_the_reply_that_is_still_open() {
     assert_eq!(fault.as_deref(), Some("dependency_down"));
     // Its work is told to end as well, since no outcome can be written.
     script.until(|state| state.running == 0);
+}
+
+#[test]
+fn a_withdrawal_ends_the_running_reply_and_removes_the_text_from_memory() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = Host::start(&store, &script);
+    let (secret, _) = host.say("the code is 7");
+    let running = Uuid::random().unwrap();
+    thread::scope(|scope| {
+        let held = scope.spawn(|| host.talk(running, "hold", None));
+        script.until(|state| state.running == 1);
+        host.server.withdraw(secret).unwrap();
+        // The reply could have built on the text.
+        assert_eq!(held.join().unwrap().answer, None);
+    });
+    assert_eq!(script.with(|state| state.starts), 2);
+    let history = host.history();
+    assert!(
+        history.iter().all(|(.., text)| !text.contains("the code")),
+        "{history:?}"
+    );
+    host.say("hello");
+    let ask = script.with(|state| state.asks.pop().unwrap());
+    let earlier = ask.earlier.iter();
+    let texts = earlier.flat_map(|last| [Some(&last.request), last.answer.as_ref()]);
+    assert!(
+        texts.flatten().all(|text| !text.contains("the code")),
+        "the next reply still gets it"
+    );
+}
+
+#[test]
+fn nothing_is_withdrawn_while_an_approved_message_goes_out() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = Host::start(&store, &script);
+    let (request, _) = host.say("send see you at nine");
+    let card = host.open_cards().remove(0);
+    script.with(|state| state.send_shut = true);
+    thread::scope(|scope| {
+        let approval = scope.spawn(|| host.answer(&card, "approve"));
+        script.until(|state| state.sends.len() == 1);
+        let refused = host.server.withdraw(request).unwrap_err();
+        assert_eq!(refused.kind, FaultKind::Transient);
+        script.with(|state| state.send_shut = false);
+        assert_eq!(approval.join().unwrap().status, 200);
+    });
+    host.server.withdraw(request).unwrap();
 }

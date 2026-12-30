@@ -327,11 +327,15 @@ pub trait StoreBackend: Send {
 
     /// Whether the owner withdrew the request, also since the journal was read.
     fn is_withdrawn(&mut self, request: Uuid) -> Result<bool, Fault>;
+
+    /// Removes for good what came from the request. The core reads the journal again after it.
+    fn withdraw(&mut self, request: Uuid) -> Result<(), Fault>;
 }
 
 /// A finished request and its answer, oldest first.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Exchange {
+    pub request_id: Uuid,
     pub request: String,
     /// `None` when it was replaced or failed, or stopped before it had written anything.
     pub answer: Option<String>,
@@ -342,6 +346,10 @@ pub struct Exchange {
 /// What a node reported about finished or failed work.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkReport {
+    /// Stays the same each time the report is part of an [`Ask`].
+    pub id: Uuid,
+    /// The message whose work it is about. A withdrawal of that message takes the report with it.
+    pub origin: Option<Uuid>,
     /// How many of the earlier exchanges came before it.
     pub after: usize,
     /// It ends with `…` when it was longer.
@@ -688,8 +696,16 @@ pub enum StepResult {
 }
 
 pub trait RuntimeBackend: Accounts + Send + Sync {
-    /// Called before any request is taken.
+    /// Called before any request is taken, and again after the owner withdrew one. The journal is
+    /// open by then, so no other core is at work. End what an earlier run left open without going
+    /// on with it, and forget what was withdrawn or excluded since.
     fn start(&self) -> Result<(), Fault>;
+
+    /// The complete answer to a request whose end the journal lacks, because the core died in
+    /// between. It must not ask a model. `None` closes the request as interrupted.
+    fn recover(&self, _request: Uuid) -> Result<Option<Reply>, Fault> {
+        Ok(None)
+    }
 
     /// Decides whether the reply needs messenger messages and which. The core runs the search,
     /// leaves out what the owner excluded, and puts the result in [`Ask::found`].
@@ -790,7 +806,8 @@ struct Journal {
 
 impl MemoryStore {
     /// Forgets what came from the request, as Psyche's storage does when its source is withdrawn.
-    /// A running core still has it in memory until it reads the journal again.
+    /// A running core still has it in memory, unless [`Server::withdraw`](crate::Server::withdraw)
+    /// is what asked.
     pub fn withdraw(&self, request: Uuid) {
         let mut journal = self.journal.lock().expect("journal");
         journal.withdrawn.insert(request);
@@ -807,6 +824,11 @@ impl StoreBackend for MemoryStore {
     fn is_withdrawn(&mut self, request: Uuid) -> Result<bool, Fault> {
         let journal = self.journal.lock().expect("journal");
         Ok(journal.withdrawn.contains(&request))
+    }
+
+    fn withdraw(&mut self, request: Uuid) -> Result<(), Fault> {
+        Self::withdraw(self, request);
+        Ok(())
     }
 
     fn open(&mut self) -> Result<Vec<Logged>, Fault> {

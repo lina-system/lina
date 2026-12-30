@@ -173,7 +173,7 @@ fn the_demo_and_the_client_refuse_what_they_cannot_do() {
     assert!(failing(&["--local-demo", "--listen"]).contains("usage"));
     assert!(failing(&["--local-demo", "serve"]).contains("usage"));
     assert!(failing(&["--local-demo", "--telegram-alerts", "off"]).contains("usage"));
-    assert!(failing(&["serve", "--local-demo"]).contains("not connected yet"));
+    assert!(failing(&["serve", "--local-demo"]).contains("usage"));
     assert!(failing(&["chat"]).contains("usage"));
     let token = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("refused-token");
     let path = token.to_str().unwrap();
@@ -215,7 +215,7 @@ fn restarting_the_demo_preserves_both_private_tokens() {
 }
 
 #[test]
-fn up_restarts_the_demo_with_paths_relative_to_its_config() {
+fn a_config_restarts_the_demo_with_paths_relative_to_its_config() {
     let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("configured-demo");
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
@@ -225,7 +225,7 @@ fn up_restarts_the_demo_with_paths_relative_to_its_config() {
         "# Local only\nlisten = 127.0.0.1:0\ntoken_file = state/token\n",
     )
     .unwrap();
-    let args = ["up", "--config", config.to_str().unwrap()];
+    let args = ["--local-demo", "--config", config.to_str().unwrap()];
     let first = Process::start(&args);
     first.read("LOCAL DEMO on ");
     first.read("Psyche is not connected");

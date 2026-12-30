@@ -142,6 +142,11 @@ impl StoreBackend for JournalStore {
         Ok(state == SourceState::Withdrawn)
     }
 
+    fn withdraw(&mut self, request: Uuid) -> Result<(), Fault> {
+        self.sources.remove(&request);
+        self.writer.database.withdraw_request(request)
+    }
+
     fn open(&mut self) -> Result<Vec<Logged>, Fault> {
         self.next = None;
         self.writer.open(GRACE)?;

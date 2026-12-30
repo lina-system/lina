@@ -14,6 +14,9 @@ mod common;
 mod journal;
 mod local;
 mod messages;
+#[allow(dead_code)]
+mod model;
 mod roles;
+mod runtime;
 mod support;
 mod withdrawal;
