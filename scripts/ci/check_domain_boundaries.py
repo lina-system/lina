@@ -63,6 +63,7 @@ import argparse
 import hashlib
 import sys
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 
 from domain_rust import RustPaths, lex, test_items
@@ -98,56 +99,39 @@ RULES = ("use", "read", "write", "call")
 PERMANENT = "# permanent:"
 
 
+def production_sources(repo: Path, src: str) -> Iterator[tuple[str, Path, str, list[str]]]:
+    """Each Rust file under *src* without its tests: path in the repo, path in *src*, code and string literals."""
+    root = repo / src
+    for path in sorted(root.rglob("*.rs")):
+        rel_src = path.relative_to(root)
+        if path.name == "tests.rs" or "tests" in rel_src.parts[:-1]:
+            continue
+        code, literals = lex(path.read_text(encoding="utf-8"))
+        tests = test_items(code)
+        texts = [text for offset, text in literals if not any(a <= offset < b for a, b in tests)]
+        for start, end in reversed(tests):
+            code = code[:start] + " " * (end - start) + code[end:]
+        yield path.relative_to(repo).as_posix(), rel_src, code, texts
+
+
 def rust_findings(repo: Path, objects: set[tuple[str, str]]) -> Counter:
     found: Counter = Counter()
-    root = repo / SRC
     owned = set().union(*PLATFORM.values())
     node = RustPaths()
     # Stop at the public path of another domain, even if it re-exports an internal module.
     domains = {owner: RustPaths() for owner in DOMAINS}
-    for path in sorted(root.rglob("*.rs")):
-        rel_src = path.relative_to(root)
-        owner = (
-            rel_src.parts[1].removesuffix(".rs")
-            if rel_src.parts[0] == "platform" and len(rel_src.parts) >= 2
-            else rel_src.parts[0].removesuffix(".rs")
-        )
-        if path.name == "tests.rs" or "tests" in rel_src.parts[:-1]:
-            continue
+    for rel, rel_src, code, texts in production_sources(repo, SRC):
+        in_platform = rel_src.parts[0] == "platform" and len(rel_src.parts) >= 2
+        owner = rel_src.parts[1 if in_platform else 0].removesuffix(".rs")
         foreign = objects | (owned - PLATFORM.get(owner, set()))
-        rel = path.relative_to(repo).as_posix()
-        code, literals = lex(path.read_text(encoding="utf-8"))
-        tests = test_items(code)
-
-        def in_test(offset: int) -> bool:
-            return any(a <= offset < b for a, b in tests)
-
-        for start, end in reversed(tests):
-            code = code[:start] + " " * (end - start) + code[end:]
         if owner in DOMAINS:
             domains[owner].collect(rel, rel_src, code)
-        for offset, text in literals:
-            if not in_test(offset):
-                found.update({(rel, rule, target) for rule, target in sql_references(sql_tokens(text), owner, foreign)})
-    node_root = repo / NODE_SRC
-    if node_root.is_dir():
-        for path in sorted(node_root.rglob("*.rs")):
-            rel_src = path.relative_to(node_root)
-            if path.name == "tests.rs" or "tests" in rel_src.parts[:-1]:
-                continue
-            rel = path.relative_to(repo).as_posix()
-            code, literals = lex(path.read_text(encoding="utf-8"))
-            tests = test_items(code)
-
-            def in_test(offset: int) -> bool:
-                return any(a <= offset < b for a, b in tests)
-
-            for start, end in reversed(tests):
-                code = code[:start] + " " * (end - start) + code[end:]
-            node.collect(rel, rel_src, code)
-            for offset, text in literals:
-                if not in_test(offset):
-                    found.update({(rel, rule, target) for rule, target in sql_references(sql_tokens(text), "node", objects | owned)})
+        for text in texts:
+            found.update({(rel, rule, target) for rule, target in sql_references(sql_tokens(text), owner, foreign)})
+    for rel, rel_src, code, texts in production_sources(repo, NODE_SRC):
+        node.collect(rel, rel_src, code)
+        for text in texts:
+            found.update({(rel, rule, target) for rule, target in sql_references(sql_tokens(text), "node", objects | owned)})
     for rel, target in node.targets("lina_core"):
         if not any(target == p or target.startswith(p + "::") for p in NODE_API):
             found[(rel, "use", "lina_core::" + target)] = 1

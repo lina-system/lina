@@ -40,6 +40,12 @@ const ALLOWED_GITHUB_ACCOUNTS = new Set(["code-yeongyu", "lina-system", "nousres
 const ALLOWED_EMAILS = new Set(["git@github.com", "noreply@github.com"]);
 // Public Rust crates and canonical LINA service names whose names end like a device.
 const ALLOWED_CRATE_NAMES = new Set(["io-surface", "objc2-io-surface", "winapi-i686-pc", "lina-server"]);
+// CSS at-rules that prose about styles names, such as "Use @media for print".
+const CSS_AT_RULES = new Set([
+  "charset", "color-profile", "container", "counter-style", "font-face", "font-feature-values",
+  "font-palette-values", "function", "import", "keyframes", "layer", "media", "namespace", "page", "position-try",
+  "property", "scope", "starting-style", "supports", "view-transition",
+]);
 
 const BASE_RULES: Rule[] = [
   {
@@ -71,7 +77,10 @@ const BASE_RULES: Rule[] = [
     name: "account-handle",
     pattern: /(?:^|[\s(])@([A-Za-z0-9][A-Za-z0-9_-]{1,38})(?![A-Za-z0-9_/-])/,
     files: (file) => file.endsWith(".md"),
-    allow: (match) => !ALLOWED_GITHUB_ACCOUNTS.has((match[1] ?? "").toLowerCase()),
+    allow: (match) => {
+      const name = (match[1] ?? "").toLowerCase();
+      return !CSS_AT_RULES.has(name) && !ALLOWED_GITHUB_ACCOUNTS.has(name);
+    },
   },
 ];
 

@@ -74,6 +74,31 @@ test("allows public project accounts and service addresses", () => {
   expect(scanText(text, "README.md", "")).toEqual([]);
 });
 
+test("allows CSS at-rules in prose", () => {
+  const text = [
+    "Use @media for print.",
+    "Load it with @import, then order it with @layer (@supports and @container also work).",
+    "Declare @font-face and @keyframes once.",
+    "@Media is the same rule, and @position-try and @function are newer ones.",
+  ].join("\n");
+
+  expect(scanText(text, "DESIGN.md", "")).toEqual([]);
+});
+
+test("still flags a handle or email next to or resembling a CSS at-rule", () => {
+  const text = [
+    joined("Use @media for print, says @", "zzyzx"),
+    joined("Ask @", "media-zzyzx"),
+    joined("Use @media, or write to zzyzx", "@", "media.test"),
+  ].join("\n");
+
+  expect(scanText(text, "notes.md", "").map(({ line, rule }) => [line, rule])).toEqual([
+    [1, "account-handle"],
+    [2, "account-handle"],
+    [3, "email"],
+  ]);
+});
+
 test("still flags personal data that follows an allowed value on the same line", () => {
   const text = [
     joined("git@github.com ", "zzyzx", "@", "example.test"),
