@@ -11,11 +11,15 @@
 #[allow(dead_code)]
 #[path = "../../../lina-api/tests/server/common.rs"]
 mod common;
+mod home;
 mod journal;
 mod local;
 mod messages;
 #[allow(dead_code)]
 mod model;
+#[allow(dead_code)]
+#[path = "../../../../apps/lina-core/tests/common/mod.rs"]
+mod programs;
 mod research;
 mod roles;
 mod runtime;

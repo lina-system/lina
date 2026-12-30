@@ -138,7 +138,7 @@ Without this section LINA finds PostgreSQL 18 in the usual folders and runs a se
 
 | Setting | |
 | --- | --- |
-| `program` | The default is `psyche-worker` beside the running `lina-core`. It must not lie in the data folder. |
+| `program` | The default is `psyche-worker` beside the running `lina-core`. |
 
 ### `[telegram]`
 

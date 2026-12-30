@@ -17,7 +17,7 @@ fn main() {
     let [version, site, real] = settings.lines().collect::<Vec<_>>()[..] else {
         panic!("the settings of the test's worker");
     };
-    eprintln!("psyche-worker/1 {version}");
+    eprintln!("psyche-worker/2 {version}");
     let mut request = vec![];
     io::stdin().read_to_end(&mut request).unwrap();
     let Some((length, rest)) = request.split_first_chunk::<4>() else {

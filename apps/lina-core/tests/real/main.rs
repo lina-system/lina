@@ -365,6 +365,42 @@ fn a_killed_core_ends_the_open_reply_and_the_conversation_goes_on() {
     core.terminate();
 }
 
+/// `data = .` in the home folder itself, where LINA, its database and the worker lie between the
+/// owner's files.
+#[test]
+fn a_home_folder_can_hold_everything() {
+    let home = Home::new();
+    home.write("notes.txt", "milk and bread");
+    let config = home.config("").replace("data = data", "data = .");
+    home.write("lina.conf", &config);
+    let start = || {
+        let errors = File::create(home.folder.join("errors")).unwrap();
+        let mut command = home.command();
+        let process = Process::start(command.env("HOME", &home.folder).stderr(errors));
+        let line = process.read("lina-core is ready on ");
+        let url = line.split_once(" on ").unwrap().1.to_owned();
+        let token = fs::read_to_string(home.folder.join("token")).unwrap();
+        Core {
+            client: Client::new(&url, &token).unwrap(),
+            process,
+            url,
+        }
+    };
+    let core = start();
+    home.model.answers(Answer::Text("Good morning.".into()));
+    assert_eq!(core.say("hello"), "Good morning.");
+    core.terminate();
+
+    let core = start();
+    assert_eq!(core.turns(), [("hello".into(), "Good morning.".into())]);
+    core.say("go on");
+    let asked = home.model.talk().pop().unwrap();
+    assert!(asked.contains("Good morning."), "{asked}");
+    core.terminate();
+    let notes = fs::read_to_string(home.folder.join("notes.txt")).unwrap();
+    assert_eq!(notes, "milk and bread");
+}
+
 #[test]
 fn a_stop_reaches_the_model_and_keeps_what_was_written() {
     let home = Home::new();

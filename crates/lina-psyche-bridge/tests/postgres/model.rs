@@ -16,7 +16,7 @@ use lina_api::json::Json;
 /// Linux refuses to start a program while a process that began meanwhile still has it open for
 /// writing, so another one writes it.
 pub fn worker(program: &Path, version: &str) {
-    let script = format!("#!/bin/sh\necho 'psyche-worker/1 {version}' >&2\n");
+    let script = format!("#!/bin/sh\necho 'psyche-worker/2 {version}' >&2\n");
     let mut write = Command::new("/bin/sh");
     let steps = "printf %s \"$1\" > \"$2\" && chmod 755 \"$2\"";
     write.args(["-c", steps, "sh", &script]).arg(program);

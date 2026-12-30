@@ -144,8 +144,9 @@ pub(super) fn child_hands(inner: &Inner, opening: &Opening) -> Result<Arc<ChildH
     let settings = &inner.settings;
     let bind = children::factory(
         &opening.grant,
-        &settings.folder,
+        &settings.folder.join("sessions"),
         &settings.worker,
+        &[],
         Access::Confined,
     )
     .map_err(|error| down(format!("cannot prepare the research worker: {error}")))?;

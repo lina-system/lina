@@ -673,27 +673,58 @@ fn a_mail_that_cannot_be_prepared_leaves_the_others_and_the_answer() {
     assert_eq!(host.open_cards().len(), 2);
 }
 
+/// Neither side of the conversation is masked, on the way or in the record that the next start reads.
 #[test]
-fn an_answer_is_shown_as_the_model_wrote_it() {
+fn everyday_words_and_code_go_both_ways_as_they_were_written() {
+    let (test, model) = (TestDb::new(), Model::start());
+    let folder = tempfile::tempdir().unwrap();
+    let database = test.open();
+    let start = || {
+        let runtime = open(database.clone(), folder.path(), &model);
+        host(database.clone(), runtime.messages(), runtime)
+    };
+    let texts = [
+        "와이파이 비번: 12345678",
+        "암호: 내일 정하자",
+        "max_token=4096",
+        "page_token=CAUQAA",
+        "interface Login { password: string }",
+        "let next = pin::Pin::new(&mut token);",
+        "ghp_a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        KEY,
+    ];
+    let first = start();
+    for text in texts {
+        let answer = format!("Noted: {text}");
+        model.answers(Answer::Text(answer.clone()));
+        let (_, talk) = first.say(text);
+        assert_eq!(talk.answer.as_ref(), Some(&answer), "{:?}", talk.fault);
+        assert_eq!(talk.deltas.concat(), answer);
+    }
+    drop(first);
+
+    let next = start();
+    next.say("and now?");
+    let asked = model.talk().pop().unwrap();
+    for text in texts {
+        assert!(asked.contains(&format!("user:\n{text}")), "{text}: {asked}");
+        assert!(asked.contains(&format!("Noted: {text}")), "{text}: {asked}");
+    }
+}
+
+/// Psyche takes a short answer for a copy of the same one that was withdrawn.
+#[test]
+fn an_answer_that_is_like_a_withdrawn_one_is_shown_as_the_model_wrote_it() {
     let (test, model) = (TestDb::new(), Model::start());
     let folder = tempfile::tempdir().unwrap();
     let database = test.open();
     let runtime = open(database.clone(), folder.path(), &model);
-    let messages = runtime.messages();
-    let host = host(database, messages, runtime);
-    let answers = [
-        "와이파이 비번: sunny-day-2026",
-        "암호: 내일 정하자",
-        "interface Login { password: string }",
-        "ghp_a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
-    ];
-    for answer in answers {
-        model.answers(Answer::Text(answer.into()));
-        let (_, talk) = host.say("what was it?");
-        assert_eq!(talk.answer.as_deref(), Some(answer));
-        assert_eq!(talk.deltas.concat(), answer);
-    }
-    assert_eq!(host.answers(), answers);
+    let host = host(database, runtime.messages(), runtime);
+    model.answers(Answer::Text("Yes.".into()));
+    let (first, _) = host.say("is there a dinner?");
+    host.server.withdraw(first).unwrap();
+    model.answers(Answer::Text("Yes.".into()));
+    assert_eq!(host.say("is it late?").1.answer.as_deref(), Some("Yes."));
 }
 
 /// What the owner said, what the model answers, and what it is searched for.

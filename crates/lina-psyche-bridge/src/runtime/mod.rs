@@ -50,8 +50,6 @@ use calls::{Mails, Question};
 use partial::{Partial, Reader};
 use session::Session;
 
-/// The marks that Psyche leaves where it took something out of an answer.
-const CHANGED: [&str; 3] = [WITHDRAWN, "«redacted", "[REDACTED"];
 /// How long a piece of a reply waits before it is stored, and a stop before it is seen.
 const TICK: Duration = Duration::from_millis(100);
 /// How many exchanges a question beside the conversation sees, and how much of each line.
@@ -180,13 +178,6 @@ fn private_folder(path: &Path) -> Result<PathBuf, Fault> {
 }
 
 impl ModelSettings {
-    /// The key, unless it is only a word that a local model takes for one, such as `none`. Every
-    /// text with that word would lose it.
-    pub fn secret(&self) -> Option<String> {
-        const SHORTEST: usize = 8;
-        Some(self.key.clone()).filter(|key| key.len() >= SHORTEST)
-    }
-
     fn protocol(&self) -> Result<Protocol, Fault> {
         Protocol::parse(&self.protocol)
             .ok_or_else(|| down(format!("the model protocol {} is unknown", self.protocol)))
@@ -224,8 +215,7 @@ impl PsycheRuntime {
             .build()
             .map_err(|error| down(error.to_string()))?;
         let model: Arc<dyn Model> = Arc::new(settings.model.connect()?);
-        let host = PrivateHost::new(model.clone(), settings.model.max_output)
-            .with_hidden(settings.model.secret().into_iter().collect());
+        let host = PrivateHost::new(model.clone(), settings.model.max_output);
         let owner = Owner::new(PRODUCT_ID, "owner", "lina").expect("a valid owner");
         Ok(Self(Arc::new(Inner {
             key: SessionKey {
@@ -733,15 +723,10 @@ impl Inner {
                         };
                         // The reply counts as it ended, also if its last piece was not stored.
                         let _ = write(&mut reader);
-                        // Psyche takes a short answer such as "Yes." for a copy of a withdrawn one,
-                        // and masks what looks like a secret. The owner reads what the model wrote.
+                        // Psyche takes a short answer such as "Yes." for a copy of a withdrawn one.
                         let whole = self.partial.last();
-                        let changed = CHANGED.iter().any(|mark| answer.contains(mark));
-                        return Ok(if changed && !whole.is_empty() {
-                            whole
-                        } else {
-                            answer
-                        });
+                        let is_copy = answer.contains(WITHDRAWN) && !whole.is_empty();
+                        return Ok(if is_copy { whole } else { answer });
                     }
                     EventKind::Failure(_) => {
                         failure = Some(session::gone(&live));

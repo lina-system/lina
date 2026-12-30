@@ -18,7 +18,8 @@ use crate::database::down;
 
 const WAIT: Duration = Duration::from_secs(5);
 
-/// `work` is the folder of the tools and `private` one they must not reach.
+/// `work` is the folder of the tools and `private` one they must not reach. The program may lie in
+/// `work`, where Psyche keeps the tools from changing it.
 pub(super) fn check(program: &Path, work: &Path, private: &Path) -> Result<PathBuf, Fault> {
     // Only the name, because errors must not show where the owner keeps things.
     let named = program.file_name().unwrap_or_default().display();
@@ -33,7 +34,7 @@ pub(super) fn check(program: &Path, work: &Path, private: &Path) -> Result<PathB
             }
             Unbound::NotExecutable => format!("the psyche-worker {named} is not a program"),
             Unbound::Exposed => {
-                format!("the psyche-worker {named} is inside the folder its tools can change")
+                "the folder of the tools lies inside the one with the conversations".into()
             }
             Unbound::Io(error) => format!("cannot check the psyche-worker {named}: {error}"),
         })
@@ -91,7 +92,7 @@ mod tests {
         let write = |path: &Path, version: &str| {
             // Linux refuses to start a program while a process that began meanwhile still has it
             // open for writing, so another one writes it.
-            let script = format!("#!/bin/sh\necho 'psyche-worker/1 {version}' >&2\n");
+            let script = format!("#!/bin/sh\necho 'psyche-worker/2 {version}' >&2\n");
             let mut write = Command::new("/bin/sh");
             write.args(["-c", "printf %s \"$1\" > \"$2\"", "sh", &script]);
             assert!(write.arg(path).status().unwrap().success());
@@ -110,6 +111,13 @@ mod tests {
         let inside = work.join("psyche-worker");
         write(&inside, PSYCHE_VERSION);
         fs::set_permissions(&inside, run).unwrap();
-        assert!(refused(&inside).contains("inside the folder"));
+        write(&program, PSYCHE_VERSION);
+        assert_eq!(check(&inside, &work, &private).unwrap(), inside);
+        let error = check(&program, &private, &path).unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("inside the one with the conversations")
+        );
     }
 }
