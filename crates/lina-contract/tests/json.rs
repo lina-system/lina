@@ -2,7 +2,7 @@
 
 use lina_contract::json::Json;
 
-/// What the parsers of the app API and of the channels gave before they became one.
+/// What both parsers gave before they became one: the one of the app API and the one of `lina-channels`.
 #[test]
 fn edge_cases_keep_their_value_and_output_bytes() {
     let nested = |depth| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
