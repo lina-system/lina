@@ -433,10 +433,10 @@ pub struct Research {
     pub workers: Vec<String>,
     /// What they were asked.
     pub brief: String,
-    /// What they say came of it. It proves nothing by itself.
+    /// What they say came of it, and what could not be reached. It proves nothing by itself.
     pub report: String,
     /// The addresses that they read, from the records and not from the report. It is empty when
-    /// one of them read none.
+    /// none of them read one.
     pub sources: Vec<String>,
 }
 
@@ -458,6 +458,42 @@ impl Reply {
             | Self::Mail { text, .. }
             | Self::Researched { text, .. } => text,
         }
+    }
+
+    pub(crate) fn with_note(mut self, note: &str) -> Self {
+        let (Self::Text(text)
+        | Self::Goal { text, .. }
+        | Self::Mail { text, .. }
+        | Self::Researched { text, .. }) = &mut self;
+        *text = format!("{}\n\n{note}", text.trim_end());
+        self
+    }
+
+    /// Takes these steps out of the plan, with what they send or have a node do.
+    pub(crate) fn leave_out(&mut self, lost: &HashSet<StepId>) {
+        let kept = |step: StepId| !lost.contains(&step);
+        let steps = match self {
+            Self::Text(_) => return,
+            Self::Goal {
+                steps, sends, jobs, ..
+            } => {
+                sends.retain(|send| kept(send.step));
+                jobs.retain(|job| kept(job.step));
+                steps
+            }
+            Self::Mail {
+                steps, sends, jobs, ..
+            } => {
+                sends.retain(|mail| kept(mail.send.step));
+                jobs.retain(|job| kept(job.step));
+                steps
+            }
+            Self::Researched { steps, sends, .. } => {
+                sends.retain(|mail| kept(mail.send.step));
+                steps
+            }
+        };
+        steps.retain(|step| kept(step.id));
     }
 
     /// Every step keeps its number and its place.

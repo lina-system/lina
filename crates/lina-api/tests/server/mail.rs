@@ -109,16 +109,21 @@ fn the_card_shows_the_subject_and_files_and_exactly_they_go_out() {
 }
 
 #[test]
-fn a_subject_or_file_name_that_could_forge_a_header_is_refused() {
+fn a_mail_that_could_forge_a_header_is_left_out_and_the_answer_stays() {
     let (store, script) = (MemoryStore::default(), Script::default());
     let host = Host::start(&store, &script);
     for name in ["a\r\nBcc: rival", "fdp.\u{202e}exe", " "] {
         script.with(|state| state.files = vec![file(name, b"abc")]);
-        assert_eq!(host.say(MAIL).1.fault.as_deref(), Some("refused"), "{name}");
+        let answer = host.say(MAIL).1.answer.unwrap();
+        assert!(
+            answer.contains("a file name of a send is invalid"),
+            "{name}"
+        );
     }
     script.with(|state| state.files.clear());
     let (_, talk) = host.say("mail Hi\rBcc: rival\nbody");
-    assert_eq!(talk.fault.as_deref(), Some("refused"));
+    let answer = talk.answer.unwrap();
+    assert!(answer.starts_with("I need your approval.\n\nNone of the work"));
     assert!(host.open_cards().is_empty());
 }
 

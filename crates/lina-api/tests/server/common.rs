@@ -224,6 +224,30 @@ impl Script {
                 sends: vec![],
                 jobs: vec![],
             }),
+            // One send fits and one is empty. One job waits for the empty one, and one for nothing.
+            "several" => {
+                let send = |step, body: &str| SendDraft {
+                    step,
+                    account: AccountId::new("owner@").unwrap(),
+                    target: TargetId::new("mail").unwrap(),
+                    recipient: RecipientId::new("team").unwrap(),
+                    body: body.into(),
+                };
+                let job = |step, brief: &str| JobDraft {
+                    step,
+                    tool: "demo".into(),
+                    brief: brief.into(),
+                };
+                let mut waits = Step::new(3);
+                waits.after.push(2);
+                Ok(Reply::Goal {
+                    text: "I prepared all of it.".into(),
+                    revises: None,
+                    steps: vec![Step::new(1), Step::new(2), waits, Step::new(4)],
+                    sends: vec![send(1, rest), send(2, " ")],
+                    jobs: vec![job(3, "after the empty one"), job(4, rest)],
+                })
+            }
             // A node writes it and then it is sent.
             "both" => {
                 let mut send = Step::new(2);

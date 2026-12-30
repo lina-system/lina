@@ -170,12 +170,6 @@ fn a_failed_reply_names_its_class_and_a_slow_one_times_out() {
         ("unknown", "outcome_unknown"),
         ("hold", "transient"),
         ("survives", "outcome_unknown"),
-        // Its plan has an empty message, which is refused before it is written.
-        ("send", "refused"),
-        // It names a goal that waits for no plan.
-        ("refuse", "refused"),
-        // Its plan has no step, so nothing could ever show that it is done.
-        ("nothing", "refused"),
     ] {
         let (_, talk) = host.say(text);
         assert_eq!(talk.fault.as_deref(), Some(fault), "{text}");
@@ -183,4 +177,44 @@ fn a_failed_reply_names_its_class_and_a_slow_one_times_out() {
         assert_eq!(host.state(text), "failed");
     }
     assert_eq!(host.say("hello").1.answer.as_deref(), Some("re: hello"));
+}
+
+#[test]
+fn an_answer_stands_when_its_plan_cannot() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = Host::start(&store, &script);
+    for (text, said, why) in [
+        // Its plan has an empty message.
+        (
+            "send",
+            "I need your approval.",
+            "a send does not fit the plan",
+        ),
+        // It names a goal that waits for no plan.
+        (
+            "refuse",
+            "I started on it.",
+            "the goal does not wait for a plan",
+        ),
+        // Its plan has no step, so nothing could ever show that it is done.
+        ("nothing", "I started on it.", "the plan has no steps"),
+    ] {
+        let (_, talk) = host.say(text);
+        let whole = format!("{said}\n\nNone of the work in this reply was started: {why}.");
+        assert_eq!((talk.fault, talk.answer), (None, Some(whole)), "{text}");
+    }
+    let goals = host.client.items("kind=goal").unwrap().body;
+    assert!(goals.get("items").unwrap().list().is_empty());
+    assert!(host.open_cards().is_empty());
+}
+
+#[test]
+fn a_correction_without_a_plan_that_fits_does_not_stop_its_goal() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = Host::start(&store, &script);
+    let (old, _) = host.say("send old words");
+    let talk = host.talk(Uuid::random().unwrap(), "send", Some(old));
+    assert_eq!(talk.fault.as_deref(), Some("refused"));
+    assert_ne!(host.goal().0, "stopped");
+    assert!(host.open_cards().is_empty());
 }

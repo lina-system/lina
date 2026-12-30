@@ -58,15 +58,19 @@ pub fn name(path: &Path) -> impl Display {
         .display()
 }
 
+/// The way to the file may have links. Only its owner may have access to it.
 fn open_private(path: &Path) -> io::Result<File> {
-    let entry = fs::symlink_metadata(path)?;
-    if !entry.is_file() {
+    // Opening a pipe would wait for a writer.
+    if !fs::metadata(path)?.is_file() {
         return Err(io::Error::other("expected a regular token file"));
     }
     let file = File::open(path)?;
-    let meta = file.metadata()?;
-    if (entry.dev(), entry.ino()) != (meta.dev(), meta.ino()) || meta.mode() & 0o7777 != 0o600 {
-        return Err(io::Error::other("expected a private token file (0600)"));
+    // Of the opened file, so it cannot be swapped after the check.
+    let mode = file.metadata()?.mode() & 0o7777;
+    if mode & 0o077 != 0 {
+        return Err(io::Error::other(format!(
+            "expected a private token file, but its permissions {mode:04o} let others use it (use 0600 or 0400)"
+        )));
     }
     Ok(file)
 }
@@ -139,5 +143,30 @@ mod tests {
 
         published.unwrap();
         assert_eq!(collision.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+    }
+
+    #[test]
+    fn a_secret_may_be_read_only_or_behind_a_link_but_never_open_to_others() {
+        let dir = std::env::temp_dir().join(random_token().unwrap());
+        fs::create_dir(&dir).unwrap();
+        let (file, link) = (dir.join("key"), dir.join("link"));
+        fs::write(&file, "test-key\n").unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let read = |mode| {
+            fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+            [&file, &link].map(|path| read_secret(path))
+        };
+        for mode in [0o600, 0o400, 0o700] {
+            assert_eq!(
+                read(mode),
+                ["test-key", "test-key"].map(|key| Ok(key.into()))
+            );
+        }
+        for mode in [0o644, 0o640, 0o604, 0o440, 0o620, 0o601] {
+            for refused in read(mode) {
+                assert!(refused.unwrap_err().contains("private"), "{mode:o}");
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -150,8 +150,9 @@ impl RuntimeBackend for Altered {
             |_| (),
             |research| research.sources.push("https://museum.example/news".into()),
             |research| research.sources.clear(),
-            |research| research.workers.push("child-unknown".into()),
             |research| research.workers.clear(),
+            // One that never began takes nothing from the others.
+            |research| research.workers.push("child-unknown".into()),
         ];
         let proofs = changes.iter().map(|change| {
             let mut work = work.clone();
@@ -172,7 +173,7 @@ impl RuntimeBackend for Altered {
 }
 
 #[test]
-fn a_source_counts_only_when_the_record_of_each_worker_has_a_page() {
+fn a_source_counts_only_when_the_record_of_a_worker_has_it() {
     let place = Place::new();
     place.site.text("museum.example/hours", "Open from nine.");
     let database = place.test.open();
@@ -192,7 +193,8 @@ fn a_source_counts_only_when_the_record_of_each_worker_has_a_page() {
     let proofs = proofs.recv_timeout(Duration::from_secs(20)).unwrap();
     let verified = Evidence::Verified(format!("web_fetch read {OPENS}"));
     assert_eq!(proofs[0], verified);
-    assert_eq!(proofs[1..], [const { Evidence::Missing }; 4]);
+    assert_eq!(proofs[1..4], [const { Evidence::Missing }; 3]);
+    assert_eq!(proofs[4], verified);
 }
 
 #[test]
@@ -305,7 +307,7 @@ fn research_that_was_stopped_can_be_asked_for_again_also_after_a_withdrawal() {
 }
 
 #[test]
-fn a_worker_that_broke_off_is_named_and_leaves_the_goal_open() {
+fn a_worker_that_broke_off_is_named_and_the_others_still_count() {
     let place = Place::new();
     let host = place.host();
     place.site.text("museum.example/hours", "Open from nine.");
@@ -336,7 +338,70 @@ fn a_worker_that_broke_off_is_named_and_leaves_the_goal_open() {
     ] {
         assert_eq!(reply.matches(missing).count(), 1, "{reply}");
     }
-    eventually(|| host.goal() == shown("stuck", 0));
+    assert!(reply.starts_with("At nine.\n\n"), "{reply}");
+    eventually(|| host.goal() == shown("done", 1));
+    judged_with_its_gap(&place);
+}
+
+/// Whoever judges the result is told what is missing from it.
+fn judged_with_its_gap(place: &Place) {
+    let state = place.model.state();
+    let mut calls = state.calls.iter();
+    let judged = calls.find(|call| call.form.as_deref() == Some("judgment"));
+    let asked = &judged.unwrap().messages;
+    for gap in ["https://museum.example/prices: the server", "broke off"] {
+        assert!(asked.contains(gap), "{asked}");
+    }
+}
+
+#[test]
+fn a_worker_that_reads_no_page_takes_nothing_from_the_others() {
+    let place = Place::new();
+    let host = place.host();
+    place.site.text("museum.example/hours", "Open from nine.");
+    let down = "https://shop.example/prices";
+    place.site.page("shop.example/prices", Page::Status(503));
+    {
+        let mut state = place.model.state();
+        let answers = [delegate("the prices"), delegate("the hours")];
+        state.answers.extend(answers);
+        state.answers.push_back(Answer::Text("At nine.".into()));
+        state
+            .worker
+            .extend([fetch(down), Answer::Text("I found nothing.".into())]);
+        state
+            .worker
+            .extend([fetch(OPENS), Answer::Text("At nine.".into())]);
+    }
+    let talk = host.say("when is it open, and for how much?").1;
+    let reply = talk.answer.unwrap();
+    assert!(reply.starts_with("At nine.\n\nPages read on "), "{reply}");
+    let list =
+        format!(":\n- {OPENS}\n\nCould not be reached:\n- {down}: the server answered HTTP 503");
+    assert!(reply.ends_with(&list), "{reply}");
+    eventually(|| host.goal() == shown("done", 1));
+}
+
+#[test]
+fn a_worker_with_another_name_and_role_does_its_research() {
+    let place = Place::new();
+    let host = place.host();
+    place.site.text("museum.example/hours", "Open from nine.");
+    let args = r#"{"name":"조사원 hours","role":"museum expert","task":"the hours","mode":"read_only","tools":["web_fetch"]}"#;
+    {
+        let mut state = place.model.state();
+        let args = Json::parse(args).unwrap();
+        let call = Answer::Tool("Let me look.".into(), "delegate", args);
+        state
+            .answers
+            .extend([call, Answer::Text("At nine.".into())]);
+        state
+            .worker
+            .extend([fetch(OPENS), Answer::Text("At nine.".into())]);
+    }
+    let reply = host.say("when does it open?").1.answer.unwrap();
+    assert!(reply.ends_with(&format!("- {OPENS}")), "{reply}");
+    eventually(|| host.goal() == shown("done", 1));
 }
 
 #[test]
@@ -376,7 +441,7 @@ fn a_judgment_that_is_made_again_sees_nothing_that_was_withdrawn() {
 }
 
 #[test]
-fn a_repeated_task_that_broke_off_still_counts() {
+fn a_repeated_task_that_broke_off_is_still_named() {
     let place = Place::new();
     let host = place.host();
     place.site.text("museum.example/hours", "Open from nine.");
@@ -391,7 +456,8 @@ fn a_repeated_task_that_broke_off_still_counts() {
     let reply = host.say("when is it open?").1.answer.unwrap();
     let missing = "- https://museum.example/prices: the server answered HTTP 404";
     assert!(reply.contains(missing), "{reply}");
-    eventually(|| host.goal() == shown("stuck", 0));
+    eventually(|| host.goal() == shown("done", 1));
+    judged_with_its_gap(&place);
 }
 
 #[test]

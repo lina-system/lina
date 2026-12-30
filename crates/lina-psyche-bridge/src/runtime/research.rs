@@ -42,13 +42,12 @@ pub(super) const TOLD: &str = "\
 You can have the web searched. When an answer needs facts from the web, call delegate with \"mode\": \
 \"read_only\" and \"tools\": [\"web_search\", \"web_fetch\"], and put everything the worker has to know \
 into the task, because it sees nothing of this conversation. Leave out private things that the \
-question does not need. The name is always \"reader\", also for several workers. Any other call is refused. Never call web_search or web_fetch yourself. \
+question does not need. Name every worker \"reader\", because the name stays on record also when the person withdraws the question. \
+A call with another mode or other tools is refused. Never call web_search or web_fetch yourself. \
 The worker cannot read files, run commands or change anything. \
+When a worker or a page fails, go on with the others and answer from what was read. \
 LINA lists below your reply which pages were read, which could not be reached and why. Do not list \
 them yourself, and do not claim that a source is confirmed.";
-/// The name goes into the name of the worker's record, which a withdrawal does not remove. So it
-/// must not say what the question is about.
-const NAME: &str = "reader";
 
 fn is_only_web(tools: &[String]) -> bool {
     !tools.is_empty() && tools.iter().all(|tool| catalog::is_web(tool))
@@ -105,18 +104,15 @@ impl OnlyWeb {
     }
 
     /// Both what the call names and what the worker would really get. A read-only worker could
-    /// otherwise read the files of the owner.
+    /// otherwise read the files of the owner. Its name, its role and the hints about its model
+    /// give it nothing, so they never decide.
     fn is_research(&self, args: &str) -> bool {
         let Some(spec) = WorkerSpec::parse(args) else {
             return false;
         };
         let named = spec.tools.as_deref().is_some_and(is_only_web);
-        let plain = spec.name == NAME
-            && (&spec.role, &spec.folder, &spec.model, &spec.effort)
-                == (&None, &None, &None, &None);
         let given = spec.grant(&self.grant, &self.tools, 0, |_| true, hands::classify);
         spec.mode == Some(WorkerMode::ReadOnly)
-            && plain
             && named
             && given.is_some_and(|grant| is_only_web(&grant.tools))
     }
@@ -279,18 +275,24 @@ impl Reached {
                 .collect::<Vec<_>>()
                 .join("\n\n")
         };
+        if let Some(gaps) = self.gaps() {
+            text.push_str(&format!("\n\n{gaps}"));
+        }
+        text
+    }
+
+    /// What is missing, each source once.
+    fn gaps(&self) -> Option<String> {
         let mut named: Vec<&str> = vec![];
+        let mut text = "Could not be reached:".to_owned();
         for (what, why) in &self.missed {
             if self.has(what) || named.contains(&what.as_str()) {
                 continue;
             }
-            if named.is_empty() {
-                text.push_str("\n\nCould not be reached:");
-            }
             named.push(what);
             text.push_str(&format!("\n- {what}: {why}"));
         }
-        text
+        (!named.is_empty()).then_some(text)
     }
 }
 
@@ -341,9 +343,7 @@ pub(super) fn of_run(
     receipts.reverse();
     let (mut briefs, mut reports, mut workers) = (vec![], vec![], vec![]);
     let mut reached = Reached::default();
-    let mut every_read = true;
     for (receipt, of_worker) in receipts {
-        every_read &= is_done(&receipt) && !of_worker.read.is_empty();
         reached.add(of_worker);
         if !is_done(&receipt) {
             let why = "the worker broke off".to_owned();
@@ -354,11 +354,13 @@ pub(super) fn of_run(
         reports.push(receipt.summary);
     }
     let text = format!("{}\n\n{}", text.trim_end(), reached.told());
+    // Whoever judges the result has to see what is missing from it.
+    reports.extend(reached.gaps());
     let found = Found {
         workers,
         brief: briefs.join("\n\n"),
         report: reports.join("\n\n"),
-        sources: if every_read { reached.urls() } else { vec![] },
+        sources: reached.urls(),
     };
     Ok((text, Some(found)))
 }
@@ -384,8 +386,8 @@ impl Found {
     }
 }
 
-/// Reads the records again. Every worker must have read a page, and every address that the result
-/// names must be among them. The receipt of a receiver already proves a send, and nothing here can
+/// Reads the records again. Every address that the result names must be among the pages that its
+/// workers read. A worker that read none takes nothing from the others. The receipt of a receiver already proves a send, and nothing here can
 /// check what a node did.
 pub(super) fn verify(inner: &Inner, work: &Finished) -> Result<Evidence, Fault> {
     let mut proven = vec![];
@@ -402,11 +404,7 @@ pub(super) fn verify(inner: &Inner, work: &Finished) -> Result<Evidence, Fault> 
                 name: name.clone(),
             };
             let entries = worker_entries(inner, &worker)?;
-            let of_worker = entries.as_ref().map(Reached::of).unwrap_or_default().urls();
-            if of_worker.is_empty() {
-                return Ok(Evidence::Missing);
-            }
-            read.extend(of_worker);
+            read.extend(entries.as_ref().map(Reached::of).unwrap_or_default().urls());
         }
         let holds = |sources: &[String]| {
             !sources.is_empty() && sources.iter().all(|source| read.contains(source))
@@ -497,6 +495,8 @@ mod tests {
             for good in [
                 r#","mode":"read_only","tools":["web_search","web_fetch"]"#,
                 r#","mode":"read_only","tools":["web_fetch"]"#,
+                r#","mode":"read_only","tools":["web_fetch"],"role":"doctor of Mina""#,
+                r#","mode":"read_only","tools":["web_fetch"],"model":"small","effort":"low""#,
             ] {
                 assert_eq!(delegate(good), Some(true), "{good}");
             }
@@ -510,7 +510,7 @@ mod tests {
                 r#","mode":"edit","tools":["web_fetch","write"]"#,
                 r#","tools":["web_fetch"]"#,
                 r#","mode":"read_only","tools":["web_fetch"],"folder":"..""#,
-                r#","mode":"read_only","tools":["web_fetch"],"role":"doctor of Mina""#,
+                r#","mode":"read_only","tools":["web_fetch","read"],"role":"reader""#,
             ] {
                 assert_eq!(delegate(bad), Some(false), "{bad}");
             }
@@ -519,9 +519,14 @@ mod tests {
                 assert_eq!(may(&rules, "child-1", tool, "{}"), Some(web), "{tool}");
             }
         }
-        let named = r#"{"name":"mina","task":"look","mode":"read_only","tools":["web_fetch"]}"#;
         let ours = rules(tools(), folder.to_str().unwrap());
-        assert_eq!(may(&ours, "conversation", "delegate", named), Some(false));
+        for name in ["mina", "조사원", "price check"] {
+            let named = format!(
+                r#"{{"name":"{name}","task":"look","mode":"read_only","tools":["web_fetch"]}}"#
+            );
+            let may = may(&ours, "conversation", "delegate", &named);
+            assert_eq!(may, Some(true), "{name}");
+        }
         // What the worker would get counts too, and here it would get nothing.
         let nothing = rules(vec![delegate_tool()], folder.to_str().unwrap());
         let args = r#"{"name":"reader","task":"look","mode":"read_only","tools":["web_fetch"]}"#;

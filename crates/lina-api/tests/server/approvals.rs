@@ -42,6 +42,54 @@ fn one_approval_sends_once_and_the_receipt_verifies_the_step() {
 }
 
 #[test]
+fn work_in_the_own_space_needs_no_card_and_an_outside_send_needs_exactly_one() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = Host::start(&store, &script);
+    let cards_of_all_kinds = || {
+        let items = host.client.items("kind=todo").unwrap().body;
+        items.get("items").unwrap().list().len()
+    };
+    for own in [
+        "work 치과 예약을 금요일 3시로 옮겨 줘",
+        "work 메모에 라운지 비밀번호는 카드에 있다고 적어 줘",
+        "work add milk to my to-dos",
+        "work rm -rf ./build in the folder I chose",
+        "research https://museum.example/hours It opens at nine.",
+        "says Here is a draft of the mail to the hotel.",
+    ] {
+        let (_, talk) = host.say(own);
+        assert!(talk.fault.is_none() && talk.answer.is_some(), "{own}");
+        assert_eq!(cards_of_all_kinds(), 0, "{own}");
+    }
+    host.say("send 금요일에 도착합니다");
+    assert_eq!(cards_of_all_kinds(), 1);
+    let card = host.open_cards().remove(0);
+    script.with(|state| assert!(state.sends.is_empty(), "it waits for the owner"));
+    assert_eq!(host.answer(&card, "approve").status, 200);
+    script.with(|state| assert_eq!(state.sends.len(), 1));
+    assert!(host.open_cards().is_empty(), "it is asked once");
+}
+
+#[test]
+fn a_part_that_does_not_fit_takes_only_what_waits_for_it() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = Host::start(&store, &script);
+    let answer = host.say("several the guide").1.answer.unwrap();
+    assert!(answer.starts_with("I prepared all of it.\n\nA part of the work"));
+    assert!(answer.contains("a send does not fit the plan"), "{answer}");
+    // The good send and the job that waits for nothing.
+    assert_eq!(host.goal().2, Json::Int(2));
+    let card = host.open_cards().remove(0);
+    assert!(host.open_cards().len() == 1);
+    assert_eq!(host.answer(&card, "approve").status, 200);
+    script.with(|state| assert_eq!(state.sends[0].body, "the guide"));
+    drop(host);
+    let host = Host::start(&store, &script);
+    assert_eq!(host.answers(), [answer], "the journal has what was shown");
+    assert_eq!(host.goal().2, Json::Int(2));
+}
+
+#[test]
 fn nothing_is_sent_for_a_rejected_corrected_or_unverified_request() {
     let (store, script) = (MemoryStore::default(), Script::default());
     let host = Host::start(&store, &script);
