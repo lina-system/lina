@@ -79,6 +79,8 @@ When an answer needs facts from the web, the agent gives the question to a worke
   record of the worker's calls, not from what the worker says.
 - The research is a goal with one step. It is done when every named page is in that record and the result fits the
   request. Without a page that was read it stays open.
+- A mail is prepared before the research of the same reply. For a mail with what the web says, ask for the research first
+  and for the mail in your next message.
 - `/stop` ends the worker with the reply. A worker has five minutes, and a reply with everything in it ten.
 - When you withdraw the message or exclude a room that the reply had read, what the worker was asked and found goes too.
   Psyche keeps hiding exact copies of it in this conversation, so a page with the same text does not count as read again.
