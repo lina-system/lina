@@ -309,12 +309,12 @@ fn sends_after_a_takeover(cut: Cut, answer: &str) -> (usize, Vec<String>) {
 fn a_core_that_lost_its_connection_during_an_approval_sends_nothing() {
     let (sends, events) = sends_after_a_takeover(Cut::BeforeCommit, "reject");
     assert_eq!((sends, events), (0, vec!["rejected".into()]));
-    let (sends, events) = sends_after_a_takeover(Cut::AfterCommit, "approve");
-    assert_eq!(sends, 1);
-    assert_eq!(
-        events,
-        ["approved", "approved", "not_sent", "sent", "unknown"]
-    );
+    for cut in [Cut::AfterCommit, Cut::AfterAnswer] {
+        let (sends, events) = sends_after_a_takeover(cut, "approve");
+        assert_eq!(sends, 1);
+        let once = ["approved", "approved", "not_sent", "sent", "unknown"];
+        assert_eq!(events, once);
+    }
 }
 
 #[test]

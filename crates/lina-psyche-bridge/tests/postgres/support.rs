@@ -143,6 +143,8 @@ pub enum Cut {
     BeforeCommit,
     /// PostgreSQL commits, and its answer is lost.
     AfterCommit,
+    /// PostgreSQL commits, and the connection ends right after its answer.
+    AfterAnswer,
 }
 
 type Armed = Arc<Mutex<Option<(&'static str, Cut)>>>;
@@ -224,7 +226,7 @@ fn pass(mut client: TcpStream, mut server: TcpStream, armed: &Armed, news: &News
                 *state = None;
                 drop(state);
                 let _shut = answers.lock().unwrap();
-                if cut == Cut::AfterCommit {
+                if cut != Cut::BeforeCommit {
                     server.write_all(&buffer[..size]).unwrap();
                     // PostgreSQL ends the session once it has done the commit before it.
                     server.write_all(b"X\0\0\0\x04").unwrap();
@@ -234,7 +236,9 @@ fn pass(mut client: TcpStream, mut server: TcpStream, armed: &Armed, news: &News
                 }
                 let held = news.0.lock().unwrap();
                 drop(news.1.wait_while(held, |held| *held).unwrap());
-                client.shutdown(Shutdown::Both).unwrap();
+                if cut != Cut::AfterAnswer {
+                    client.shutdown(Shutdown::Both).unwrap();
+                }
                 return;
             }
             sent.clear();

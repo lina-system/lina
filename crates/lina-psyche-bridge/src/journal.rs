@@ -129,6 +129,12 @@ fn lost() -> Fault {
     )
 }
 
+/// Another core may have taken over since, found that nothing went out and offered the send again.
+/// Even if the approval was stored, only a core that reads the journal can know whether to go on.
+fn taken_over() -> Fault {
+    down("the connection to PostgreSQL ended while the approval was stored; nothing was sent")
+}
+
 impl StoreBackend for JournalStore {
     fn is_withdrawn(&mut self, request: Uuid) -> Result<bool, Fault> {
         let state = self.writer.database.register(&request_source(request))?;
@@ -169,6 +175,10 @@ impl StoreBackend for JournalStore {
             });
             let failure = match result {
                 Ok(true) => {
+                    if entry.starts_send() && !self.writer.confirm() {
+                        self.next = None;
+                        return Err(taken_over());
+                    }
                     self.next = next.checked_add(1);
                     return Ok(Appended::New);
                 }
@@ -193,13 +203,7 @@ impl StoreBackend for JournalStore {
                 Failure::Unsure => {
                     self.next = None;
                     if entry.starts_send() {
-                        // Another core may have taken over since, found that nothing went out and
-                        // offered the send again. Even if this was stored, only a core that reads
-                        // the journal can know whether it may go on.
-                        return Err(down(
-                            "the connection to PostgreSQL ended while the approval was stored; \
-                             nothing was sent",
-                        ));
+                        return Err(taken_over());
                     }
                     self.settle(&written)
                 }

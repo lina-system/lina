@@ -253,3 +253,40 @@ fn a_store_that_lost_its_lock_shows_and_changes_nothing_until_it_has_read_again(
     first.store_batch(next, now()).unwrap();
     assert_eq!(bodies(&first), ["edited", "four", "two"]);
 }
+
+#[test]
+fn a_store_that_lost_its_lock_withdraws_nothing_behind_the_other() {
+    let test = TestDb::new();
+    let mut first = MessageStore::open(test.open()).unwrap();
+    let one = message("a", 1, None, "one");
+    first.ingest(vec![one.clone()], now()).unwrap();
+    test.end_writers();
+    let second = MessageStore::open(test.open()).unwrap();
+    assert!(first.withdraw(&one.uid()).is_err());
+    assert_eq!(bodies(&second), ["one"]);
+    assert_eq!(test.owner().count("product_lina_channels.originals"), 1);
+    drop(second);
+    first.withdraw(&one.uid()).unwrap();
+    assert_eq!(bodies(&first), Vec::<String>::new());
+}
+
+#[test]
+fn a_message_that_is_withdrawn_before_a_second_try_counts_once() {
+    let test = TestDb::new();
+    let (database, cutter) = test.open_through_cutter();
+    let mut first = MessageStore::open(database).unwrap();
+    let one = message("a", 1, None, "one");
+    cutter.hold_news(true);
+    cutter.arm("product_lina_channels.originals", Cut::BeforeCommit);
+    let uid = one.uid();
+    let report = std::thread::scope(|scope| {
+        let write = scope.spawn(move || first.ingest(vec![one], now()));
+        crate::common::eventually(|| !cutter.is_armed());
+        let mut second = MessageStore::open(test.open()).unwrap();
+        second.withdraw(&uid).unwrap();
+        drop(second);
+        cutter.hold_news(false);
+        write.join().unwrap().unwrap()
+    });
+    assert_eq!((report.stored, report.excluded), (0, 1));
+}

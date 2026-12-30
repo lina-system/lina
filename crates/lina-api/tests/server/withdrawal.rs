@@ -178,6 +178,29 @@ fn the_sends_of_two_withdrawn_plans_of_one_goal_still_replay() {
 }
 
 #[test]
+fn a_request_that_is_withdrawn_while_the_core_starts_is_not_looked_for() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    script.with(|state| state.send_results = [Err(fault(FaultKind::OutcomeUnknown))].into());
+    let host = Host::start(&store, &script);
+    let (request, _) = host.say("send the salary");
+    approve(&host);
+    drop(host);
+    script.with(|state| {
+        state.start_shut = true;
+        state.finding = Some(Finding::NotAccepted);
+        state.finds = 0;
+    });
+    let host = Host::open(store.clone(), &script, lina_api::Config::default());
+    // The core has read its journal before it starts the runtime.
+    script.until(|state| state.starts == 2);
+    store.withdraw(request);
+    script.with(|state| state.start_shut = false);
+    eventually(|| host.get("/health/ready").status == 200);
+    assert_eq!(host.open_cards().len(), 1);
+    script.with(|state| assert_eq!((state.finds, state.sends.len()), (0, 1)));
+}
+
+#[test]
 fn a_running_core_stops_looking_for_a_send_once_its_request_is_withdrawn() {
     let (store, script) = (MemoryStore::default(), Script::default());
     let config = lina_api::Config {

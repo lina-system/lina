@@ -97,6 +97,13 @@ impl Writer {
         Ok(())
     }
 
+    /// Asks PostgreSQL whether the connection, and so the lock, is still there. An answer to an
+    /// earlier statement can arrive after the connection has ended.
+    pub(crate) fn confirm(&mut self) -> bool {
+        self.run(IsolationLevel::ReadCommitted, async |_| Ok(()))
+            .is_ok()
+    }
+
     /// Runs `work` in one transaction that sees only the rows of LINA's seat.
     pub(crate) fn run<T>(
         &mut self,

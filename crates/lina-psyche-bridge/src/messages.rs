@@ -69,6 +69,11 @@ impl MessageStore {
     /// Removes a message for good. It is not stored again when it is collected again.
     pub fn withdraw(&mut self, message: &MessageUid) -> Result<(), Fault> {
         let state = self.0.get_mut();
+        state.ready()?;
+        if !state.writer.confirm() {
+            // Another LINA that took over would go on showing it.
+            state.ready()?;
+        }
         // Whatever comes of it, what is shown may still have the message.
         state.current = false;
         state.writer.database.withdraw(&message_source(message))?;
@@ -175,8 +180,8 @@ impl State {
                 self.read()?;
             }
             let (changes, report) = self.shown.changes(messages.clone());
-            // What a lost commit stored is no duplicate for the caller.
-            let report = first.take().unwrap_or(report);
+            // What a lost commit stored is no duplicate for the caller, unless it was withdrawn since.
+            let report = first.take().filter(|_| gone.is_empty()).unwrap_or(report);
             let done = self.writer.run(IsolationLevel::ReadCommitted, async |tx| {
                 for message in &changes {
                     store_message(tx, seat, message, received_at).await?;

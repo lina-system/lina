@@ -1560,26 +1560,19 @@ impl Engine {
                 continue;
             }
             let send = core.approved(card);
-            let mut withdrawn = core.is_withdrawn(card);
-            let mut result = None;
-            if let Ok(false) = withdrawn {
-                drop(core);
-                result = self.look_up(&send);
-                core = self.core();
-                if core.closing || core.phase != Phase::Ready || !open(&core.cards[card]) {
-                    continue;
-                }
-                withdrawn = core.is_withdrawn(card);
+            let result;
+            (core, result) = self.look_up(core, card, &send);
+            if core.closing || core.phase != Phase::Ready {
+                continue;
             }
-            if let Ok(true) = withdrawn {
-                // As after a restart, only the owner can tell now.
-                core.cards[card].withdrawn = true;
+            if core.cards[card].withdrawn {
                 let _ = core.record_card(card, Entry::OutcomeAsked { at: now() });
                 self.changed.notify_all();
                 continue;
             }
-            // Without an answer from the store it is looked for again later.
-            result = result.filter(|_| withdrawn.is_ok());
+            if !open(&core.cards[card]) {
+                continue;
+            }
             let limit = core.config.lookup_limit.as_millis() as u64;
             // A failure is kept in the phase, which every reader sees.
             let _ = match result {
@@ -1597,8 +1590,31 @@ impl Engine {
         }
     }
 
-    /// `None` when the receiver's record does not tell. It stays unknown, which blocks a repeat.
-    fn look_up(&self, send: &ApprovedSend) -> Option<SendResult> {
+    /// Looks for a send without holding the core. `None` when the receiver's record does not tell.
+    /// It stays unknown, which blocks a repeat. A card whose request was withdrawn meanwhile is
+    /// marked so, and then only the owner can tell, as after a restart.
+    fn look_up<'a>(
+        &'a self,
+        mut core: MutexGuard<'a, Core>,
+        card: usize,
+        send: &ApprovedSend,
+    ) -> (MutexGuard<'a, Core>, Option<SendResult>) {
+        let mut result = None;
+        let mut withdrawn = core.is_withdrawn(card);
+        if let Ok(false) = withdrawn {
+            drop(core);
+            result = self.find(send);
+            core = self.core();
+            withdrawn = core.is_withdrawn(card);
+        }
+        if let Ok(true) = withdrawn {
+            core.cards[card].withdrawn = true;
+        }
+        // Without an answer from the store it is looked for again later.
+        (core, result.filter(|_| matches!(withdrawn, Ok(false))))
+    }
+
+    fn find(&self, send: &ApprovedSend) -> Option<SendResult> {
         match guarded(|| self.runtime.find(send)) {
             Ok(permit::Finding::Accepted) => Some(SendResult::Accepted(
                 "found in the receiver's record".into(),
@@ -1741,19 +1757,16 @@ impl Engine {
             {
                 continue;
             }
-            if core.cards[card].withdrawn {
-                // Nothing is left to compare the receiver's record with, so only the owner can tell.
-                if core.cards[card].lookup == Lookup::Going {
-                    core.record_card(card, Entry::OutcomeAsked { at: now() })?;
-                }
-                continue;
+            let mut result = None;
+            if !core.cards[card].withdrawn {
+                let send = core.approved(card);
+                (core, result) = self.look_up(core, card, &send);
             }
-            let send = core.approved(card);
-            drop(core);
-            let result = self.look_up(&send);
-            core = self.core();
             if let Some(result) = result {
                 core.record_send(card, result)?;
+            } else if core.cards[card].withdrawn && core.cards[card].lookup == Lookup::Going {
+                // Nothing is left to compare the receiver's record with, so only the owner can tell.
+                core.record_card(card, Entry::OutcomeAsked { at: now() })?;
             }
         }
         // Written down, so that every later start stops them at the same place in the journal.
