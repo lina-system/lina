@@ -1414,76 +1414,71 @@ fn check(core: &Core, turn: usize, mut reply: Reply) -> Result<Reply, &'static s
     if reply.text().trim().is_empty() {
         return Err("the reply is empty");
     }
-    let why = leave_out(&mut reply);
-    let kept = match check_plan(core, turn, &reply) {
-        Ok(()) => reply,
+    let left_out = leave_out(&mut reply);
+    let list = left_out.join("\n- ");
+    match check_plan(core, turn, &reply) {
+        Ok(()) if left_out.is_empty() => Ok(reply),
+        Ok(()) => Ok(reply.with_note(&format!(
+            "This part of the work was left out, and the rest goes on:\n- {list}"
+        ))),
         // A plain answer to a correction would stop the goal, which waits for a plan instead.
-        Err(wrong) if core.corrected_by(turn).is_some() => return Err(why.unwrap_or(wrong)),
+        Err(wrong) if core.corrected_by(turn).is_some() => Err(wrong),
         Err(wrong) => {
-            let why = why.unwrap_or(wrong);
-            return Ok(Reply::Text(format!(
-                "{}\n\nNone of the work in this reply was started: {why}.",
-                reply.text().trim_end()
-            )));
+            let why = if left_out.is_empty() { wrong } else { &list };
+            let note = format!("None of the work in this reply was started:\n- {why}");
+            Ok(Reply::Text(reply.text().to_owned()).with_note(&note))
         }
-    };
-    Ok(match why {
-        None => kept,
-        Some(why) => kept.with_note(&format!(
-            "A part of the work in this reply was left out: {why}. The rest goes on."
-        )),
-    })
+    }
 }
 
 /// Takes out each send and job that does not fit, with the steps that wait for it. One whose step
-/// already belongs to something else goes alone. Returns what was wrong with the first one.
-fn leave_out(reply: &mut Reply) -> Option<&'static str> {
-    let plan = reply.clone().into_plan()?;
-    let mut wrong = None;
+/// already belongs to something else goes alone. Returns a line for the owner about each of them.
+fn leave_out(reply: &mut Reply) -> Vec<String> {
+    const TAKEN: &str = "its step belongs to something else";
+    const EMPTY: &str = "it is empty or has no step of its own";
+    const WAITS: &str = "it waits for something that was left out";
+    let Some(plan) = reply.clone().into_plan() else {
+        return vec![];
+    };
     let mut lost = HashSet::new();
     let mut taken: HashSet<StepId> = plan.research.iter().map(|one| one.step).collect();
-    let (mut second_sends, mut second_jobs) = (HashSet::new(), HashSet::new());
     let fits = |id: StepId| {
         plan.steps
             .iter()
             .any(|step| step.id == id && step.outputs.is_empty() && step.kind == StepKind::Worker)
     };
+    let (mut sends, mut jobs) = (HashMap::new(), HashMap::new());
+    let (mut second_sends, mut second_jobs) = (HashSet::new(), HashSet::new());
     for (index, send) in plan.sends.iter().enumerate() {
-        if !taken.insert(send.send.step) {
-            second_sends.insert(index);
-            wrong.get_or_insert("a send does not fit the plan");
-            continue;
-        }
+        let step = send.send.step;
         let named = |file: &MailFile| {
             let (name, mime) = (&file.name, &file.mime);
             !name.trim().is_empty() && !mime.trim().is_empty() && is_line(name) && is_line(mime)
         };
-        let why = if !fits(send.send.step) || send.send.body.trim().is_empty() {
-            "a send does not fit the plan"
+        if !taken.insert(step) {
+            second_sends.insert(index);
+            sends.insert(index, TAKEN);
+        } else if !fits(step) || send.send.body.trim().is_empty() {
+            lost.insert(step);
+            sends.insert(index, EMPTY);
         } else if !is_line(&send.subject) || !send.attachments.iter().all(named) {
-            "the subject or a file name of a send is invalid"
-        } else {
-            continue;
-        };
-        lost.insert(send.send.step);
-        wrong.get_or_insert(why);
+            lost.insert(step);
+            sends.insert(index, "its subject or the name of a file is invalid");
+        }
     }
     for (index, job) in plan.jobs.iter().enumerate() {
         if !taken.insert(job.step) {
             second_jobs.insert(index);
-            wrong.get_or_insert("a job does not fit the plan");
-            continue;
-        }
-        if !fits(job.step)
+            jobs.insert(index, TAKEN);
+        } else if !fits(job.step)
             || job.brief.trim().is_empty()
             || job.tool.trim().is_empty()
             || job.tool.contains(char::is_control)
         {
             lost.insert(job.step);
-            wrong.get_or_insert("a job does not fit the plan");
+            jobs.insert(index, EMPTY);
         }
     }
-    wrong?;
     loop {
         let waits = |step: &&Step| {
             let when = step.when.iter().map(|condition| condition.step);
@@ -1502,8 +1497,48 @@ fn leave_out(reply: &mut Reply) -> Option<&'static str> {
         }
         lost.extend(more);
     }
+    let mut lines = vec![];
+    for (index, mail) in plan.sends.iter().enumerate() {
+        let waits = lost.contains(&mail.send.step).then_some(WAITS);
+        if let Some(why) = sends.get(&index).copied().or(waits) {
+            let about = [&mail.subject, &mail.send.body];
+            let about = about.into_iter().find(|text| !text.trim().is_empty());
+            let to = brief(mail.send.recipient.as_str());
+            lines.push(format!("a message to {to}{}: {why}", quoted(about)));
+        }
+    }
+    for (index, job) in plan.jobs.iter().enumerate() {
+        let waits = lost.contains(&job.step).then_some(WAITS);
+        if let Some(why) = jobs.get(&index).copied().or(waits) {
+            let about = Some(&job.brief).filter(|text| !text.trim().is_empty());
+            lines.push(format!("a job{}: {why}", quoted(about)));
+        }
+    }
+    for step in &plan.steps {
+        if lost.contains(&step.id) && !taken.contains(&step.id) {
+            lines.push(format!("step {}: {WAITS}", step.id));
+        }
+    }
     reply.leave_out(&lost, &second_sends, &second_jobs);
-    wrong
+    lines
+}
+
+fn quoted(about: Option<&String>) -> String {
+    about.map_or_else(String::new, |text| {
+        format!(" (\u{201c}{}\u{201d})", brief(text))
+    })
+}
+
+/// The start of a text in one line, without anything that [`is_line`] refuses.
+fn brief(text: &str) -> String {
+    const MOST: usize = 80;
+    let plain = text.replace(|c: char| !is_line(c.encode_utf8(&mut [0; 4])), " ");
+    let mut line = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    if let Some((end, _)) = line.char_indices().nth(MOST) {
+        line.truncate(end);
+        line.push('…');
+    }
+    line
 }
 
 /// Whether the domains take the plan as a whole.

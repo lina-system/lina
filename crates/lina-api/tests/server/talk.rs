@@ -188,7 +188,7 @@ fn an_answer_stands_when_its_plan_cannot() {
         (
             "send",
             "I need your approval.",
-            "a send does not fit the plan",
+            "a message to team: it is empty or has no step of its own",
         ),
         // It names a goal that waits for no plan.
         (
@@ -200,7 +200,7 @@ fn an_answer_stands_when_its_plan_cannot() {
         ("nothing", "I started on it.", "the plan has no steps"),
     ] {
         let (_, talk) = host.say(text);
-        let whole = format!("{said}\n\nNone of the work in this reply was started: {why}.");
+        let whole = format!("{said}\n\nNone of the work in this reply was started:\n- {why}");
         assert_eq!((talk.fault, talk.answer), (None, Some(whole)), "{text}");
     }
     let goals = host.client.items("kind=goal").unwrap().body;

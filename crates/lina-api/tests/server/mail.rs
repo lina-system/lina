@@ -116,14 +116,14 @@ fn a_mail_that_could_forge_a_header_is_left_out_and_the_answer_stays() {
         script.with(|state| state.files = vec![file(name, b"abc")]);
         let answer = host.say(MAIL).1.answer.unwrap();
         assert!(
-            answer.contains("a file name of a send is invalid"),
+            answer.contains("a message to team (“The guide”): its subject or the name"),
             "{name}"
         );
     }
     script.with(|state| state.files.clear());
     let (_, talk) = host.say("mail Hi\rBcc: rival\nbody");
     let answer = talk.answer.unwrap();
-    assert!(answer.starts_with("I need your approval.\n\nNone of the work"));
+    assert!(answer.starts_with("I need your approval.\n\nNone of the work in this reply was started:\n- a message to team (“Hi Bcc: rival”): "));
     assert!(host.open_cards().is_empty());
 }
 

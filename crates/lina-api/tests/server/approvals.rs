@@ -75,8 +75,11 @@ fn a_part_that_does_not_fit_takes_only_what_waits_for_it() {
     let (store, script) = (MemoryStore::default(), Script::default());
     let host = Host::start(&store, &script);
     let answer = host.say("several the guide").1.answer.unwrap();
-    assert!(answer.starts_with("I prepared all of it.\n\nA part of the work"));
-    assert!(answer.contains("a send does not fit the plan"), "{answer}");
+    let whole = "I prepared all of it.\n\n\
+        This part of the work was left out, and the rest goes on:\n\
+        - a message to team: it is empty or has no step of its own\n\
+        - a job (“after the empty one”): it waits for something that was left out";
+    assert_eq!(answer, whole);
     // The good send and the job that waits for nothing.
     assert_eq!(host.goal().2, Json::Int(2));
     let card = host.open_cards().remove(0);
@@ -94,7 +97,11 @@ fn a_send_for_a_step_that_is_taken_goes_alone() {
     let (store, script) = (MemoryStore::default(), Script::default());
     let host = Host::start(&store, &script);
     let answer = host.say("claims the guide").1.answer.unwrap();
-    assert!(answer.contains("A part of the work"), "{answer}");
+    for stray in ["a stray", "a second"] {
+        let line = format!("- a message to team (“{stray}”): its step belongs to something else");
+        assert!(answer.contains(&line), "{answer}");
+    }
+    assert!(!answer.contains("the guide"), "{answer}");
     assert_eq!(
         host.goal().2,
         Json::Int(2),
