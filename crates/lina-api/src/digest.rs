@@ -2,6 +2,8 @@
 //! SHA-256 binds an approval to the text that goes out. SHA-1 is only the
 //! WebSocket handshake of RFC 6455 and protects nothing.
 
+pub(crate) use lina_contract::hex::{hex, unhex};
+
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
     0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -36,19 +38,6 @@ fn blocks(data: &[u8]) -> Vec<[u32; 16]> {
             })
         })
         .collect()
-}
-
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-pub(crate) fn unhex(text: &str) -> Option<[u8; 32]> {
-    let digit = |byte: u8| (byte as char).to_digit(16);
-    let pairs = text.as_bytes().as_chunks::<2>();
-    let bytes: Option<Vec<u8>> = (pairs.0.iter())
-        .map(|[high, low]| Some((digit(*high)? * 16 + digit(*low)?) as u8))
-        .collect();
-    bytes?.try_into().ok().filter(|_| pairs.1.is_empty())
 }
 
 pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {

@@ -5,11 +5,11 @@ use std::io::{self, BufRead, Read};
 use std::time::SystemTime;
 
 use crate::exclusion::ChannelExclusionPolicy;
-use crate::json::Json;
 use crate::message::{
     Attachment, Author, AuthorId, ChannelMessage, MessageDraft, NativeId, RoomId, RoomKey, SourceId,
 };
 use crate::sdk::{ChannelPass, ItemCount};
+use lina_contract::json::Json;
 
 pub const MAX_LINE_BYTES: usize = 1024 * 1024;
 pub const MAX_BATCH_BYTES: usize = 64 * 1024 * 1024;

@@ -3,7 +3,7 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, Read};
 
-use crate::digest::sha256;
+use crate::digest::{hex, sha256};
 
 /// A UUID in the notation of `contracts/openapi/`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -90,5 +90,5 @@ pub(crate) fn random(bytes: &mut [u8]) -> io::Result<()> {
 pub fn random_token() -> io::Result<String> {
     let mut bytes = [0; 32];
     random(&mut bytes)?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(hex(&bytes))
 }

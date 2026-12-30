@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 lina-capture = { path = "../lina-capture" }
 lina-channels = { path = "../lina-channels" }
+lina-contract = { path = "../lina-contract" }
 lina-goals = { path = "../lina-goals" }
 lina-identity = { path = "../lina-identity" }
 lina-permissions = { path = "../lina-permissions" }

@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 
 use lina_api::backend::*;
+use lina_contract::hex::{hex, unhex};
 use serde_json::{Map, Value, json};
 
 /// Why an entry cannot be read. It names a field and quotes nothing.
@@ -38,21 +39,6 @@ pub(crate) fn placed(stored: i64) -> Result<u64, Unreadable> {
         i64::MAX => Ok(LogKey::END),
         number => u64::try_from(number).map_err(|_| "a negative place"),
     }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-fn unhex(text: &str) -> Option<[u8; 32]> {
-    let mut bytes = [0; 32];
-    if text.len() != 64 || !text.is_ascii() {
-        return None;
-    }
-    for (index, byte) in bytes.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&text[2 * index..][..2], 16).ok()?;
-    }
-    Some(bytes)
 }
 
 /// One row of the ledger of sends.
