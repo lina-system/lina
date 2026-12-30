@@ -19,16 +19,19 @@ pub(super) fn lines(
     whole: impl Fn(RunId) -> bool,
     lost: impl Fn(&str) -> bool,
 ) -> Vec<SourceRef> {
-    let mut gone: HashMap<&str, RunId> = HashMap::new();
+    let mut gone: HashMap<&str, Option<RunId>> = HashMap::new();
+    // The mark of a withdrawal has the number of the next run when none is going on.
+    let mut begun = None;
     let mut seen = HashSet::new();
     let mut found = vec![];
     for item in &entries.items {
         let parts = match &item.event {
             Entry::Withdrawn { source } => {
-                gone.entry(&source.id).or_insert(item.run);
+                gone.entry(&source.id).or_insert(begun);
                 continue;
             }
             Entry::Note(name, note) if name == notes::NAME => {
+                begun = Some(item.run);
                 let from = note.from.iter().map(|from| from.id.as_str());
                 seen.extend(from.filter(|id| lost(id)));
                 // The others fall with their own source.
@@ -38,7 +41,7 @@ pub(super) fn lines(
             _ => continue,
         };
         // A run that goes on after the withdrawal can still have the source in mind.
-        let in_mind = |id: &&str| gone.get(id).is_none_or(|run| item.run <= *run);
+        let in_mind = |id: &&str| gone.get(id).is_none_or(|run| *run == Some(item.run));
         if !seen.iter().any(in_mind) && !whole(item.run) {
             continue;
         }

@@ -22,6 +22,7 @@ use tokio::time::timeout;
 
 use super::Inner;
 use super::notes::{self, Notes};
+use super::partial::Longest;
 use crate::database::{REPORT, SHOWN, down, request_source};
 use lina_channels::sdk::ChannelStore;
 
@@ -258,8 +259,12 @@ impl Session {
             });
 
         let files = sessions(inner);
-        let limits = (opening.max_output, settings.model.max_output);
-        let copied = inner.partial.copying(inner.model.clone(), limits);
+        let longest = Longest {
+            first: opening.max_output,
+            now: settings.model.max_output,
+            context: settings.model.context,
+        };
+        let copied = inner.partial.copying(inner.model.clone(), longest);
         let mut parts = Parts::new(copied, hands::gate(), move |key| {
             match files.resume(key) {
                 Err(error) if error.kind() == ErrorKind::NotFound => files.create(key),
@@ -268,10 +273,9 @@ impl Session {
             .map_err(|error| StoreError::Unsure(error.to_string()))
         });
         // The owner must not see the text of a summary in the reply.
-        parts.summary_model = Some(SummaryModel::new(
-            settings.model.name.clone(),
-            inner.model.clone(),
-        ));
+        let mut summary = SummaryModel::new(settings.model.name.clone(), inner.model.clone());
+        summary.profile.max_output = Some(settings.model.max_output);
+        parts.summary_model = Some(summary);
         parts.private_model = Some(inner.model.clone());
         parts.context_window = settings.model.context;
         parts.hidden = settings.model.secret().into_iter().collect();

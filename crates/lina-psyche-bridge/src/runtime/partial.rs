@@ -33,13 +33,12 @@ impl Partial {
         self.0.lock().expect("partial text").text.clone()
     }
 
-    /// `limits` are the longest answer that the conversation began with, and the one it has now.
-    pub fn copying(&self, model: Arc<dyn Model>, limits: (u32, u32)) -> Arc<dyn Model> {
+    pub fn copying(&self, model: Arc<dyn Model>, longest: Longest) -> Arc<dyn Model> {
         let text = self.clone();
         Arc::new(Copying {
             model,
             text,
-            limits,
+            longest,
         })
     }
 
@@ -87,23 +86,44 @@ impl Reader {
     }
 }
 
+/// The longest answer in tokens. A conversation keeps the number it began with.
+pub(super) struct Longest {
+    pub first: u32,
+    pub now: u32,
+    /// What the model takes in all, with the question.
+    pub context: Option<u64>,
+}
+
 struct Copying {
     model: Arc<dyn Model>,
     text: Partial,
-    limits: (u32, u32),
+    longest: Longest,
 }
 
 impl Copying {
-    fn limited(&self, request: &Request) -> Request {
-        let (first, now) = self.limits;
-        let mut request = request.clone();
-        // Any other number was made to fit into what the model takes in all.
-        request.max_output = if request.max_output == first {
-            now
-        } else {
-            request.max_output.min(now)
-        };
-        request
+    fn limited(&self, request: &Request) -> Result<Request, ModelError> {
+        /// Kept free because the size of the question is an estimate.
+        const MARGIN: u64 = 4_096;
+        let Longest {
+            first,
+            now,
+            context,
+        } = self.longest;
+        let mut limited = request.clone();
+        limited.max_output = now;
+        if request.max_output < first {
+            // Psyche made it fit.
+            limited.max_output = now.min(request.max_output);
+        } else if let Some(context) = context.filter(|_| now > first) {
+            // Psyche only knows that the first number fits.
+            let asked = self.model.wire(request)?.bytes.len() as u64 / 3;
+            let room = context.saturating_sub(asked + MARGIN);
+            // Few different numbers, because each new one costs the provider's cache.
+            while limited.max_output > first && u64::from(limited.max_output) > room {
+                limited.max_output = (limited.max_output / 2).max(first);
+            }
+        }
+        Ok(limited)
     }
 }
 
@@ -126,11 +146,11 @@ impl Answering for Copied<'_> {
 
 impl Model for Copying {
     fn wire(&self, request: &Request) -> Result<Wire, ModelError> {
-        self.model.wire(&self.limited(request))
+        self.model.wire(&self.limited(request)?)
     }
 
     fn wire_after(&self, request: &Request, prior: Option<&Receipt>) -> Result<Wire, ModelError> {
-        self.model.wire_after(&self.limited(request), prior)
+        self.model.wire_after(&self.limited(request)?, prior)
     }
 
     fn diagnostic(&self, error: &ModelError) -> Option<Diagnostic> {

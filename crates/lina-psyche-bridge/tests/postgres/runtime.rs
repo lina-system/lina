@@ -24,7 +24,7 @@ use crate::support::{Cut, Cutter, TestDb};
 const TOKEN: &str = "runtime-test-token";
 
 fn open(database: Arc<Database>, folder: &Path, model: &Model) -> PsycheRuntime {
-    open_with(database, folder, model, None, 1_000)
+    open_with(database, folder, model, None, (1_000, None))
 }
 
 fn open_with(
@@ -32,7 +32,7 @@ fn open_with(
     folder: &Path,
     model: &Model,
     mail: Option<&str>,
-    max_output: u32,
+    (max_output, context): (u32, Option<u64>),
 ) -> PsycheRuntime {
     let worker = folder.join("psyche-worker");
     model::worker(&worker, PSYCHE_VERSION);
@@ -46,7 +46,7 @@ fn open_with(
             key: KEY.into(),
             effort: "none".into(),
             max_output,
-            context: None,
+            context,
         },
         mail: mail.map(|sender| AccountId::new(sender).unwrap()),
         secrets: Secrets::default(),
@@ -245,7 +245,7 @@ fn a_withdrawn_message_takes_its_reply_out_of_the_conversation() {
     let folder = tempfile::tempdir().unwrap();
     let database = test.open();
     let runtime = open(database.clone(), folder.path(), &model);
-    let host = host(database, runtime.messages(), runtime);
+    let host = host(database.clone(), runtime.messages(), runtime);
     model.answers(Answer::Text(
         "Then the colour you look for is ultraviolet.".into(),
     ));
@@ -258,6 +258,13 @@ fn a_withdrawn_message_takes_its_reply_out_of_the_conversation() {
     assert!(left.contains("in other words?"));
     assert_eq!(host.say("hello").1.answer.as_deref(), Some("Noted."));
     assert!(!model.talk().pop().unwrap().contains("ultraviolet"));
+    drop(host);
+
+    // What came after the withdrawal stays.
+    let runtime = open(database.clone(), folder.path(), &model);
+    let host = self::host(database, runtime.messages(), runtime);
+    host.say("still there?");
+    assert!(model.talk().pop().unwrap().contains("Noted."));
 }
 
 #[test]
@@ -426,7 +433,7 @@ fn a_mail_is_only_prepared_from_messages_that_the_conversation_was_given() {
         folder.path(),
         &model,
         Some("owner@example"),
-        1_000,
+        (1_000, None),
     );
     let mut messages = runtime.messages();
     let mut sent = vec![message("family", 1, None, "dinner at the old harbour")];
@@ -459,7 +466,7 @@ fn a_new_limit_of_an_answer_holds_in_the_same_conversation() {
     let folder = tempfile::tempdir().unwrap();
     let database = test.open();
     for limit in [1_000, 300, 2_000] {
-        let runtime = open_with(database.clone(), folder.path(), &model, None, limit);
+        let runtime = open_with(database.clone(), folder.path(), &model, None, (limit, None));
         let host = host(database.clone(), runtime.messages(), runtime);
         host.say("hello");
         let state = model.state();
@@ -478,7 +485,7 @@ fn a_question_about_a_mail_leaves_with_the_room_that_it_is_about() {
         folder.path(),
         &model,
         Some("owner@example"),
-        1_000,
+        (1_000, None),
     );
     let mut messages = runtime.messages();
     let sent = message("family", 1, None, "dinner at the old harbour");
@@ -530,4 +537,45 @@ fn the_mark_of_a_withdrawal_is_never_recovered_as_an_answer() {
     let last = host(database, runtime.messages(), runtime);
     assert_eq!(last.state("is it late?"), "interrupted");
     assert_eq!(last.answers(), ["Yes."]);
+}
+
+#[test]
+fn a_new_limit_fits_into_the_context_and_holds_for_summaries() {
+    let (test, model) = (TestDb::new(), Model::start());
+    let folder = tempfile::tempdir().unwrap();
+    let database = test.open();
+    let start = |max_output| {
+        let limits = (max_output, Some(20_000));
+        let runtime = open_with(database.clone(), folder.path(), &model, None, limits);
+        host(database.clone(), runtime.messages(), runtime)
+    };
+    let limits = || -> Vec<_> {
+        let calls = std::mem::take(&mut model.state().calls);
+        let talk = calls.iter().filter(|call| call.form.is_none());
+        talk.map(|call| call.max_output.unwrap()).collect()
+    };
+    let long = "word ".repeat(780);
+    {
+        let host = start(1_000);
+        host.say(&long);
+        host.say(&long);
+        assert!(limits().iter().all(|limit| *limit == 1_000));
+    }
+    {
+        // More than before, and with the question less than the model takes.
+        let host = start(19_000);
+        host.say("hello");
+        let limits = limits();
+        assert!(
+            limits.iter().all(|limit| (1_001..15_000).contains(limit)),
+            "{limits:?}"
+        );
+    }
+    let host = start(300);
+    for _ in 0..4 {
+        host.say(&long);
+    }
+    let limits = limits();
+    assert!(limits.len() > 4, "no summary: {limits:?}");
+    assert!(limits.iter().all(|limit| *limit == 300), "{limits:?}");
 }
