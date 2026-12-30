@@ -99,6 +99,8 @@ struct Shown {
     revoked: bool,
     /// Something was withdrawn since the last reply began, whose text can still repeat it.
     tainted: bool,
+    /// A withdrawal failed half way. The conversation has to open again, which finishes it.
+    unsettled: bool,
 }
 
 struct Inner {
@@ -113,6 +115,9 @@ struct Inner {
     session: Mutex<Option<Session>>,
     live: Mutex<Option<psys_runtime::Live>>,
     shown: Mutex<Shown>,
+    /// Held during a withdrawal. No reply begins before it is complete. Whoever takes it
+    /// holds no other lock.
+    withdrawal: Mutex<()>,
     /// The request whose message asks for a mail.
     mail: Mutex<Option<Uuid>>,
     messages: Mutex<MessageStore>,
@@ -231,6 +236,7 @@ impl PsycheRuntime {
             session: Mutex::default(),
             live: Mutex::default(),
             shown: Mutex::default(),
+            withdrawal: Mutex::default(),
             mail: Mutex::default(),
             messages: Mutex::new(MessageStore::open(database.clone())?),
             runtime,
@@ -275,7 +281,11 @@ impl Inner {
     /// The open conversation. A run that failed for good, such as when the model was gone, closes
     /// it, and then it opens again.
     fn ready<'a>(&self, session: &'a mut Option<Session>) -> Result<&'a mut Session, Fault> {
-        if session.as_ref().is_some_and(|session| !session.is_open()) {
+        let unsettled = std::mem::take(&mut self.shown().unsettled);
+        if session
+            .as_ref()
+            .is_some_and(|session| unsettled || !session.is_open())
+        {
             self.live.lock().expect("live session").take();
             let session = session.take().expect("a session");
             self.runtime.block_on(session.close());
@@ -307,21 +317,22 @@ impl Inner {
         if sources.is_empty() {
             return Ok(());
         }
-        // Before the messages, because their text tells what repeats them.
-        self.forget_lines(
-            |_| false,
-            |source| sources.iter().any(|gone| gone == source),
-        )?;
-        for source in sources {
-            self.forget(&source)?;
-            self.shown().given.retain(|given| *given != source);
+        let is_gone = |source: &str| sources.iter().any(|gone| gone == source);
+        // The mark of a withdrawn source says that the lines are done, so they come first.
+        let done = self
+            .forget_lines(|_| false, is_gone)
+            .and_then(|()| sources.iter().try_for_each(|source| self.forget(source)));
+        let mut shown = self.shown();
+        match &done {
+            Ok(()) => shown.given.retain(|given| !is_gone(given)),
+            Err(_) => shown.unsettled = true,
         }
-        Ok(())
+        done
     }
 
     /// Before a conversation opens again, takes out what repeats something that was withdrawn or
-    /// excluded meanwhile. The opening itself removes the texts that tell which lines these are, so
-    /// the lines are withdrawn on the seat, and the opening removes them together.
+    /// excluded meanwhile. The opening marks the sources, after which the lines count as done, so
+    /// these are withdrawn on the seat first, and the opening removes everything together.
     fn withdraw_lines(&self, entries: &Entries, seat: &PostgresSeat) -> Result<(), Fault> {
         const BATCH: usize = 256;
         let mut lost = HashSet::new();
@@ -480,6 +491,7 @@ impl Inner {
         found
             .messages
             .retain(|message| policy.allows(&message.room));
+        notes::fit(&mut found);
         let mut sources = vec![];
         let mut gone = vec![];
         for message in &found.messages {
@@ -509,6 +521,7 @@ impl Inner {
 
     /// Begins the reply to the request, unless its search did.
     fn begin(&self, request: Uuid) {
+        let _complete = self.withdrawal.lock().expect("withdrawal");
         let mut shown = self.shown();
         if shown.replying != Some(request) {
             (shown.replying, shown.revoked) = (Some(request), false);
@@ -686,6 +699,8 @@ impl PsycheRuntime {
         if rooms.is_empty() && !mail {
             return Ok(None);
         }
+        // A conversation that broke off can still have what was excluded since.
+        inner.ready(&mut inner.session.lock().expect("session"))?;
         let now = seconds();
         let question = calls::needs(ask, &inner.talk()?, &rooms, mail, now);
         let answer = match inner.ask(question, &|| inner.may_go_on(stop)) {
@@ -784,6 +799,7 @@ impl Messages {
 
     /// Removes a message for good, also from the conversation it was given to.
     pub fn withdraw(&self, message: &MessageUid) -> Result<(), Fault> {
+        let _alone = self.0.0.withdrawal.lock().expect("withdrawal");
         {
             // Which replies read this message is not kept, so any running one ends.
             let mut shown = self.0.0.shown();
@@ -791,10 +807,14 @@ impl Messages {
             shown.tainted = true;
         }
         let source = message_source(message);
-        // Before the message, because its text tells what repeats it.
-        self.0.0.forget_lines(|_| false, |lost| lost == source)?;
-        self.store().withdraw(message)?;
-        self.0.0.forget(&message_source(message))
+        let done = self
+            .0
+            .0
+            .forget_lines(|_| false, |lost| lost == source)
+            .and_then(|()| self.store().withdraw(message))
+            .and_then(|()| self.0.0.forget(&source));
+        self.0.0.shown().unsettled |= done.is_err();
+        done
     }
 }
 
@@ -808,6 +828,7 @@ impl ChannelStore for Messages {
     fn exclude(&mut self, exclusion: Exclusion) -> Result<bool, Fault> {
         // From here on no reply gets anything new from the room.
         let changed = self.store().exclude(exclusion.clone())?;
+        let _alone = self.0.0.withdrawal.lock().expect("withdrawal");
         self.0.0.take_back(&exclusion)?;
         Ok(changed)
     }

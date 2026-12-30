@@ -16,6 +16,7 @@ pub(super) const NAME: &str = "lina.notes";
 const MESSAGES: usize = 20_000;
 const ONE_MESSAGE: usize = 4_000;
 const PLAN: &str = "[LINA] ";
+const KEPT: &str = "[LINA] They saw this part of it: ";
 
 /// Offers the notes of the current reply.
 #[derive(Clone, Default)]
@@ -98,10 +99,7 @@ pub(super) fn kept(ask: &Ask, given: &[String]) -> Option<Note> {
     let text = clip(last.answer.as_deref()?, ONE_MESSAGE);
     let mut from = vec![request_source(last.request_id)];
     from.extend_from_slice(given);
-    Some(note(
-        format!("[LINA] They saw this part of it: {text}"),
-        from,
-    ))
+    Some(note(format!("{KEPT}{text}"), from))
 }
 
 /// What came of earlier work. Each report is given once.
@@ -122,16 +120,30 @@ pub(super) fn is_prepared(note: &Note) -> bool {
     text.is_some_and(|text| text.starts_with(PREPARED))
 }
 
+/// Whether the agent wrote what the note says.
+pub(super) fn is_of_agent(note: &Note) -> bool {
+    is_prepared(note) || note.text.starts_with(KEPT)
+}
+
+/// Leaves out the messages that have no place in the notes. Nothing else may use them, because
+/// only the notes tell later what the agent was given.
+pub(super) fn fit(found: &mut Found) {
+    let mut room = MESSAGES;
+    let fits = found.messages.iter().take_while(|message| {
+        let left = room.checked_sub(message_text(message).chars().count());
+        room = left.unwrap_or_default();
+        left.is_some()
+    });
+    let fits = fits.count();
+    found.more |= fits < found.messages.len();
+    found.messages.truncate(fits);
+}
+
 /// One note for each message, so that withdrawing one leaves the others.
 pub(super) fn found(request: Uuid, found: &Found) -> Vec<Note> {
-    let mut room = MESSAGES;
     let mut notes = vec![];
     for message in &found.messages {
         let text = message_text(message);
-        let Some(left) = room.checked_sub(text.chars().count()) else {
-            break;
-        };
-        room = left;
         let from = vec![
             message_source(&message.uid()),
             shown_source(&message.room, request),
@@ -144,7 +156,7 @@ pub(super) fn found(request: Uuid, found: &Found) -> Vec<Note> {
             "[LINA] I searched the person's messengers. {given} messages follow, newest first."
         ),
     };
-    if found.more || notes.len() < found.messages.len() {
+    if found.more {
         summary.push_str(" There are more matches that are not shown.");
     }
     if !found.incomplete.is_empty() {
@@ -182,15 +194,6 @@ pub(super) fn message_text(message: &ChannelMessage) -> String {
         utc(message.timestamp_us.div_euclid(1_000_000)),
         version.unwrap_or_default()
     )
-}
-
-/// What somebody else wrote in a note of LINA, without what the program put around it.
-pub(super) fn content(note: &str) -> String {
-    let message = note.find('{').and_then(|at| {
-        let message: serde_json::Value = serde_json::from_str(&note[at..]).ok()?;
-        message["text"].as_str().map(str::to_owned)
-    });
-    message.unwrap_or_else(|| note.to_owned())
 }
 
 pub(super) fn clip(text: &str, most: usize) -> String {

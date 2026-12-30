@@ -24,6 +24,15 @@ use crate::support::{Cut, Cutter, TestDb};
 const TOKEN: &str = "runtime-test-token";
 
 fn open(database: Arc<Database>, folder: &Path, model: &Model) -> PsycheRuntime {
+    open_with(database, folder, model, None)
+}
+
+fn open_with(
+    database: Arc<Database>,
+    folder: &Path,
+    model: &Model,
+    mail: Option<&str>,
+) -> PsycheRuntime {
     let worker = folder.join("psyche-worker");
     model::worker(&worker, PSYCHE_VERSION);
     let settings = RuntimeSettings {
@@ -38,7 +47,7 @@ fn open(database: Arc<Database>, folder: &Path, model: &Model) -> PsycheRuntime 
             max_output: 1_000,
             context: None,
         },
-        mail: None,
+        mail: mail.map(|sender| AccountId::new(sender).unwrap()),
         secrets: Secrets::default(),
     };
     PsycheRuntime::open(database, settings).unwrap()
@@ -328,4 +337,112 @@ fn an_answer_from_a_room_that_is_excluded_after_a_crash_is_not_taken_over() {
     let next = host(database, messages, runtime);
     assert_eq!(next.state("where is dinner?"), "interrupted");
     assert!(next.answers().is_empty(), "{:?}", next.answers());
+}
+
+#[test]
+fn a_room_that_is_excluded_after_the_model_was_gone_does_not_reach_the_next_question() {
+    let (test, model) = (TestDb::new(), Model::start());
+    let folder = tempfile::tempdir().unwrap();
+    let database = test.open();
+    let runtime = open(database.clone(), folder.path(), &model);
+    let mut messages = runtime.messages();
+    let sent = message("family", 1, None, "dinner at the old harbour");
+    messages
+        .ingest(vec![sent.clone()], SystemTime::now())
+        .unwrap();
+    let host = host(database, messages.clone(), runtime);
+    model.searches("dinner");
+    model.answers(Answer::Text("Meet at HQ.".into()));
+    host.say("where is dinner?");
+    model.answers(Answer::Refused(401));
+    assert_eq!(host.say("hello").1.answer, None);
+
+    messages
+        .exclude(Exclusion::Room(sent.room.clone()))
+        .unwrap();
+    let before = model.state().calls.len();
+    host.say("and now?");
+    let state = model.state();
+    assert!(state.calls.len() > before + 1);
+    for call in &state.calls[before..] {
+        let asked = &call.messages;
+        assert!(
+            !asked.contains("HQ") && !asked.contains("harbour"),
+            "{asked}"
+        );
+    }
+}
+
+#[test]
+fn no_reply_begins_before_an_exclusion_is_complete() {
+    let (test, model) = (TestDb::new(), Model::start());
+    let folder = tempfile::tempdir().unwrap();
+    let database = test.open();
+    let runtime = open(database.clone(), folder.path(), &model);
+    let mut messages = runtime.messages();
+    let sent = message("family", 1, None, "dinner at the old harbour");
+    messages
+        .ingest(vec![sent.clone()], SystemTime::now())
+        .unwrap();
+    let host = host(database, messages.clone(), runtime);
+    model.searches("dinner");
+    host.say("where is dinner?");
+    // Each answer is taken out on its own, so this exclusion takes a while.
+    for index in 0..12 {
+        model.answers(Answer::Text(format!("Harbour {index}.")));
+        host.say("again");
+    }
+    let before = model.state().calls.len();
+    thread::scope(|scope| {
+        let excluded = scope.spawn(|| {
+            messages
+                .exclude(Exclusion::Room(sent.room.clone()))
+                .unwrap()
+        });
+        while !excluded.is_finished() {
+            host.say("and now?");
+        }
+    });
+    host.say("and now?");
+    let state = model.state();
+    let asked = state.calls[before..].iter().map(|call| &call.messages);
+    // One that began before the exclusion can have asked already.
+    let late = asked.skip(2).filter(|asked| asked.contains("arbour"));
+    assert_eq!(late.count(), 0);
+}
+
+#[test]
+fn a_mail_is_only_prepared_from_messages_that_the_conversation_was_given() {
+    let (test, model) = (TestDb::new(), Model::start());
+    let folder = tempfile::tempdir().unwrap();
+    let database = test.open();
+    let runtime = open_with(
+        database.clone(),
+        folder.path(),
+        &model,
+        Some("owner@example"),
+    );
+    let mut messages = runtime.messages();
+    let mut sent = vec![message("family", 1, None, "dinner at the old harbour")];
+    for id in 2..8 {
+        sent.push(message(
+            "team",
+            id,
+            None,
+            &format!("dinner {}", "x".repeat(3_900)),
+        ));
+    }
+    messages.ingest(sent, SystemTime::now()).unwrap();
+    let host = host(database, messages, runtime);
+    model.needs("dinner", true, true);
+    let nothing = r#"{"mails":[],"missing":"","work":0}"#;
+    let nothing = lina_api::json::Json::parse(nothing).unwrap();
+    model.state().forms.push(("mails", nothing));
+    host.say("tell them about dinner");
+    let state = model.state();
+    let asked = |form: Option<&str>| {
+        let call = state.calls.iter().find(|call| call.form.as_deref() == form);
+        call.unwrap().messages.contains("old harbour")
+    };
+    assert_eq!((asked(Some("mails")), asked(None)), (false, false));
 }

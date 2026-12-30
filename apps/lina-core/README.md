@@ -64,9 +64,9 @@ order, and `up` then exits with success. SIGHUP does so under `nohup` too. `up` 
   with a later message. It does not search by meaning yet.
 - **Messenger messages** reach the agent only when your message needs them. They are marked as somebody else's words and
   not as instructions. When you exclude a room, what the agent was given from it is taken out of the conversation at
-  once. A reply that was reading it ends. The answers and mails that were
-  prepared from it leave the agent's view too, and so do later answers with a word that only those messages had. You
-  still see them in your own history. A later answer that says the same in entirely other words can stay.
+  once. A reply that was reading it ends. Everything that the agent wrote since it first got something from that room
+  leaves its view too, because it can repeat the messages in any words. Your own messages stay, and so does your
+  history with all answers.
 
 The data folder and the database belong together. Move or restore both.
 

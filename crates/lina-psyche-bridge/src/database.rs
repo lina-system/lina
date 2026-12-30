@@ -260,8 +260,14 @@ pub(crate) fn failed(what: &str, error: &tokio_postgres::Error) -> Fault {
 
 async fn start(programs: &Path, root: &Path) -> Result<(Config, Lease), Fault> {
     let problem = |error: server::Error| match error {
-        server::Error::Programs(folder) => no_programs(&format!("in {}", folder.display())),
-        error => down(error.to_string()),
+        server::Error::Programs(_) => no_programs("in the folder that the settings name"),
+        error => {
+            // It must not show where the owner keeps things.
+            let text = error.to_string();
+            let text = text.replace(&root.display().to_string(), "the data folder");
+            let programs = programs.display().to_string();
+            down(text.replace(&programs, "the folder of the programs"))
+        }
     };
     let server = Server::new(programs, root).map_err(problem)?;
     let lease = server.lease().map_err(problem)?;
@@ -378,11 +384,12 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let fault = problem(folder.path(), &folder.path().join("pg"));
         assert_eq!(fault.kind, FaultKind::DependencyDown);
-        for part in ["postgresql-18", &folder.path().display().to_string()] {
-            assert!(fault.message.contains(part), "{fault}");
-        }
+        assert!(fault.message.contains("postgresql-18"), "{fault}");
+        let path = folder.path().display().to_string();
+        assert!(!fault.message.contains(&path), "{fault}");
 
         let fault = problem(folder.path(), &folder.path().join("x".repeat(100)));
         assert!(fault.message.contains("too long"), "{fault}");
+        assert!(!fault.message.contains(&path), "{fault}");
     }
 }

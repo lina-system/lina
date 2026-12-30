@@ -498,8 +498,6 @@ fn short_answers_quotes_and_prepared_mails_leave_with_the_room() {
     assert!(asked.contains(body), "{asked}");
     home.model.answers(Answer::Text("Harbour.".into()));
     core.say("in one word?");
-    home.model.answers(Answer::Text("Good night.".into()));
-    core.say("sleep well");
 
     core.exclude("family");
     home.model.answers(Answer::Text("B7.".into()));
@@ -508,7 +506,7 @@ fn short_answers_quotes_and_prepared_mails_leave_with_the_room() {
     for gone in ["arbour", "B7"] {
         assert!(!asked.contains(gone), "{gone}: {asked}");
     }
-    for stays in ["tell the team where", "in one word?", "Good night."] {
+    for stays in ["tell the team where", "in one word?"] {
         assert!(asked.contains(stays), "{stays}: {asked}");
     }
     core.terminate();
@@ -644,7 +642,7 @@ fn a_missing_part_is_named_and_nothing_else_starts_in_its_place() {
     );
     refused(
         &config.replace(&programs(), "nowhere"),
-        &["PostgreSQL 18 is not installed", "nowhere"],
+        &["PostgreSQL 18 is not installed", "the settings name"],
     );
     refused(
         &config.replace("program = psyche-worker", "program = no-worker"),

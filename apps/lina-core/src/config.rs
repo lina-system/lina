@@ -10,6 +10,8 @@ use std::time::Duration;
 use lina_api::Collector;
 use lina_channels::sdk::{Exclusion, PluginCommand, RoomId, RoomKey, SourceId};
 
+use crate::token::name;
+
 /// The demo has an address of its own, so that it never answers in place of the real core.
 pub const DEMO_LISTEN: &str = "127.0.0.1:7420";
 const LISTEN: &str = "127.0.0.1:7430";
@@ -220,7 +222,7 @@ fn read<T>(
     file: &Path,
     build: impl FnOnce(&Section, Vec<Section>) -> Result<T, String>,
 ) -> Result<T, String> {
-    let unreadable = |error| format!("cannot read {}: {error}", file.display());
+    let unreadable = |error| format!("cannot read {}: {error}", name(file));
     let text = fs::read_to_string(file).map_err(unreadable)?;
     let absolute = path::absolute(file).map_err(unreadable)?;
     let folder = absolute.parent().unwrap_or(&absolute);
@@ -481,7 +483,7 @@ fn parse<'a>(file: &'a Path, folder: &'a Path, text: &'a str) -> Result<Vec<Sect
 }
 
 fn error(file: &Path, line: usize, wrong: &str) -> String {
-    format!("{}:{line}: {wrong}", file.display())
+    format!("{}:{line}: {wrong}", name(file))
 }
 
 impl<'a> Section<'a> {
