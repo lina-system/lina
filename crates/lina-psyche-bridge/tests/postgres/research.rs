@@ -341,33 +341,57 @@ fn a_worker_that_broke_off_is_named_and_leaves_the_goal_open() {
 
 #[test]
 fn a_judgment_that_is_made_again_sees_nothing_that_was_withdrawn() {
+    // The model never answers and the core starts again, or it is busy and gets asked again.
+    for busy in [false, true] {
+        let place = Place::new();
+        let database = place.test.open();
+        let folder = place.folder.path();
+        let runtime = open_on(database.clone(), folder, &place.model, &place.site);
+        let mut messages = runtime.messages();
+        let room = message("family", 1, None, "a violet marigold");
+        let uid = room.uid().clone();
+        messages.ingest(vec![room], SystemTime::now()).unwrap();
+        let mut host = host(database, runtime.messages(), runtime);
+        place.site.text("museum.example/hours", "Open from nine.");
+        place.model.searches("marigold");
+        {
+            let mut state = place.model.state();
+            let first = Some("judgment");
+            (state.busy, state.held) = if busy { (first, None) } else { (None, first) };
+        }
+        place
+            .model
+            .researches("violet shows", &[OPENS], "Violet.", "Yes.");
+        host.say("is there a show like what Mina wrote?");
+        eventually(|| place.model.asked("judgment") == 1);
+        messages.withdraw(&uid).unwrap();
+        drop(messages);
+        if !busy {
+            drop(host);
+            host = place.host();
+        }
+        eventually(|| host.goal() == shown("stuck", 1));
+        assert_eq!(place.model.asked("judgment"), 1);
+    }
+}
+
+#[test]
+fn a_repeated_task_that_broke_off_still_counts() {
     let place = Place::new();
-    let database = place.test.open();
-    let runtime = open_on(
-        database.clone(),
-        place.folder.path(),
-        &place.model,
-        &place.site,
-    );
-    let mut messages = runtime.messages();
-    let room = message("family", 1, None, "a violet marigold");
-    let uid = room.uid().clone();
-    messages.ingest(vec![room], SystemTime::now()).unwrap();
-    let host = host(database, runtime.messages(), runtime);
+    let host = place.host();
     place.site.text("museum.example/hours", "Open from nine.");
-    place.model.searches("marigold");
-    // The first judgment never gets an answer, so the core makes another one.
-    place.model.state().held = Some("judgment");
-    place
-        .model
-        .researches("violet shows", &[OPENS], "Violet.", "Yes.");
-    host.say("is there a show like what Mina wrote?");
-    eventually(|| place.model.asked("judgment") == 1);
-    messages.withdraw(&uid).unwrap();
-    drop((host, messages));
-    let next = place.host();
-    eventually(|| next.goal() == shown("stuck", 1));
-    assert_eq!(place.model.asked("judgment"), 1);
+    {
+        let mut state = place.model.state();
+        state.answers.extend([delegate("look"), delegate("look")]);
+        state.worker.push_back(fetch(OPENS));
+        state.worker.push_back(Answer::Text("At nine.".into()));
+        let page = "https://museum.example/prices";
+        state.worker.extend((0..40).map(|_| fetch(page)));
+    }
+    let reply = host.say("when is it open?").1.answer.unwrap();
+    let missing = "- https://museum.example/prices: the server answered HTTP 404";
+    assert!(reply.contains(missing), "{reply}");
+    eventually(|| host.goal() == shown("stuck", 0));
 }
 
 #[test]

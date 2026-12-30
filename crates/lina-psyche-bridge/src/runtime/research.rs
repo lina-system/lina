@@ -5,6 +5,7 @@
 //! pages. LINA takes what the worker read from the record that the runtime kept of its calls, and
 //! never from what the worker or the conversation says about it.
 
+use std::collections::BTreeSet;
 use std::io::ErrorKind;
 use std::sync::Arc;
 
@@ -161,15 +162,18 @@ pub(super) fn worker() -> Worker {
     }
 }
 
+struct Page {
+    url: String,
+    day: String,
+}
+
 /// What one worker reached, from its own record.
 #[derive(Default)]
 struct Reached {
-    /// The addresses that it read, in the order of the first time.
-    read: Vec<String>,
+    /// The pages that it read, in the order of the first time.
+    read: Vec<Page>,
     /// What it could not reach, with the reason.
     missed: Vec<(String, String)>,
-    /// When it read the last one, in seconds.
-    at: i64,
 }
 
 fn call<'a>(items: &'a [Item], id: &str) -> Option<(&'a str, &'a str)> {
@@ -231,23 +235,32 @@ impl Reached {
             if *how != How::Done {
                 reached.missed.push((what, why(*how, text)));
             } else if tool == "web_fetch" {
-                reached.at = (item.at.0 / 1000) as i64;
-                if !reached.read.contains(&what) {
-                    reached.read.push(what);
-                }
+                let day = notes::utc((item.at.0 / 1000) as i64)[..10].to_owned();
+                reached.add_page(Page { url: what, day });
             }
         }
         reached
     }
 
+    fn has(&self, url: &str) -> bool {
+        self.read.iter().any(|page| page.url == url)
+    }
+
+    fn add_page(&mut self, page: Page) {
+        if !self.has(&page.url) {
+            self.read.push(page);
+        }
+    }
+
     fn add(&mut self, other: Self) {
-        for url in other.read {
-            if !self.read.contains(&url) {
-                self.read.push(url);
-            }
+        for page in other.read {
+            self.add_page(page);
         }
         self.missed.extend(other.missed);
-        self.at = self.at.max(other.at);
+    }
+
+    fn urls(self) -> Vec<String> {
+        self.read.into_iter().map(|page| page.url).collect()
     }
 
     /// What LINA writes below the reply. The missing sources are named once and all together.
@@ -255,16 +268,20 @@ impl Reached {
         let mut text = if self.read.is_empty() {
             "No page was read, so no source confirms this.".to_owned()
         } else {
-            let day = notes::utc(self.at);
-            let mut text = format!("Pages read on {}:", &day[..10]);
-            for url in &self.read {
-                text.push_str(&format!("\n- {url}"));
-            }
-            text
+            let days: BTreeSet<_> = self.read.iter().map(|page| &page.day).collect();
+            let of_day = |day: &String| {
+                let pages = self.read.iter().filter(|page| page.day == *day);
+                let pages: String = pages.map(|page| format!("\n- {}", page.url)).collect();
+                format!("Pages read on {day}:{pages}")
+            };
+            days.into_iter()
+                .map(of_day)
+                .collect::<Vec<_>>()
+                .join("\n\n")
         };
         let mut named: Vec<&str> = vec![];
         for (what, why) in &self.missed {
-            if self.read.contains(what) || named.contains(&what.as_str()) {
+            if self.has(what) || named.contains(&what.as_str()) {
                 continue;
             }
             if named.is_empty() {
@@ -308,14 +325,20 @@ pub(super) fn of_run(
         let reached = worker.as_ref().map(Reached::of).unwrap_or_default();
         receipts.push((WorkerReceipt::read(&of_run, start, &[]), reached));
     }
-    // A worker that broke off does not count once another one ended with the same task.
+    // A worker that broke off does not count once a later one ended with the same task.
     let is_done = |receipt: &WorkerReceipt| receipt.how == Some(ChildHow::Done);
     let task = |receipt: &WorkerReceipt| Some(receipt.spec.as_ref()?.task.trim().to_owned());
-    let done = receipts.iter().filter(|(receipt, _)| is_done(receipt));
-    let done: Vec<_> = done.filter_map(|(receipt, _)| task(receipt)).collect();
+    let mut done = vec![];
+    receipts.reverse();
     receipts.retain(|(receipt, _)| {
-        is_done(receipt) || !task(receipt).is_some_and(|task| done.contains(&task))
+        let task = task(receipt);
+        if is_done(receipt) {
+            done.push(task);
+            return true;
+        }
+        task.is_none() || !done.contains(&task)
     });
+    receipts.reverse();
     let (mut briefs, mut reports, mut workers) = (vec![], vec![], vec![]);
     let mut reached = Reached::default();
     let mut every_read = true;
@@ -335,7 +358,7 @@ pub(super) fn of_run(
         workers,
         brief: briefs.join("\n\n"),
         report: reports.join("\n\n"),
-        sources: if every_read { reached.read } else { vec![] },
+        sources: if every_read { reached.urls() } else { vec![] },
     };
     Ok((text, Some(found)))
 }
@@ -379,7 +402,7 @@ pub(super) fn verify(inner: &Inner, work: &Finished) -> Result<Evidence, Fault> 
                 name: name.clone(),
             };
             let entries = worker_entries(inner, &worker)?;
-            let of_worker = entries.as_ref().map(Reached::of).unwrap_or_default().read;
+            let of_worker = entries.as_ref().map(Reached::of).unwrap_or_default().urls();
             if of_worker.is_empty() {
                 return Ok(Evidence::Missing);
             }
@@ -514,7 +537,7 @@ mod tests {
             items.push(Item {
                 seq,
                 run,
-                at: psys_types::At(86_400_000),
+                at: psys_types::At(seq * 86_400_000 / 4),
                 revision: 0,
                 event,
             });
@@ -562,9 +585,10 @@ mod tests {
             withdrawn: Default::default(),
             launches: vec![],
         });
-        assert_eq!(reached.read, ["https://a.example/", "https://c.example/"]);
         let told = reached.told();
-        assert!(told.starts_with("Pages read on 1970-01-02:"), "{told}");
+        let read = "Pages read on 1970-01-01:\n- https://a.example/\n\n\
+                    Pages read on 1970-01-03:\n- https://c.example/\n\n";
+        assert!(told.starts_with(read), "{told}");
         let missing = "Could not be reached:\n- https://b.example/: the server answered HTTP 403";
         assert!(told.ends_with(missing), "{told}");
     }

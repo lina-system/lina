@@ -57,6 +57,8 @@ pub struct State {
     pub calls: Vec<Call>,
     /// The next question of this form gets no answer.
     pub held: Option<&'static str>,
+    /// The next question of this form is refused for now, so the client asks it again.
+    pub busy: Option<&'static str>,
     /// How many clients left before their answer had ended.
     pub left: usize,
 }
@@ -274,6 +276,10 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
             Some(form) if state.held == Some(form.as_str()) => {
                 state.held = None;
                 Answer::Hang(String::new())
+            }
+            Some(form) if state.busy == Some(form.as_str()) => {
+                state.busy = None;
+                Answer::Refused(429)
             }
             Some(form) => Answer::Text(formed(&mut state, form, &call).to_string()),
             None if call.worker => state
