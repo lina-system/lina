@@ -216,11 +216,13 @@ impl Home {
 
 impl Drop for Home {
     fn drop(&mut self) {
-        // A killed core leaves its server for the next start.
-        let _ = Command::new(PathBuf::from(programs()).join("bin/pg_ctl"))
-            .args(["stop", "-m", "immediate", "-s", "-D"])
-            .arg(self.folder.join("data/pg/data"))
-            .output();
+        // A killed core leaves its server for the next start. The second place is for `data = .`.
+        for data in ["data/pg/data", "pg/data"] {
+            let _ = Command::new(PathBuf::from(programs()).join("bin/pg_ctl"))
+                .args(["stop", "-m", "immediate", "-s", "-D"])
+                .arg(self.folder.join(data))
+                .output();
+        }
         if thread::panicking() {
             let errors = fs::read_to_string(self.folder.join("errors"));
             eprintln!("standard error: {}", errors.unwrap_or_default());
