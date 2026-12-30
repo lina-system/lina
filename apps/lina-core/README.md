@@ -16,10 +16,11 @@ It needs three things that it does not bring along:
 
 - **PostgreSQL 18.** Install the package `postgresql-18` (`postgresql@18` in Homebrew). LINA runs a server of its own from it.
 - **A model** behind an HTTP interface, with a key.
-- **`psyche-worker`** of the same Psyche version as LINA. It runs the tools of the agent. The agent has none yet, but the
-  core already checks at its start that the program is the right one:
-  `cargo install --locked --git https://github.com/thisisjun786/psyche --rev <the rev of the bridge> psys-tools`, with the
-  `rev` that the [bridge](../../crates/lina-psyche-bridge/Cargo.toml) names.
+- **`psyche-worker`** of the same Psyche version as LINA. It searches the web and reads pages for the agent. The core
+  checks at its start that the program is the right one.
+
+[`scripts/dev/up-local.sh`](../../scripts/dev/up-local.sh) builds the core, the bridge and the worker from the locked versions,
+puts them side by side and runs `up`. The [guide for one Mac](../../docs/operations/one-mac.md) begins from nothing.
 
 ```text
 data = /srv/lina
@@ -67,6 +68,27 @@ order, and `up` then exits with success. SIGHUP does so under `nohup` too. `up` 
   once. A reply that was reading it ends. Everything that the agent wrote since it first got something from that room
   leaves its view too, because it can repeat the messages in any words. Your own messages stay, and so does your
   history with all answers.
+
+### Research on the web
+
+When an answer needs facts from the web, the agent gives the question to a worker. It can only use `web_search` and
+`web_fetch`, and LINA refuses any other kind of worker, also one that would only read files. The worker reads public
+`https` pages and nothing on your own network. It never asks you to open a site that refuses it. It goes on with what it can reach.
+
+- The reply ends with the pages that were read, and once with what could not be reached and why. LINA takes both from the
+  record of the worker's calls, not from what the worker says.
+- The research is a goal with one step. It is done when every named page is in that record and the result fits the
+  request. Without a page that was read it stays open.
+- A mail is prepared before the research of the same reply. For a mail with what the web says, ask for the research first
+  and for the mail in your next message.
+- `/stop` ends the worker with the reply. A worker has five minutes, and a reply with everything in it ten.
+- When you withdraw the message or exclude a room that the reply had read, what the worker was asked and found goes too.
+  Psyche keeps hiding exact copies of it in this conversation, so a page with the same text does not count as read again.
+- A conversation that began before this version has no worker and goes on without one. `up` says so at its start. The same
+  holds after you move the data folder.
+
+Searches go to DuckDuckGo. To use your own service with the JSON interface of SearXNG, set `PSYCHE_WEB_SEARCH_URL` to its address
+in the environment of `up`.
 
 The data folder and the database belong together. Move or restore both.
 
@@ -190,3 +212,6 @@ The [demo's tests](tests/runner.rs) run the programs together. The [tests of the
 LINA_TEST_PROGRAMS=/usr/lib/postgresql/18 \
   cargo test --manifest-path crates/Cargo.toml -p lina-core --features postgres-tests --test real
 ```
+
+[Five scenes](tests/real/scenes.rs) among them play a day with LINA in Telegram. The worker of Psyche refuses pages on this computer,
+so a program of the test reads those. `--features web-tests` adds a test in which the real worker reads `https://example.com/`.

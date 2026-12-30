@@ -150,6 +150,8 @@ pub(crate) struct GoalRow {
     /// The owner withdrew that message, so the plan has no content any more.
     withdrawn: bool,
     sends: Vec<MailDraft>,
+    /// What the reply with the current plan had looked up.
+    research: Option<Research>,
     next_seq: u64,
     pub(crate) at: u64,
     pub(crate) changed: u64,
@@ -783,6 +785,7 @@ impl Core {
             origin: self.turns[turn].request,
             withdrawn,
             sends: plan.sends,
+            research: None,
             next_seq: 0,
             at,
             changed: at,
@@ -790,6 +793,7 @@ impl Core {
         for job in plan.jobs {
             self.push_job(self.goals.len() - 1, job);
         }
+        self.report_research(self.goals.len() - 1, plan.research)?;
         self.offer_cards(self.goals.len() - 1, at);
         self.feed.push("goals", "item", id.to_string(), at);
         Ok(())
@@ -825,8 +829,26 @@ impl Core {
         for job in plan.jobs {
             self.push_job(goal, job);
         }
+        self.report_research(goal, plan.research)?;
         self.offer_cards(goal, at);
         self.goal_changed(goal, at);
+        Ok(())
+    }
+
+    /// The step of the research is over with the reply. Nothing says yet that its result holds.
+    fn report_research(
+        &mut self,
+        goal: usize,
+        research: Option<Research>,
+    ) -> Result<(), &'static str> {
+        const BROKEN: &str = "the goal cannot take the research";
+        let row = &mut self.goals[goal];
+        if let Some(research) = &research {
+            let run = row.work.goal.start(research.step).map_err(|_| BROKEN)?;
+            let reported = row.work.goal.report(run, Outputs::new());
+            reported.map_err(|_| BROKEN)?;
+        }
+        row.research = research;
         Ok(())
     }
 
@@ -999,9 +1021,9 @@ impl Core {
     }
 
     fn prove_send(&mut self, goal: usize, reference: String, at: u64) {
-        let work = &mut self.goals[goal].work;
-        // What a node did needs a check of its own.
-        if !self.jobs.iter().any(|job| job.is_planned(goal, &work.goal)) {
+        let GoalRow { work, research, .. } = &mut self.goals[goal];
+        // What a node did or a worker read needs a check of its own.
+        if research.is_none() && !self.jobs.iter().any(|job| job.is_planned(goal, &work.goal)) {
             let version = work.goal.plan_versions().len();
             // The receipt proves the plan only once its last step has reported.
             let _ = self.service.review(
@@ -1115,15 +1137,19 @@ impl Core {
             let sent = |card: &&Card| {
                 (card.goal, card.step) == (goal, step.id) && card.state == CardState::Sent
             };
-            self.job_result(goal, step.id).or_else(|| {
-                self.cards.iter().find(sent).map(|card| StepResult::Send {
-                    step: step.id,
-                    target: card.target(),
-                    subject: card.mail.subject.clone(),
-                    body: card.mail.send.body.clone(),
-                    attachments: card.act.attachments.clone(),
+            let research = row.research.as_ref();
+            let research = research.filter(|research| research.step == step.id);
+            self.job_result(goal, step.id)
+                .or_else(|| research.cloned().map(StepResult::Research))
+                .or_else(|| {
+                    self.cards.iter().find(sent).map(|card| StepResult::Send {
+                        step: step.id,
+                        target: card.target(),
+                        subject: card.mail.subject.clone(),
+                        body: card.mail.send.body.clone(),
+                        attachments: card.act.attachments.clone(),
+                    })
                 })
-            })
         });
         Finished {
             goal: row.id,
@@ -1338,7 +1364,11 @@ enum Due {
 /// `None` when a step names one that is not in the plan.
 fn renumber(goal: &Goal, plan: &mut Plan) -> Option<()> {
     let Plan {
-        steps, sends, jobs, ..
+        steps,
+        sends,
+        jobs,
+        research,
+        ..
     } = plan;
     let saved = goal.plan_versions().iter().flat_map(|plan| &plan.steps);
     let mut last = saved.map(|step| step.id).max().unwrap_or(0);
@@ -1364,7 +1394,10 @@ fn renumber(goal: &Goal, plan: &mut Plan) -> Option<()> {
     sends
         .iter_mut()
         .try_for_each(|send| change(&mut send.send.step))?;
-    jobs.iter_mut().try_for_each(|job| change(&mut job.step))
+    jobs.iter_mut().try_for_each(|job| change(&mut job.step))?;
+    research
+        .iter_mut()
+        .try_for_each(|research| change(&mut research.step))
 }
 
 /// One line without anything that starts another one or turns the text around, since the owner
@@ -1388,6 +1421,7 @@ fn check(core: &Core, turn: usize, reply: &Reply) -> Result<(), &'static str> {
         steps,
         sends,
         jobs,
+        research,
     } = &plan;
     if steps.is_empty() {
         return Err("the plan has no steps");
@@ -1419,6 +1453,13 @@ fn check(core: &Core, turn: usize, reply: &Reply) -> Result<(), &'static str> {
             || job.tool.contains(char::is_control)
         {
             return Err("a job does not fit the plan");
+        }
+    }
+    if let Some(research) = research {
+        // It has reported before the plan begins, so nothing can come before it.
+        let is_first = steps.contains(&Step::new(research.step));
+        if !fits(research.step) || !is_first || research.brief.trim().is_empty() {
+            return Err("the research does not fit the plan");
         }
     }
     if let Some(goal) = core.target(turn, *revises)? {

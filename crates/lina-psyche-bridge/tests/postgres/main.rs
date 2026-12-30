@@ -16,7 +16,10 @@ mod local;
 mod messages;
 #[allow(dead_code)]
 mod model;
+mod research;
 mod roles;
 mod runtime;
+#[allow(dead_code)]
+mod site;
 mod support;
 mod withdrawal;

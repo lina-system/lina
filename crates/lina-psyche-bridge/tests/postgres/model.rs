@@ -27,6 +27,8 @@ pub const KEY: &str = "test-model-key-0123456789";
 
 pub enum Answer {
     Text(String),
+    /// Calls this tool with these arguments, after some text.
+    Tool(String, &'static str, Json),
     /// Writes this much and then nothing until the client leaves.
     Hang(String),
     Refused(u16),
@@ -37,6 +39,9 @@ pub enum Answer {
 #[derive(Clone)]
 pub struct Call {
     pub form: Option<String>,
+    /// It came from a worker of the conversation.
+    pub worker: bool,
+    pub tools: Vec<String>,
     pub messages: String,
     pub max_output: Option<i64>,
 }
@@ -45,11 +50,15 @@ pub struct Call {
 pub struct State {
     /// The next answers in the conversation. Without one the model says `Noted.`.
     pub answers: VecDeque<Answer>,
+    /// The next answers of the workers. Without one a worker says `Nothing found.`.
+    pub worker: VecDeque<Answer>,
     /// The next answers of one form. Without one nothing is needed and nothing is remembered.
     pub forms: Vec<(&'static str, Json)>,
     pub calls: Vec<Call>,
     /// The next question of this form gets no answer.
     pub held: Option<&'static str>,
+    /// The next question of this form is refused for now, so the client asks it again.
+    pub busy: Option<&'static str>,
     /// How many clients left before their answer had ended.
     pub left: usize,
 }
@@ -82,11 +91,30 @@ impl Model {
         self.state().answers.push_back(answer);
     }
 
-    /// What the conversation was asked, without the questions beside it.
+    /// What the conversation was asked, without its workers and the questions beside it.
     pub fn talk(&self) -> Vec<String> {
+        self.asked_of(false)
+    }
+
+    pub fn worker(&self) -> Vec<String> {
+        self.asked_of(true)
+    }
+
+    fn asked_of(&self, worker: bool) -> Vec<String> {
         let state = self.state();
-        let talk = state.calls.iter().filter(|call| call.form.is_none());
-        talk.map(|call| call.messages.clone()).collect()
+        let calls = state.calls.iter();
+        let calls = calls.filter(|call| call.form.is_none() && call.worker == worker);
+        calls.map(|call| call.messages.clone()).collect()
+    }
+
+    /// The conversation hands this task to a worker, which reads the pages one after another and
+    /// reports. Then the conversation answers.
+    pub fn researches(&self, task: &str, pages: &[&str], report: &str, answer: &str) {
+        let mut state = self.state();
+        state.answers.push_back(delegate(task));
+        state.answers.push_back(Answer::Text(answer.into()));
+        state.worker.extend(pages.iter().map(|page| fetch(page)));
+        state.worker.push_back(Answer::Text(report.into()));
     }
 
     pub fn asked(&self, form: &str) -> usize {
@@ -114,6 +142,23 @@ impl Model {
         ]);
         self.state().forms.push(("needs", needs));
     }
+}
+
+/// As the instructions of LINA ask for it.
+pub fn delegate(task: &str) -> Answer {
+    let web = ["web_search", "web_fetch"].map(Json::from).to_vec();
+    let args = [
+        ("name", "reader".into()),
+        ("task", task.into()),
+        ("mode", "read_only".into()),
+        ("tools", web.into()),
+    ];
+    Answer::Tool("Let me look.".into(), "delegate", Json::object(args))
+}
+
+pub fn fetch(url: &str) -> Answer {
+    let args = Json::object([("url", url.into())]);
+    Answer::Tool(format!("I open {url}."), "web_fetch", args)
 }
 
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -177,6 +222,7 @@ fn formed(state: &mut State, form: &str, call: &Call) -> Json {
             let kept: Vec<_> = (0..kept).map(|index| Json::Int(index as i64)).collect();
             Json::object([("keep", kept.into())])
         }
+        "judgment" => Json::object([("accepted", true.into())]),
         "needs" => Json::object([
             ("search", false.into()),
             ("words", "".into()),
@@ -195,10 +241,14 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
     };
     assert!(head.starts_with("POST /v1/chat/completions "), "{head}");
     assert!(head.contains(KEY), "the key is missing");
-    let messages = body.get("messages").unwrap().list().iter();
-    let messages = messages.filter_map(|message| {
+    let messages = body.get("messages").unwrap().list();
+    let worker = messages[0]
+        .to_string()
+        .contains("You do one research part.");
+    let messages = messages.iter().filter_map(|message| {
         let role = message.text_at(&["role"]).unwrap();
-        let content = message.get("content").unwrap();
+        // An answer that is only a tool call has none.
+        let content = message.get("content").unwrap_or(&Json::Null);
         let parts = content
             .list()
             .iter()
@@ -208,8 +258,12 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
         (role != "system").then(|| format!("{role}:\n{text}"))
     });
     let form = body.get("response_format");
+    let tools = body.get("tools").map(Json::list).unwrap_or_default().iter();
+    let tools = tools.filter_map(|tool| tool.text_at(&["function", "name"]));
     let call = Call {
         form: form.map(|form| form.text_at(&["json_schema", "name"]).unwrap().to_owned()),
+        worker,
+        tools: tools.map(|tool| tool.to_owned()).collect(),
         messages: messages.collect::<Vec<_>>().join("\n"),
         max_output: ["max_completion_tokens", "max_tokens"]
             .iter()
@@ -223,7 +277,15 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
                 state.held = None;
                 Answer::Hang(String::new())
             }
+            Some(form) if state.busy == Some(form.as_str()) => {
+                state.busy = None;
+                Answer::Refused(429)
+            }
             Some(form) => Answer::Text(formed(&mut state, form, &call).to_string()),
+            None if call.worker => state
+                .worker
+                .pop_front()
+                .unwrap_or_else(|| Answer::Text("Nothing found.".into())),
             None => state
                 .answers
                 .pop_front()
@@ -241,7 +303,7 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
             Json::object([("choices", vec![choice].into())])
         )
     };
-    let (Answer::Text(text) | Answer::Hang(text)) = &answer else {
+    let (Answer::Text(text) | Answer::Hang(text) | Answer::Tool(text, ..)) = &answer else {
         let Answer::Refused(status) = answer else {
             unreachable!()
         };
@@ -268,7 +330,24 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
         lock(state).left += 1;
         return;
     }
-    let end = event(Json::Object(vec![]), "stop".into());
+    let mut why = "stop";
+    if let Answer::Tool(_, tool, args) = &answer {
+        why = "tool_calls";
+        let id = lock(state).calls.len();
+        let function = [
+            ("name", (*tool).into()),
+            ("arguments", args.to_string().as_str().into()),
+        ];
+        let call = Json::object([
+            ("index", Json::Int(0)),
+            ("id", format!("call_{id}").as_str().into()),
+            ("type", "function".into()),
+            ("function", Json::object(function)),
+        ]);
+        let delta = Json::object([("tool_calls", vec![call].into())]);
+        let _ = stream.write_all(event(delta, Json::Null).as_bytes());
+    }
+    let end = event(Json::Object(vec![]), why.into());
     let usage = r#"{"choices":[],"usage":{"prompt_tokens":9,"completion_tokens":3}}"#;
     let _ = write!(stream, "{end}data: {usage}\n\ndata: [DONE]\n\n");
 }

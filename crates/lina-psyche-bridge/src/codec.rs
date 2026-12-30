@@ -261,6 +261,7 @@ pub(crate) fn encode(entry: &Entry) -> Result<(String, Vec<MailDraft>), Fault> {
 }
 
 fn encode_reply(reply: &Reply) -> (Value, Vec<MailDraft>) {
+    let mut researched = None;
     let (end, text, revises, steps, mails, jobs) = match reply {
         Reply::Text(text) => return (json!({ "end": "text", "text": text }), vec![]),
         Reply::Goal {
@@ -280,12 +281,29 @@ fn encode_reply(reply: &Reply) -> (Value, Vec<MailDraft>) {
             sends,
             jobs,
         } => ("mail", text, revises, steps, sends.clone(), jobs),
+        Reply::Researched {
+            text,
+            revises,
+            steps,
+            sends,
+            research,
+        } => {
+            researched = Some(json!({
+                "step": research.step,
+                "workers": research.workers,
+                "brief": research.brief,
+                "report": research.report,
+                "sources": research.sources,
+            }));
+            const NO_JOBS: &Vec<JobDraft> = &vec![];
+            ("researched", text, revises, steps, sends.clone(), NO_JOBS)
+        }
     };
     let jobs: Vec<_> = jobs
         .iter()
         .map(|job| json!({ "step": job.step, "tool": job.tool, "brief": job.brief }))
         .collect();
-    let value = json!({
+    let mut value = json!({
         "end": end,
         "text": text,
         "revises": revises.map(|id| id.to_string()),
@@ -293,6 +311,9 @@ fn encode_reply(reply: &Reply) -> (Value, Vec<MailDraft>) {
         "sends": mails.iter().map(|mail| mail.send.step).collect::<Vec<_>>(),
         "jobs": jobs,
     });
+    if let Some(research) = researched {
+        value["research"] = research;
+    }
     (value, mails)
 }
 
@@ -526,6 +547,25 @@ fn decode_reply(value: &Value, mails: Option<Vec<MailDraft>>) -> Result<Reply, U
             sends: mails,
             jobs,
         }),
+        "researched" => {
+            let research = &value["research"];
+            let texts = |value: &Value| -> Result<Vec<String>, &'static str> {
+                list(value)?.iter().map(text).collect()
+            };
+            Ok(Reply::Researched {
+                text: written,
+                revises,
+                steps,
+                sends: mails,
+                research: Research {
+                    step: number(&research["step"])?,
+                    workers: texts(&research["workers"])?,
+                    brief: text(&research["brief"])?,
+                    report: text(&research["report"])?,
+                    sources: texts(&research["sources"])?,
+                },
+            })
+        }
         _ => Err("end"),
     }
 }
@@ -726,7 +766,26 @@ mod tests {
             ]
             .map(|kind| Outcome::Failed(Fault::new(kind, "salary"))),
         );
-        ends.extend([Reply::Text("salary".into()), goal, plan(vec![mail])].map(Outcome::Reply));
+        let researched = Reply::Researched {
+            text: "salary".into(),
+            revises: None,
+            steps: vec![Step::new(1), Step::new(2)],
+            sends: vec![mail.clone()],
+            research: Research {
+                step: 1,
+                workers: vec!["child-salary".into()],
+                brief: "salary".into(),
+                report: "salary".into(),
+                sources: vec!["https://salary.example/".into()],
+            },
+        };
+        let replies = [
+            Reply::Text("salary".into()),
+            goal,
+            plan(vec![mail]),
+            researched,
+        ];
+        ends.extend(replies.map(Outcome::Reply));
         let at = i64::MAX as u64;
         let mut entries: Vec<_> = ends
             .into_iter()

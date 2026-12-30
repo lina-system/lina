@@ -214,6 +214,8 @@ pub(super) fn mails(
             Write in the person's name and in the language they ask for or use with the receiver. \
             to is one full address that the person gave, or one from the messages they point to. Never guess an address. \
             If something is missing, leave mails empty and say in missing what the person has to tell. \
+            If a mail needs facts from the web that are not here yet, leave mails empty too and let missing ask \
+            whether to prepare it with what the web says, because that is looked up only after this. \
             Otherwise missing is empty. \
             If they change a mail that was prepared earlier, write all of it again and keep what they did not ask to change. \
             work is the number of the corrected work that the mails replace, or 0.\n\
@@ -343,6 +345,11 @@ pub(super) fn judgment(work: &Finished) -> Question {
                 report,
                 ..
             } => json!({ "tool": tool, "asked": brief, "report": report }),
+            StepResult::Research(research) => json!({
+                "asked": research.brief,
+                "report": research.report,
+                "pages_read": research.sources,
+            }),
             StepResult::Send {
                 target,
                 subject,

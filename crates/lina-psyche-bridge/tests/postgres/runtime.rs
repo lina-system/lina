@@ -23,7 +23,7 @@ use crate::support::{Cut, Cutter, TestDb};
 
 const TOKEN: &str = "runtime-test-token";
 
-fn open(database: Arc<Database>, folder: &Path, model: &Model) -> PsycheRuntime {
+pub fn open(database: Arc<Database>, folder: &Path, model: &Model) -> PsycheRuntime {
     open_with(database, folder, model, None, (1_000, None))
 }
 
@@ -54,7 +54,7 @@ fn open_with(
     PsycheRuntime::open(database, settings).unwrap()
 }
 
-fn host(
+pub fn host(
     database: Arc<Database>,
     channels: impl ChannelStore<Error = Fault> + Send + 'static,
     runtime: impl RuntimeBackend + 'static,
@@ -74,7 +74,7 @@ fn host(
     host
 }
 
-fn conversation(folder: &Path) -> String {
+pub fn conversation(folder: &Path) -> String {
     let mut text = String::new();
     for owner in fs::read_dir(folder.join("psyche/sessions"))
         .unwrap()
@@ -88,7 +88,7 @@ fn conversation(folder: &Path) -> String {
 }
 
 /// Loses the connection of the journal right before the finished reply is stored.
-struct Lost(PsycheRuntime, Cutter);
+pub struct Lost(pub PsycheRuntime, pub Cutter);
 
 impl Accounts for Lost {
     fn controller(&self, _: &AccountId) -> Option<Controller> {

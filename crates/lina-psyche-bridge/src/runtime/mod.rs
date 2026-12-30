@@ -9,6 +9,7 @@
 mod calls;
 mod notes;
 mod partial;
+mod research;
 mod session;
 mod taken;
 mod worker;
@@ -46,7 +47,7 @@ use crate::database::{
     shown_in, shown_source,
 };
 use crate::{MessageStore, PRODUCT_ID};
-use calls::Question;
+use calls::{Mails, Question};
 use partial::{Partial, Reader};
 use session::Session;
 
@@ -364,7 +365,8 @@ impl Inner {
         lost.extend(excluded.iter().cloned());
         // A report has its own source, and only the person decides about it.
         let is_lost = |id: &str| !id.starts_with(REPORT) && lost.contains(id);
-        for line in taken::lines(&self.key, entries, |_| false, is_lost) {
+        let worker = |key: &SessionKey| research::worker_entries(self, key);
+        for line in taken::lines(&self.key, entries, |_| false, is_lost, worker)? {
             self.database.withdraw(&line.id)?;
         }
         excluded
@@ -384,7 +386,8 @@ impl Inner {
         let Some(entries) = session::read(self)? else {
             return Ok(());
         };
-        for source in taken::lines(&self.key, &entries, whole, lost) {
+        let worker = |key: &SessionKey| research::worker_entries(self, key);
+        for source in taken::lines(&self.key, &entries, whole, lost, worker)? {
             match self.runtime.block_on(live.forget(source)) {
                 Ok(()) => {}
                 Err(psys_runtime::Error::Closed) => return Ok(()),
@@ -592,11 +595,18 @@ impl Inner {
         }
         session.notes.set(added);
         let text = self.say(session, &ask.text, log, stop)?;
+        let entries = session::read(self)?.ok_or_else(session::broken)?;
+        let source = request_source(ask.request_id);
+        let (text, research) = match session::last_answer(&entries, &source) {
+            Some((run, _)) => research::of_run(self, &entries, run, text)?,
+            None => (text, None),
+        };
         let told = reports.iter().map(|report| report_source(report.id));
         session.told.extend(told);
-        Ok(match mails {
-            None => Reply::Text(text),
-            Some(mails) => Reply::Mail {
+        Ok(match (mails, research) {
+            (None, None) => Reply::Text(text),
+            (mails, Some(research)) => researched(text, mails, research),
+            (Some(mails), None) => Reply::Mail {
                 text,
                 revises: mails.revises,
                 steps: mails
@@ -669,6 +679,12 @@ impl Inner {
                     EventKind::Failure(_) => {
                         failure = Some(session::gone(&live));
                     }
+                    EventKind::Question { id, call, .. } => {
+                        let answer = live.answer(id, session.web.may_repeat(&call));
+                        self.runtime
+                            .block_on(answer)
+                            .map_err(|error| session::fault(&live, &error))?;
+                    }
                     _ => {}
                 },
                 Ok(None) => return Err(failure.unwrap_or_else(|| session::gone(&live))),
@@ -691,6 +707,22 @@ impl Inner {
             Ok(Stopped::StillRunning(_)) => Err(session::survivors()),
             Err(error) => Err(session::fault(&session.live, &error)),
         }
+    }
+}
+
+/// The research comes first in the plan, because it is over. No mail waits for it.
+fn researched(text: String, mails: Option<Mails>, research: research::Found) -> Reply {
+    let (revises, sends) = mails.map_or((None, vec![]), |mails| (mails.revises, mails.drafts));
+    let last = sends.iter().map(|mail| mail.send.step).max();
+    let step = last.map_or(1, |last| last + 1);
+    let mut steps = vec![Step::new(step)];
+    steps.extend(sends.iter().map(|mail| Step::new(mail.send.step)));
+    Reply::Researched {
+        text,
+        revises,
+        steps,
+        sends,
+        research: research.at(step),
     }
 }
 
@@ -746,7 +778,14 @@ impl RuntimeBackend for PsycheRuntime {
 
     fn recover(&self, request: Uuid) -> Result<Option<Reply>, Fault> {
         let inner = &self.0;
-        session::answer_to(inner, request).map(|answer| answer.map(Reply::Text))
+        let Some((entries, run, answer)) = session::answer_to(inner, request)? else {
+            return Ok(None);
+        };
+        let (text, research) = research::of_run(inner, &entries, run, answer)?;
+        Ok(Some(match research {
+            None => Reply::Text(text),
+            Some(research) => researched(text, None, research),
+        }))
     }
 
     fn search(&self, ask: &Ask, stop: &Stop) -> Result<Option<SearchQuery>, Fault> {
@@ -783,14 +822,27 @@ impl RuntimeBackend for PsycheRuntime {
         Ok(Finding::Inconclusive)
     }
 
-    /// The receiver's receipt already proves a send. Nothing here can check what a node did.
-    fn verify(&self, _: &Finished, _: &Stop) -> Result<Evidence, Fault> {
-        Ok(Evidence::Missing)
+    fn verify(&self, work: &Finished, _: &Stop) -> Result<Evidence, Fault> {
+        research::verify(&self.0, work)
     }
 
     fn judge(&self, work: &Finished, stop: &Stop) -> Result<bool, Fault> {
-        let answer = self.0.ask(calls::judgment(work), &|| not_stopped(stop))?;
-        Ok(answer["accepted"] == true)
+        // The proof can be older than a withdrawal, which took the records but not `work`.
+        let of_web = |result: &StepResult| matches!(result, StepResult::Research(_));
+        let of_web = work.results.iter().any(of_web);
+        let is_gone = || Ok(of_web && research::verify(&self.0, work)? == Evidence::Missing);
+        if is_gone()? {
+            return Ok(false);
+        }
+        // The model can be asked again after a while, also with what was withdrawn meanwhile.
+        let check = || {
+            not_stopped(stop)?;
+            if is_gone()? { Err(revoked()) } else { Ok(()) }
+        };
+        match self.0.ask(calls::judgment(work), &check) {
+            Err(_) if is_gone()? => Ok(false),
+            answer => Ok(answer?["accepted"] == true),
+        }
     }
 }
 
