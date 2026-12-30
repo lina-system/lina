@@ -170,7 +170,7 @@ jobs:
       !cancelled() && (inputs.probe_job == 'CI script tests' ||
         (!inputs.probe_job && (needs.detect.result != 'success' || needs.detect.outputs.ci_scripts == 'true')))
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15 # The replacement workspace builds Psyche's engines without a cache.
     steps:
       - *validate-target
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # untagged (actions/checkout#2537)

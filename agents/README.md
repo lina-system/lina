@@ -9,7 +9,7 @@ agents/
   product/                  the product definition, read by Psyche as a whole
     product.yaml            name, the Psyche version it was made for, features
     agents/lina.yaml        one file for each agent, <id>.yaml
-    world.yaml              the setting of World
+    world.yaml              the setting of World, which is off in 0.0.1
     texts/every-agent.md    instructions for every agent
     texts/app-words.md      the names LINA shows the person, as one line
   prompts/
@@ -19,9 +19,11 @@ agents/
 
 ## Product definition
 
-- `product/` follows the form of [Psyche's `crates/contract`](https://github.com/thisisjun786/psyche/blob/f20d8625fff3bbd0b4aafc1063ed62bb7ec46d47/crates/contract/README.md). Its reader refuses the whole folder when it finds a file or field it does not know, so keep notes, prompts and drafts outside.
-- Raise `made_for` when LINA moves to a Psyche version with another minor number.
-- Nothing loads the folder yet. The new core will ([#3110](https://github.com/lina-system/lina/issues/3110)).
+- `product/` follows the form of [Psyche's `crates/contract`](https://github.com/thisisjun786/psyche/blob/eb775ba4c8323247a3445e61165b89d6907c0ce1/crates/contract/README.md). Its reader refuses the whole folder when it finds a file or field it does not know, so keep notes, prompts and drafts outside.
+- `made_for` is the Psyche version that [`lina-psyche-bridge`](../crates/lina-psyche-bridge/Cargo.toml) pins. Change both in one pull request.
+- `lina_psyche_bridge::read_product` reads the folder with Psyche's own reader and adds the schemas of the seven domains, so `product.yaml` declares none. Only tests call it until the core serves requests ([#3110](https://github.com/lina-system/lina/issues/3110)).
+- `features` leaves `world` out until World is ready in Psyche ([decision](../.design-map/decisions.json)). `world.yaml` stays for that day.
+- `name` is what people and models read. Storage knows the product by the ID `lina`, which never changes.
 - `lina` is the one agent the installer makes. It has no `voice`: a personal persona is the owner's data. The other default agents and their areas follow in [#3005](https://github.com/lina-system/lina/issues/3005).
 - `world.yaml` states only what the [architecture](../docs/ARCHITECTURE.md#world-engine-cradle) and [agent roles](../docs/AGENT-ROLES.md) already say. Keep private places, characters and events out of this repository.
 
@@ -41,6 +43,7 @@ Allowed module dependencies are `contracts` and Psyche's `agent-runtime`. This m
 
 ## Verification
 
+- `cargo test --manifest-path crates/Cargo.toml -p lina-psyche-bridge --locked`
 - `python3 -m pytest tests/ci/test_product_definition.py -q`
 - `python3 scripts/ci/check_arch_doc_links.py`
 - `cargo check --workspace --tests` ([not yet](../docs/development/not-running-yet.md))

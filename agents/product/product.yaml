@@ -1,4 +1,4 @@
 format: unstable-1
 name: LINA
-made_for: 0.1.0-alpha.2
-features: [feelings, world]
+made_for: 0.0.1-alpha.1
+features: [feelings]

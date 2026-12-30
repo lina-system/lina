@@ -1,6 +1,7 @@
 """LINA's product definition keeps the form Psyche's `crates/contract` reads, and the text of the base prompts.
 
-LINA cannot build Psyche's reader, so `faults` follows the parts of its rules that this definition uses.
+Psyche's own reader checks the folder in `crates/lina-psyche-bridge/tests/product.rs`. `faults` follows the parts of its
+rules that this definition uses, and needs no build.
 """
 
 from __future__ import annotations

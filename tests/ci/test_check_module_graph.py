@@ -178,6 +178,8 @@ def test_telegram_may_use_its_declared_external_packages(tmp_path: Path) -> None
     ("apps/lina-telegram", "dependencies", 'rustls = { package = "openssl", version = "0.10" }', "openssl"),
     ("apps/lina-telegram", "dependencies", 'rustls = { path = "../../vendor/rustls" }', "rustls"),
     ("apps/lina-core", "build-dependencies", 'rustls = "0.23"', "rustls"),
+    ("crates/lina-api", "dependencies", 'psys-types = "0.0.1-alpha.1"', "psys-types"),
+    ("crates/lina-psyche-bridge", "dependencies", 'psys = "0.0.1-alpha.1"', "psys"),
     ("crates/lina-talk", "target.'cfg(windows)'.dependencies", 'serde = { version = "1", optional = true }', "serde"),
 ])
 def test_undeclared_external_packages_fail(tmp_path: Path, member, section, dependency, target) -> None:

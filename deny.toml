@@ -38,8 +38,16 @@ skip = [
     # 2026-12-30: async-imap 0.12 needs a newer version than its own stop-token 0.7 does (#3284).
     "async-channel",
     "event-listener",
+    # 2026-12-30: async-imap 0.12 is the newest and still needs thiserror 1 (#3298).
+    "thiserror@1.0.69",
+    "thiserror-impl@1.0.69",
+    # 2026-12-30: psys-runtime's jsonschema 0.66 needs 0.2. lettre 0.11.26 does too, but it makes MIME boundaries
+    # that can be guessed, so lina-mail stays on 0.11.27 (#3298).
+    "email_address@0.2.10",
 ]
 
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# Only crates/lina-psyche-bridge links it, at one commit (contracts/module-graph.json).
+allow-git = ["https://github.com/thisisjun786/psyche"]
