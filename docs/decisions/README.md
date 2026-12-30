@@ -29,7 +29,7 @@ Each record explains a choice that a future contributor might otherwise reverse 
 | [0019](0019-rust-core-shared-contracts.md) | Rust at the centre, TypeScript where it earns its place, one shared contract | Accepted |
 | [0020](0020-library-layers-and-skill-ownership.md) | Official methods stay fixed at run time and each agent owns its skills | Accepted |
 | [0021](0021-service-chooses-models.md) | The service fixes the models and a subscription changes only who pays | Accepted |
-| [0022](0022-external-processing-is-a-choice.md) | The person chooses where a day record is processed, and credentials never leave | Accepted |
+| [0022](0022-external-processing-is-a-choice.md) | The person chooses where a day record is processed, and credentials never leave | Accepted, amended |
 | [0023](0023-listening-starts-with-the-person.md) | The glasses listen only while the person has the app open | Accepted |
 | [0024](0024-promised-reports-outlive-notifications.md) | A promised report arrives even with notifications off | Accepted, amended |
 | [0025](0025-results-first-goal-screen.md) | A goal screen shows the result first | Accepted |
@@ -44,6 +44,7 @@ Each record explains a choice that a future contributor might otherwise reverse 
 | [0034](0034-psyche-proposes-core-commits.md) | Psyche proposes, the core commits, and two foundation engines keep what lasts | Accepted, partly built |
 | [0035](0035-lina-is-built-on-psyche.md) | Psyche sets the rules of a core and brings one, and LINA is a product built on them | Accepted, not built |
 | [0036](0036-riya-connects-models.md) | RIYA connects Psyche to models, and the core decides which model and account | Accepted, not built |
+| [0037](0037-protect-actions-not-tools.md) | Protect actions, not tools, with a closed list of three limits and automatic masking off | Accepted, partly built |
 
 ## Adding a record
 

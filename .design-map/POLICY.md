@@ -20,6 +20,11 @@ details on cards instead of adding long specifications.
    Preserve [checks waiting for Psyche](../docs/development/not-running-yet.md). App checks
    alone cannot prove a working server, node or Telegram bridge.
 
+Automatic masking of content is off until the owner names a rule for it
+([0037](../docs/decisions/0037-protect-actions-not-tools.md)). A criterion that adds a block, a mask or an approval, or
+switches one on again, needs [paired tests](../docs/development/delivery.md#blocks-masks-and-approvals):
+the harm it must stop and the normal use it must let through. Stopping normal use is a P1 defect.
+
 ## Updating a card
 
 Keep the scene within 140 characters, each bullet within 110 and each gap or decision line

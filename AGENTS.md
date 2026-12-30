@@ -78,6 +78,11 @@ The [module map](docs/development/modules.md) links each moved component to its 
 - **Before you call it a bug,** verify the claim and its intent (`git log -p -S "<symbol>"`).
   Isolation between agent scopes and domains is often the design, an absence can be load-bearing,
   and a fix must name the line where the bug manifests.
+- **Open first:** [protect actions, not tools](docs/decisions/0037-protect-actions-not-tools.md). In doubt, act so that it can
+  be undone. Only sending outside, paying and deleting for good ask, once. A refusal or failure stops its own step
+  only. Automatic masking of content is off. Only the owner brings it back or adds a limit.
+- **Paired tests:** a new block, mask or approval needs a test of the harm it stops and a test of the normal use it must
+  let through (everyday Korean, code, the person's own space). Over-blocking is a P1 defect, like a security hole.
 - **Tests:** add one or two invariant tests per fix, proven red on the base. Assert observable
   behavior contracts, never change-detectors or source-reading assertions.
 - **Forked code:** maintain external code independently for LINA without preserving upstream
@@ -140,3 +145,5 @@ bash scripts/ci/check_agent_text.sh
 - The diff misses an item of the PR's `## Done when`.
 - Behaviour changed outside the linked issues (formatting and renames there: P2).
 - A test disabled, skipped, or weakened.
+- A new block, mask or approval without [paired tests](docs/development/delivery.md#blocks-masks-and-approvals), or one that stops normal use.
+- Ask for a stricter guard only with a realistic case that breaks one of the three limits, never for a theoretical bypass or double encoding.

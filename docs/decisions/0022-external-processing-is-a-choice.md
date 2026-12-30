@@ -1,6 +1,8 @@
 # 0022. The person chooses where a day record is processed, and credentials never leave
 
-**Accepted** · [Decision index](README.md) · [Where each step runs](../core/capture.md#where-each-step-runs)
+**Accepted, amended 2026-12-30** · [Decision index](README.md) · [Where each step runs](../core/capture.md#where-each-step-runs)
+
+> **Amended 2026-12-30.** [0037](0037-protect-actions-not-tools.md) turns automatic masking of content off until the owner names a rule for it. Where the text below says that LINA masks text, card, account or national ID numbers, read it as the earlier rule. The architecture still states that rule, and existing code follows it until both change. The person's choice of where a day record is processed is unchanged, and values in the vault still go only to approved places. The original reasoning is kept below.
 
 ## The choice
 

@@ -28,7 +28,8 @@ Plan small related issues as one [bundle](../../../docs/development/delivery.md#
    `gh pr create --base main --title "<type>(<scope>): <what>" --body-file <file>`
 5. Wait for all required checks on the head commit, including `main green`. Sensitive PRs run full CI:
    `gh pr checks <pr> --required --watch`
-6. On any P0 or P1 review finding, fix it on the branch and push; the new head gets its own review.
+6. On any P0 or P1 review finding, fix a real defect on the branch and push; the new head gets its own review.
+   [Decline](../../../docs/development/delivery.md#declining-a-finding) a finding that is only theoretical or would stop normal use.
 7. Check `main` directly because `main green` refreshes asynchronously. Use the
    [auto-merge command](../../../docs/development/delivery.md#auto-merge) on the reviewed head
    and confirm `MERGED`. Never use `--admin`.
