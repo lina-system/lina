@@ -206,6 +206,7 @@ pub(crate) fn encode(entry: &Entry) -> Result<(String, Vec<MailDraft>), Fault> {
         | Entry::OutcomeAnswered { .. } => Value::Null,
         Entry::Alerted { step, at } => {
             let (step, last) = match step {
+                AlertStep::Queued { last } => ("queued", Some(last)),
                 AlertStep::Attempted { last } => ("attempted", Some(last)),
                 AlertStep::Received => ("received", None),
                 AlertStep::NotReceived => ("not_received", None),
@@ -444,6 +445,9 @@ pub(crate) fn decode(
         },
         "alerted" => Entry::Alerted {
             step: match value["step"].as_str().ok_or("step")? {
+                "queued" => AlertStep::Queued {
+                    last: flag(&value["last"])?,
+                },
                 "attempted" => AlertStep::Attempted {
                     last: flag(&value["last"])?,
                 },
@@ -796,6 +800,7 @@ mod tests {
         ];
         entries.extend(steps.map(|step| Entry::Job { step, at }));
         let alerts = [
+            AlertStep::Queued { last: true },
             AlertStep::Attempted { last: false },
             AlertStep::Received,
             AlertStep::NotReceived,

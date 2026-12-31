@@ -2,7 +2,8 @@
 //! LINA's connection to Psyche, and the only crate that may link its engines.
 //!
 //! LINA supplies its product definition and seven schemas. Psyche reads the definition, and owns
-//! storage, migration execution, backup, restore and withdrawal.
+//! storage, migration execution, backup, restore and withdrawal, and the delivery ledger of the
+//! alerts to the owner's Telegram chat.
 //!
 //! [`Database`] opens the storage. [`JournalStore`] and [`MessageStore`] keep the core's journal
 //! and the messenger messages in it. [`PsycheRuntime`] is the agent. None of them may be used
@@ -10,6 +11,8 @@
 //! keeps the records of Psyche's shared backend. It is opened and dropped outside a runtime and used
 //! inside one. [`JoinedStore`] does the same work in a transaction that is already open.
 
+#[cfg(unix)]
+mod alerts;
 #[cfg(unix)]
 mod backend_store;
 #[cfg(unix)]

@@ -269,6 +269,7 @@ impl State {
 fn fault(what: &str, failure: Failure) -> Fault {
     match failure {
         Failure::Rejected(error) => failed(what, &error),
+        Failure::Refused(fault) => fault,
         // Every change here can be repeated, so it does not matter which of the two it was.
         Failure::Lost | Failure::Unsure => Fault::new(
             FaultKind::Transient,

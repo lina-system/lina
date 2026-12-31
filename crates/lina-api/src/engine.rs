@@ -120,7 +120,7 @@ pub(crate) struct Core {
     pub(crate) phase: Phase,
     pub(crate) config: Config,
     pub(crate) session: Uuid,
-    store: Box<dyn StoreBackend>,
+    pub(crate) store: Box<dyn StoreBackend>,
     service: LinaCoreService,
     pub(crate) thread: Thread,
     pub(crate) turns: Vec<Turn>,
@@ -240,18 +240,22 @@ impl Core {
 
     fn append(&mut self, key: LogKey, entry: &Entry) -> Result<(), Fault> {
         let origin = self.origin(key, entry);
-        let fault = match self.store.append(key, origin, entry) {
-            Ok(Appended::New) => return Ok(()),
-            Ok(Appended::Exists) => Fault::new(
-                FaultKind::DependencyDown,
-                "the journal has an entry this core did not write",
-            ),
-            Err(fault) => fault,
+        let result = match self.store.append(key, origin, entry) {
+            Ok(Appended::New) => Ok(()),
+            Ok(Appended::Exists) => Err(taken_key()),
+            Err(fault) => Err(fault),
         };
-        if !matches!(fault.kind, FaultKind::Transient | FaultKind::Refused) {
+        self.stored(result)
+    }
+
+    /// Stops the core after a fault that leaves open what the store has.
+    pub(crate) fn stored<T>(&mut self, result: Result<T, Fault>) -> Result<T, Fault> {
+        if let Err(fault) = &result
+            && !matches!(fault.kind, FaultKind::Transient | FaultKind::Refused)
+        {
             self.fail(fault.clone());
         }
-        Err(fault)
+        result
     }
 
     /// For an entry that cannot be handed back to a caller to try again.
@@ -353,7 +357,7 @@ impl Core {
         self.commit(key, entry)
     }
 
-    fn commit(&mut self, key: LogKey, entry: Entry) -> Result<(), Fault> {
+    pub(crate) fn commit(&mut self, key: LogKey, entry: Entry) -> Result<(), Fault> {
         self.replay(key, entry, false)
     }
 
@@ -488,11 +492,12 @@ impl Engine {
         // A migration can take long. Meanwhile readiness has to answer.
         let mut store = std::mem::replace(&mut self.core().store, Box::new(MemoryStore::default()));
         let opened = store.open().and_then(|entries| {
+            let alerts = store.alerts().recover(now())?;
             self.runtime.start()?;
-            Ok(entries)
+            Ok((entries, alerts))
         });
         let mut core = self.core();
-        let entries = match opened {
+        let (entries, alerts) = match opened {
             Ok(entries) => entries,
             Err(fault) => {
                 core.store = store;
@@ -508,6 +513,7 @@ impl Engine {
         for logged in entries {
             core.replay(logged.key, logged.entry, logged.withdrawn)?;
         }
+        core.restore_alerts(&alerts);
         core = self.recover_turn(core)?;
         core = self.settle_open_sends(core)?;
         core.drop_withdrawn_goals()?;

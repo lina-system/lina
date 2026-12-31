@@ -12,9 +12,10 @@ use std::time::Duration;
 use lina_api::backend::*;
 use tokio_postgres::{IsolationLevel, Row, Transaction};
 
+use crate::backend_store::BackendStore;
 use crate::codec::{self, Unreadable, bigint, place};
 use crate::database::{Database, LEDGER, SourceState, down, failed, request_source};
-use crate::writer::{Failure, Lock, Writer};
+use crate::writer::{Failure, Lock, Stopped, Writer};
 
 /// How long PostgreSQL may take to notice that the last writer is gone.
 const GRACE: Duration = Duration::from_millis(500);
@@ -30,6 +31,9 @@ pub struct JournalStore {
     /// The messages whose source was registered. It takes a transaction of its own, so it happens
     /// once for each.
     sources: HashMap<Uuid, SourceState>,
+    /// For the attempts at an alert, which are saved before they are made. `None` before the first
+    /// [`open`](StoreBackend::open).
+    backend: Option<BackendStore>,
 }
 
 /// An entry as it goes into the tables.
@@ -67,13 +71,30 @@ impl JournalStore {
             writer: Writer::new(database, Lock::Journal),
             next: None,
             sources: HashMap::new(),
+            backend: None,
         }
+    }
+
+    pub(crate) fn backend(&self) -> Result<(&Database, &BackendStore), Fault> {
+        let store = self.backend.as_ref();
+        let store = store.ok_or_else(|| down("the journal is not open"))?;
+        Ok((&self.writer.database, store))
+    }
+
+    /// Whether no other core can have opened the journal since this one did.
+    pub(crate) fn still_writes(&mut self) -> bool {
+        let writes = self.next.is_some() && self.writer.confirm();
+        if !writes {
+            self.next = None;
+        }
+        writes
     }
 
     fn read(&mut self) -> Result<Vec<Logged>, Fault> {
         let rows = self.writer.run(IsolationLevel::RepeatableRead, load);
         let rows = rows.map_err(|failure| match failure {
             Failure::Rejected(error) => failed("reading the journal", &error),
+            Failure::Refused(fault) => fault,
             Failure::Lost | Failure::Unsure => lost(),
         })?;
         let broken = |reason| down(format!("the journal cannot be read: {reason}"));
@@ -153,10 +174,31 @@ impl StoreBackend for JournalStore {
         if self.writer.database.register(LEDGER)? != SourceState::Live {
             return Err(down("the source of the ledger was withdrawn"));
         }
+        if self.backend.is_none() {
+            self.backend = Some(BackendStore::open(self.writer.database.clone())?);
+        }
         self.read()
     }
 
     fn append(&mut self, key: LogKey, request: Uuid, entry: &Entry) -> Result<Appended, Fault> {
+        self.append_with(key, request, entry, async |_, _| Ok(true))
+    }
+
+    fn alerts(&mut self) -> &mut dyn AlertLedger {
+        self
+    }
+}
+
+impl JournalStore {
+    /// Does `with` in the transaction of the entry, so that both are saved or neither. The entry is
+    /// written only if it returns `true`, and it may run a second time after a rollback.
+    pub(crate) fn append_with(
+        &mut self,
+        key: LogKey,
+        request: Uuid,
+        entry: &Entry,
+        mut with: impl AsyncFnMut(&Database, &Transaction<'_>) -> Result<bool, Stopped>,
+    ) -> Result<Appended, Fault> {
         let Some(next) = self.next.filter(|_| self.writer.holds()) else {
             // Another writer may have been at work since.
             self.next = None;
@@ -169,15 +211,20 @@ impl StoreBackend for JournalStore {
         // The row under the message's source is also what makes a withdrawal at this very moment
         // wait for the approval or stop it.
         let linked = written.content || entry.starts_send();
-        let seat = self.writer.database.seat();
+        let database = self.writer.database.clone();
+        let seat = database.seat();
         let mut live = linked && self.source(request)? == SourceState::Live;
         loop {
             if entry.starts_send() && !live {
                 return Err(withdrawn());
             }
-            let result = self.writer.run(IsolationLevel::ReadCommitted, async |tx| {
-                insert(tx, seat, &written, live).await
-            });
+            let result = self
+                .writer
+                .run_or_stop(IsolationLevel::ReadCommitted, async |tx| {
+                    // An entry that is not to be written leaves its key free for the next one.
+                    let wanted = with(&database, tx).await?;
+                    Ok(!wanted || insert(tx, seat, &written, live).await?)
+                });
             let failure = match result {
                 Ok(true) => {
                     if entry.starts_send() && !self.writer.confirm() {
@@ -201,6 +248,7 @@ impl StoreBackend for JournalStore {
             }
             return match failure {
                 Failure::Rejected(error) => Err(failed("writing the journal", &error)),
+                Failure::Refused(fault) => Err(fault),
                 Failure::Lost => {
                     self.next = None;
                     Err(lost())

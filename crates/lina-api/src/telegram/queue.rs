@@ -1,30 +1,26 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
-//! The queue of alerts: what is due, who has it and what became of it. It treats what an alert is about
-//! as opaque and gets the finished [`Message`] from outside.
+//! The queue of alerts: which part of which alert is next. The [`AlertLedger`] decides whether a part may be
+//! sent and what a receipt means. The queue treats what an alert is about as opaque and gets the finished
+//! [`Message`] from outside.
 
 use super::invalid;
 use crate::backend::*;
 use crate::engine::{Core, Engine, Refusal, now};
 use crate::json::Json;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum State {
-    Due,
-    /// Handed out. It blocks a repeat until Telegram is known not to have it.
-    Unknown,
-    Sent,
-    Refused,
-}
-
 pub(crate) struct Alert<S> {
     id: Uuid,
     source: S,
     /// A long text goes out as several messages, each after the one before it arrived.
     part: usize,
-    /// Whether the attempted part is the last one.
+    /// Whether the queued or attempted part is the last one.
     last: bool,
-    attempts: u64,
-    state: State,
+    /// The part is in the ledger.
+    queued: bool,
+    /// The attempts from before the ledger. Its own numbers go on after them, so that a late receipt
+    /// of an old attempt never settles a new one.
+    old_attempts: i64,
+    state: AlertState,
     next_seq: u64,
 }
 
@@ -42,8 +38,7 @@ struct Receipt {
     alert: Uuid,
     part: usize,
     attempt: i64,
-    /// `None` while the outcome is unknown.
-    step: Option<AlertStep>,
+    outcome: AlertOutcome,
 }
 
 fn unknown_send() -> Refusal {
@@ -57,59 +52,89 @@ impl<S> Alert<S> {
             source,
             part: 0,
             last: false,
-            attempts: 0,
-            state: State::Due,
+            queued: false,
+            old_attempts: 0,
+            state: AlertState::Due,
             next_seq: 0,
         }
     }
 
     fn apply(&mut self, step: AlertStep) -> Result<(), &'static str> {
-        let wanted = match step {
-            AlertStep::Attempted { .. } => State::Due,
-            _ => State::Unknown,
+        let fits = match step {
+            AlertStep::Queued { .. } | AlertStep::Attempted { .. } => {
+                self.state == AlertState::Due && !self.queued
+            }
+            AlertStep::NotReceived => self.state == AlertState::Out && !self.queued,
+            // The proof of an earlier attempt can come while the ledger has the part as due.
+            AlertStep::Received | AlertStep::Refused => {
+                self.state == AlertState::Out || (self.queued && !self.state.ended())
+            }
         };
-        if self.state != wanted {
+        if !fits {
             return Err("the alert was settled");
         }
-        self.state = match step {
-            AlertStep::Attempted { last } => {
-                self.attempts += 1;
+        match step {
+            AlertStep::Queued { last } => {
+                self.queued = true;
                 self.last = last;
-                State::Unknown
             }
-            AlertStep::Received if self.last => State::Sent,
+            AlertStep::Attempted { last } => {
+                self.old_attempts += 1;
+                self.last = last;
+                self.state = AlertState::Out;
+            }
+            AlertStep::Received if self.last => self.state = AlertState::Received,
             AlertStep::Received => {
                 self.part += 1;
-                State::Due
+                self.queued = false;
+                self.state = AlertState::Due;
             }
-            AlertStep::NotReceived => State::Due,
-            AlertStep::Refused => State::Refused,
-        };
+            AlertStep::NotReceived => self.state = AlertState::Due,
+            AlertStep::Refused => self.state = AlertState::Refused,
+        }
         self.next_seq += 1;
         Ok(())
     }
 
-    /// The step that a receipt still has to make. Only the outstanding attempt can change anything, so a
-    /// repeated or late receipt gives `None`.
-    fn step_of(&self, receipt: &Receipt) -> Result<Option<AlertStep>, Refusal> {
-        let made = self.attempts as i64;
-        if receipt.part > self.part || !(1..=made).contains(&receipt.attempt) {
-            return Err(unknown_send());
+    fn key(&self) -> LogKey {
+        LogKey {
+            request_id: self.id,
+            log_seq: self.next_seq,
         }
-        let outstanding =
-            self.state == State::Unknown && (receipt.part, receipt.attempt) == (self.part, made);
-        Ok(receipt.step.filter(|_| outstanding))
+    }
+
+    fn part(&self) -> AlertPart {
+        AlertPart {
+            alert: self.id,
+            part: self.part,
+        }
+    }
+
+    /// The step that a receipt of an attempt from before the ledger still has to make. Only the
+    /// outstanding attempt can change anything, so a repeated or late receipt gives `None`.
+    fn old_step(&self, receipt: &Receipt) -> Option<AlertStep> {
+        let latest = (self.part, self.old_attempts);
+        let outstanding = self.state == AlertState::Out && !self.queued;
+        if !outstanding || (receipt.part, receipt.attempt) != latest {
+            return None;
+        }
+        match receipt.outcome {
+            AlertOutcome::Received => Some(AlertStep::Received),
+            AlertOutcome::NotReceived => Some(AlertStep::NotReceived),
+            AlertOutcome::Refused => Some(AlertStep::Refused),
+            AlertOutcome::Unknown => None,
+        }
     }
 }
 
 impl Receipt {
     fn read(body: &Json) -> Result<Self, Refusal> {
-        let step = match (body.text_at(&["outcome"]), body.get("error_code")) {
-            (Some("received"), _) => Some(AlertStep::Received),
+        let outcome = match (body.text_at(&["outcome"]), body.get("error_code")) {
+            (Some("received"), _) => AlertOutcome::Received,
             // Telegram will not take this message later either.
-            (Some("not_received"), Some(Json::Int(400 | 403))) => Some(AlertStep::Refused),
-            (Some("not_received"), _) => Some(AlertStep::NotReceived),
-            (Some("outcome_unknown"), _) => None,
+            (Some("not_received"), Some(Json::Int(400 | 403))) => AlertOutcome::Refused,
+            (Some("not_received"), _) => AlertOutcome::NotReceived,
+            (Some("outcome_unknown"), _) => AlertOutcome::Unknown,
             _ => return Err(invalid("no known outcome")),
         };
         let Some(&Json::Int(attempt)) = body.get("attempt") else {
@@ -124,7 +149,7 @@ impl Receipt {
             alert,
             part,
             attempt,
-            step,
+            outcome,
         })
     }
 }
@@ -139,12 +164,88 @@ impl Core {
         alert.ok_or("no such alert")?.apply(step)
     }
 
-    fn record_alert(&mut self, alert: usize, step: AlertStep) -> Result<(), Fault> {
-        let key = LogKey {
-            request_id: self.alerts[alert].id,
-            log_seq: self.alerts[alert].next_seq,
+    /// Takes over what the ledger has of the parts that did not end. A queued part that it does not
+    /// know may have arrived.
+    pub(crate) fn restore_alerts(&mut self, open: &[(AlertPart, AlertState)]) {
+        for alert in &mut self.alerts {
+            if alert.queued && !alert.state.ended() {
+                let part = alert.part();
+                let known = open.iter().find(|(open, _)| *open == part);
+                alert.state = known.map_or(AlertState::Out, |(_, state)| *state);
+            }
+        }
+    }
+
+    /// Takes the right to send the part of an alert that is due. `None` when the ledger refuses.
+    fn claim_part(&mut self, alert: usize, bot: i64, last: bool) -> Result<Option<i64>, Fault> {
+        let (row, at) = (&self.alerts[alert], now());
+        let part = row.part();
+        if !row.queued {
+            let key = row.key();
+            let entry = Entry::Alerted {
+                step: AlertStep::Queued { last },
+                at,
+            };
+            let result = self.store.alerts().enqueue(part, bot, at, key, &entry);
+            self.stored(result)?;
+            self.commit(key, entry)?;
+        }
+        let result = self.store.alerts().claim(part, at);
+        let Some(number) = self.stored(result)? else {
+            return Ok(None);
         };
-        self.record(key, Entry::Alerted { step, at: now() })
+        let row = &mut self.alerts[alert];
+        row.state = AlertState::Out;
+        Ok(Some(row.old_attempts + i64::from(number)))
+    }
+
+    fn take_receipt(&mut self, receipt: &Receipt) -> Result<(), Refusal> {
+        let index = self.alerts.iter().position(|row| row.id == receipt.alert);
+        let index = index.ok_or_else(unknown_send)?;
+        let (row, at) = (&self.alerts[index], now());
+        let (part, key, from_before) = (row.part(), row.key(), row.old_attempts > 0);
+        if receipt.part > row.part || receipt.attempt < 1 {
+            return Err(unknown_send());
+        }
+        if receipt.attempt <= row.old_attempts {
+            if let Some(step) = row.old_step(receipt) {
+                self.record(key, Entry::Alerted { step, at })?;
+            }
+            return Ok(());
+        }
+        let attempt = u32::try_from(receipt.attempt - row.old_attempts);
+        let attempt = attempt.map_err(|_| unknown_send())?;
+        if receipt.part < row.part || row.state.ended() {
+            // The first end stays. The ledger only still tells whether there was such an attempt.
+            let of = AlertPart {
+                part: receipt.part,
+                ..part
+            };
+            let made = self.store.alerts().attempts(of);
+            return match self.stored(made)? {
+                Some(made) if attempt > made => Err(unknown_send()),
+                // The part ended before the ledger, so the journal knows every attempt at it.
+                None if from_before => Err(unknown_send()),
+                _ => Ok(()),
+            };
+        }
+        if !row.queued {
+            return Err(unknown_send());
+        }
+        let step = match receipt.outcome {
+            AlertOutcome::Received => AlertStep::Received,
+            _ => AlertStep::Refused,
+        };
+        let entry = Entry::Alerted { step, at };
+        let ledger = self.store.alerts();
+        let result = ledger.settle(part, attempt, receipt.outcome, at, key, &entry);
+        let state = self.stored(result)?.ok_or_else(unknown_send)?;
+        if state.ended() {
+            self.commit(key, entry)?;
+        } else {
+            self.alerts[index].state = state;
+        }
+        Ok(())
     }
 }
 
@@ -156,38 +257,36 @@ impl Engine {
         };
         let mut core = self.core();
         core.ready()?;
-        let due = core.alerts.iter().enumerate().find_map(|(index, alert)| {
-            (alert.state == State::Due)
-                .then(|| core.alert_message(&alert.source, *bot, alert.part))
-                .flatten()
-                .map(|message| (index, message))
-        });
-        let Some((index, message)) = due else {
-            return Ok(Json::object([("send", Json::Null)]));
-        };
-        let last = message.last;
-        core.record_alert(index, AlertStep::Attempted { last })?;
-        let alert = &core.alerts[index];
-        let mut send = Json::object([
-            ("key", format!("{}:{}", alert.id, alert.part).into()),
-            ("attempt", Json::Int(alert.attempts as i64)),
-            ("text", message.text.into()),
-        ]);
-        for (name, value) in message.fields {
-            send = send.with(name, value);
+        for index in 0..core.alerts.len() {
+            let alert = &core.alerts[index];
+            if alert.state != AlertState::Due {
+                continue;
+            }
+            let Some(message) = core.alert_message(&alert.source, *bot, alert.part) else {
+                continue;
+            };
+            let Some(attempt) = core.claim_part(index, *bot, message.last)? else {
+                continue;
+            };
+            let alert = &core.alerts[index];
+            let mut send = Json::object([
+                ("key", format!("{}:{}", alert.id, alert.part).into()),
+                ("attempt", Json::Int(attempt)),
+                ("text", message.text.into()),
+            ]);
+            for (name, value) in message.fields {
+                send = send.with(name, value);
+            }
+            return Ok(Json::object([("send", send)]));
         }
-        Ok(Json::object([("send", send)]))
+        Ok(Json::object([("send", Json::Null)]))
     }
 
     pub(crate) fn telegram_receipt(&self, body: &Json) -> Result<Json, Refusal> {
         let receipt = Receipt::read(body)?;
         let mut core = self.core();
         core.ready()?;
-        let index = core.alerts.iter().position(|row| row.id == receipt.alert);
-        let index = index.ok_or_else(unknown_send)?;
-        if let Some(step) = core.alerts[index].step_of(&receipt)? {
-            core.record_alert(index, step)?;
-        }
+        core.take_receipt(&receipt)?;
         Ok(Json::object([]))
     }
 }
@@ -205,10 +304,10 @@ mod tests {
             alert: id,
             part,
             attempt,
-            step: Some(AlertStep::Received),
+            outcome: AlertOutcome::Received,
         };
         let take = |alert: &mut Alert<()>, receipt: &Receipt| {
-            let step = alert.step_of(receipt).expect("a known send");
+            let step = alert.old_step(receipt);
             step.map(|step| alert.apply(step).unwrap()).is_some()
         };
         for (part, last) in [(0, false), (1, true)] {
@@ -220,7 +319,7 @@ mod tests {
             assert!(!take(&mut alert, &receipt(0, 1)));
             assert_eq!((alert.part, alert.state, alert.next_seq), after);
         }
-        assert_eq!(alert.state, State::Sent);
-        assert!(alert.step_of(&receipt(1, 3)).is_err());
+        assert_eq!(alert.state, AlertState::Received);
+        assert!(!take(&mut alert, &receipt(1, 3)));
     }
 }

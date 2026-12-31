@@ -8,6 +8,7 @@
 //! and add `--features postgres-tests`.
 #![cfg(unix)]
 
+mod alerts;
 mod backend;
 #[allow(dead_code)]
 #[path = "../../../lina-api/tests/server/common.rs"]
