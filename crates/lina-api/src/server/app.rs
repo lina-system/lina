@@ -1,243 +1,40 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
-//! The app API over HTTP on a loopback address. `contracts/openapi/` is the
-//! source for every route and field here.
+//! The routes of LINA's own clients: conversations, goals, approvals, the event stream and
+//! the messages of the messengers. They stay when Psyche takes over the other routes.
 
-use std::collections::HashMap;
 use std::io::{self, BufReader, Write};
-use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::net::{Shutdown, TcpStream};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use lina_talk::sdk::STARTED_EVENT;
 
-use crate::backend::{Channels, Fault, JobEnd, RuntimeBackend, StoreBackend, Uuid};
-use crate::digest::{sha256, unhex};
-use crate::engine::{Accepted, Config, Core, End, Engine, Phase, Refusal, now};
-use crate::http::{self, BODY, Request};
+use super::{Answer, Shared, not_found};
+use crate::backend::Uuid;
+use crate::engine::{Accepted, Core, End, Engine, Phase, Refusal, now};
+use crate::http::{BODY, Request};
 use crate::ids::random_token;
 use crate::json::Json;
-use crate::nodes::{Claim, Poll, stale};
 use crate::views::ItemFilter;
 use crate::ws::{self, Frame};
 
-const CONNECTIONS: usize = 64;
 const TICKET_LIFE: Duration = Duration::from_secs(60);
 /// An idle event stream gets an empty batch this often.
 const IDLE: Duration = Duration::from_secs(3);
 /// Changes close together go out in one batch.
 const GAP: Duration = Duration::from_millis(50);
 const TEXT_LIMIT: usize = 4000;
-/// A Telegram message carries its text twice and what it replies to. A node's result has
-/// up to 128 KiB, and escaping can make each byte six.
-const LARGE_BODY: usize = 1024 * 1024;
 
-struct Shared {
-    engine: Engine,
-    token: String,
-    tickets: Mutex<HashMap<String, Instant>>,
-    connections: AtomicUsize,
-    closing: AtomicBool,
-}
-
-/// A running core. Dropping it ends the reply that runs and closes the port.
-pub struct Server {
-    addr: SocketAddr,
-    shared: Arc<Shared>,
-    threads: Vec<JoinHandle<()>>,
-}
-
-impl Server {
-    /// Binds first and starts up behind the open port, so liveness and readiness
-    /// can be told apart. A client gets in only with `token`.
-    pub fn start(
-        listen: impl ToSocketAddrs,
-        token: String,
-        config: Config,
-        store: Box<dyn StoreBackend>,
-        channels: Channels,
-        runtime: Box<dyn RuntimeBackend>,
-    ) -> io::Result<Self> {
-        let invalid = |message| io::Error::new(io::ErrorKind::InvalidInput, message);
-        if token.is_empty() || config.nodes.iter().any(|node| node.token.is_empty()) {
-            return Err(invalid("a token is required"));
-        }
-        if config.node_lease.is_zero() {
-            return Err(invalid("a node needs a lease"));
-        }
-        let addrs: Vec<_> = listen.to_socket_addrs()?.collect();
-        if addrs.is_empty() || !addrs.iter().all(|addr| addr.ip().is_loopback()) {
-            return Err(invalid(
-                "plain HTTP carries the token, so only a loopback address is served",
-            ));
-        }
-        let listener = TcpListener::bind(addrs.as_slice())?;
-        let addr = listener.local_addr()?;
-        let shared = Arc::new(Shared {
-            engine: Engine::new(config, store, channels, runtime)?,
-            token,
-            tickets: Mutex::default(),
-            connections: AtomicUsize::new(0),
-            closing: AtomicBool::new(false),
-        });
-        let accept = {
-            let shared = shared.clone();
-            thread::spawn(move || accept(&listener, &shared))
-        };
-        let run = {
-            let shared = shared.clone();
-            thread::spawn(move || shared.engine.run())
-        };
-        let review = {
-            let shared = shared.clone();
-            thread::spawn(move || shared.engine.review())
-        };
-        Ok(Self {
-            addr,
-            shared,
-            threads: vec![accept, run, review],
-        })
-    }
-
-    pub fn addr(&self) -> SocketAddr {
-        self.addr
-    }
-
-    /// Withdraws a message of the owner: its text, the reply and what it asked to send leave the
-    /// journal, the runtime and the memory of this process. That something was sent stays.
-    pub fn withdraw(&self, request: Uuid) -> Result<(), Fault> {
-        self.shared.engine.withdraw(request)
-    }
-
-    /// Serves until the process ends.
-    pub fn wait(mut self) {
-        for thread in self.threads.drain(..) {
-            let _ = thread.join();
-        }
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        self.shared.closing.store(true, Ordering::SeqCst);
-        self.shared.engine.close();
-        // The accept loop notices the end on its next connection.
-        let _ = TcpStream::connect(self.addr);
-        for thread in self.threads.drain(..) {
-            let _ = thread.join();
-        }
-    }
-}
-
-fn accept(listener: &TcpListener, shared: &Arc<Shared>) {
-    for stream in listener.incoming() {
-        if shared.closing.load(Ordering::SeqCst) {
-            return;
-        }
-        let Ok(mut stream) = stream else {
-            // Out of file descriptors, for example. Do not spin on it.
-            thread::sleep(GAP);
-            continue;
-        };
-        if http::prepare(&stream).is_err() {
-            continue;
-        }
-        if shared.connections.fetch_add(1, Ordering::SeqCst) >= CONNECTIONS {
-            shared.connections.fetch_sub(1, Ordering::SeqCst);
-            let busy = Refusal::new(503, "transient", "too many connections");
-            let _ = http::refuse(&mut stream, &busy);
-            continue;
-        }
-        let guard = Connection(shared.clone());
-        // A failed spawn drops the closure, and the guard with it.
-        let _ = thread::Builder::new().spawn(move || serve(&guard.0, stream));
-    }
-}
-
-struct Connection(Arc<Shared>);
-
-impl Drop for Connection {
-    fn drop(&mut self) {
-        self.0.connections.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-/// What a route leaves to send. A stream has written everything itself.
-enum Answer {
-    Json(Json),
-    Empty,
-    Streamed,
-}
-
-fn serve(shared: &Shared, stream: TcpStream) {
-    let Ok(mut out) = stream.try_clone() else {
-        return;
-    };
-    let mut reader = BufReader::new(stream);
-    let Some(request) = Request::read(&mut reader) else {
-        return;
-    };
-    let result = request.and_then(|request| route(shared, &request, &mut reader, &mut out));
-    // The peer may be gone. What it asked for is recorded either way.
-    let _ = match result {
-        Ok(Answer::Json(body)) => http::respond(&mut out, 200, Some(&body)),
-        Ok(Answer::Empty) => http::respond(&mut out, 204, None),
-        Ok(Answer::Streamed) => Ok(()),
-        Err(refusal) => http::refuse(&mut out, &refusal),
-    };
-    http::finish(out);
-}
-
-fn same(given: &str, token: &str) -> bool {
-    given.len() == token.len()
-        && given
-            .bytes()
-            .zip(token.bytes())
-            .fold(0, |diff, (a, b)| diff | (a ^ b))
-            == 0
-}
-
-fn route(
+/// The request is already admitted and the core is ready.
+pub(super) fn route(
     shared: &Shared,
     request: &Request,
+    path: &[&str],
     reader: &mut BufReader<TcpStream>,
     out: &mut TcpStream,
 ) -> Result<Answer, Refusal> {
-    let path: Vec<&str> = request.path.iter().map(String::as_str).collect();
-    if let ["health", probe] = path[..] {
-        request.expect("GET")?;
-        return match probe {
-            // Answers without the core's lock, which a slow store can hold.
-            "live" => Ok(Answer::Json(Json::object([("live", true.into())]))),
-            "ready" => {
-                shared.engine.core().ready()?;
-                Ok(Answer::Json(Json::object([("ready", true.into())])))
-            }
-            _ => Err(not_found()),
-        };
-    }
-    let ["api", "lina", path @ ..] = &path[..] else {
-        return Err(not_found());
-    };
-    if let ["node", path @ ..] = path {
-        return node(shared, request, path, reader);
-    }
-    let admitted = request
-        .header("x-lina-token")
-        .is_some_and(|given| same(given, &shared.token))
-        || (path == ["events"]
-            && request
-                .query("ticket")
-                .is_some_and(|ticket| redeem(shared, ticket)));
-    if !admitted {
-        return Err(Refusal::new(
-            401,
-            "unauthorized",
-            "a valid token is required",
-        ));
-    }
-    shared.engine.core().ready()?;
     match path {
         ["events", "ticket"] => {
             request.expect("POST")?;
@@ -274,151 +71,8 @@ fn route(
             let answer = shared.engine.messengers.answer(request, path, body);
             answer.ok_or_else(not_found)?.map(Answer::Json)
         }
-        ["telegram", path @ ..] => {
-            let take = match path {
-                ["inbound"] => Engine::telegram_inbound,
-                ["outbox", "claim"] => Engine::telegram_claim,
-                ["outbox", "receipt"] => Engine::telegram_receipt,
-                _ => return Err(not_found()),
-            };
-            request.expect("POST")?;
-            if request.header("x-lina-client") != Some("telegram") {
-                return Err(Refusal::new(
-                    400,
-                    "invalid_client",
-                    "only the Telegram bridge uses this route",
-                ));
-            }
-            let body = request.body(reader, LARGE_BODY)?;
-            take(&shared.engine, &body).map(Answer::Json)
-        }
         _ => Err(not_found()),
     }
-}
-
-/// The routes of a joined node. Its token names it.
-fn node(
-    shared: &Shared,
-    request: &Request,
-    path: &[&str],
-    reader: &mut BufReader<TcpStream>,
-) -> Result<Answer, Refusal> {
-    let engine = &shared.engine;
-    let given = request
-        .header("authorization")
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .unwrap_or_default();
-    let node = {
-        let core = engine.core();
-        let mut nodes = core.config.nodes.iter();
-        nodes
-            .find(|node| same(given, &node.token))
-            .map(|node| node.id.clone())
-    }
-    .ok_or_else(|| Refusal::new(401, "unauthorized", "a valid node token is required"))?;
-    engine.core().ready()?;
-    if !matches!(path, ["poll" | "wait" | "result"] | ["runs", _, "end"]) {
-        return Err(not_found());
-    }
-    request.expect("POST")?;
-    let text = request.text(reader, LARGE_BODY)?;
-    let body = http::json(&text)?;
-    let invalid = |message: &str| Refusal::new(422, "invalid_node_body", message);
-    let uuid = |body: &Json, name: &str| {
-        body.text_at(&[name])
-            .and_then(Uuid::parse)
-            .ok_or_else(|| invalid(&format!("{name} is not a UUID")))
-    };
-    let end = |finished| {
-        let exit_code = match body.get("exit_code") {
-            Some(Json::Int(code)) => Some(*code),
-            Some(Json::Null) => None,
-            _ => return Err(invalid("exit_code is a number or null")),
-        };
-        let result = match body.get("result") {
-            Some(Json::Text(text)) => Some(text.clone()),
-            Some(Json::Null) => None,
-            _ => return Err(invalid("result is text or null")),
-        };
-        Ok(JobEnd {
-            digest: sha256(text.as_bytes()),
-            finished: finished && exit_code == Some(0) && result.is_some(),
-            exit_code,
-            result,
-        })
-    };
-    match path {
-        ["poll"] => {
-            let Json::Object(fields) = &body else {
-                return Err(invalid("an object is required"));
-            };
-            let answer = match &fields[..] {
-                [(name, held)] if name == "start" => {
-                    let setup = held.text_at(&["observed", "setup"]);
-                    engine.node_start(&node, uuid(held, "run")?, uuid(held, "claim")?, setup)?
-                }
-                [(name, held), ..] if name == "release" || name == "disk_refused" => {
-                    engine.node_release(&node, uuid(held, "run")?, uuid(held, "claim")?)?
-                }
-                _ => {
-                    let (Some(Json::List(tools)), Some(Json::List(claims))) =
-                        (body.get("tools"), body.get("claims"))
-                    else {
-                        return Err(invalid("a poll has tools and claims"));
-                    };
-                    let poll = Poll {
-                        current: body.text_at(&["build"]) == Some(env!("CARGO_PKG_VERSION")),
-                        room: matches!(body.get("room"), Some(Json::Int(1..))),
-                        waits: body.get("accepts_wait") == Some(&Json::Bool(true)),
-                        tools: tools
-                            .iter()
-                            .filter_map(Json::text)
-                            .map(str::to_owned)
-                            .collect(),
-                        claims: claims
-                            .iter()
-                            .map(|held| Ok((uuid(held, "run")?, uuid(held, "claim")?)))
-                            .collect::<Result<_, Refusal>>()?,
-                    };
-                    engine.node_poll(&node, poll)?
-                }
-            };
-            Ok(Answer::Json(answer))
-        }
-        ["wait"] => {
-            let epoch = body.text().and_then(Uuid::parse);
-            let epoch = epoch.ok_or_else(|| invalid("an epoch is a UUID"))?;
-            engine.node_wait(&node, epoch).map(Answer::Json)
-        }
-        ["runs", run, "end"] => {
-            let run = Uuid::parse(run).ok_or_else(stale)?;
-            let claim = uuid(&body, "claim")?;
-            if request
-                .header("x-lina-claim")
-                .is_some_and(|header| Uuid::parse(header) != Some(claim))
-            {
-                return Err(invalid("the header names another claim"));
-            }
-            let end = end(body.text_at(&["cause"]) == Some("exit"))?;
-            engine.node_end(run, &Claim::new(&node, claim), end)?;
-            Ok(Answer::Empty)
-        }
-        // For `lina-node --result`, which shows the hash of its claim and not the claim.
-        _ => {
-            let hash = body.text_at(&["claim_hash"]).and_then(unhex);
-            let hash = hash.ok_or_else(|| invalid("claim_hash is not a SHA-256"))?;
-            if body.text_at(&["node"]) != Some(&node) {
-                return Err(stale());
-            }
-            let claim = Claim::hashed(&node, hash);
-            engine.node_end(uuid(&body, "run")?, &claim, end(true)?)?;
-            Ok(Answer::Empty)
-        }
-    }
-}
-
-fn not_found() -> Refusal {
-    Refusal::new(404, "not_found", "no such route in this core")
 }
 
 fn unknown_item() -> Refusal {
@@ -754,7 +408,7 @@ fn issue(shared: &Shared) -> Result<Json, Refusal> {
     ]))
 }
 
-fn redeem(shared: &Shared, ticket: &str) -> bool {
+pub(super) fn redeem(shared: &Shared, ticket: &str) -> bool {
     let until = shared.tickets.lock().expect("tickets").remove(ticket);
     until.is_some_and(|until| Instant::now() < until)
 }
