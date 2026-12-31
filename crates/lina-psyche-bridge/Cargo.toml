@@ -9,18 +9,18 @@ publish.workspace = true
 [dependencies]
 # Psyche at one checked commit. Move every `rev` and `version` together with `PSYCHE_VERSION` and `made_for` in
 # agents/product/product.yaml. No other LINA crate may link Psyche (contracts/module-graph.json).
-psys-cognition = { git = "https://github.com/thisisjun786/psyche", rev = "ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b", version = "=0.0.1-alpha.1" }
-psys-contract = { git = "https://github.com/thisisjun786/psyche", rev = "ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b", version = "=0.0.1-alpha.1" }
-psys-kit = { git = "https://github.com/thisisjun786/psyche", rev = "ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b", version = "=0.0.1-alpha.1" }
-psys-model = { git = "https://github.com/thisisjun786/psyche", rev = "ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b", version = "=0.0.1-alpha.1" }
-psys-outlets = { git = "https://github.com/thisisjun786/psyche", rev = "ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b", version = "=0.0.1-alpha.1" }
-psys-permission = { git = "https://github.com/thisisjun786/psyche", rev = "ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b", version = "=0.0.1-alpha.1" }
-psys-record = { git = "https://github.com/thisisjun786/psyche", rev = "ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b", version = "=0.0.1-alpha.1" }
-psys-runtime = { git = "https://github.com/thisisjun786/psyche", rev = "ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b", version = "=0.0.1-alpha.1" }
-psys-seat-pg = { git = "https://github.com/thisisjun786/psyche", rev = "ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b", version = "=0.0.1-alpha.1" }
-psys-storage = { git = "https://github.com/thisisjun786/psyche", rev = "ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b", version = "=0.0.1-alpha.1" }
-psys-tools = { git = "https://github.com/thisisjun786/psyche", rev = "ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b", version = "=0.0.1-alpha.1" }
-psys-types = { git = "https://github.com/thisisjun786/psyche", rev = "ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b", version = "=0.0.1-alpha.1" }
+psys-cognition = { git = "https://github.com/thisisjun786/psyche", rev = "d473a6c1c5a3db83e6041bbddf1328a888066bc9", version = "=0.0.1-alpha.1" }
+psys-contract = { git = "https://github.com/thisisjun786/psyche", rev = "d473a6c1c5a3db83e6041bbddf1328a888066bc9", version = "=0.0.1-alpha.1" }
+psys-kit = { git = "https://github.com/thisisjun786/psyche", rev = "d473a6c1c5a3db83e6041bbddf1328a888066bc9", version = "=0.0.1-alpha.1" }
+psys-model = { git = "https://github.com/thisisjun786/psyche", rev = "d473a6c1c5a3db83e6041bbddf1328a888066bc9", version = "=0.0.1-alpha.1" }
+psys-outlets = { git = "https://github.com/thisisjun786/psyche", rev = "d473a6c1c5a3db83e6041bbddf1328a888066bc9", version = "=0.0.1-alpha.1" }
+psys-permission = { git = "https://github.com/thisisjun786/psyche", rev = "d473a6c1c5a3db83e6041bbddf1328a888066bc9", version = "=0.0.1-alpha.1" }
+psys-record = { git = "https://github.com/thisisjun786/psyche", rev = "d473a6c1c5a3db83e6041bbddf1328a888066bc9", version = "=0.0.1-alpha.1" }
+psys-runtime = { git = "https://github.com/thisisjun786/psyche", rev = "d473a6c1c5a3db83e6041bbddf1328a888066bc9", version = "=0.0.1-alpha.1" }
+psys-seat-pg = { git = "https://github.com/thisisjun786/psyche", rev = "d473a6c1c5a3db83e6041bbddf1328a888066bc9", version = "=0.0.1-alpha.1" }
+psys-storage = { git = "https://github.com/thisisjun786/psyche", rev = "d473a6c1c5a3db83e6041bbddf1328a888066bc9", version = "=0.0.1-alpha.1" }
+psys-tools = { git = "https://github.com/thisisjun786/psyche", rev = "d473a6c1c5a3db83e6041bbddf1328a888066bc9", version = "=0.0.1-alpha.1" }
+psys-types = { git = "https://github.com/thisisjun786/psyche", rev = "d473a6c1c5a3db83e6041bbddf1328a888066bc9", version = "=0.0.1-alpha.1" }
 
 lina-api = { path = "../lina-api" }
 lina-channels = { path = "../lina-channels" }
@@ -30,6 +30,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
 
 [dev-dependencies]
+# At the same commit as above. It moves up once a store of LINA implements its `Store`.
+psys-backend = { git = "https://github.com/thisisjun786/psyche", rev = "d473a6c1c5a3db83e6041bbddf1328a888066bc9", version = "=0.0.1-alpha.1" }
 tempfile = "3"
 
 [features]

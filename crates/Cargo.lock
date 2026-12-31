@@ -926,6 +926,48 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "jiff"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
+dependencies = [
+ "jiff-core",
+ "jiff-static",
+ "jiff-tzdb",
+ "log",
+ "portable-atomic",
+ "portable-atomic-util",
+ "serde_core",
+]
+
+[[package]]
+name = "jiff-core"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c"
+dependencies = [
+ "log",
+]
+
+[[package]]
+name = "jiff-static"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b"
+dependencies = [
+ "jiff-core",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.12",
+]
+
+[[package]]
+name = "jiff-tzdb"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
+
+[[package]]
 name = "jobserver"
 version = "0.1.36"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1136,6 +1178,7 @@ dependencies = [
  "lina-api",
  "lina-channels",
  "lina-contract",
+ "psys-backend",
  "psys-cognition",
  "psys-contract",
  "psys-kit",
@@ -1447,6 +1490,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "portable-atomic"
+version = "1.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
+
+[[package]]
+name = "portable-atomic-util"
+version = "0.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715"
+dependencies = [
+ "portable-atomic",
+]
+
+[[package]]
 name = "postgres-protocol"
 version = "0.6.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1503,9 +1561,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "psys-backend"
+version = "0.0.1-alpha.1"
+source = "git+https://github.com/thisisjun786/psyche?rev=d473a6c1c5a3db83e6041bbddf1328a888066bc9#d473a6c1c5a3db83e6041bbddf1328a888066bc9"
+dependencies = [
+ "base16ct",
+ "hmac",
+ "jiff",
+ "psys-outlets",
+ "psys-permission",
+ "psys-types",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.27",
+ "tokio",
+]
+
+[[package]]
 name = "psys-cognition"
 version = "0.0.1-alpha.1"
-source = "git+https://github.com/thisisjun786/psyche?rev=ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b#ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b"
+source = "git+https://github.com/thisisjun786/psyche?rev=d473a6c1c5a3db83e6041bbddf1328a888066bc9#d473a6c1c5a3db83e6041bbddf1328a888066bc9"
 dependencies = [
  "psys-outlets",
  "psys-types",
@@ -1517,7 +1593,7 @@ dependencies = [
 [[package]]
 name = "psys-contract"
 version = "0.0.1-alpha.1"
-source = "git+https://github.com/thisisjun786/psyche?rev=ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b#ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b"
+source = "git+https://github.com/thisisjun786/psyche?rev=d473a6c1c5a3db83e6041bbddf1328a888066bc9#d473a6c1c5a3db83e6041bbddf1328a888066bc9"
 dependencies = [
  "semver",
  "serde",
@@ -1528,7 +1604,7 @@ dependencies = [
 [[package]]
 name = "psys-kit"
 version = "0.0.1-alpha.1"
-source = "git+https://github.com/thisisjun786/psyche?rev=ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b#ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b"
+source = "git+https://github.com/thisisjun786/psyche?rev=d473a6c1c5a3db83e6041bbddf1328a888066bc9#d473a6c1c5a3db83e6041bbddf1328a888066bc9"
 dependencies = [
  "base16ct",
  "psys-outlets",
@@ -1547,7 +1623,7 @@ dependencies = [
 [[package]]
 name = "psys-loop"
 version = "0.0.1-alpha.1"
-source = "git+https://github.com/thisisjun786/psyche?rev=ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b#ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b"
+source = "git+https://github.com/thisisjun786/psyche?rev=d473a6c1c5a3db83e6041bbddf1328a888066bc9#d473a6c1c5a3db83e6041bbddf1328a888066bc9"
 dependencies = [
  "psys-types",
 ]
@@ -1555,7 +1631,7 @@ dependencies = [
 [[package]]
 name = "psys-model"
 version = "0.0.1-alpha.1"
-source = "git+https://github.com/thisisjun786/psyche?rev=ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b#ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b"
+source = "git+https://github.com/thisisjun786/psyche?rev=d473a6c1c5a3db83e6041bbddf1328a888066bc9#d473a6c1c5a3db83e6041bbddf1328a888066bc9"
 dependencies = [
  "base16ct",
  "base64 0.23.1",
@@ -1577,7 +1653,7 @@ dependencies = [
 [[package]]
 name = "psys-outlets"
 version = "0.0.1-alpha.1"
-source = "git+https://github.com/thisisjun786/psyche?rev=ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b#ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b"
+source = "git+https://github.com/thisisjun786/psyche?rev=d473a6c1c5a3db83e6041bbddf1328a888066bc9#d473a6c1c5a3db83e6041bbddf1328a888066bc9"
 dependencies = [
  "base16ct",
  "png",
@@ -1590,7 +1666,7 @@ dependencies = [
 [[package]]
 name = "psys-permission"
 version = "0.0.1-alpha.1"
-source = "git+https://github.com/thisisjun786/psyche?rev=ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b#ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b"
+source = "git+https://github.com/thisisjun786/psyche?rev=d473a6c1c5a3db83e6041bbddf1328a888066bc9#d473a6c1c5a3db83e6041bbddf1328a888066bc9"
 dependencies = [
  "psys-types",
  "sha2",
@@ -1599,7 +1675,7 @@ dependencies = [
 [[package]]
 name = "psys-record"
 version = "0.0.1-alpha.1"
-source = "git+https://github.com/thisisjun786/psyche?rev=ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b#ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b"
+source = "git+https://github.com/thisisjun786/psyche?rev=d473a6c1c5a3db83e6041bbddf1328a888066bc9#d473a6c1c5a3db83e6041bbddf1328a888066bc9"
 dependencies = [
  "psys-outlets",
  "psys-permission",
@@ -1613,7 +1689,7 @@ dependencies = [
 [[package]]
 name = "psys-runtime"
 version = "0.0.1-alpha.1"
-source = "git+https://github.com/thisisjun786/psyche?rev=ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b#ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b"
+source = "git+https://github.com/thisisjun786/psyche?rev=d473a6c1c5a3db83e6041bbddf1328a888066bc9#d473a6c1c5a3db83e6041bbddf1328a888066bc9"
 dependencies = [
  "jsonschema",
  "libc",
@@ -1630,7 +1706,7 @@ dependencies = [
 [[package]]
 name = "psys-seat-pg"
 version = "0.0.1-alpha.1"
-source = "git+https://github.com/thisisjun786/psyche?rev=ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b#ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b"
+source = "git+https://github.com/thisisjun786/psyche?rev=d473a6c1c5a3db83e6041bbddf1328a888066bc9#d473a6c1c5a3db83e6041bbddf1328a888066bc9"
 dependencies = [
  "psys-outlets",
  "psys-storage",
@@ -1642,7 +1718,7 @@ dependencies = [
 [[package]]
 name = "psys-storage"
 version = "0.0.1-alpha.1"
-source = "git+https://github.com/thisisjun786/psyche?rev=ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b#ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b"
+source = "git+https://github.com/thisisjun786/psyche?rev=d473a6c1c5a3db83e6041bbddf1328a888066bc9#d473a6c1c5a3db83e6041bbddf1328a888066bc9"
 dependencies = [
  "base16ct",
  "base64 0.23.1",
@@ -1665,13 +1741,17 @@ dependencies = [
 [[package]]
 name = "psys-tools"
 version = "0.0.1-alpha.1"
-source = "git+https://github.com/thisisjun786/psyche?rev=ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b#ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b"
+source = "git+https://github.com/thisisjun786/psyche?rev=d473a6c1c5a3db83e6041bbddf1328a888066bc9#d473a6c1c5a3db83e6041bbddf1328a888066bc9"
 dependencies = [
+ "jsonschema",
  "libc",
  "psys-outlets",
  "psys-record",
  "psys-types",
  "regex",
+ "reqwest",
+ "rquickjs",
+ "rustls",
  "serde",
  "serde_json",
  "tokio",
@@ -1681,7 +1761,7 @@ dependencies = [
 [[package]]
 name = "psys-types"
 version = "0.0.1-alpha.1"
-source = "git+https://github.com/thisisjun786/psyche?rev=ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b#ab9059d9d36c9f37a9d45f6c32a9ae75a29e780b"
+source = "git+https://github.com/thisisjun786/psyche?rev=d473a6c1c5a3db83e6041bbddf1328a888066bc9#d473a6c1c5a3db83e6041bbddf1328a888066bc9"
 
 [[package]]
 name = "quote"
@@ -1796,6 +1876,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
+name = "relative-path"
+version = "2.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "efd67dfe9799ae99114bb9b722150079d2b907a178d66492f4402df6b84f4d68"
+dependencies = [
+ "serde_core",
+]
+
+[[package]]
 name = "reqwest"
 version = "0.12.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1847,6 +1936,35 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "rquickjs"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a4dcc7db1e888829a16605ecec1c3a9a77aced8f768f2edd8206aabfeeef5eb"
+dependencies = [
+ "rquickjs-core",
+]
+
+[[package]]
+name = "rquickjs-core"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e1d41096cc0f517c0549e590c4aeca7ddde905b5e8db4a30b184210378f5bc5"
+dependencies = [
+ "hashbrown",
+ "relative-path",
+ "rquickjs-sys",
+]
+
+[[package]]
+name = "rquickjs-sys"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0204d8d85764c3e52c58764a91cfcd962d4f3eeb7cba6f37f570e86d4c3a940"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
