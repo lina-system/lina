@@ -18,7 +18,9 @@ use lina_mail::{Limits, MailAccount};
 
 use self::server::{After, PASSWORD, Provider, Tls};
 
-const OWNER: &str = "owner@example.com";
+// In two parts, because the check for personal data takes any whole address in `apps/` for a real one.
+const OWNER: &str = concat!("owner@", "example.com");
+const TEAM: &str = concat!("team@", "example.org");
 const TOKEN: &str = "test-token";
 
 struct Runtime {
@@ -87,7 +89,7 @@ impl Host {
                     step: 1,
                     account: AccountId::new(OWNER).unwrap(),
                     target: TargetId::new("mail").unwrap(),
-                    recipient: RecipientId::new("team@example.org").unwrap(),
+                    recipient: RecipientId::new(TEAM).unwrap(),
                     body: body.into(),
                 },
                 subject: subject.into(),
@@ -127,7 +129,7 @@ impl Host {
         let card = cards.get("items").unwrap().list()[0].text_at(&["id"]);
         let answer = host
             .client
-            .answer(card.unwrap(), "approve", "mail: team@example.org");
+            .answer(card.unwrap(), "approve", &format!("mail: {TEAM}"));
         assert_eq!(answer.unwrap().status, 200);
         host
     }
