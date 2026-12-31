@@ -283,6 +283,35 @@ fn a_claim_without_an_answer_is_handed_out_once() {
     }
 }
 
+/// Nothing of it belongs in the journal, so the journal must not suffer from it.
+#[test]
+fn a_receipt_that_ends_nothing_survives_a_lost_answer() {
+    let test = TestDb::new();
+    let (database, cutter) = test.open_through_cutter();
+    let mut store = JournalStore::new(database);
+    store.open().unwrap();
+    for (outcome, state) in [
+        (AlertOutcome::Unknown, AlertState::Out),
+        (AlertOutcome::NotReceived, AlertState::Due),
+    ] {
+        for cut in [Cut::BeforeCommit, Cut::AfterCommit] {
+            let part = part();
+            store
+                .enqueue(part, BOT, 1, key(part.alert, 0), &queued())
+                .unwrap();
+            assert_eq!(store.claim(part, 2), Ok(Some(1)));
+            cutter.arm(CHANGE, cut);
+            let next = key(part.alert, 1);
+            let done = store.settle(part, 1, outcome, 3, next, &received());
+            assert!(!cutter.is_armed());
+            assert_eq!(done, Ok(Some(state)));
+            // The bridge repeats a receipt until it is taken.
+            let again = store.settle(part, 1, outcome, 4, next, &received());
+            assert_eq!(again, Ok(Some(state)));
+        }
+    }
+}
+
 #[test]
 fn a_core_that_was_replaced_hands_out_nothing() {
     let test = TestDb::new();

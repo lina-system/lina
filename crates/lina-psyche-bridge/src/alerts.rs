@@ -187,6 +187,29 @@ impl AlertLedger for JournalStore {
         entry: &Entry,
     ) -> Result<Option<AlertState>, Fault> {
         let id = id_of(part);
+        if matches!(outcome, AlertOutcome::NotReceived | AlertOutcome::Unknown) {
+            // Nothing of it belongs in the journal, so it goes the way of a claim. There a lost
+            // answer costs only a new connection, and not the one that holds the journal's lock.
+            if !self.still_writes() {
+                return Err(down(
+                    "the connection to PostgreSQL ended; the journal has to be read again first",
+                ));
+            }
+            let (database, store) = self.backend()?;
+            let state = database.runtime.block_on(async {
+                let ledger = Deliveries::new(store);
+                let mut done = settle(ledger, &id, attempt, outcome, At(at)).await;
+                if matches!(done, Err(Error::Unsure(_))) {
+                    // Doing it twice is the same as doing it once.
+                    done = settle(ledger, &id, attempt, outcome, At(at)).await;
+                }
+                done
+            });
+            let state = state.map_err(fault)?.as_ref().map(state_of);
+            if !state.is_some_and(AlertState::ended) {
+                return Ok(state);
+            }
+        }
         let mut state = None;
         let done = self.append_with(key, part.alert, entry, async |database, tx| {
             let store = JoinedStore::join(database, tx, None).await?;
