@@ -1,7 +1,7 @@
 # LINA development guide
 
 LINA owns goals, conversations and the nine agents, the record of the day and to-dos, the vault, apps and their API, the macOS helper, LINA Remote, teams and its settings history.
-[Psyche](https://github.com/thisisjun786/psyche) is a multi-server agent system. It owns the runtime, memory and world engines, storage, masking, shared agent instructions, tool library and mock gateway,
+[Psyche](https://github.com/thisisjun786/psyche) is a multi-server agent system. It owns the host layer (Pieria: core slot and Icarus runtime), the agent engines Clotho, Lachesis and Atropos (Moirai), the foundation engines Mnemosyne, Larnax and RIYA (Gaia) ([0034](docs/decisions/0034-psyche-proposes-core-commits.md#psyche-system-v11)), masking, shared agent instructions, tool library and mock gateway,
 and the worker nodes, device list, RIYA model proxy, schedule clock, messenger and mail contract with its delivery ledger, and remote approval path ([0038](docs/decisions/0038-multi-server-psyche-and-shared-backend.md)).
 LINA's existing copy in `core/`, `services/`, `crates/`, `apps/lina-node` and `apps/lina-telegram` stays until a pull request connects Psyche's part and removes it. Add no new shared backend features to it.
 
@@ -54,7 +54,7 @@ The [module map](docs/development/modules.md) links each moved component to its 
 | --- | --- |
 | Find how a core domain behaves | [Core documents](docs/core/), then `core/src/<domain>/` |
 | Change an HTTP route or a field a client reads | `contracts/openapi/`, `core/src/adapters/` |
-| Change an engine frame or storage schema | [Psyche](https://github.com/thisisjun786/psyche) |
+| Change an engine, its frames or the storage schema | [Psyche](https://github.com/thisisjun786/psyche) |
 | Change a LINA worker role | `agents/prompts/workers/` |
 | Change LINA's product definition or base texts | `agents/product/`, `agents/prompts/base/` ([guide](agents/README.md)) |
 | Change how a screen looks or behaves | [DESIGN.md](DESIGN.md), [UX laws](docs/design/ux-laws.md) |

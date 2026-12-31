@@ -39,16 +39,18 @@ LINA is a product built on [Psyche](https://github.com/thisisjun786/psyche), a s
 | Engine | What it does |
 | --- | --- |
 | **Icarus** | Runs agents, model calls and tools |
-| **Pieria** | Shapes how an agent speaks and behaves |
-| **Moirai** | Remembers and understands |
-| **Cradle** | Moves the world the agents live in |
+| **Clotho** (was Cradle) | Hosts the spaces where agents live and work together |
+| **Lachesis** (was Pieria) | Decides how an agent judges, feels and speaks |
+| **Atropos** (was Moirai) | Remembers facts and experience, and where they came from |
 | **Mnemosyne** | Keeps and recovers what the core commits |
 | **Larnax** | Finds the right method for a job and pins its version |
 | **RIYA** (planned) | Will carry each model call to the model and account the core chose |
 
+In Psyche System v1.1, **Pieria** is the host layer with the core slot and Icarus, **Moirai** is the group of Clotho, Lachesis and Atropos, and **Gaia** is the group of Mnemosyne, Larnax and RIYA. Psyche's code and README still use the earlier names.
+
 Conversations, goals and apps belong to LINA. Joining several servers and running workers on them [is moving to Psyche](docs/decisions/README.md). The new core that will connect them to Psyche is being built in `crates/` and cannot serve requests yet.
 
-Psyche's README introduces the engines and says [what exists today](https://github.com/thisisjun786/psyche#what-exists-today). Two decisions explain the design: [what the core commits](docs/decisions/0034-psyche-proposes-core-commits.md) and [where LINA begins](docs/decisions/0035-lina-is-built-on-psyche.md).
+Psyche's README introduces the engines and says [what exists today](https://github.com/thisisjun786/psyche#what-exists-today). Two decisions explain the design: [what each engine owns and the core commits](docs/decisions/0034-psyche-proposes-core-commits.md) and [where LINA begins](docs/decisions/0035-lina-is-built-on-psyche.md).
 
 ## Install
 
@@ -88,7 +90,7 @@ The [Psyche core guides](https://github.com/thisisjun786/psyche/tree/99524252089
 
 LINA is licensed under the [Sustainable Use License 1.0](LICENSE). You may use and modify it for your own internal business, non-commercial or personal use. You may not sell it or offer it as a service to others.
 
-Moirai (cognition) and Cradle (world) moved to Psyche, which is under [AGPL-3.0-only or a commercial licence](https://github.com/thisisjun786/psyche#licence). Versions published under the [LINA Module License 1.1](LICENSES/LINA-Module-1.1.txt) keep it. This checkout’s [module list](LICENSES/module-files.txt) has no covered files.
+The cognition and world engines, which the licence texts call Moirai and Cradle, moved to Psyche, which is under [AGPL-3.0-only or a commercial licence](https://github.com/thisisjun786/psyche#licence). Versions published under the [LINA Module License 1.1](LICENSES/LINA-Module-1.1.txt) keep it. This checkout’s [module list](LICENSES/module-files.txt) has no covered files.
 
 The [licence guide](docs/licenses.md) records inherited sources and notices. Psyche keeps the [tool library notices](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/NOTICES.md).
 

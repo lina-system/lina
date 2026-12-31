@@ -33,7 +33,7 @@ V01 draws seven desktop screens (1440 × 900) for behavior the app does not have
   - Partial output opens at once and is marked **완료 아님**.
   - A report already sent keeps its first version. Its correction is a new version that links the changed cells to their source.
   - Goals that do not depend on the date stay untouched and are counted.
-- **Owners:** [`core/correction-and-forget`](../../DESIGN-MAP.md), decisions [0004](../../decisions/0004-corrections-keep-both-times.md) and [0017](../../decisions/0017-postgres-facts-neo4j-impact.md). All First release: [#1544](https://github.com/lina-system/lina/issues/1544), [#1583](https://github.com/lina-system/lina/issues/1583), [#1752](https://github.com/lina-system/lina/issues/1752), [#1755](https://github.com/lina-system/lina/issues/1755), [#1536](https://github.com/lina-system/lina/issues/1536), [#1757](https://github.com/lina-system/lina/issues/1757).
+- **Owners:** [`core/correction-and-forget`](../../DESIGN-MAP.md), decision [0004](../../decisions/0004-corrections-keep-both-times.md) and [0017, now kept by Psyche](../../decisions/README.md#moved-to-psyche). All First release: [#1544](https://github.com/lina-system/lina/issues/1544), [#1583](https://github.com/lina-system/lina/issues/1583), [#1752](https://github.com/lina-system/lina/issues/1752), [#1755](https://github.com/lina-system/lina/issues/1755), [#1536](https://github.com/lina-system/lina/issues/1536), [#1757](https://github.com/lina-system/lina/issues/1757).
 - **Open:** These issues cover the core's behavior. None asks for a separate canvas.
 
 ## V01.03 안경, 음성, 데스크톱 연속 작업

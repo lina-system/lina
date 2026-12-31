@@ -8,7 +8,7 @@ On Monday a person tells an agent that a guest is allergic to nuts. On Friday th
 
 LINA stops instead. If a module the product needs fails and does not come back after a limited number of tries, the whole product stops and the app says why. After the repair, work continues from the last committed record.
 
-Some failures are smaller. LINA repeats a memory search that was late once. When a worker node or a personal device drops out, only its own work waits or moves elsewhere. The graph database may stay down because [PostgreSQL gives the same answer](0017-postgres-facts-neo4j-impact.md).
+Some failures are smaller. LINA repeats a memory search that was late once. When a worker node or a personal device drops out, only its own work waits or moves elsewhere. The graph database may stay down because PostgreSQL holds the facts and gives the same answer, a rule that [Psyche now keeps](README.md#moved-to-psyche).
 
 ## Alternatives
 
