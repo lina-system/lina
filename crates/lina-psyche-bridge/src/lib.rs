@@ -6,8 +6,12 @@
 //!
 //! [`Database`] opens the storage. [`JournalStore`] and [`MessageStore`] keep the core's journal
 //! and the messenger messages in it. [`PsycheRuntime`] is the agent. None of them may be used
-//! inside an async runtime, because they wait on their own.
+//! inside an async runtime, because they wait on their own. [`BackendStore`]
+//! keeps the records of Psyche's shared backend. It is opened and dropped outside a runtime and used
+//! inside one. [`JoinedStore`] does the same work in a transaction that is already open.
 
+#[cfg(unix)]
+mod backend_store;
 #[cfg(unix)]
 mod codec;
 #[cfg(unix)]
@@ -24,6 +28,8 @@ mod schema;
 #[cfg(unix)]
 mod writer;
 
+#[cfg(unix)]
+pub use backend_store::{BackendStore, JoinedStore};
 #[cfg(unix)]
 pub use database::{Database, Place};
 #[cfg(unix)]

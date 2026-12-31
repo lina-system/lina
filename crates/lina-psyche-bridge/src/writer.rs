@@ -15,9 +15,10 @@ use crate::database::{Database, down, failed};
 
 const WAIT: Duration = Duration::from_secs(30);
 
-/// Which store the lock is for.
+/// Which store the lock is for. The backend's is held for one transaction at a time.
 #[derive(Clone, Copy)]
 pub(crate) enum Lock {
+    Backend = 0x4c49_4e42,
     Journal = 0x4c49_4e4a,
     Messages = 0x4c49_4e4d,
 }
@@ -33,14 +34,15 @@ pub(crate) enum Failure {
 }
 
 impl Failure {
-    /// Psyche refuses rows of a source that is withdrawn or was never registered.
     pub(crate) fn no_source(&self) -> bool {
-        let Self::Rejected(error) = self else {
-            return false;
-        };
-        let error = error.as_db_error();
-        error.is_some_and(|error| error.message() == "unavailable product source")
+        matches!(self, Self::Rejected(error) if no_source(error))
     }
+}
+
+/// Psyche refuses rows of a source that is withdrawn or was never registered.
+pub(crate) fn no_source(error: &Error) -> bool {
+    let error = error.as_db_error();
+    error.is_some_and(|error| error.message() == "unavailable product source")
 }
 
 pub(crate) struct Writer {
