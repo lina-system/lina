@@ -226,6 +226,32 @@ fn two_that_create_the_same_record_take_turns() {
     }
 }
 
+/// PostgreSQL's locks do not hold back the transaction that has them.
+#[test]
+fn commits_in_the_same_transaction_take_turns() {
+    let test = TestDb::new();
+    let database = test.open();
+    // It registers the source of the rows.
+    let _store = BackendStore::open(database.clone()).unwrap();
+    Runtime::new().unwrap().block_on(async {
+        let mut client = app(&test).await;
+        let tx = client.transaction().await.unwrap();
+        let one = JoinedStore::join(&database, &tx, None).await.unwrap();
+        let two = JoinedStore::join(&database, &tx, None).await.unwrap();
+        for version in 0..3 {
+            let next = |body| vec![change("a", version, Some(body))];
+            let (first, second) = tokio::join!(one.commit(next("one")), two.commit(next("two")));
+            // Either may be the first.
+            let winner = if first.is_ok() { "one" } else { "two" };
+            let mut results = [first, second];
+            results.sort_by_key(Result::is_err);
+            assert_eq!(results, [Ok(()), Err(Error::Conflict)]);
+            let found = one.scan("").await.unwrap();
+            assert_eq!(found, [("a".into(), row(version + 1, winner).unwrap())]);
+        }
+    });
+}
+
 #[test]
 fn a_joined_delivery_shares_the_fate_of_the_journal() {
     let test = TestDb::new();

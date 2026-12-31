@@ -8,7 +8,7 @@
 //! A product table can have no unique key. Every commit therefore takes a lock that it keeps to the
 //! end of its transaction, and compares the versions only then.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -233,73 +233,58 @@ async fn commit(
     if changes.iter().any(nul) {
         return Err(Error::Invalid("a record cannot have a NUL character"));
     }
+    let mut keys = HashSet::new();
+    if !changes.iter().all(|change| keys.insert(&change.key)) {
+        return Err(Error::Conflict);
+    }
+    let keys: Vec<_> = changes.iter().map(|change| &change.key).collect();
+    let bodies: Vec<_> = changes.iter().map(|change| &change.body).collect();
+    // No row has a version that PostgreSQL cannot hold.
+    let versions = changes.iter().map(|change| i64::try_from(change.expect));
+    let versions: Vec<_> = versions
+        .collect::<Result<_, _>>()
+        .map_err(|_| Error::Conflict)?;
     lock(tx, lock_id).await?;
-    let keys: Vec<&str> = changes.iter().map(|change| change.key.as_str()).collect();
-    // The rows are locked too, because a withdrawal removes them without the lock above.
-    let rows = tx
-        .query(
-            "SELECT key, version FROM product_lina_permissions.backend_records
-             WHERE key = ANY($1) FOR UPDATE",
-            &[&keys],
+    // One statement, because PostgreSQL's locks do not keep two commits in the same transaction
+    // apart, and because a call that is dropped half way must not leave a part of its changes there.
+    // The rows are locked too, since a withdrawal removes them without the lock above.
+    let row = tx
+        .query_one(
+            "WITH change AS MATERIALIZED (
+                 SELECT key, expect, body
+                 FROM unnest($3::text[], $4::bigint[], $5::text[]) AS c (key, expect, body)
+             ), old AS MATERIALIZED (
+                 SELECT key, version FROM product_lina_permissions.backend_records
+                 WHERE key = ANY($3::text[]) FOR UPDATE
+             ), fits AS MATERIALIZED (
+                 SELECT bool_and(change.expect = coalesce(old.version, 0)) AS ok
+                 FROM change LEFT JOIN old ON old.key = change.key
+             ), removed AS (
+                 DELETE FROM product_lina_permissions.backend_records AS record
+                 USING change, fits
+                 WHERE fits.ok AND record.key = change.key AND change.body IS NULL
+             ), updated AS (
+                 UPDATE product_lina_permissions.backend_records AS record
+                 SET version = record.version + 1, body = change.body
+                 FROM change, fits
+                 WHERE fits.ok AND record.key = change.key AND change.body IS NOT NULL
+             ), created AS (
+                 INSERT INTO product_lina_permissions.backend_records
+                     (seat, source, key, version, body)
+                 SELECT $1::bigint, $2::text, change.key, 1, change.body
+                 FROM change, fits
+                 WHERE fits.ok AND change.expect = 0 AND change.body IS NOT NULL
+             )
+             SELECT ok FROM fits",
+            &[&seat, &source, &keys, &versions, &bodies],
         )
         .await
         .map_err(unsure)?;
-    let mut versions: HashMap<&str, u64> = keys.iter().map(|key| (*key, 0)).collect();
-    if versions.len() < changes.len() {
-        return Err(Error::Conflict);
+    if row.get(0) {
+        Ok(())
+    } else {
+        Err(Error::Conflict)
     }
-    for row in &rows {
-        versions.insert(row.get(0), row.get::<_, i64>(1).cast_unsigned());
-    }
-    if changes.iter().any(|c| versions[c.key.as_str()] != c.expect) {
-        return Err(Error::Conflict);
-    }
-
-    let mut removed = vec![];
-    let (mut created, mut updated) = ((vec![], vec![]), (vec![], vec![]));
-    for change in changes {
-        let Some(body) = &change.body else {
-            removed.push(&change.key);
-            continue;
-        };
-        let (keys, bodies) = if change.expect == 0 {
-            &mut created
-        } else {
-            &mut updated
-        };
-        keys.push(&change.key);
-        bodies.push(body);
-    }
-    if !removed.is_empty() {
-        tx.execute(
-            "DELETE FROM product_lina_permissions.backend_records WHERE key = ANY($1)",
-            &[&removed],
-        )
-        .await
-        .map_err(unsure)?;
-    }
-    if !updated.0.is_empty() {
-        tx.execute(
-            "UPDATE product_lina_permissions.backend_records AS old
-             SET version = old.version + 1, body = new.body
-             FROM unnest($1::text[], $2::text[]) AS new (key, body)
-             WHERE old.key = new.key",
-            &[&updated.0, &updated.1],
-        )
-        .await
-        .map_err(unsure)?;
-    }
-    if !created.0.is_empty() {
-        tx.execute(
-            "INSERT INTO product_lina_permissions.backend_records (seat, source, key, version, body)
-             SELECT $1::bigint, $2::text, new.key, 1, new.body
-             FROM unnest($3::text[], $4::text[]) AS new (key, body)",
-            &[&seat, &source, &created.0, &created.1],
-        )
-        .await
-        .map_err(unsure)?;
-    }
-    Ok(())
 }
 
 /// A new connection, once every commit that was going on has ended. The answer to one of them may have
