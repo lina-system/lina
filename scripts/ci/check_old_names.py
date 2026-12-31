@@ -70,9 +70,8 @@ RULES = [
     Rule("settings key", re.compile(r"devices\??\.workers\b"), "the settings key is devices.nodes"),
     Rule("module", re.compile(r"\b(crate|lina_core)::(work|brain|refine|policy|ask|keep|roster)\b"),
          "the module is under its domain: talk, goals, memory, world or permissions", ("agent-runtime/",)),
-    # cognition-engine and world-engine are module names (docs/development/modules.md), Moirai and Cradle their aliases.
-    Rule("engine", re.compile(r"(?i)\b(context|memory|brain|refine|refiner|goal|work|policy|dream) engine\b"
-                              r"|(?i:\b(lachesis|clotho|atropos)\b)"),
+    # cognition-engine and world-engine are module names (docs/development/modules.md), Atropos and Clotho their aliases.
+    Rule("engine", re.compile(r"(?i)\b(context|memory|brain|refine|refiner|goal|work|policy|dream) engine\b"),
          "the one runner is lina-agent-runtime and the engine modules are cognition-engine and world-engine; "
          "name the domain or the module", ("agent-runtime/",)),
     Rule("placeholder", re.compile(r"HERMES_SKILL_DIR|HERMES_SESSION_ID"),

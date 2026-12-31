@@ -62,8 +62,8 @@ def test_the_new_names_pass(tmp_path: Path):
         "docs/a.md": "A LINA worker is a run in one of a node's slots. A web search engine is not ours.\n",
         "apps/a.ts": 'headers["X-Lina-Token"] = token; settings.devices?.nodes;\n',
         "src/tool.rs": 'r.tool = \'lina-engine\'; // the stored tool name; its program is dist/lina-agent-runtime\n',
-        "docs/m.md": "The cognition engine (`cognition-engine`, Moirai) and the world engine (`world-engine`, Cradle) are "
-                     "modules; Icarus is the agent runtime and Mnemosyne the storage.\n",
+        "docs/m.md": "Clotho, Lachesis and ATROPOS are the agent engines of Moirai. Pieria is the host, Icarus the runtime.\n"
+                     "Atropos is the cognition engine (`cognition-engine`), and `psyche_lachesis` is a schema.\n",
         "agent-runtime/package.json": '{"name": "lina-agent-runtime"}\n',
         "src/run.ts": 'import { logger } from "@lina-agent-runtime/utils"; // LINA_AGENT_RUNTIME_HOME\n',
     })
@@ -84,7 +84,7 @@ def test_the_new_names_pass(tmp_path: Path):
     ("settings.devices?.workers ?? {}", "settings key"),
     ("use crate::work::RunId;", "module"),
     ("The memory engine keeps the pages.", "engine"),
-    ("Lachesis spins the thread.", "engine"),
+    ("Atropos replaces the brain engine.", "engine"),
     ('import { Agent } from "@oh-my-pi/pi-agent-core";', "engine package"),
     ('import "@oh-my-pi/omptype";', "engine package"),
     ('"name": "omp"', "engine package"),
