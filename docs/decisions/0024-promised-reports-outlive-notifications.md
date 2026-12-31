@@ -1,8 +1,10 @@
 # 0024. A promised report arrives even with notifications off
 
-**Accepted, amended 2026-12-30** · [Decision index](README.md) · [Outgoing notifications and pacing](../core/goals.md#outgoing-notifications-and-pacing)
+**Accepted, amended 2026-12-30 and 2027-01-01** · [Decision index](README.md) · [Outgoing notifications and pacing](../core/goals.md#outgoing-notifications-and-pacing)
 
 > **Amended 2026-12-30.** The owner dropped the idea of turning notifications off inside LINA, whether for everything, by kind or by agent. LINA always delivers replies, approval requests and reports, and silence is left to the settings of the messenger or the device. A promised report still arrives in the conversation at the agreed time. Where the text below describes a notification setting or finer switches, read it as the earlier design, which existing code still follows until it is removed. The [design map](../../.design-map/decisions.json) records the decision as `remove-notification-mute-concept`, and its `services/telegram-report` card holds the current criteria. The original reasoning is kept below.
+
+> **Amended 2027-01-01.** A promise that an agent makes in conversation counts too. When it names a clear time, such as "I'll tell you at nine tomorrow", Psyche's [shared scheduler](0038-multi-server-psyche-and-shared-backend.md) books it by itself. The conversation shows that it is booked and lets the person cancel it. Without a clear time nothing is booked. No engine judges whether a direct schedule or a promised report may go out, and none holds one back. That judgment is only for greetings and check-ins that nobody was promised. This is not built. The design map records the decision as `spoken-promise-auto-schedule`.
 
 ## The choice
 

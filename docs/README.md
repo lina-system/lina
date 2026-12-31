@@ -27,7 +27,7 @@ If an example conflicts with the architecture, follow the architecture. Check th
 
 ## Product modules
 
-The [module map](development/modules.md) distinguishes LINA source from shared code in Psyche. Links to Psyche point to the revision that holds the moved code and documentation.
+The [module map](development/modules.md) distinguishes LINA source from shared code in Psyche. Links to Psyche point to the revision that holds the moved code and documentation. The headings below use the engine names of the architecture. [Psyche System v1.1](decisions/0034-psyche-proposes-core-commits.md#psyche-system-v11) calls the cognition engine Atropos and the world engine Clotho.
 
 - **Primary:** [Core server](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/README.md)
 - [Architecture](ARCHITECTURE.md#product-modules) · [Module names](development/modules.md) · [Module boundaries](#shared-contracts) · [API index](api/README.md)

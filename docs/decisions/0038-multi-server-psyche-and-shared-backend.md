@@ -1,6 +1,6 @@
 # 0038. Psyche runs across servers and owns the shared backend
 
-**Accepted, not built** · [Decision index](README.md) · Supersedes part of [0035](0035-lina-is-built-on-psyche.md), extends [0036](0036-riya-connects-models.md)
+**Accepted, not built** · [Decision index](README.md) · Supersedes part of [0035](0035-lina-is-built-on-psyche.md), extends [0034](0034-psyche-proposes-core-commits.md)
 
 ## The choice
 
@@ -14,7 +14,7 @@ Psyche does. [0035](0035-lina-is-built-on-psyche.md) kept Psyche on one computer
 
 **Only a device the person names as a worker takes work.** There is no separate rule for personal computers and servers. A device that nobody named takes none, even when it is idle.
 
-**RIYA serves models to remote workers.** Its proxy is reachable only on the person's own private network. It carries calls on paid API keys and on the person's own subscription accounts. Each worker gets a short-lived token, while rotation and budgets stay on the central server. The core still [chooses the model and the account](0036-riya-connects-models.md).
+**RIYA serves models to remote workers.** Its proxy is reachable only on the person's own private network. It carries calls on paid API keys and on the person's own subscription accounts. Each worker gets a short-lived token, while rotation and budgets stay on the central server. The core still [chooses the model and the account](0034-psyche-proposes-core-commits.md#psyche-system-v11).
 
 ### Moves to Psyche
 
