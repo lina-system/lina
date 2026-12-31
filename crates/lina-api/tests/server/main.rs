@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! The app API over real TCP with a scripted runtime and a journal in memory.
 
+mod alert_histories;
+mod alerts;
 mod approvals;
 mod channels;
 mod collectors;

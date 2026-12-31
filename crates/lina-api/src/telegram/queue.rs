@@ -3,6 +3,8 @@
 //! sent and what a receipt means. The queue treats what an alert is about as opaque and gets the finished
 //! [`Message`] from outside.
 
+use std::collections::BTreeMap;
+
 use super::invalid;
 use crate::backend::*;
 use crate::engine::{Core, Engine, Refusal, now};
@@ -20,6 +22,8 @@ pub(crate) struct Alert<S> {
     /// The attempts from before the ledger. Its own numbers go on after them, so that a late receipt
     /// of an old attempt never settles a new one.
     old_attempts: i64,
+    /// How many of them were at the parts that arrived.
+    old_arrived: i64,
     state: AlertState,
     next_seq: u64,
 }
@@ -54,6 +58,7 @@ impl<S> Alert<S> {
             last: false,
             queued: false,
             old_attempts: 0,
+            old_arrived: 0,
             state: AlertState::Due,
             next_seq: 0,
         }
@@ -65,9 +70,11 @@ impl<S> Alert<S> {
                 self.state == AlertState::Due && !self.queued
             }
             AlertStep::NotReceived => self.state == AlertState::Out && !self.queued,
-            // The proof of an earlier attempt can come while the ledger has the part as due.
+            // The proof of an earlier attempt can come while the part is due.
             AlertStep::Received | AlertStep::Refused => {
-                self.state == AlertState::Out || (self.queued && !self.state.ended())
+                self.state == AlertState::Out
+                    || (!self.state.ended()
+                        && (self.queued || self.old_attempts > self.old_arrived))
             }
         };
         if !fits {
@@ -86,6 +93,7 @@ impl<S> Alert<S> {
             AlertStep::Received if self.last => self.state = AlertState::Received,
             AlertStep::Received => {
                 self.part += 1;
+                self.old_arrived = self.old_attempts;
                 self.queued = false;
                 self.state = AlertState::Due;
             }
@@ -110,16 +118,18 @@ impl<S> Alert<S> {
         }
     }
 
-    /// The step that a receipt of an attempt from before the ledger still has to make. Only the
-    /// outstanding attempt can change anything, so a repeated or late receipt gives `None`.
+    /// The step that a receipt of an attempt from before the ledger still has to make. As in the
+    /// ledger, proof of arrival counts for every attempt at a part that did not end, and anything
+    /// else only for the outstanding one.
     fn old_step(&self, receipt: &Receipt) -> Option<AlertStep> {
-        let latest = (self.part, self.old_attempts);
-        let outstanding = self.state == AlertState::Out && !self.queued;
-        if !outstanding || (receipt.part, receipt.attempt) != latest {
+        let at_part = receipt.part == self.part && receipt.attempt > self.old_arrived;
+        if !at_part || self.state.ended() {
             return None;
         }
+        let outstanding = self.state == AlertState::Out && !self.queued;
         match receipt.outcome {
             AlertOutcome::Received => Some(AlertStep::Received),
+            _ if !outstanding || receipt.attempt != self.old_attempts => None,
             AlertOutcome::NotReceived => Some(AlertStep::NotReceived),
             AlertOutcome::Refused => Some(AlertStep::Refused),
             AlertOutcome::Unknown => None,
@@ -160,18 +170,19 @@ impl Core {
         alert: Uuid,
         step: AlertStep,
     ) -> Result<(), &'static str> {
-        let alert = self.alerts.iter_mut().find(|row| row.id == alert);
+        // A step mostly belongs to one of the last alerts, also while a journal is read again.
+        let alert = self.alerts.iter_mut().rfind(|row| row.id == alert);
         alert.ok_or("no such alert")?.apply(step)
     }
 
     /// Takes over what the ledger has of the parts that did not end. A queued part that it does not
     /// know may have arrived.
-    pub(crate) fn restore_alerts(&mut self, open: &[(AlertPart, AlertState)]) {
+    pub(crate) fn restore_alerts(&mut self, open: Vec<(AlertPart, AlertState)>) {
+        let open: BTreeMap<_, _> = open.into_iter().collect();
         for alert in &mut self.alerts {
             if alert.queued && !alert.state.ended() {
-                let part = alert.part();
-                let known = open.iter().find(|(open, _)| *open == part);
-                alert.state = known.map_or(AlertState::Out, |(_, state)| *state);
+                let known = open.get(&alert.part());
+                alert.state = known.copied().unwrap_or(AlertState::Out);
             }
         }
     }
@@ -229,9 +240,6 @@ impl Core {
                 _ => Ok(()),
             };
         }
-        if !row.queued {
-            return Err(unknown_send());
-        }
         let step = match receipt.outcome {
             AlertOutcome::Received => AlertStep::Received,
             _ => AlertStep::Refused,
@@ -286,7 +294,11 @@ impl Engine {
         let receipt = Receipt::read(body)?;
         let mut core = self.core();
         core.ready()?;
-        core.take_receipt(&receipt)?;
+        let taken = core.take_receipt(&receipt);
+        // The bridge gives a receipt up after a 4xx. When it is unknown whether it was saved, the core
+        // has stopped, and the bridge has to repeat it to the next one.
+        core.ready()?;
+        taken?;
         Ok(Json::object([]))
     }
 }

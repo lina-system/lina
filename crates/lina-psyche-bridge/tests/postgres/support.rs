@@ -187,6 +187,10 @@ impl Cutter {
         *self.armed.lock().unwrap() = Some((table, cut));
     }
 
+    pub fn disarm(&self) {
+        *self.armed.lock().unwrap() = None;
+    }
+
     /// Keeps the news of the cut from LINA, as a slow network does.
     pub fn hold_news(&self, held: bool) {
         *self.news.0.lock().unwrap() = held;

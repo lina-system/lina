@@ -105,9 +105,12 @@ pub(crate) fn cut(text: &str) -> String {
 }
 
 /// One part of a text and whether it is the last. Only the first part has the core's words. What follows
-/// them there is the start of the detail.
-fn part_of(text: &str, own: Option<Own>, part: usize) -> (String, Option<Own>, bool) {
+/// them there is the start of the detail. `None` when the text has become too short for that part.
+fn part_of(text: &str, own: Option<Own>, part: usize) -> Option<(String, Option<Own>, bool)> {
     let mut parts = parts(text);
+    if part >= parts.len() {
+        return None;
+    }
     let last = part + 1 == parts.len();
     let rest = parts[part + 1..].concat();
     let own = own.filter(|_| part == 0).and_then(|mut own| {
@@ -116,14 +119,14 @@ fn part_of(text: &str, own: Option<Own>, part: usize) -> (String, Option<Own>, b
         }
         Some(own)
     });
-    (parts.swap_remove(part), own, last)
+    Some((parts.swap_remove(part), own, last))
 }
 
 impl Core {
-    /// `None` when the alert no longer holds or belongs to another bot.
+    /// `None` when the alert no longer holds, has no such part or belongs to another bot.
     pub(super) fn alert_message(&self, source: &Source, bot: i64, part: usize) -> Option<Message> {
         let (text, own) = self.alert_text(source, bot)?;
-        let (text, own, last) = part_of(&text, own, part);
+        let (text, own, last) = part_of(&text, own, part)?;
         let mut fields = vec![];
         if let Some(own) = own {
             fields.push(("own", own.json()));
@@ -253,6 +256,48 @@ mod tests {
     }
 
     #[test]
+    fn every_split_is_full_whole_and_the_same_part_by_part() {
+        // A fixed sequence, so that a failure can be repeated.
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        };
+        let units = |text: &str| text.encode_utf16().count();
+        for _ in 0..400 {
+            let length = random(3) * MESSAGE + random(5);
+            let mut text = String::new();
+            while text.len() < length || units(&text) < length {
+                let piece = ["a", "가", "\u{1f600}", "👩\u{200d}💻", "e\u{301}", "\n"][random(6)];
+                // Mostly plain text, so that the pieces stand around the limits.
+                let plain = length.saturating_sub(units(&text) + 4) * usize::from(random(2) > 0);
+                text.push_str(&"b".repeat(plain.min(MESSAGE - 4)));
+                text.push_str(piece);
+            }
+            let split = parts(&text);
+            assert_eq!(split.concat(), text);
+            for (place, part) in split.iter().enumerate() {
+                assert!(units(part) <= MESSAGE);
+                assert!(place == 0 || !part.is_empty());
+                // Only a character of two units leaves a place free.
+                assert!(place + 1 == split.len() || units(part) >= MESSAGE - 1);
+                let own = Some(Own::new("kept"));
+                let (one, own, last) = part_of(&text, own, place).expect("a part");
+                let wanted = (part, place == 0, place + 1 == split.len());
+                assert_eq!((&one, own.is_some(), last), wanted);
+            }
+            assert!(part_of(&text, None, split.len()).is_none());
+            assert!(part_of(&text, None, usize::MAX).is_none());
+            let short = cut(&text);
+            assert!(units(&short) <= MESSAGE);
+            let start = short.strip_suffix('…').unwrap_or(&short);
+            assert!(text.starts_with(start) && (start == text) == (split.len() == 1));
+        }
+    }
+
+    #[test]
     fn a_long_result_is_worded_the_same_for_every_attempt_at_a_part() {
         let end = "The work failed.\n\n";
         let detail = "가😀".repeat(3000);
@@ -261,7 +306,7 @@ mod tests {
             detail: Some(detail.clone()),
             ..Own::new("work_failed")
         };
-        let made = |part| part_of(&text, Some(own.clone()), part);
+        let made = |part| part_of(&text, Some(own.clone()), part).expect("a part");
         let (first, about, last) = made(0);
         let shown = about.and_then(|own| own.detail).expect("the first detail");
         assert_eq!(first, format!("{end}{shown}"));

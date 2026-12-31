@@ -513,7 +513,7 @@ impl Engine {
         for logged in entries {
             core.replay(logged.key, logged.entry, logged.withdrawn)?;
         }
-        core.restore_alerts(&alerts);
+        core.restore_alerts(alerts);
         core = self.recover_turn(core)?;
         core = self.settle_open_sends(core)?;
         core.drop_withdrawn_goals()?;
