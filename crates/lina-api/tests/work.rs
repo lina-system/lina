@@ -556,3 +556,42 @@ fn late_acceptance_blocks_an_approved_retry_after_a_negative_check() {
         ApprovalState::Open
     );
 }
+
+#[test]
+fn a_repeated_receipt_neither_fails_nor_settles_the_run_again() {
+    use permit::{ApprovalId, Asker, Finding, ReceiverCheck, Report};
+    let (mut app, agent) = setup();
+    let owner = PersonId::new("owner").unwrap();
+    let mut thread = Thread::new(6);
+    let turn = thread.start("send", 10);
+    let mut step = Step::new(1);
+    step.outputs.insert("sent".into(), OutputType::Integer);
+    let mut work = app
+        .open_goal(&mut thread, turn, 2, &owner, &agent, vec![step])
+        .unwrap();
+    let run = work.goal.start(1).unwrap();
+    let act = letter(work.task());
+    let accounts = Account(act.agent.clone());
+    let card = ApprovalId::new("once").unwrap();
+    app.outbox
+        .approve(&Asker::OwnerCard, card.clone(), act.clone())
+        .unwrap();
+    let delivery = app
+        .begin_send(&mut work, run, &act, Some(&card), &accounts)
+        .unwrap();
+    app.report_send(&mut work, &delivery, Report::Unclear, Outputs::new())
+        .unwrap();
+    let accepted = ReceiverCheck {
+        attempt: 1,
+        account: act.account.clone(),
+        finding: Finding::Accepted,
+    };
+    let sent = |value| [("sent".into(), TypedOutput::Integer(value))].into();
+    app.reconcile(&mut work, &delivery, &accepted, sent(1))
+        .unwrap();
+    let settled = work.goal.run(run).unwrap().state.clone();
+    assert_ne!(settled, RunState::Unknown);
+    app.reconcile(&mut work, &delivery, &accepted, sent(2))
+        .unwrap();
+    assert_eq!(work.goal.run(run).unwrap().state, settled);
+}
