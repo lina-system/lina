@@ -20,9 +20,9 @@ use crate::common::eventually;
 use crate::journal::{asked, key};
 use crate::support::{Cut, Sql, TestDb};
 
-const TABLE: &str = "product_lina_permissions.backend_records";
+pub const TABLE: &str = "product_lina_permissions.backend_records";
 
-fn change(key: &str, expect: u64, body: Option<&str>) -> Change {
+pub fn change(key: &str, expect: u64, body: Option<&str>) -> Change {
     Change {
         key: key.into(),
         expect,
@@ -52,7 +52,7 @@ fn receipt() -> Receipt {
 }
 
 /// A connection as LINA's own ones, for a transaction of the test.
-async fn app(test: &TestDb) -> Client {
+pub async fn app(test: &TestDb) -> Client {
     let (client, connection) = tokio_postgres::connect(&test.app_url(), NoTls)
         .await
         .unwrap();

@@ -9,6 +9,7 @@
 #![cfg(unix)]
 
 mod backend;
+mod backend_props;
 #[allow(dead_code)]
 #[path = "../../../lina-api/tests/server/common.rs"]
 mod common;

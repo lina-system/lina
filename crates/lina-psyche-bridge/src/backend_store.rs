@@ -19,6 +19,7 @@ use psys_outlets::BoxFuture;
 use psys_storage::products;
 use tokio::sync::Mutex;
 use tokio::time::timeout;
+use tokio_postgres::types::Type;
 use tokio_postgres::{Client, GenericClient, IsolationLevel, Transaction};
 
 use crate::database::{Database, LEDGER, SourceState, down, failed, request_source};
@@ -46,7 +47,7 @@ impl BackendStore {
         if database.register(LEDGER)? != SourceState::Live {
             return Err(down("the source of the ledger was withdrawn"));
         }
-        let seat = lock_of(&database)?;
+        let seat = seat_of(&database)?;
         let client = database.runtime.block_on(connect(&database, seat));
         Ok(Self {
             client: Mutex::new(Some(client.map_err(|error| down(error.to_string()))?)),
@@ -69,10 +70,8 @@ impl BackendStore {
                 .start()
                 .await
                 .map_err(unsure)?;
-            scope(&tx, self.database.seat()).await?;
-            let rows = work
-                .run(&tx, self.database.seat(), self.seat, LEDGER)
-                .await?;
+            scope(&tx, self.seat).await?;
+            let rows = work.run(&tx, self.seat, LEDGER).await?;
             tx.commit().await.map_err(unsure)?;
             Ok(rows)
         };
@@ -111,8 +110,7 @@ impl Store for BackendStore {
 /// because committing it saves nothing and reports no error.
 pub struct JoinedStore<'a> {
     tx: &'a Transaction<'a>,
-    seat: i64,
-    lock: i32,
+    seat: i32,
     source: String,
 }
 
@@ -139,20 +137,19 @@ impl<'a> JoinedStore<'a> {
         if level.get::<_, &str>(0) != "read committed" {
             return Err(down("the backend store needs a READ COMMITTED transaction"));
         }
-        let seat = database.seat();
+        let seat = seat_of(database)?;
         scope(tx, seat)
             .await
             .map_err(|error| down(error.to_string()))?;
         Ok(Self {
             tx,
             seat,
-            lock: lock_of(database)?,
             source: request.map_or_else(|| LEDGER.into(), request_source),
         })
     }
 
     async fn run(&self, work: Work<'_>) -> Result<Rows, Error> {
-        work.run(self.tx, self.seat, self.lock, &self.source).await
+        work.run(self.tx, self.seat, &self.source).await
     }
 }
 
@@ -182,13 +179,7 @@ enum Work<'a> {
 }
 
 impl Work<'_> {
-    async fn run(
-        self,
-        tx: &Transaction<'_>,
-        seat: i64,
-        lock_id: i32,
-        source: &str,
-    ) -> Result<Rows, Error> {
+    async fn run(self, tx: &Transaction<'_>, seat: i32, source: &str) -> Result<Rows, Error> {
         // PostgreSQL's text has no NUL, so no saved key has one, and asking would be an error.
         let (sql, text) = match self {
             Self::Get(text) | Self::Scan(text) if text.contains('\0') => return Ok(vec![]),
@@ -203,24 +194,23 @@ impl Work<'_> {
                 prefix,
             ),
             Self::Commit(changes) => {
-                commit(tx, seat, lock_id, source, changes).await?;
+                commit(tx, seat, source, changes).await?;
                 return Ok(vec![]);
             }
         };
-        let rows = tx.query(sql, &[&text]).await.map_err(unsure)?;
+        let rows = tx.query_typed(sql, &[(&text, Type::TEXT)]).await;
         let row = |row: &tokio_postgres::Row| {
             let version = row.get::<_, i64>(1).cast_unsigned();
             let body = row.get(2);
             (row.get(0), Row { version, body })
         };
-        Ok(rows.iter().map(row).collect())
+        Ok(rows.map_err(unsure)?.iter().map(row).collect())
     }
 }
 
 async fn commit(
     tx: &Transaction<'_>,
-    seat: i64,
-    lock_id: i32,
+    seat: i32,
     source: &str,
     changes: &[Change],
 ) -> Result<(), Error> {
@@ -244,39 +234,47 @@ async fn commit(
     let versions: Vec<_> = versions
         .collect::<Result<_, _>>()
         .map_err(|_| Error::Conflict)?;
-    lock(tx, lock_id).await?;
+    lock(tx, seat).await?;
     // One statement, because PostgreSQL's locks do not keep two commits in the same transaction
     // apart, and because a call that is dropped half way must not leave a part of its changes there.
     // The rows are locked too, since a withdrawal removes them without the lock above.
+    // The writes find them by their place (`ctid`), which the row lock keeps. By their key, PostgreSQL
+    // can read the whole table, and ask for each row whether this seat may see it, once per change.
     let row = tx
-        .query_one(
+        .query_typed_one(
             "WITH change AS MATERIALIZED (
                  SELECT key, expect, body
                  FROM unnest($3::text[], $4::bigint[], $5::text[]) AS c (key, expect, body)
              ), old AS MATERIALIZED (
-                 SELECT key, version FROM product_lina_permissions.backend_records
+                 SELECT ctid AS place, key, version FROM product_lina_permissions.backend_records
                  WHERE key = ANY($3::text[]) FOR UPDATE
              ), fits AS MATERIALIZED (
                  SELECT bool_and(change.expect = coalesce(old.version, 0)) AS ok
                  FROM change LEFT JOIN old ON old.key = change.key
              ), removed AS (
                  DELETE FROM product_lina_permissions.backend_records AS record
-                 USING change, fits
-                 WHERE fits.ok AND record.key = change.key AND change.body IS NULL
+                 USING old JOIN change ON change.key = old.key, fits
+                 WHERE fits.ok AND record.ctid = old.place AND change.body IS NULL
              ), updated AS (
                  UPDATE product_lina_permissions.backend_records AS record
                  SET version = record.version + 1, body = change.body
-                 FROM change, fits
-                 WHERE fits.ok AND record.key = change.key AND change.body IS NOT NULL
+                 FROM old JOIN change ON change.key = old.key, fits
+                 WHERE fits.ok AND record.ctid = old.place AND change.body IS NOT NULL
              ), created AS (
                  INSERT INTO product_lina_permissions.backend_records
                      (seat, source, key, version, body)
-                 SELECT $1::bigint, $2::text, change.key, 1, change.body
+                 SELECT $1::int, $2::text, change.key, 1, change.body
                  FROM change, fits
                  WHERE fits.ok AND change.expect = 0 AND change.body IS NOT NULL
              )
              SELECT ok FROM fits",
-            &[&seat, &source, &keys, &versions, &bodies],
+            &[
+                (&seat, Type::INT4),
+                (&source, Type::TEXT),
+                (&keys, Type::TEXT_ARRAY),
+                (&versions, Type::INT8_ARRAY),
+                (&bodies, Type::TEXT_ARRAY),
+            ],
         )
         .await
         .map_err(unsure)?;
@@ -302,24 +300,25 @@ fn first(rows: Rows) -> Option<Row> {
     rows.into_iter().next().map(|(_, row)| row)
 }
 
-fn lock_of(database: &Database) -> Result<i32, Fault> {
+/// As a number that a lock can have.
+fn seat_of(database: &Database) -> Result<i32, Fault> {
     i32::try_from(database.seat()).map_err(|_| down("the seat has no lock"))
 }
 
 /// Until the transaction ends. Outside of one that is at once.
 async fn lock(client: &impl GenericClient, seat: i32) -> Result<(), Error> {
     client
-        .execute(
+        .query_typed(
             "SELECT pg_catalog.pg_advisory_xact_lock($1, $2)",
-            &[&(Lock::Backend as i32), &seat],
+            &[(&(Lock::Backend as i32), Type::INT4), (&seat, Type::INT4)],
         )
         .await
         .map_err(unsure)?;
     Ok(())
 }
 
-async fn scope(tx: &Transaction<'_>, seat: i64) -> Result<(), Error> {
-    let done = products::scope(tx, seat).await;
+async fn scope(tx: &Transaction<'_>, seat: i32) -> Result<(), Error> {
+    let done = products::scope(tx, seat.into()).await;
     done.map_err(|_| Error::Unsure("PostgreSQL: choosing the seat failed".into()))
 }
 
