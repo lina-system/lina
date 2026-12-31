@@ -5,6 +5,8 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
+pub use lina_contract::outward::Finding;
+
 use crate::act::{ActKind, Attachment, ContentDigest, OutwardAct};
 use crate::grant::Asker;
 use crate::id::{AccountId, AgentId, ApprovalId, DelegationId, RecipientId, TargetId, TaskId};
@@ -82,17 +84,6 @@ pub enum Report {
     /// It did not go out, and the run knows it. A lost reply is not this.
     NotDone,
     Unclear,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Finding {
-    /// The receiver has it, exactly as it was approved.
-    Accepted,
-    /// The receiver has this attempt with another recipient, subject, body or file.
-    Altered,
-    /// A complete check shows that the receiver does not have it. An empty or late list does not.
-    NotAccepted,
-    Inconclusive,
 }
 
 /// A read of the receiver's own record, which changes nothing there.

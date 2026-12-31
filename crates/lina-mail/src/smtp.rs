@@ -10,7 +10,7 @@ use lettre::transport::smtp::client::{
 use lettre::transport::smtp::commands::{Data, Mail as MailFrom, Rcpt};
 use lettre::transport::smtp::extension::ClientId;
 use lettre::transport::smtp::response::Severity;
-use lina_api::backend::{Fault, FaultKind};
+use lina_contract::fault::{Fault, FaultKind};
 use tokio::time::timeout;
 
 use crate::account::{Encryption, MailAccount};

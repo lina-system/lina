@@ -1,37 +1,38 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! The adapter behind the real core: the owner approves a card, and the core sends and looks.
 
-use std::sync::{Arc, Mutex};
+#[path = "../../../crates/lina-mail/src/tests/server.rs"]
+#[allow(dead_code, reason = "these tests need neither TLS nor every fault")]
+mod server;
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use lina_api::backend::*;
 use lina_api::client::Client;
 use lina_api::{Config, Server};
+use lina_mail::{Limits, MailAccount};
 
-use super::server::{After, Provider};
-use super::{OWNER, file, start};
-use crate::MailAccount;
+use self::server::{After, PASSWORD, Provider, Tls};
 
+const OWNER: &str = "owner@example.com";
 const TOKEN: &str = "test-token";
 
 struct Runtime {
     draft: MailDraft,
-    /// Without one, an approved mail is only kept.
-    account: Option<Arc<MailAccount>>,
-    approved: Mutex<Vec<ApprovedSend>>,
+    account: MailAccount,
 }
 
-/// The runtime as the core owns it. The test keeps the other end.
-struct Shared(Arc<Runtime>);
-
-impl Accounts for Shared {
+impl Accounts for Runtime {
     fn controller(&self, _: &AccountId) -> Option<Controller> {
         Some(Controller::Owner)
     }
 }
 
-impl RuntimeBackend for Shared {
+impl RuntimeBackend for Runtime {
     fn start(&self) -> Result<(), Fault> {
         Ok(())
     }
@@ -45,21 +46,17 @@ impl RuntimeBackend for Shared {
             text: "I need your approval.".into(),
             revises: None,
             steps: vec![Step::new(1)],
-            sends: vec![self.0.draft.clone()],
+            sends: vec![self.draft.clone()],
             jobs: vec![],
         })
     }
 
     fn send(&self, send: &ApprovedSend) -> Result<String, Fault> {
-        self.0.approved.lock().unwrap().push(send.clone());
-        match &self.0.account {
-            Some(account) => account.send(send),
-            None => Ok("kept".into()),
-        }
+        self.account.send(send)
     }
 
     fn find(&self, send: &ApprovedSend) -> Result<Finding, Fault> {
-        self.0.account.as_ref().expect("an account").find(send)
+        self.account.find(send)
     }
 
     fn verify(&self, _: &Finished, _: &Stop) -> Result<Evidence, Fault> {
@@ -72,7 +69,6 @@ impl RuntimeBackend for Shared {
 }
 
 struct Host {
-    runtime: Arc<Runtime>,
     client: Client,
     _server: Server,
 }
@@ -80,12 +76,12 @@ struct Host {
 impl Host {
     /// Asks for the mail and approves its card.
     fn approve(
-        account: Option<Arc<MailAccount>>,
+        account: MailAccount,
         subject: &str,
         body: &str,
         attachments: Vec<MailFile>,
     ) -> Self {
-        let runtime = Arc::new(Runtime {
+        let runtime = Runtime {
             draft: MailDraft {
                 send: SendDraft {
                     step: 1,
@@ -98,8 +94,7 @@ impl Host {
                 attachments,
             },
             account,
-            approved: Mutex::default(),
-        });
+        };
         let config = Config {
             lookup_pause: Duration::from_millis(20),
             ..Config::default()
@@ -110,12 +105,11 @@ impl Host {
             config,
             Box::new(MemoryStore::default()),
             Box::new(MemoryChannels::default()),
-            Box::new(Shared(runtime.clone())),
+            Box::new(runtime),
         )
         .unwrap();
         let client = Client::new(&format!("http://{}", server.addr()), TOKEN).unwrap();
         let host = Self {
-            runtime,
             client,
             _server: server,
         };
@@ -153,15 +147,38 @@ impl Host {
     }
 }
 
-/// A mail as the core hands it to an adapter once the owner approved it.
-pub fn approved(subject: &str, body: &str, attachments: Vec<MailFile>) -> ApprovedSend {
-    let host = Host::approve(None, subject, body, attachments);
-    host.runtime.approved.lock().unwrap().remove(0)
+/// A provider without TLS and the account at it.
+fn start() -> (Provider, MailAccount) {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let provider = Provider::start(Tls::None);
+    let host = |port| format!(r#"{{"host": "127.0.0.1", "port": {port}, "tls": "none"}}"#);
+    let text = format!(
+        r#"{{"sender": "{OWNER}", "username": "owner", "password": "{}", "smtp": {}, "imap": {}}}"#,
+        PASSWORD.replace('"', "\\\""),
+        host(provider.smtp),
+        host(provider.imap),
+    );
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("lina-core-mail-{}-{n}", std::process::id()));
+    fs::write(&path, text).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let limits = Limits {
+        prepare: Duration::from_secs(5),
+        transfer: Duration::from_millis(500),
+        lookup: Duration::from_secs(5),
+    };
+    let account = MailAccount::open(&path, limits);
+    fs::remove_file(&path).unwrap();
+    (provider, account.unwrap())
 }
 
 fn mail(account: MailAccount) -> Host {
-    let files = vec![file("a.pdf", "application/pdf", b"abc")];
-    Host::approve(Some(Arc::new(account)), "The guide", "Here it is.", files)
+    let file = MailFile {
+        name: "a.pdf".into(),
+        mime: "application/pdf".into(),
+        bytes: (*b"abc").into(),
+    };
+    Host::approve(account, "The guide", "Here it is.", vec![file])
 }
 
 fn lookups(provider: &Provider) -> usize {

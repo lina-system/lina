@@ -6,9 +6,9 @@ use std::collections::BTreeSet;
 use lettre::address::Envelope;
 use lettre::message::header::{ContentTransferEncoding, ContentType};
 use lettre::message::{Attachment, Body, Mailbox, Message, MultiPart, SinglePart};
-use lina_api::backend::{
-    AccountId, ApprovedSend, Fault, Finding, MailFile, ReceiverRecord, RecipientId,
-};
+use lina_contract::fault::Fault;
+use lina_contract::outward::id::{AccountId, RecipientId};
+use lina_contract::outward::{ApprovedSend, Finding, MailFile, ReceiverRecord};
 use mail_parser::{MessageParser, MessagePart, PartRole};
 
 use crate::account::{MailAccount, address};

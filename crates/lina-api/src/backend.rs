@@ -3,19 +3,18 @@
 //! means implementing [`RuntimeBackend`], [`StoreBackend`] and the store behind
 //! [`Channels`]; nothing above these traits changes.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::convert::Infallible;
-use std::fmt;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use lina_channels::sdk as messenger;
 
-use crate::digest::sha256;
-
 /// The domain types in these traits, so an adapter needs only this crate.
 pub use crate::ids::Uuid;
 pub use lina_channels::sdk::{ChannelMessage, ChannelStore, SearchQuery, SourceId};
+pub use lina_contract::fault::{Fault, FaultKind};
+pub use lina_contract::outward::{ApprovedSend, MailFile, ReceiverRecord};
 pub use lina_goals::sdk::{
     Access, Condition, Evidence, Input, OutputType, Step, StepId, StepKind, TypedOutput,
 };
@@ -23,53 +22,6 @@ pub use lina_permissions::sdk::{
     AccountId, Accounts, Attachment, ContentDigest, Controller, Finding, OutwardAct, RecipientId,
     TargetId,
 };
-
-/// The four ways a backend call can go wrong. Each asks for another reaction.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FaultKind {
-    /// Understood and declined. The same request is declined again.
-    Refused,
-    /// Nothing happened. The same request can work later.
-    Transient,
-    /// A part the core cannot work without has stopped.
-    DependencyDown,
-    /// It may have happened. Nobody repeats it to find out.
-    OutcomeUnknown,
-}
-
-impl FaultKind {
-    pub fn code(self) -> &'static str {
-        match self {
-            Self::Refused => "refused",
-            Self::Transient => "transient",
-            Self::DependencyDown => "dependency_down",
-            Self::OutcomeUnknown => "outcome_unknown",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Fault {
-    pub kind: FaultKind,
-    pub message: String,
-}
-
-impl Fault {
-    pub fn new(kind: FaultKind, message: impl Into<String>) -> Self {
-        Self {
-            kind,
-            message: message.into(),
-        }
-    }
-}
-
-impl fmt::Display for Fault {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.kind.code(), self.message)
-    }
-}
-
-impl std::error::Error for Fault {}
 
 /// A message, a goal or an approval card that a journal entry belongs to, and the
 /// entry's place in its log. No key is ever written twice.
@@ -657,36 +609,6 @@ impl From<SendDraft> for MailDraft {
     }
 }
 
-/// A copy of a file. What happens to the original later changes nothing about it.
-#[derive(Clone, PartialEq, Eq)]
-pub struct MailFile {
-    pub name: String,
-    /// The media type, such as `application/pdf`.
-    pub mime: String,
-    pub bytes: Arc<[u8]>,
-}
-
-impl MailFile {
-    pub(crate) fn digest(&self) -> ContentDigest {
-        ContentDigest(sha256(&self.bytes))
-    }
-
-    pub(crate) fn approved(&self) -> Attachment {
-        Attachment {
-            name: self.name.clone(),
-            mime: self.mime.clone(),
-            digest: self.digest(),
-        }
-    }
-}
-
-impl fmt::Debug for MailFile {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self { name, mime, bytes } = self;
-        write!(f, "MailFile({name:?}, {mime:?}, {} bytes)", bytes.len())
-    }
-}
-
 /// The step must declare no outputs, since a node returns only text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobDraft {
@@ -695,83 +617,6 @@ pub struct JobDraft {
     pub tool: String,
     /// What the tool reads.
     pub brief: String,
-}
-
-/// Exactly what the owner approved. The subject is in the act, and the body and the files match
-/// the digests there.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ApprovedSend {
-    /// Stable for this attempt. Give it to a receiver that supports idempotency keys.
-    pub id: Uuid,
-    pub act: OutwardAct,
-    pub subject: String,
-    pub body: String,
-    pub attachments: Vec<MailFile>,
-    /// When this attempt began. A receiver's record that ends before then proves nothing.
-    pub started_at: u64,
-}
-
-/// What a receiver has on record, such as a mail in the folder of sent mail.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReceiverRecord {
-    pub message_id: String,
-    /// The account the record was read under.
-    pub account: AccountId,
-    pub recipients: BTreeSet<RecipientId>,
-    pub subject: String,
-    pub body: String,
-    pub attachments: Vec<MailFile>,
-}
-
-impl ApprovedSend {
-    /// The `Message-ID` this attempt goes out with, which [`ApprovedSend::compare`] looks for.
-    pub fn message_id(&self) -> String {
-        format!("<{}@lina.local>", self.id)
-    }
-
-    /// Whether the content still is what the owner approved. An adapter asks right before it sends.
-    pub fn is_as_approved(&self) -> bool {
-        let files: Vec<_> = self.attachments.iter().map(MailFile::approved).collect();
-        self.subject == self.act.subject
-            && ContentDigest(sha256(self.body.as_bytes())) == self.act.body
-            && files == self.act.attachments
-    }
-
-    /// What `record` says about this attempt. Only the message id identifies it, and only the
-    /// approved content completes it. [`RuntimeBackend::find`] uses this for what it reads.
-    pub fn compare(&self, record: &ReceiverRecord) -> Finding {
-        let bare = |id: &str| id.trim().trim_matches(['<', '>']).to_owned();
-        if bare(&record.message_id) != bare(&self.message_id())
-            || record.account != self.act.account
-        {
-            return Finding::Inconclusive;
-        }
-        // Mail servers fold long headers, change line ends and add a last one.
-        let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let lines = |text: &str| text.replace("\r\n", "\n").trim_end_matches('\n').to_owned();
-        // Without parameters, which a provider adds or leaves out.
-        let kind = |mime: &str| {
-            let kind = mime.split(';').next().unwrap_or_default();
-            kind.trim().to_ascii_lowercase()
-        };
-        let files = |files: &[MailFile]| {
-            let mut files: Vec<_> = files
-                .iter()
-                .map(|file| (file.name.clone(), kind(&file.mime), file.digest()))
-                .collect();
-            files.sort();
-            files
-        };
-        let same = record.recipients == self.act.recipients
-            && words(&record.subject) == words(&self.subject)
-            && lines(&record.body) == lines(&self.body)
-            && files(&record.attachments) == files(&self.attachments);
-        if same {
-            Finding::Accepted
-        } else {
-            Finding::Altered
-        }
-    }
 }
 
 /// A goal whose steps have all reported.

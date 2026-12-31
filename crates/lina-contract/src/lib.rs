@@ -92,7 +92,10 @@ impl FromStr for ProtocolVersion {
 }
 
 pub mod delivery;
+pub mod digest;
+pub mod fault;
 pub mod hex;
 pub mod json;
 pub mod node;
-pub mod output;
+pub mod outward;
+pub mod uuid;

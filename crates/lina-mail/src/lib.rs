@@ -14,7 +14,8 @@ mod tests;
 use std::future::Future;
 use std::time::Duration;
 
-use lina_api::backend::{AccountId, ApprovedSend, Fault, FaultKind, Finding};
+use lina_contract::fault::{Fault, FaultKind};
+use lina_contract::outward::{ApprovedSend, Finding, id::AccountId};
 
 pub use account::MailAccount;
 
