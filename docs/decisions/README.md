@@ -42,9 +42,10 @@ Each record explains a choice that a future contributor might otherwise reverse 
 | [0032](0032-core-serves-apps-and-os.md) | The core is the server, and apps and LINA OS are its clients | Accepted |
 | [0033](0033-psyche-system.md) | Three agent engines run on one runtime, inside the Psyche System | Accepted, not built |
 | [0034](0034-psyche-proposes-core-commits.md) | Psyche proposes, the core commits, and two foundation engines keep what lasts | Accepted, partly built |
-| [0035](0035-lina-is-built-on-psyche.md) | Psyche sets the rules of a core and brings one, and LINA is a product built on them | Accepted, not built |
+| [0035](0035-lina-is-built-on-psyche.md) | Psyche sets the rules of a core and brings one, and LINA is a product built on them | Accepted, not built, partially superseded by 0038 |
 | [0036](0036-riya-connects-models.md) | RIYA connects Psyche to models, and the core decides which model and account | Accepted, not built |
 | [0037](0037-protect-actions-not-tools.md) | Protect actions, not tools, with a closed list of three limits and automatic masking off | Accepted, partly built |
+| [0038](0038-multi-server-psyche-and-shared-backend.md) | Psyche runs across servers and owns the shared backend, and LINA calls it | Accepted, not built |
 
 ## Adding a record
 

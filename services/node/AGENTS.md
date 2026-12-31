@@ -2,6 +2,8 @@
 
 The worker node: it polls the core, runs each task in a folder, slot or account of its own, and reports the result. Read [nodes.md](../../docs/core/nodes.md) for behaviour and [machines.md](../../docs/core/machines.md) for capacity, labels and cleanup.
 
+Psyche's workers [replace this program](../../docs/decisions/0038-multi-server-psyche-and-shared-backend.md). Until they are connected, repair it but add no new shared backend features.
+
 ## Structure
 
 Each folder in `src/` holds the parts of the file with the same name.

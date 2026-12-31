@@ -46,7 +46,7 @@ LINA is a product built on [Psyche](https://github.com/thisisjun786/psyche), a s
 | **Larnax** | Finds the right method for a job and pins its version |
 | **RIYA** (planned) | Will carry each model call to the model and account the core chose |
 
-Conversations, goals, workers, apps and the use of several devices belong to LINA. The new core that will connect them to Psyche is being built in `crates/` and cannot serve requests yet.
+Conversations, goals and apps belong to LINA. Joining several servers and running workers on them [is moving to Psyche](docs/decisions/0038-multi-server-psyche-and-shared-backend.md). The new core that will connect them to Psyche is being built in `crates/` and cannot serve requests yet.
 
 Psyche's README introduces the engines and says [what exists today](https://github.com/thisisjun786/psyche#what-exists-today). Two decisions explain the design: [what the core commits](docs/decisions/0034-psyche-proposes-core-commits.md) and [where LINA begins](docs/decisions/0035-lina-is-built-on-psyche.md).
 

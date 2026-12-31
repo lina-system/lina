@@ -10,6 +10,7 @@ Programs and device hosts owned by the `services` product module.
 - `lina-node` and `lina-telegram` build as separate workspace crates under `services/node/` and `services/telegram/`.
 - LINA keeps deployment recipes under `deploy/server/` and `deploy/slot/`. Psyche maintains the [development mock gateway](https://github.com/thisisjun786/psyche/tree/995242520892a07d3242651888b3018eab69d300/tests/mock-gateway).
 - Allowed outbound module dependencies: `contracts`, `core`, and [Psyche's agent runtime](https://github.com/thisisjun786/psyche/tree/995242520892a07d3242651888b3018eab69d300/agent-runtime).
+- The worker node and the shared messenger and mail contract [move to Psyche](../docs/decisions/0038-multi-server-psyche-and-shared-backend.md). The code here stays until Psyche's part is connected.
 
 ## Physical entry points
 
