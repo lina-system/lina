@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
+//! Joins a send to the goal run it is for. [`ledger`] has the record of the send, and the methods of
+//! [`Work`] below check and settle the run. Only [`LinaCoreService`] uses both.
+
 use crate::{LinaCoreService, Work, WorkError};
 use lina_goals::sdk::{Error, GoalStatus, Outputs, RunId, RunState};
 use lina_permissions::sdk::*;
 
+mod ledger;
+use ledger::Dispatch;
+
 /// Pairs the exact dispatch with its goal run. Only a successful begin creates one.
 pub struct Delivery {
     run: RunId,
-    key: ActKey,
-    attempt: u32,
+    dispatch: Dispatch,
 }
 
 impl LinaCoreService {
@@ -19,28 +24,15 @@ impl LinaCoreService {
         approval: Option<&ApprovalId>,
         accounts: &dyn Accounts,
     ) -> Result<Delivery, WorkError> {
-        let running = work
-            .goal
-            .run(run)
-            .filter(|r| r.state == RunState::Running)
-            .ok_or(WorkError::Goal(Error::NotRunning))?;
-        if act.task.as_str() != work.task() || act.agent.as_str() != work.executor(running) {
-            return Err(WorkError::WrongTask);
-        }
-        let attempt = self
-            .outbox
-            .begin(act, approval, accounts)
+        work.verify_act(run, act)?;
+        let dispatch = Dispatch::begin(&mut self.outbox, act, approval, accounts)
             .map_err(WorkError::Blocked)?;
         // Reserve this run for exactly one receipt before the host can send.
         // A lost reply or a malformed result must never requeue it.
         work.goal
             .outcome_unknown(run)
             .expect("exclusively borrowed running step");
-        Ok(Delivery {
-            run,
-            key: ActKey::of(act),
-            attempt: attempt.number,
-        })
+        Ok(Delivery { run, dispatch })
     }
 
     pub fn report_send(
@@ -50,9 +42,10 @@ impl LinaCoreService {
         report: Report,
         outputs: Outputs,
     ) -> Result<(), WorkError> {
-        delivery.verify_run(work)?;
-        self.outbox
-            .report(&delivery.key, delivery.attempt, report)
+        work.verify_run(delivery.run)?;
+        delivery
+            .dispatch
+            .report(&mut self.outbox, report)
             .map_err(WorkError::Receipt)?;
         self.apply_receipt(work, delivery, outputs)
     }
@@ -64,18 +57,11 @@ impl LinaCoreService {
         check: &ReceiverCheck,
         outputs: Outputs,
     ) -> Result<(), WorkError> {
-        delivery.verify_run(work)?;
-        if check.attempt != delivery.attempt {
-            return Err(WorkError::Receipt(ReceiptError::OtherAttempt));
-        }
-        match self.outbox.check(&delivery.key, check) {
-            Ok(()) => {}
-            // The receiver already confirmed this attempt, but the goal may
-            // still need corrected typed outputs for the same receipt.
-            Err(ReceiptError::WrongState(ReceiptState::Done))
-                if check.finding == Finding::Accepted => {}
-            Err(error) => return Err(WorkError::Receipt(error)),
-        }
+        work.verify_run(delivery.run)?;
+        delivery
+            .dispatch
+            .check(&mut self.outbox, check)
+            .map_err(WorkError::Receipt)?;
         self.apply_receipt(work, delivery, outputs)
     }
 
@@ -87,9 +73,10 @@ impl LinaCoreService {
         by: &Asker,
         outputs: Outputs,
     ) -> Result<(), WorkError> {
-        delivery.verify_run(work)?;
-        self.outbox
-            .confirm_done(by, &delivery.key, delivery.attempt)
+        work.verify_run(delivery.run)?;
+        delivery
+            .dispatch
+            .confirm(&mut self.outbox, by)
             .map_err(WorkError::Receipt)?;
         self.apply_receipt(work, delivery, outputs)
     }
@@ -100,38 +87,46 @@ impl LinaCoreService {
         delivery: &Delivery,
         outputs: Outputs,
     ) -> Result<(), WorkError> {
+        match delivery.dispatch.went_out(&self.outbox) {
+            Some(sent) => work.settle_send(delivery.run, sent.then_some(outputs)),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Work {
+    /// The run is going on, and the act is the one its executor may do for this task.
+    fn verify_act(&self, run: RunId, act: &OutwardAct) -> Result<(), WorkError> {
+        let running = self
+            .goal
+            .run(run)
+            .filter(|r| r.state == RunState::Running)
+            .ok_or(WorkError::Goal(Error::NotRunning))?;
+        if act.task.as_str() != self.task() || act.agent.as_str() != self.executor(running) {
+            return Err(WorkError::WrongTask);
+        }
+        Ok(())
+    }
+
+    fn verify_run(&self, run: RunId) -> Result<(), WorkError> {
+        self.goal
+            .run(run)
+            .map(|_| ())
+            .ok_or(WorkError::Goal(Error::NotReady))
+    }
+
+    /// `confirmed` has the outputs of a send that went out.
+    fn settle_send(&mut self, run: RunId, confirmed: Option<Outputs>) -> Result<(), WorkError> {
         // A late receipt can still prevent a second send. Never resettle a
         // finished run or apply its outputs to the retry that replaced it.
-        if work.goal.status() != GoalStatus::Open
-            || !work
+        if self.goal.status() != GoalStatus::Open
+            || !self
                 .goal
-                .run(delivery.run)
+                .run(run)
                 .is_some_and(|run| run.state == RunState::Unknown)
         {
             return Ok(());
         }
-        let receipt = self
-            .outbox
-            .receipt(&delivery.key)
-            .expect("recorded attempt");
-        let confirmed = match receipt.state() {
-            ReceiptState::Done => Some(outputs),
-            ReceiptState::Failed => None,
-            ReceiptState::Started | ReceiptState::Unknown | ReceiptState::Altered => {
-                return Ok(());
-            }
-        };
-        work.goal
-            .settle(delivery.run, confirmed)
-            .map_err(WorkError::Goal)
-    }
-}
-
-impl Delivery {
-    fn verify_run(&self, work: &Work) -> Result<(), WorkError> {
-        work.goal
-            .run(self.run)
-            .map(|_| ())
-            .ok_or(WorkError::Goal(Error::NotReady))
+        self.goal.settle(run, confirmed).map_err(WorkError::Goal)
     }
 }
