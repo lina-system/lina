@@ -24,6 +24,7 @@ mod engine;
 mod feed;
 mod http;
 mod ids;
+mod jobs;
 mod nodes;
 mod server;
 mod telegram;

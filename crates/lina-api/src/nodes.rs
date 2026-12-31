@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! Work that a node runs, over the routes of `contracts/openapi/platform-node.yaml` that `apps/lina-node`
 //! uses. The core keeps only the hash of a claim. Whoever shows another one is out of date.
+//!
+//! This is the part that Psyche's shared workers replace (decision 0038). An [`Assignment`] says
+//! who holds a run and knows no goal. What its [`JobOutcome`] means for one is in `jobs.rs`.
 
 use std::sync::MutexGuard;
 use std::time::{Duration, Instant};
 
-use lina_goals::sdk::{Goal, GoalStatus, Outputs, StepState};
-
 use crate::backend::*;
-use crate::digest::{hex, sha256};
+use crate::digest::sha256;
 use crate::engine::{Core, Engine, Refusal, now};
 use crate::json::Json;
-use crate::telegram::{Origin, Own};
 
 /// A node that could not prepare a job is not offered it again at once.
 const HOLD_BACK: Duration = Duration::from_secs(10);
@@ -40,16 +40,32 @@ enum State {
     /// Offered. The node prepares and has not been given the brief.
     Claimed(Claim),
     Started(Claim),
-    Ended(Claim, JobEnd),
+    /// With the digest of the one report that counts.
+    Ended(Claim, [u8; 32]),
     Stopped,
 }
 
-pub(crate) struct Job {
-    pub(crate) id: Uuid,
-    pub(crate) goal: usize,
-    /// The message whose reply asked for the work.
-    pub(crate) origin: Uuid,
-    draft: JobDraft,
+/// What a step of an assignment means to whoever asked for the work.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum JobOutcome {
+    /// Another claim holds the run, or none does.
+    Moved,
+    Started,
+    /// Comes once for each run.
+    Ended(JobEnd),
+}
+
+/// How a report compares with what the assignment knows.
+#[derive(Debug, PartialEq, Eq)]
+enum Receipt {
+    New,
+    Known,
+    Changed,
+    Stale,
+}
+
+/// Which node holds one run.
+pub(crate) struct Assignment {
     state: State,
     /// Counts the claims.
     generation: i64,
@@ -59,7 +75,65 @@ pub(crate) struct Job {
     held_back: Option<(String, Instant)>,
 }
 
-impl Job {
+impl Assignment {
+    pub(crate) fn new() -> Self {
+        Self {
+            state: State::Queued,
+            generation: 0,
+            next_seq: 0,
+            until: Instant::now(),
+            held_back: None,
+        }
+    }
+
+    /// Takes a step of the journal. One that does not fit changes nothing.
+    pub(crate) fn apply(
+        &mut self,
+        step: JobStep,
+        lease: Duration,
+    ) -> Result<JobOutcome, &'static str> {
+        let (state, outcome) = match (&self.state, step) {
+            (State::Queued | State::Claimed(_), JobStep::Claimed { node, claim_hash }) => {
+                self.generation += 1;
+                self.renew(lease);
+                let claim = Claim::hashed(&node, claim_hash);
+                (State::Claimed(claim), JobOutcome::Moved)
+            }
+            (State::Claimed(claim), JobStep::Started) => {
+                let claim = claim.clone();
+                self.renew(lease);
+                (State::Started(claim), JobOutcome::Started)
+            }
+            (State::Claimed(_), JobStep::Released)
+            | (State::Claimed(_) | State::Started(_), JobStep::Lost) => {
+                (State::Queued, JobOutcome::Moved)
+            }
+            (State::Started(claim), JobStep::Ended(end)) => (
+                State::Ended(claim.clone(), end.digest),
+                JobOutcome::Ended(end),
+            ),
+            _ => return Err("the job was in another state"),
+        };
+        self.state = state;
+        self.next_seq += 1;
+        Ok(outcome)
+    }
+
+    /// Nobody gets the run any more. A node that still works on it is told to stop.
+    pub(crate) fn stop(&mut self) {
+        if !matches!(self.state, State::Ended(..)) {
+            self.state = State::Stopped;
+        }
+    }
+
+    pub(crate) fn running(&self) -> bool {
+        matches!(self.state, State::Started(_))
+    }
+
+    fn renew(&mut self, lease: Duration) {
+        self.until = Instant::now() + lease;
+    }
+
     fn live(&self) -> Option<&Claim> {
         match &self.state {
             State::Claimed(claim) | State::Started(claim) => Some(claim),
@@ -67,27 +141,36 @@ impl Job {
         }
     }
 
-    /// The report of what came of it.
-    pub(crate) fn report(&self) -> Uuid {
-        Uuid::derived("report", self.id, 0)
+    /// The node has one slot. Its lost work counts until the lease ends.
+    fn occupies(&self, node: &str) -> bool {
+        matches!(&self.state, State::Started(claim) if claim.node == node)
     }
 
-    /// Whether the current plan of its goal has the job.
-    pub(crate) fn is_planned(&self, index: usize, goal: &Goal) -> bool {
-        let steps = &goal.plan().steps;
-        self.goal == index && steps.iter().any(|step| step.id == self.draft.step)
+    fn free_for(&self, node: &str, now: Instant) -> bool {
+        let free = match &self.state {
+            State::Queued => true,
+            // The node asks again, so it has dropped an offer it did not start.
+            State::Claimed(claim) => claim.node == node || self.until <= now,
+            _ => false,
+        };
+        free && !self
+            .held_back
+            .as_ref()
+            .is_some_and(|(other, until)| other == node && *until > now)
     }
 
-    /// The hash of the runtime inputs, as the node computes it for a tool without a checkout or kit.
-    fn setup(&self) -> String {
-        let inputs = Json::List(vec![
-            self.draft.tool.as_str().into(),
-            Json::Null,
-            Json::Null,
-            Json::Null,
-            Json::Null,
-        ]);
-        hex(&sha256(inputs.to_string().as_bytes()))
+    fn receipt(&self, claim: &Claim, digest: [u8; 32]) -> Receipt {
+        match &self.state {
+            State::Started(current) if current == claim => Receipt::New,
+            State::Ended(current, known) if current == claim => {
+                if *known == digest {
+                    Receipt::Known
+                } else {
+                    Receipt::Changed
+                }
+            }
+            _ => Receipt::Stale,
+        }
     }
 }
 
@@ -106,91 +189,10 @@ pub(crate) fn stale() -> Refusal {
 }
 
 impl Core {
-    pub(crate) fn push_job(&mut self, goal: usize, draft: JobDraft) {
-        self.jobs.push(Job {
-            id: Uuid::derived("run", self.goals[goal].id, draft.step),
-            goal,
-            origin: self.goals[goal].origin,
-            draft,
-            state: State::Queued,
-            generation: 0,
-            next_seq: 0,
-            until: Instant::now(),
-            held_back: None,
-        });
-    }
-
-    /// Nothing more is run for the goal. A node that still works on it is told to stop.
-    pub(crate) fn stop_jobs(&mut self, goal: usize) {
-        for job in &mut self.jobs {
-            if job.goal == goal && !matches!(job.state, State::Ended(..)) {
-                job.state = State::Stopped;
-            }
-        }
-    }
-
-    pub(crate) fn apply_job(
-        &mut self,
-        id: Uuid,
-        step: JobStep,
-        at: u64,
-    ) -> Result<(), &'static str> {
-        let index = self.jobs.iter().position(|job| job.id == id);
-        let index = index.ok_or("no such job")?;
-        let lease = self.config.node_lease;
-        let job = &mut self.jobs[index];
-        let goal = job.goal;
-        let work = &mut self.goals[goal].work;
-        job.next_seq += 1;
-        let old = std::mem::replace(&mut job.state, State::Queued);
-        match (old, step) {
-            (State::Queued | State::Claimed(_), JobStep::Claimed { node, claim_hash }) => {
-                job.state = State::Claimed(Claim::hashed(&node, claim_hash));
-                job.generation += 1;
-                job.until = Instant::now() + lease;
-            }
-            (State::Claimed(claim), JobStep::Started) => {
-                // A lost claim leaves its run to the next one.
-                if !matches!(work.goal.state(job.draft.step), StepState::Running(_)) {
-                    work.goal
-                        .start(job.draft.step)
-                        .map_err(|_| "the step was not ready")?;
-                }
-                job.state = State::Started(claim);
-                job.until = Instant::now() + lease;
-            }
-            (State::Claimed(_), JobStep::Released)
-            | (State::Claimed(_) | State::Started(_), JobStep::Lost) => {}
-            (State::Started(claim), JobStep::Ended(end)) => {
-                let StepState::Running(run) = work.goal.state(job.draft.step) else {
-                    return Err("the step was not running");
-                };
-                let text = if end.finished {
-                    work.goal.report(run, Outputs::new())
-                } else {
-                    // It may have done something, so nobody repeats it unasked.
-                    work.goal.outcome_unknown(run)
-                }
-                .map(|()| end.report(&self.goals[goal].title))
-                .map_err(|_| "the step took no result")?;
-                // A correction can change the title later.
-                let own = Own::work(&end, &self.goals[goal].title);
-                job.state = State::Ended(claim, end);
-                let report = job.report();
-                self.push_note(report, text, Origin::Report, at);
-                self.notes.last_mut().expect("the new note").own = Some(own);
-                self.offer_cards(goal, at);
-            }
-            _ => return Err("the job was in another state"),
-        }
-        self.goal_changed(goal, at);
-        Ok(())
-    }
-
     fn record_job(&mut self, job: usize, step: JobStep) -> Result<(), Fault> {
         let key = LogKey {
             request_id: self.jobs[job].id,
-            log_seq: self.jobs[job].next_seq,
+            log_seq: self.jobs[job].assignment.next_seq,
         };
         self.record(key, Entry::Job { step, at: now() })
     }
@@ -198,69 +200,19 @@ impl Core {
     fn held(&self, run: Uuid, claim: &Claim) -> Option<usize> {
         self.jobs
             .iter()
-            .position(|job| job.id == run && job.live() == Some(claim))
+            .position(|job| job.id == run && job.assignment.live() == Some(claim))
     }
 
     fn next_job(&self, node: &str, tools: &[String]) -> Option<usize> {
         let now = Instant::now();
-        // The node has one slot. Its lost work counts until the lease ends.
-        let busy = |job: &Job| matches!(&job.state, State::Started(claim) if claim.node == node);
-        if self.jobs.iter().any(busy) {
+        if self.jobs.iter().any(|job| job.assignment.occupies(node)) {
             return None;
         }
         self.jobs.iter().position(|job| {
-            let free = match &job.state {
-                State::Queued => true,
-                // The node asks again, so it has dropped an offer it did not start.
-                State::Claimed(claim) => claim.node == node || job.until <= now,
-                _ => false,
-            };
-            let goal = &self.goals[job.goal].work.goal;
-            free && tools.contains(&job.draft.tool)
-                && goal.status() == GoalStatus::Open
-                && matches!(
-                    goal.state(job.draft.step),
-                    StepState::Queued(_) | StepState::Running(_)
-                )
-                && !job
-                    .held_back
-                    .as_ref()
-                    .is_some_and(|(other, until)| other == node && *until > now)
+            job.assignment.free_for(node, now)
+                && tools.contains(&job.draft.tool)
+                && self.wants_job(job)
         })
-    }
-
-    pub(crate) fn job_running(&self, goal: usize) -> bool {
-        self.jobs
-            .iter()
-            .any(|job| job.goal == goal && matches!(job.state, State::Started(_)))
-    }
-
-    fn job_of(&self, goal: usize, step: StepId) -> Option<&Job> {
-        self.jobs
-            .iter()
-            .find(|job| job.goal == goal && job.draft.step == step)
-    }
-
-    /// Why the work of a step cannot go on by itself.
-    pub(crate) fn job_failure(&self, goal: usize, step: StepId) -> Option<String> {
-        match &self.job_of(goal, step)?.state {
-            State::Ended(_, end) if !end.finished => Some(end.failure()),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn job_result(&self, goal: usize, step: StepId) -> Option<StepResult> {
-        let job = self.job_of(goal, step)?;
-        match &job.state {
-            State::Ended(_, end) if end.finished => Some(StepResult::Job {
-                step,
-                tool: job.draft.tool.clone(),
-                brief: job.draft.brief.clone(),
-                report: end.result.clone().unwrap_or_default(),
-                digest: end.digest,
-            }),
-            _ => None,
-        }
     }
 
     fn poll_answer(&self, run: Json, stop: Vec<Uuid>) -> Json {
@@ -280,7 +232,7 @@ impl Core {
         Json::object([
             ("run", job.id.to_string().into()),
             ("claim", claim.to_string().into()),
-            ("claim_generation", Json::Int(job.generation)),
+            ("claim_generation", Json::Int(job.assignment.generation)),
             ("task", task.to_string().into()),
             ("goal", goal.to_string().into()),
             ("tool", job.draft.tool.as_str().into()),
@@ -294,36 +246,13 @@ impl Core {
     }
 }
 
-impl JobEnd {
-    fn failure(&self) -> String {
-        match self.exit_code {
-            Some(code) => format!("the work ended with exit code {code}"),
-            None => "the work was cut off".into(),
-        }
-    }
-
-    fn report(&self, title: &str) -> String {
-        let result = self.result.as_deref().unwrap_or_default().trim();
-        let head = if self.finished {
-            format!("Finished \"{title}\".")
-        } else {
-            format!("Could not finish \"{title}\": {}.", self.failure())
-        };
-        if result.is_empty() {
-            head
-        } else {
-            format!("{head}\n{result}")
-        }
-    }
-}
-
 impl Engine {
     /// The core without the claims whose lease has ended. Nothing may renew or use one first.
     fn leased(&self) -> Result<MutexGuard<'_, Core>, Refusal> {
         let mut core = self.core();
         core.ready()?;
         for job in 0..core.jobs.len() {
-            let row = &core.jobs[job];
+            let row = &core.jobs[job].assignment;
             if row.live().is_some() && row.until <= Instant::now() {
                 core.record_job(job, JobStep::Lost)?;
                 self.notify();
@@ -344,7 +273,10 @@ impl Engine {
         let mut stop = vec![];
         for (run, claim) in &poll.claims {
             match core.held(*run, &Claim::new(node, *claim)) {
-                Some(job) => core.jobs[job].until = Instant::now() + core.config.node_lease,
+                Some(job) => {
+                    let lease = core.config.node_lease;
+                    core.jobs[job].assignment.renew(lease);
+                }
                 None => stop.push(*run),
             }
         }
@@ -396,7 +328,7 @@ impl Engine {
                 "the node prepared another setup",
             ));
         }
-        if matches!(core.jobs[job].state, State::Claimed(_)) {
+        if matches!(core.jobs[job].assignment.state, State::Claimed(_)) {
             core.record_job(job, JobStep::Started)?;
         }
         let given = core
@@ -416,10 +348,11 @@ impl Engine {
     pub(crate) fn node_release(&self, node: &str, run: Uuid, claim: Uuid) -> Result<Json, Refusal> {
         let mut core = self.leased()?;
         if let Some(job) = core.held(run, &Claim::new(node, claim))
-            && matches!(core.jobs[job].state, State::Claimed(_))
+            && matches!(core.jobs[job].assignment.state, State::Claimed(_))
         {
             core.record_job(job, JobStep::Released)?;
-            core.jobs[job].held_back = Some((node.to_owned(), Instant::now() + HOLD_BACK));
+            let until = Instant::now() + HOLD_BACK;
+            core.jobs[job].assignment.held_back = Some((node.to_owned(), until));
         }
         let answer = core.poll_answer(Json::Null, vec![]);
         drop(core);
@@ -454,24 +387,76 @@ impl Engine {
         let mut core = self.leased()?;
         let job = core.jobs.iter().position(|job| job.id == run);
         let job = job.ok_or_else(stale)?;
-        match &core.jobs[job].state {
-            State::Started(current) if current == claim => {}
-            State::Ended(current, known) if current == claim => {
-                return if known.digest == end.digest {
-                    Ok(())
-                } else {
-                    Err(Refusal::new(
-                        409,
-                        "changed_report",
-                        "the run has another result",
-                    ))
-                };
+        match core.jobs[job].assignment.receipt(claim, end.digest) {
+            Receipt::New => {}
+            Receipt::Known => return Ok(()),
+            Receipt::Changed => {
+                return Err(Refusal::new(
+                    409,
+                    "changed_report",
+                    "the run has another result",
+                ));
             }
-            _ => return Err(stale()),
+            Receipt::Stale => return Err(stale()),
         }
         core.record_job(job, JobStep::Ended(end))?;
         drop(core);
         self.notify();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LEASE: Duration = Duration::from_secs(15);
+
+    fn claimed(node: &str, hash: u8) -> JobStep {
+        JobStep::Claimed {
+            node: node.into(),
+            claim_hash: [hash; 32],
+        }
+    }
+
+    fn end(digest: u8) -> JobEnd {
+        JobEnd {
+            digest: [digest; 32],
+            finished: true,
+            exit_code: Some(0),
+            result: Some("done".into()),
+        }
+    }
+
+    #[test]
+    fn an_assignment_ends_once_and_only_under_the_claim_that_started_it() {
+        let mut run = Assignment::new();
+        let (old, new) = (Claim::hashed("a", [1; 32]), Claim::hashed("b", [2; 32]));
+        for early in [JobStep::Started, JobStep::Lost, JobStep::Ended(end(7))] {
+            assert!(run.apply(early, LEASE).is_err(), "nobody holds it");
+        }
+        for (step, outcome) in [
+            (claimed("a", 1), JobOutcome::Moved),
+            (JobStep::Started, JobOutcome::Started),
+            (JobStep::Lost, JobOutcome::Moved),
+            (claimed("b", 2), JobOutcome::Moved),
+        ] {
+            assert_eq!(run.apply(step, LEASE), Ok(outcome));
+        }
+        assert!(run.apply(JobStep::Ended(end(7)), LEASE).is_err());
+        assert_eq!(run.receipt(&new, [7; 32]), Receipt::Stale, "not started");
+        assert_eq!(run.apply(JobStep::Started, LEASE), Ok(JobOutcome::Started));
+        assert_eq!(run.receipt(&old, [7; 32]), Receipt::Stale);
+        assert_eq!(run.receipt(&new, [7; 32]), Receipt::New);
+        let ended = run.apply(JobStep::Ended(end(7)), LEASE);
+        assert_eq!(ended, Ok(JobOutcome::Ended(end(7))));
+
+        for late in [JobStep::Ended(end(7)), JobStep::Lost, claimed("a", 3)] {
+            assert!(run.apply(late, LEASE).is_err(), "it has ended");
+        }
+        run.stop();
+        assert_eq!(run.receipt(&new, [7; 32]), Receipt::Known);
+        assert_eq!(run.receipt(&new, [8; 32]), Receipt::Changed);
+        assert_eq!(run.receipt(&old, [7; 32]), Receipt::Stale);
     }
 }

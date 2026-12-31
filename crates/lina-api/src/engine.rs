@@ -19,7 +19,7 @@ use crate::channels::Messengers;
 use crate::commands::Commands;
 use crate::digest::{hex, sha256};
 use crate::feed::Feed;
-use crate::nodes::Job;
+use crate::jobs::Job;
 use crate::telegram::{Alert, Note, Origin, Source, cut};
 use crate::{Delivery, LinaCoreService, Review, Work};
 
@@ -1917,7 +1917,7 @@ impl Engine {
 
     /// Lock, migrate and read the journal, start the runtime, then settle what
     /// the last run left open. Only after that are requests taken.
-    fn start(&self) -> Result<(), Fault> {
+    pub(crate) fn start(&self) -> Result<(), Fault> {
         // A migration can take long. Meanwhile readiness has to answer.
         let mut store = std::mem::replace(&mut self.core().store, Box::new(MemoryStore::default()));
         let opened = store.open().and_then(|entries| {
@@ -2300,13 +2300,13 @@ pub(crate) fn cause(kind: FaultKind) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
 
     #[derive(Clone, Default)]
-    struct Sends(Arc<AtomicUsize>);
+    pub(crate) struct Sends(Arc<AtomicUsize>);
 
     impl permit::Accounts for Sends {
         fn controller(&self, _: &AccountId) -> Option<Controller> {
