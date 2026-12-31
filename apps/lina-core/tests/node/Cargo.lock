@@ -53,6 +53,9 @@ version = "0.0.1"
 [[package]]
 name = "lina-permissions"
 version = "0.0.1"
+dependencies = [
+ "lina-contract",
+]
 
 [[package]]
 name = "lina-talk"

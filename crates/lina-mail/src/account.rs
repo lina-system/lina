@@ -10,8 +10,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use lettre::Address;
-use lina_api::backend::AccountId;
-use lina_api::json::Json;
+use lina_contract::json::Json;
+use lina_contract::outward::id::AccountId;
 use rustls::crypto::aws_lc_rs::default_provider;
 use rustls::pki_types::CertificateDer;
 use rustls::{ClientConfig, RootCertStore};

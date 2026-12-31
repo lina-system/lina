@@ -124,7 +124,7 @@
       "lina-vault"
     ],
     "crates/lina-mail": [
-      "lina-api"
+      "lina-contract"
     ],
     "apps/lina-core": [
       "lina-contract",

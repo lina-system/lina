@@ -9,9 +9,10 @@ mod approval;
 mod commit_author;
 mod delegation;
 mod grant;
-mod id;
 mod outbox;
 mod receipt;
+
+use lina_contract::outward::id;
 
 /// Public operations available to the app API.
 pub mod sdk {

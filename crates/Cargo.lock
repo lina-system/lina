@@ -1107,7 +1107,7 @@ dependencies = [
  "async-imap",
  "futures-util",
  "lettre",
- "lina-api",
+ "lina-contract",
  "mail-parser",
  "rustls",
  "tokio",
@@ -1125,6 +1125,9 @@ dependencies = [
 [[package]]
 name = "lina-permissions"
 version = "0.0.1"
+dependencies = [
+ "lina-contract",
+]
 
 [[package]]
 name = "lina-psyche-bridge"

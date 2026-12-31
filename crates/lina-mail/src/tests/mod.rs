@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! The adapter against a mail server on this machine. No test may leave it with a second mail.
 
-mod core;
 mod server;
 mod tls;
 
@@ -11,9 +10,14 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use lina_api::backend::*;
+use lina_contract::digest::sha256;
+use lina_contract::fault::{Fault, FaultKind};
+use lina_contract::outward::id::{AccountId, AgentId, RecipientId, TargetId, TaskId};
+use lina_contract::outward::{
+    ActKind, ApprovedSend, ContentDigest, Finding, MailFile, OutwardAct, Voice,
+};
+use lina_contract::uuid::Uuid;
 
-use self::core::approved;
 use self::server::{After, PASSWORD, Provider, Tls};
 use self::tls::CA;
 use crate::account::Encryption;
@@ -85,6 +89,31 @@ fn file(name: &str, mime: &str, bytes: &[u8]) -> MailFile {
         name: name.into(),
         mime: mime.into(),
         bytes: bytes.into(),
+    }
+}
+
+/// A mail as the core hands it to an adapter once the owner approved it. The tests of
+/// `apps/lina-core` cover the real core.
+fn approved(subject: &str, body: &str, attachments: Vec<MailFile>) -> ApprovedSend {
+    ApprovedSend {
+        id: Uuid::random().unwrap(),
+        act: OutwardAct {
+            kind: ActKind::Send,
+            task: TaskId::new("goal-1").unwrap(),
+            agent: AgentId::new("lina").unwrap(),
+            voice: Voice::Owner,
+            account: AccountId::new(OWNER).unwrap(),
+            target: TargetId::new("mail").unwrap(),
+            recipients: [RecipientId::new("team@example.org").unwrap()].into(),
+            subject: subject.into(),
+            body: ContentDigest(sha256(body.as_bytes())),
+            attachments: attachments.iter().map(MailFile::approved).collect(),
+            material: None,
+        },
+        subject: subject.into(),
+        body: body.into(),
+        attachments,
+        started_at: 0,
     }
 }
 
