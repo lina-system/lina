@@ -99,6 +99,8 @@ impl LinaDomain {
                 "CREATE TABLE mails (request_id uuid, log_seq bigint, position bigint, content text)",
                 "CREATE TABLE mail_files (request_id uuid, log_seq bigint, mail bigint, \
                  position bigint, content bytea)",
+                // The records of Psyche's shared backend. Its `Store` says what each column means.
+                "CREATE TABLE backend_records (key text, version bigint, body text)",
             ],
             // Only the holder's handles and grants belong here. Sign-in
             // values never leave the credential provider for storage.

@@ -14,6 +14,7 @@ use psys_storage::products;
 use psys_storage::server::{self, Lease, Server};
 use psys_types::{Owner, SourceRef};
 use tokio::runtime::{Builder, Runtime};
+use tokio::task::JoinHandle;
 use tokio_postgres::{Client, Config, NoTls};
 
 use crate::product::instructions;
@@ -203,6 +204,12 @@ impl Database {
     /// A new connection of the ordinary role.
     pub(crate) async fn connect(&self) -> Result<Client, Fault> {
         connect(&self.app).await
+    }
+
+    /// The same for a caller in another runtime. The connection lives on in the one of the storage.
+    pub(crate) fn connect_in_background(&self) -> JoinHandle<Result<Client, Fault>> {
+        let app = self.app.clone();
+        self.runtime.spawn(async move { connect(&app).await })
     }
 }
 
