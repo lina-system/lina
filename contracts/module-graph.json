@@ -151,6 +151,7 @@
       "signal-hook"
     ],
     "crates/lina-psyche-bridge": [
+      "psys-backend",
       "psys-cognition",
       "psys-contract",
       "psys-kit",

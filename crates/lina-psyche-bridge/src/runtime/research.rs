@@ -43,7 +43,8 @@ You can have the web searched. When an answer needs facts from the web, call del
 \"read_only\" and \"tools\": [\"web_search\", \"web_fetch\"], and put everything the worker has to know \
 into the task, because it sees nothing of this conversation. Leave out private things that the \
 question does not need. Name every worker \"reader\", because the name stays on record also when the person withdraws the question. \
-A call with another mode or other tools is refused. Never call web_search or web_fetch yourself. \
+A call with another mode, other tools, \"resume\" or \"background\" is refused. Start a new worker to \
+follow up. Never call web_search or web_fetch yourself. \
 The worker cannot read files, run commands or change anything. \
 When a worker or a page fails, go on with the others and answer from what was read. \
 LINA lists below your reply which pages were read, which could not be reached and why. Do not list \
@@ -113,14 +114,17 @@ impl OnlyWeb {
 
     /// Both what the call names and what the worker would really get. A read-only worker could
     /// otherwise read the files of the owner. Its name, its role and the hints about its model
-    /// give it nothing, so they never decide.
+    /// give it nothing, so they never decide. The reply lists the pages of its own workers, so each
+    /// call starts a new worker from the one kit there is, and the reply waits for it.
     fn is_research(&self, args: &str) -> bool {
         let Some(spec) = WorkerSpec::parse(args) else {
             return false;
         };
+        let is_new = spec.resume.is_none() && spec.background != Some(true) && spec.kit.is_none();
         let named = spec.tools.as_deref().is_some_and(is_only_web);
         let given = spec.grant(&self.grant, &self.tools, 0, |_| true, hands::classify);
-        spec.mode == Some(WorkerMode::ReadOnly)
+        is_new
+            && spec.mode == Some(WorkerMode::ReadOnly)
             && named
             && given.is_some_and(|grant| is_only_web(&grant.tools))
     }
@@ -332,7 +336,7 @@ pub(super) fn of_run(
     let of_run: Vec<Item> = of_run.cloned().collect();
     let mut receipts = vec![];
     for start in WorkerReceipt::started(&of_run) {
-        let worker = worker_entries(inner, &start.child)?;
+        let worker = worker_entries(inner, &start.1.child)?;
         let reached = worker.as_ref().map(Reached::of).unwrap_or_default();
         receipts.push((WorkerReceipt::read(&of_run, start, &[]), reached));
     }
@@ -506,6 +510,7 @@ mod tests {
                 r#","mode":"read_only","tools":["web_fetch"]"#,
                 r#","mode":"read_only","tools":["web_fetch"],"role":"doctor of Mina""#,
                 r#","mode":"read_only","tools":["web_fetch"],"model":"small","effort":"low""#,
+                r#","mode":"read_only","tools":["web_fetch"],"background":false"#,
             ] {
                 assert_eq!(delegate(good), Some(true), "{good}");
             }
@@ -520,6 +525,9 @@ mod tests {
                 r#","tools":["web_fetch"]"#,
                 r#","mode":"read_only","tools":["web_fetch"],"folder":"..""#,
                 r#","mode":"read_only","tools":["web_fetch","read"],"role":"reader""#,
+                r#","mode":"read_only","tools":["web_fetch"],"resume":"reader""#,
+                r#","mode":"read_only","tools":["web_fetch"],"background":true"#,
+                r#","mode":"read_only","tools":["web_fetch"],"kit":"reader""#,
             ] {
                 assert_eq!(delegate(bad), Some(false), "{bad}");
             }
@@ -590,6 +598,7 @@ mod tests {
                 text: text.into(),
                 how,
                 view: 0..text.len(),
+                from: vec![],
             });
         }
         let reached = Reached::of(&Entries {
