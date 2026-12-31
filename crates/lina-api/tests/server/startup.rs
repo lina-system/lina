@@ -40,6 +40,10 @@ impl StoreBackend for Broken {
     fn withdraw(&mut self, request: Uuid) -> Result<(), Fault> {
         StoreBackend::withdraw(&mut self.inner, request)
     }
+
+    fn alerts(&mut self) -> &mut dyn AlertLedger {
+        self.inner.alerts()
+    }
 }
 
 #[test]

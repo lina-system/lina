@@ -27,6 +27,8 @@ pub(crate) enum Lock {
 pub(crate) enum Failure {
     /// Rolled back. The writer goes on.
     Rejected(Error),
+    /// Rolled back as well, because the work itself gave up.
+    Refused(Fault),
     /// Nothing was written, and the writer is lost.
     Lost,
     /// The connection ended during the commit, so it may have been written. The writer is lost.
@@ -43,6 +45,24 @@ impl Failure {
 pub(crate) fn no_source(error: &Error) -> bool {
     let error = error.as_db_error();
     error.is_some_and(|error| error.message() == "unavailable product source")
+}
+
+/// Why the work in a transaction gave up. Everything it did is rolled back.
+pub(crate) enum Stopped {
+    Database(Error),
+    Refused(Fault),
+}
+
+impl From<Error> for Stopped {
+    fn from(error: Error) -> Self {
+        Self::Database(error)
+    }
+}
+
+impl From<Fault> for Stopped {
+    fn from(fault: Fault) -> Self {
+        Self::Refused(fault)
+    }
 }
 
 pub(crate) struct Writer {
@@ -112,6 +132,15 @@ impl Writer {
         level: IsolationLevel,
         work: impl AsyncFnOnce(&Transaction<'_>) -> Result<T, Error>,
     ) -> Result<T, Failure> {
+        self.run_or_stop(level, async |tx| Ok(work(tx).await?))
+    }
+
+    /// The same for work that can also give up for a reason of its own.
+    pub(crate) fn run_or_stop<T>(
+        &mut self,
+        level: IsolationLevel,
+        work: impl AsyncFnOnce(&Transaction<'_>) -> Result<T, Stopped>,
+    ) -> Result<T, Failure> {
         let database = self.database.clone();
         let Some(client) = self.client.as_mut().filter(|client| !client.is_closed()) else {
             self.client = None;
@@ -124,7 +153,7 @@ impl Writer {
                 // Its only error is one of the database.
                 if let Err(error) = products::scope(&tx, database.seat()).await {
                     return match error {
-                        psys_storage::recovery::Error::Database(error) => Err(error),
+                        psys_storage::recovery::Error::Database(error) => Err(error.into()),
                         error => unreachable!("scope: {error}"),
                     };
                 }
@@ -133,7 +162,10 @@ impl Writer {
             };
             let (tx, result) = match timeout(WAIT, before).await {
                 Ok(Ok(done)) => done,
-                Ok(Err(error)) if !ends_connection(&error) => return Err(Failure::Rejected(error)),
+                Ok(Err(Stopped::Refused(fault))) => return Err(Failure::Refused(fault)),
+                Ok(Err(Stopped::Database(error))) if !ends_connection(&error) => {
+                    return Err(Failure::Rejected(error));
+                }
                 Ok(Err(_)) | Err(_) => return Err(Failure::Lost),
             };
             match timeout(WAIT, tx.commit()).await {

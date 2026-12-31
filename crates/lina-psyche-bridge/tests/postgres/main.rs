@@ -8,6 +8,7 @@
 //! and add `--features postgres-tests`.
 #![cfg(unix)]
 
+mod alerts;
 mod backend;
 mod backend_props;
 #[allow(dead_code)]

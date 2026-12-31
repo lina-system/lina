@@ -3,7 +3,7 @@
 //! means implementing [`RuntimeBackend`], [`StoreBackend`] and the store behind
 //! [`Channels`]; nothing above these traits changes.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::convert::Infallible;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -219,13 +219,19 @@ pub enum SendResult {
 /// What became of one alert to the owner's Telegram chat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AlertStep {
-    /// Written before the bridge gets it. Until a receipt says otherwise, it may have arrived.
+    /// The next part is in the [`AlertLedger`], which knows its attempts from here on.
+    Queued {
+        /// No part of the text follows.
+        last: bool,
+    },
+    /// Only in journals from before the ledger, and written before the bridge got it. Until a
+    /// receipt says otherwise, it may have arrived.
     Attempted {
         /// No part of the text follows.
         last: bool,
     },
     Received,
-    /// It can be tried again.
+    /// It can be tried again. Only for an [`Attempted`](Self::Attempted) part.
     NotReceived,
     /// Telegram will never take it.
     Refused,
@@ -282,6 +288,91 @@ pub trait StoreBackend: Send {
 
     /// Removes for good what came from the request. The core reads the journal again after it.
     fn withdraw(&mut self, request: Uuid) -> Result<(), Fault>;
+
+    /// The ledger that commits together with this journal.
+    fn alerts(&mut self) -> &mut dyn AlertLedger;
+}
+
+/// One message of an alert to the owner's Telegram chat. A long alert has several.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct AlertPart {
+    pub alert: Uuid,
+    pub part: usize,
+}
+
+/// What the bridge says became of an attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlertOutcome {
+    Received,
+    /// It certainly did not arrive and can be tried again.
+    NotReceived,
+    /// It did not arrive, and Telegram will never take it.
+    Refused,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlertState {
+    /// It can be claimed.
+    Due,
+    /// It may have arrived, so nobody sends it again before a receipt says otherwise.
+    Out,
+    Received,
+    Refused,
+}
+
+impl AlertState {
+    /// Whether the part has ended.
+    pub fn ended(self) -> bool {
+        matches!(self, Self::Received | Self::Refused)
+    }
+}
+
+/// The attempts at each part of an alert and what became of them. It holds references and never
+/// the text. Faults mean the same as those of [`StoreBackend`], whose writer it shares.
+pub trait AlertLedger {
+    /// Call once after [`StoreBackend::open`] and before any claim. What was handed out before may
+    /// have arrived. Returns every part that has not ended.
+    fn recover(&mut self, at: u64) -> Result<Vec<(AlertPart, AlertState)>, Fault>;
+
+    /// Records a part that is due to `bot`, together with its journal entry or not at all.
+    fn enqueue(
+        &mut self,
+        part: AlertPart,
+        bot: i64,
+        at: u64,
+        key: LogKey,
+        entry: &Entry,
+    ) -> Result<(), Fault>;
+
+    /// Takes the right to send a part once and returns the number of the attempt, which is saved
+    /// by then. `None` when it may not be sent now. Only for a part of which the caller was given
+    /// no attempt that is still open.
+    fn claim(&mut self, part: AlertPart, at: u64) -> Result<Option<u32>, Fault>;
+
+    /// Records what became of an attempt and returns the state after it. When the part has ended,
+    /// the journal entry is saved together with that. Proof of arrival counts for every attempt,
+    /// anything else only for the latest. `None` when there was no such attempt.
+    fn settle(
+        &mut self,
+        part: AlertPart,
+        attempt: u32,
+        outcome: AlertOutcome,
+        at: u64,
+        key: LogKey,
+        entry: &Entry,
+    ) -> Result<Option<AlertState>, Fault>;
+
+    /// How many attempts were made at a part. An ended part may be forgotten after a while.
+    fn attempts(&mut self, part: AlertPart) -> Result<Option<u32>, Fault>;
+}
+
+/// The key of an entry was taken, although the journal has only one writer.
+pub fn taken_key() -> Fault {
+    Fault::new(
+        FaultKind::DependencyDown,
+        "the journal has an entry this core did not write",
+    )
 }
 
 /// A finished request and its answer, oldest first.
@@ -756,6 +847,8 @@ struct Journal {
     /// Each with the request it comes from.
     entries: Vec<(Uuid, Logged)>,
     withdrawn: HashSet<Uuid>,
+    /// The attempts at each part of an alert, and its state.
+    alerts: BTreeMap<AlertPart, (u32, AlertState)>,
 }
 
 impl MemoryStore {
@@ -821,6 +914,93 @@ impl StoreBackend for MemoryStore {
         };
         journal.entries.push((request, logged));
         Ok(Appended::New)
+    }
+
+    fn alerts(&mut self) -> &mut dyn AlertLedger {
+        self
+    }
+}
+
+impl MemoryStore {
+    fn append_new(&mut self, key: LogKey, request: Uuid, entry: &Entry) -> Result<(), Fault> {
+        match self.append(key, request, entry)? {
+            Appended::New => Ok(()),
+            Appended::Exists => Err(taken_key()),
+        }
+    }
+}
+
+impl AlertLedger for MemoryStore {
+    fn recover(&mut self, _: u64) -> Result<Vec<(AlertPart, AlertState)>, Fault> {
+        let journal = self.journal.lock().expect("journal");
+        let all = journal
+            .alerts
+            .iter()
+            .map(|(part, (_, state))| (*part, *state));
+        Ok(all.filter(|(_, state)| !state.ended()).collect())
+    }
+
+    fn enqueue(
+        &mut self,
+        part: AlertPart,
+        _: i64,
+        _: u64,
+        key: LogKey,
+        entry: &Entry,
+    ) -> Result<(), Fault> {
+        self.append_new(key, part.alert, entry)?;
+        let mut journal = self.journal.lock().expect("journal");
+        journal.alerts.entry(part).or_insert((0, AlertState::Due));
+        Ok(())
+    }
+
+    fn claim(&mut self, part: AlertPart, _: u64) -> Result<Option<u32>, Fault> {
+        let mut journal = self.journal.lock().expect("journal");
+        let due = journal.writer == self.writer;
+        let row = journal.alerts.get_mut(&part).filter(|_| due);
+        Ok(row.filter(|row| row.1 == AlertState::Due).map(|row| {
+            *row = (row.0 + 1, AlertState::Out);
+            row.0
+        }))
+    }
+
+    fn settle(
+        &mut self,
+        part: AlertPart,
+        attempt: u32,
+        outcome: AlertOutcome,
+        _: u64,
+        key: LogKey,
+        entry: &Entry,
+    ) -> Result<Option<AlertState>, Fault> {
+        let row = self
+            .journal
+            .lock()
+            .expect("journal")
+            .alerts
+            .get(&part)
+            .copied();
+        let Some((made, old)) = row.filter(|row| (1..=row.0).contains(&attempt)) else {
+            return Ok(None);
+        };
+        let state = match outcome {
+            AlertOutcome::Received => AlertState::Received,
+            _ if (attempt, old) != (made, AlertState::Out) => old,
+            AlertOutcome::NotReceived => AlertState::Due,
+            AlertOutcome::Refused => AlertState::Refused,
+            AlertOutcome::Unknown => AlertState::Out,
+        };
+        if state.ended() {
+            self.append_new(key, part.alert, entry)?;
+        }
+        let mut journal = self.journal.lock().expect("journal");
+        journal.alerts.insert(part, (made, state));
+        Ok(Some(state))
+    }
+
+    fn attempts(&mut self, part: AlertPart) -> Result<Option<u32>, Fault> {
+        let journal = self.journal.lock().expect("journal");
+        Ok(journal.alerts.get(&part).map(|row| row.0))
     }
 }
 
