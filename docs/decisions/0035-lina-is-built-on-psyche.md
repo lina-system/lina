@@ -1,6 +1,8 @@
 # 0035. Psyche sets the rules of a core and brings one, and LINA is a product built on them
 
-**Accepted, not built** · [Decision index](README.md) · Extends [0034](0034-psyche-proposes-core-commits.md)
+**Accepted, not built** · [Decision index](README.md) · Extends [0034](0034-psyche-proposes-core-commits.md) · Partially superseded by [0038](0038-multi-server-psyche-and-shared-backend.md)
+
+> [0038](0038-multi-server-psyche-and-shared-backend.md) makes Psyche a system for several servers and gives it the worker nodes, the schedule clock and the shared messenger and mail contract. The text below keeps the original reasoning.
 
 ## The choice
 

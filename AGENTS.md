@@ -1,8 +1,9 @@
 # LINA development guide
 
-LINA owns the apps, conversations, goals, app API, node, Telegram bridge and device services.
-[Psyche](https://github.com/thisisjun786/psyche) owns the runtime, memory and world engines, storage,
-masking, shared agent instructions, tool library and mock gateway.
+LINA owns goals, conversations and the nine agents, the record of the day and to-dos, the vault, apps and their API, the macOS helper, LINA Remote, teams and its settings history.
+[Psyche](https://github.com/thisisjun786/psyche) is a multi-server agent system. It owns the runtime, memory and world engines, storage, masking, shared agent instructions, tool library and mock gateway,
+and the worker nodes, device list, RIYA model proxy, schedule clock, messenger and mail contract with its delivery ledger, and remote approval path ([0038](docs/decisions/0038-multi-server-psyche-and-shared-backend.md)).
+LINA's existing copy in `core/`, `services/`, `crates/`, `apps/lina-node` and `apps/lina-telegram` stays until a pull request connects Psyche's part and removes it. Add no new shared backend features to it.
 
 The replacement Rust workspace builds in `crates/`. `lina-core up` runs one conversation on Psyche's runtime.
 Keep the root workspace and its tests as reference until the new core has replaced them.
