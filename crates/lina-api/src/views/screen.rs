@@ -102,14 +102,7 @@ impl Core {
 
     /// The newest reports of the core, before the notice `before`. `None` when there is no such notice.
     pub(crate) fn notices(&self, before: Option<&str>) -> Option<Json> {
-        let reports = self.notes.iter();
-        let mut reports: Vec<_> = reports
-            .filter(|note| matches!(note.origin, Origin::Report))
-            .collect();
-        // The id settles the order within a moment, so no page skips or repeats a notice.
-        reports.sort_by_key(|note| Reverse((note.at, note.id)));
-        // The core has no record of reading yet.
-        let unread = reports.len();
+        let reports = self.reports();
         let start = match before {
             None => 0,
             Some(before) => {
@@ -121,11 +114,26 @@ impl Core {
         let page: Vec<_> = page.map(|note| self.notice(note)).collect();
         Some(Json::object([
             ("notices", page.into()),
-            ("unread", unread.into()),
+            ("unread", self.unread().into()),
         ]))
     }
 
-    fn notice(&self, note: &Note) -> Json {
+    /// Newest first. The id settles the order within a moment, so no page skips or repeats one.
+    pub(crate) fn reports(&self) -> Vec<&Note> {
+        let reports = self.notes.iter();
+        let mut reports: Vec<_> = reports
+            .filter(|note| matches!(note.origin, Origin::Report))
+            .collect();
+        reports.sort_by_key(|note| Reverse((note.at, note.id)));
+        reports
+    }
+
+    pub(crate) fn unread(&self) -> usize {
+        let unread = |note: &&&Note| !self.read_notices.contains(&note.id);
+        self.reports().iter().filter(unread).count()
+    }
+
+    pub(crate) fn notice(&self, note: &Note) -> Json {
         let words: Vec<_> = note.headline().split_whitespace().collect();
         Json::object([
             ("id", id(note.id)),
@@ -135,7 +143,7 @@ impl Core {
             ("data", Json::Null),
             ("item_id", self.item_of_report(note.id).map(id).into()),
             ("at", seconds(note.at)),
-            ("read", false.into()),
+            ("read", self.read_notices.contains(&note.id).into()),
         ])
     }
 

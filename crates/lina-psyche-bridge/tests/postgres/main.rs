@@ -30,6 +30,7 @@ mod model;
 mod research;
 mod roles;
 mod runtime;
+mod screen;
 #[allow(dead_code)]
 mod site;
 mod support;

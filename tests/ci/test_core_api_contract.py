@@ -330,6 +330,12 @@ def test_the_reads_of_the_first_screen_match_the_contract(core: Core) -> None:
     last = notices["notices"][-1]["id"]
     assert core.call("talk", "GET", "/notices", 200, query=f"?before={last}")["notices"] == []
     core.call("talk", "GET", "/notices", 404, query=f"?before={uuid.uuid4()}")
+    assert core.call("talk", "POST", "/notices/{id}/read", 200, id=last)["read"] is True
+    core.call("talk", "POST", "/notices/{id}/read", 404, id=str(uuid.uuid4()))
+    newest = notices["notices"][0]["id"]
+    assert core.call("talk", "POST", "/notices/read", 200, {"through": newest}) == {"unread": 0}
+    core.call("talk", "POST", "/notices/read", 404, {"through": str(uuid.uuid4())})
+    assert all(notice["read"] for notice in core.call("talk", "GET", "/notices", 200)["notices"])
 
     for spec, route in (("talk", "/talk/search"), ("goals", "/goals/search")):
         assert core.call(spec, "POST", route, 200, {"query": "CONTRACT reads"})["matches"]

@@ -140,6 +140,85 @@ fn a_report_is_a_notice_that_leads_to_its_item_and_pages_go_back_in_time() {
     assert_eq!(read(&open(&store, &script), "notices"), all);
 }
 
+fn mark(host: &Host, path: &str, body: Option<&Json>) -> Response {
+    let path = format!("/api/lina/notices/{path}");
+    host.client.call("POST", &path, body).unwrap()
+}
+
+/// Whether each notice was read, newest first, and how many were not.
+pub fn reading(host: &Host) -> (Vec<bool>, Json) {
+    let all = read(host, "notices");
+    let read = |notice: &Json| notice.get("read") == Some(&Json::Bool(true));
+    let marks = list(&all, "notices").iter().map(read).collect();
+    (marks, all.get("unread").unwrap().clone())
+}
+
+/// Three notices, of which the middle one is read by itself and the oldest together with it.
+pub fn read_some(host: &Host, script: &Script) {
+    for text in ["the first", "the second", "the third"] {
+        let (_, question) = lose(host, script, text);
+        assert_eq!(host.answer(&question, "reject").status, 200);
+    }
+    let ids = texts(&list(&read(host, "notices"), "notices"), "id");
+    assert_eq!(reading(host), (vec![false; 3], Json::Int(3)));
+    let one = mark(host, &format!("{}/read", ids[1]), None);
+    assert_eq!(one.status, 200, "{}", one.body);
+    assert_eq!(one.body.text_at(&["id"]), Some(&*ids[1]));
+    assert_eq!(one.body.get("read"), Some(&Json::Bool(true)));
+    assert_eq!(reading(host), (vec![false, true, false], Json::Int(2)));
+    let through = Json::object([("through", ids[1].as_str().into())]);
+    let rest = mark(host, "read", Some(&through));
+    assert_eq!(rest.body.to_string(), r#"{"unread":1}"#);
+}
+
+#[test]
+fn a_notice_that_was_read_stays_read_after_a_restart() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = open(&store, &script);
+    read_some(&host, &script);
+    let some = (vec![false, true, true], Json::Int(1));
+    assert_eq!(reading(&host), some);
+
+    // A repeat writes nothing, and an unknown notice marks none.
+    let ids = texts(&list(&read(&host, "notices"), "notices"), "id");
+    let entries = || store.clone().open().unwrap().len();
+    drop(host);
+    let before = entries();
+    let host = open(&store, &script);
+    assert_eq!(reading(&host), some);
+    let through = |id: &str| Json::object([("through", id.into())]);
+    assert_eq!(mark(&host, &format!("{}/read", ids[2]), None).status, 200);
+    assert_eq!(mark(&host, "read", Some(&through(&ids[1]))).status, 200);
+    let nobody = "00000000-0000-4000-8000-000000000000";
+    for (path, body) in [
+        (format!("{nobody}/read"), None),
+        ("nonsense/read".into(), None),
+        ("read".into(), Some(through(nobody))),
+        ("read".into(), Some(through("nonsense"))),
+        ("read".into(), Some(Json::object([]))),
+    ] {
+        let refused = mark(&host, &path, body.as_ref());
+        let refused = (refused.status, refused.code().unwrap().to_owned());
+        assert_eq!(refused, (404, "unknown_notice".into()), "{path}");
+    }
+    assert_eq!(reading(&host), some);
+    drop(host);
+    assert_eq!(entries(), before);
+
+    // Other screens hear of it, and a later notice is unread again.
+    let host = open(&store, &script);
+    let mut live = host.client.events(None).unwrap();
+    live.next().unwrap().unwrap();
+    let all = mark(&host, "read", Some(&through(&ids[0])));
+    assert_eq!(all.body.to_string(), r#"{"unread":0}"#);
+    let change = live.find(|change| !list(change.as_ref().unwrap(), "events").is_empty());
+    let event = list(&change.unwrap().unwrap(), "events").remove(0);
+    let named = ["source", "kind", "id"].map(|name| event.text_at(&[name]).unwrap().to_owned());
+    assert_eq!(named, ["goals".to_owned(), "notice".into(), ids[0].clone()]);
+    lose(&host, &script, "the fourth");
+    assert_eq!(reading(&host).0, [false, true, true, true]);
+}
+
 #[test]
 fn the_notice_of_finished_work_is_one_line_and_its_text_can_be_searched() {
     let (store, script) = (MemoryStore::default(), Script::default());

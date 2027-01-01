@@ -119,6 +119,11 @@ pub enum Entry {
     Commanded {
         at: u64,
     },
+    /// The owner read these reports of the core.
+    NoticesRead {
+        notices: Vec<Uuid>,
+        at: u64,
+    },
     /// The owner withdrew the request behind an open goal, so nothing goes on for it.
     Dropped {
         at: u64,
@@ -211,6 +216,7 @@ impl Entry {
             | Self::Alerted { .. }
             | Self::Judged { .. }
             | Self::Commanded { .. }
+            | Self::NoticesRead { .. }
             | Self::Dropped { .. } => {}
         }
         entry
