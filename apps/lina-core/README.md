@@ -63,6 +63,8 @@ order, and `up` then exits with success. SIGHUP does so under `nohup` too. `up` 
 - **The conversation** goes on after a restart, and messages that still waited get their reply then. A reply that a crash cut off is ended and not run again. Ask again if you
   still need it. A finished answer that the core had not stored yet is taken over.
 - **A stopped reply** keeps the part that was written.
+- **Settings of the app** and every earlier version of them. You can go back to the version before the last change. The
+  core keeps them and does not act on them yet, and `GET /settings` says so in `warnings`.
 - **Which reports you have read.** They stay read on every device.
 - **Memory.** Atropos (`moirai` in the code) draws facts from finished exchanges with the same model, and offers those that share a word
   with a later message. It does not search by meaning yet.

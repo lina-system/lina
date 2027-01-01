@@ -11,6 +11,7 @@ use crate::json::Json;
 use crate::telegram::Origin;
 
 mod screen;
+mod settings;
 pub(crate) use screen::Needle;
 
 fn seconds(at: u64) -> Json {

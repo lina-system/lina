@@ -83,6 +83,7 @@ pub(crate) fn kind(entry: &Entry) -> &'static str {
         Entry::Todo { .. } => "todo",
         Entry::Commanded { .. } => "commanded",
         Entry::NoticesRead { .. } => "notices_read",
+        Entry::Settings { .. } => "settings",
         Entry::Dropped { .. } => "dropped",
     }
 }
@@ -310,6 +311,17 @@ pub(crate) fn encode(entry: &Entry) -> Result<(String, Vec<MailDraft>), Fault> {
         }
         Entry::NoticesRead { notices, at } => json!({
             "notices": notices.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+            "at": bigint(*at)?,
+        }),
+        Entry::Settings {
+            document,
+            device,
+            rolled_back,
+            at,
+        } => json!({
+            "document": document,
+            "device": device,
+            "rolled_back": rolled_back,
             "at": bigint(*at)?,
         }),
         Entry::Commanded { at } | Entry::Dropped { at } => json!({ "at": bigint(*at)? }),
@@ -634,6 +646,12 @@ pub(crate) fn decode(
                 .iter()
                 .map(id)
                 .collect::<Result<_, _>>()?,
+            at: at()?,
+        },
+        "settings" => Entry::Settings {
+            document: text(&value["document"])?,
+            device: text(&value["device"])?,
+            rolled_back: flag(&value["rolled_back"])?,
             at: at()?,
         },
         "commanded" => Entry::Commanded { at: at()? },
@@ -1002,6 +1020,12 @@ mod tests {
             Entry::Commanded { at },
             Entry::NoticesRead {
                 notices: vec![opener],
+                at,
+            },
+            Entry::Settings {
+                document: r#"{"channels":{"salary\u0000":true}}"#.into(),
+                device: "web".into(),
+                rolled_back: true,
                 at,
             },
             Entry::Dropped { at },

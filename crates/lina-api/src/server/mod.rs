@@ -22,6 +22,7 @@ use crate::json::Json;
 mod actions;
 mod app;
 mod node;
+mod settings;
 mod telegram;
 
 const CONNECTIONS: usize = 64;
@@ -162,6 +163,8 @@ enum Answer {
     Created(Json),
     /// An answer with its version. Without a body the client has it already.
     Tagged(String, Option<Json>),
+    /// The client knows an older version than this one.
+    Stale(String, Refusal),
     Empty,
     Streamed,
 }
@@ -183,6 +186,7 @@ fn serve(shared: &Shared, stream: TcpStream) {
             let status = if body.is_some() { 200 } else { 304 };
             http::respond_tagged(&mut out, status, body.as_ref(), Some(&etag))
         }
+        Ok(Answer::Stale(etag, refusal)) => http::refuse_tagged(&mut out, &refusal, Some(&etag)),
         Ok(Answer::Empty) => http::respond(&mut out, 204, None),
         Ok(Answer::Streamed) => Ok(()),
         Err(refusal) => http::refuse(&mut out, &refusal),
@@ -241,6 +245,7 @@ fn route(
     shared.engine.core().ready()?;
     match path {
         ["telegram", path @ ..] => telegram::route(&shared.engine, request, path, reader),
+        ["settings", path @ ..] => settings::route(&shared.engine, request, path, reader),
         _ => app::route(shared, request, path, reader, out),
     }
 }

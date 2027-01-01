@@ -225,9 +225,11 @@ fn reason(status: u16) -> &'static str {
         405 => "Method Not Allowed",
         409 => "Conflict",
         411 => "Length Required",
+        412 => "Precondition Failed",
         413 => "Content Too Large",
         422 => "Unprocessable Content",
         426 => "Upgrade Required",
+        428 => "Precondition Required",
         503 => "Service Unavailable",
         _ => "Error",
     }
@@ -269,15 +271,21 @@ pub(crate) fn respond_tagged(
 }
 
 pub(crate) fn refuse(stream: &mut TcpStream, refusal: &Refusal) -> io::Result<()> {
+    refuse_tagged(stream, refusal, None)
+}
+
+/// `etag` names the version that the client should have read.
+pub(crate) fn refuse_tagged(
+    stream: &mut TcpStream,
+    refusal: &Refusal,
+    etag: Option<&str>,
+) -> io::Result<()> {
     let error = Json::object([
         ("code", refusal.code.into()),
         ("message", refusal.message.as_str().into()),
     ]);
-    respond(
-        stream,
-        refusal.status,
-        Some(&Json::object([("error", error)])),
-    )
+    let body = Json::object([("error", error)]);
+    respond_tagged(stream, refusal.status, Some(&body), etag)
 }
 
 /// Closing with unread input resets the connection, and the peer can lose the answer.

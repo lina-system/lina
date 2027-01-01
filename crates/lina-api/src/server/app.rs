@@ -225,12 +225,13 @@ fn item_id(text: &str) -> Result<Uuid, Refusal> {
     Uuid::parse(text).ok_or_else(unknown_item)
 }
 
+pub(super) const CLIENTS: [&str; 6] = [
+    "web", "desktop", "mobile", "glasses", "telegram", "terminal",
+];
+
 fn client(request: &Request) -> Result<(), Refusal> {
-    const KNOWN: [&str; 6] = [
-        "web", "desktop", "mobile", "glasses", "telegram", "terminal",
-    ];
     match request.header("x-lina-client") {
-        Some(name) if KNOWN.contains(&name) => Ok(()),
+        Some(name) if CLIENTS.contains(&name) => Ok(()),
         _ => Err(Refusal::new(
             400,
             "invalid_client",
@@ -326,7 +327,7 @@ fn talk(
     }
 }
 
-fn number(text: &str, most: usize) -> Result<usize, Refusal> {
+pub(super) fn number(text: &str, most: usize) -> Result<usize, Refusal> {
     text.parse()
         .ok()
         .filter(|number| (1..=most).contains(number))

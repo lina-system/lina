@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
-//! What the app shows before anybody speaks comes back from PostgreSQL.
+//! What the app shows before anybody speaks comes back from PostgreSQL: the settings and the read marks.
 
 use std::time::Duration;
 
@@ -9,7 +9,29 @@ use lina_psyche_bridge::JournalStore;
 
 use crate::common::{Host, Script, config, eventually, fault};
 use crate::journal::host;
+use crate::settings::{everything, patch, roll_back};
 use crate::support::TestDb;
+
+#[test]
+fn settings_and_their_history_survive_a_restart() {
+    let (test, script) = (TestDb::new(), Script::default());
+    let first = host(JournalStore::new(test.open()), &script);
+    for change in [
+        r#"{"day_start_hours": {"준\u0000": 5}, "channels": {"kakao": true}}"#,
+        r#"{"channels": {"kakao": null}, "spending": {"day": 0, "month": 7, "margin_percent": 50}}"#,
+    ] {
+        assert_eq!(patch(&first, change).status, 200);
+    }
+    assert_eq!(roll_back(&first).status, 200);
+    let shown = everything(&first);
+    drop(first);
+    for _ in 0..2 {
+        let again = host(JournalStore::new(test.open()), &script);
+        assert_eq!(everything(&again), shown);
+    }
+    let again = host(JournalStore::new(test.open()), &script);
+    assert_eq!(roll_back(&again).status, 200);
+}
 
 #[test]
 fn a_notice_that_was_read_stays_read_after_a_restart() {

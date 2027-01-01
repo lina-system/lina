@@ -25,6 +25,7 @@ mod ids;
 mod jobs;
 mod nodes;
 mod server;
+mod settings;
 mod telegram;
 mod views;
 mod ws;
