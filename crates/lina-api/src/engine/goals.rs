@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use lina_goals::sdk::{GoalStatus, Outputs, StepState};
 
 use super::plan::{Plan, renumber};
+use super::reports::ReportVersion;
 use super::{Core, Engine, Phase, RETRY, SELDOM, guarded, now};
 use crate::backend::*;
 use crate::{Review, Work};
@@ -33,6 +34,8 @@ pub(crate) struct GoalRow {
     pub(super) sends: Vec<MailDraft>,
     /// What the reply with the current plan had looked up.
     research: Option<Research>,
+    /// Oldest first.
+    pub(crate) reports: Vec<ReportVersion>,
     pub(super) next_seq: u64,
     pub(crate) at: u64,
     pub(crate) changed: u64,
@@ -160,6 +163,7 @@ impl Core {
             withdrawn,
             sends: plan.sends,
             research: None,
+            reports: vec![],
             next_seq: 0,
             at,
             changed: at,
@@ -167,7 +171,7 @@ impl Core {
         for job in plan.jobs {
             self.push_job(self.goals.len() - 1, job);
         }
-        self.report_research(self.goals.len() - 1, plan.research)?;
+        self.report_research(self.goals.len() - 1, plan.research, at)?;
         self.offer_cards(self.goals.len() - 1, at);
         self.feed.push("goals", "item", id.to_string(), at);
         Ok(())
@@ -203,7 +207,7 @@ impl Core {
         for job in plan.jobs {
             self.push_job(goal, job);
         }
-        self.report_research(goal, plan.research)?;
+        self.report_research(goal, plan.research, at)?;
         self.offer_cards(goal, at);
         self.goal_changed(goal, at);
         Ok(())
@@ -214,6 +218,7 @@ impl Core {
         &mut self,
         goal: usize,
         research: Option<Research>,
+        at: u64,
     ) -> Result<(), &'static str> {
         const BROKEN: &str = "the goal cannot take the research";
         let row = &mut self.goals[goal];
@@ -222,7 +227,11 @@ impl Core {
             let reported = row.work.goal.report(run, Outputs::new());
             reported.map_err(|_| BROKEN)?;
         }
-        row.research = research;
+        row.research = research.clone();
+        if let Some(found) = &research {
+            let result = found.report.clone();
+            self.add_result(goal, &result, research, at);
+        }
         Ok(())
     }
 

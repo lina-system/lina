@@ -32,6 +32,17 @@ fn shown(state: &str, verified: i64) -> (String, Json, Json) {
     (state.to_owned(), Json::Int(verified), Json::Int(1))
 }
 
+/// The address and the text of every page that the app can quote.
+fn listed(host: &Host) -> Vec<(String, String)> {
+    let answer = host.get("/api/lina/agents/lina/talk/sources");
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    let text = |page: &Json, name| page.text_at(&[name]).unwrap().to_owned();
+    let pages = answer.body.list().iter();
+    pages
+        .map(|page| (text(page, "origin"), text(page, "excerpt")))
+        .collect()
+}
+
 struct Place {
     test: TestDb,
     model: Model,
@@ -90,6 +101,17 @@ fn research_names_the_pages_that_were_read_and_completes_its_goal() {
     let state = place.model.state();
     let worker = state.calls.iter().find(|call| call.worker).unwrap();
     assert_eq!(worker.tools, ["web_fetch", "web_search"]);
+    drop(state);
+
+    // The app reads the same pages from the same record, also after a restart.
+    let read = [(OPENS.to_owned(), "Open from nine.".to_owned())];
+    assert_eq!(listed(&host), read);
+    fs::write(place.folder.path().join("psyche/work/plan.txt"), "x").unwrap();
+    drop(host);
+    let host = place.host();
+    assert_eq!(listed(&host), read);
+    let files = host.get("/api/lina/agents/lina/talk/references").body;
+    assert_eq!(files.to_string(), r#"{"files":[{"path":"plan.txt"}]}"#);
 }
 
 #[test]
@@ -108,6 +130,7 @@ fn a_report_without_a_page_that_was_read_never_completes_its_goal() {
         assert!(missing.is_none_or(|why| reply.contains(why)), "{reply}");
         eventually(|| host.goal() == shown("stuck", 0));
     }
+    assert!(listed(&host).is_empty(), "the report names one");
     assert_eq!(
         place.model.asked("judgment"),
         0,
@@ -441,6 +464,7 @@ fn a_judgment_that_is_made_again_sees_nothing_that_was_withdrawn() {
         }
         eventually(|| host.goal() == shown("stuck", 1));
         assert_eq!(place.model.asked("judgment"), 1);
+        assert!(listed(&host).is_empty(), "its record went too");
     }
 }
 

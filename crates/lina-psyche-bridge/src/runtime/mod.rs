@@ -890,6 +890,14 @@ impl RuntimeBackend for PsycheRuntime {
         research::verify(&self.0, work)
     }
 
+    fn pages(&self, research: &Research) -> Result<Vec<WebPage>, Fault> {
+        research::pages(&self.0, research)
+    }
+
+    fn work_folder(&self) -> Option<PathBuf> {
+        Some(self.0.work.clone())
+    }
+
     fn judge(&self, work: &Finished, stop: &Stop) -> Result<bool, Fault> {
         // The proof can be older than a withdrawal, which took the records but not `work`.
         let of_web = |result: &StepResult| matches!(result, StepResult::Research(_));

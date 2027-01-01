@@ -125,6 +125,10 @@ impl Core {
                 let own = Own::work(&end, &row.title);
                 job.end = Some(end);
                 let report = job.report();
+                // What was cut off proves nothing, and the notice has it.
+                let result = job.end.as_ref().filter(|end| end.finished);
+                let result = result.and_then(|end| end.result.clone());
+                self.add_result(goal, &result.unwrap_or_default(), None, at);
                 self.push_note(report, text, Origin::Report, at);
                 self.notes.last_mut().expect("the new note").own = Some(own);
                 self.offer_cards(goal, at);

@@ -20,6 +20,7 @@ mod delivery;
 mod digest;
 mod engine;
 mod feed;
+mod files;
 mod http;
 mod ids;
 mod jobs;

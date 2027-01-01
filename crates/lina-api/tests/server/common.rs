@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -45,6 +46,11 @@ pub struct State {
     pub send_shut: bool,
     /// The reply that the runtime still has from before a restart.
     pub recovered: Option<String>,
+    /// What the records of the workers have of the web: the address and the text.
+    pub pages: Vec<(String, String)>,
+    /// Reading those records fails once.
+    pub pages_fault: Option<Fault>,
+    pub work_folder: Option<PathBuf>,
 }
 
 /// Clones share the state, so it outlives a server.
@@ -149,6 +155,25 @@ impl RuntimeBackend for Script {
             state.judged += 1;
             state.judgments.pop_front().unwrap_or(Ok(true))
         })
+    }
+
+    fn pages(&self, research: &Research) -> Result<Vec<WebPage>, Fault> {
+        self.with(|state| {
+            if let Some(fault) = state.pages_fault.take() {
+                return Err(fault);
+            }
+            let named = |url: &String| research.sources.contains(url);
+            let pages = state.pages.iter().filter(|(url, _)| named(url));
+            let page = |(url, text): &(String, String)| WebPage {
+                url: url.clone(),
+                text: text.clone(),
+            };
+            Ok(pages.map(page).collect())
+        })
+    }
+
+    fn work_folder(&self) -> Option<PathBuf> {
+        self.with(|state| state.work_folder.clone())
     }
 }
 
@@ -365,6 +390,21 @@ impl Script {
                         report: rest.into(),
                         sources: vec![],
                     },
+                })
+            }
+            // One goal with two pieces of work.
+            "pair" => {
+                let job = |step| JobDraft {
+                    step,
+                    tool: "demo".into(),
+                    brief: rest.into(),
+                };
+                Ok(Reply::Goal {
+                    text: "I started on both.".into(),
+                    revises: None,
+                    steps: vec![Step::new(1), Step::new(2)],
+                    sends: vec![],
+                    jobs: vec![job(1), job(2)],
                 })
             }
             // Names the goal that waits, as a model does that also answers the correction.

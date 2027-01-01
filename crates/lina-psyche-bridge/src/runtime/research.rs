@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::io::ErrorKind;
 use std::sync::Arc;
 
-use lina_contract::backend::{Evidence, Fault, Finished, Research, StepId, StepResult};
+use lina_contract::backend::{Evidence, Fault, Finished, Research, StepId, StepResult, WebPage};
 use psys_kit::{children, hands};
 use psys_permission::{Gate, Rules};
 use psys_record::{Entries, WITHDRAWN};
@@ -174,6 +174,8 @@ pub(super) fn worker() -> Worker {
 struct Page {
     url: String,
     day: String,
+    /// What the worker got of it at the first time.
+    text: String,
 }
 
 /// What one worker reached, from its own record.
@@ -245,7 +247,12 @@ impl Reached {
                 reached.missed.push((what, why(*how, text)));
             } else if tool == "web_fetch" {
                 let day = notes::utc((item.at.0 / 1000) as i64)[..10].to_owned();
-                reached.add_page(Page { url: what, day });
+                let text = text.clone();
+                reached.add_page(Page {
+                    url: what,
+                    day,
+                    text,
+                });
             }
         }
         reached
@@ -399,6 +406,28 @@ impl Found {
     }
 }
 
+/// Reads the records of the workers again.
+fn reached_by(inner: &Inner, research: &Research) -> Result<Reached, Fault> {
+    let mut reached = Reached::default();
+    for name in &research.workers {
+        let worker = SessionKey {
+            owner: inner.owner.clone(),
+            name: name.clone(),
+        };
+        let entries = worker_entries(inner, &worker)?;
+        reached.add(entries.as_ref().map(Reached::of).unwrap_or_default());
+    }
+    Ok(reached)
+}
+
+/// The pages of the result that the records still have, with what the worker got of them.
+pub(super) fn pages(inner: &Inner, research: &Research) -> Result<Vec<WebPage>, Fault> {
+    let read = reached_by(inner, research)?.read.into_iter();
+    let named = read.filter(|page| research.sources.contains(&page.url));
+    let page = |Page { url, text, .. }| WebPage { url, text };
+    Ok(named.map(page).collect())
+}
+
 /// Reads the records again. Every address that the result names must be among the pages that its
 /// workers read. A worker that read none takes nothing from the others. The receipt of a receiver already proves a send, and nothing here can
 /// check what a node did.
@@ -410,15 +439,7 @@ pub(super) fn verify(inner: &Inner, work: &Finished) -> Result<Evidence, Fault> 
             StepResult::Job { .. } => return Ok(Evidence::Missing),
             StepResult::Research(research) => research,
         };
-        let mut read = vec![];
-        for name in &research.workers {
-            let worker = SessionKey {
-                owner: inner.owner.clone(),
-                name: name.clone(),
-            };
-            let entries = worker_entries(inner, &worker)?;
-            read.extend(entries.as_ref().map(Reached::of).unwrap_or_default().urls());
-        }
+        let read = reached_by(inner, research)?.urls();
         let holds = |sources: &[String]| {
             !sources.is_empty() && sources.iter().all(|source| read.contains(source))
         };

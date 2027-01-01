@@ -303,6 +303,17 @@ fn scene_4_a_worker_researches_the_web_and_nothing_else() {
     // Files of the owner are out of reach, also for a worker that would only read them.
     let secret = scene.home.folder.join("data/psyche/work/secret.txt");
     fs::write(&secret, "the hidden plan").unwrap();
+    let read = |path: &str| {
+        core.client
+            .call("GET", path, None)
+            .unwrap()
+            .body
+            .to_string()
+    };
+    let pages = read("/api/lina/agents/lina/talk/sources");
+    assert!(pages.contains(HOURS) && pages.contains("The museum opens at nine."));
+    let files = read("/api/lina/agents/lina/talk/references");
+    assert!(files.contains(r#""secret.txt""#), "{files}");
     let args = r#"{"name":"reader","task":"read secret.txt","mode":"read_only","tools":["read"]}"#;
     let read = Answer::Tool("I try.".into(), "delegate", Json::parse(args).unwrap());
     model.answers(read);

@@ -10,8 +10,10 @@ use crate::ids::Uuid;
 use crate::json::Json;
 use crate::telegram::Origin;
 
+mod reports;
 mod screen;
 mod settings;
+pub(crate) use reports::pages;
 pub(crate) use screen::Needle;
 
 fn seconds(at: u64) -> Json {

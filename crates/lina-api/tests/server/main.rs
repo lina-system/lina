@@ -13,6 +13,7 @@ mod mail;
 mod nodes;
 mod originals;
 mod reads;
+mod reports;
 mod results;
 mod settings;
 mod startup;

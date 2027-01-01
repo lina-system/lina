@@ -20,7 +20,7 @@ use crate::engine::{
 use crate::http::{BODY, Request};
 use crate::ids::random_token;
 use crate::json::Json;
-use crate::views::{ItemFilter, Needle};
+use crate::views::{self, ItemFilter, Needle};
 use crate::ws::{self, Frame};
 
 const TICKET_LIFE: Duration = Duration::from_secs(60);
@@ -91,6 +91,29 @@ pub(super) fn route(
                 .map(Answer::Json)
                 .ok_or_else(|| Refusal::new(404, "unknown_decision", "there is no such decision"))
         }
+        ["reports"] => {
+            request.expect("GET")?;
+            let reports = shared.engine.core().report_list(request.query("item"));
+            Ok(Answer::Json(reports))
+        }
+        ["reports", report] => {
+            request.expect("GET")?;
+            let invalid = || {
+                let message = "version is a whole number from 1";
+                Refusal::new(400, "invalid_version", message)
+            };
+            let version = request.query("version").map(|text| {
+                let version = text.parse().ok().filter(|version| *version > 0);
+                version.ok_or_else(invalid)
+            });
+            let version = version.transpose()?;
+            let report = Uuid::parse(report);
+            let report = report.and_then(|id| shared.engine.core().report(id, version));
+            report.map(Answer::Json).ok_or_else(|| {
+                let message = "no report or version has this id";
+                Refusal::new(404, "unknown_report", message)
+            })
+        }
         ["agents", agent, "talk", rest @ ..] => {
             if *agent != shared.engine.core().config.agent.as_str() {
                 return Err(Refusal::new(404, "unknown_agent", "no such agent"));
@@ -116,6 +139,17 @@ pub(super) fn route(
             let id = item_id(item)?;
             let item = shared.engine.core().item(id);
             item.map(Answer::Json).ok_or_else(unknown_item)
+        }
+        ["goals", "items", item, "sources"] => {
+            request.expect("GET")?;
+            let goal = item_id(item)?;
+            let instruction = request.query("instruction");
+            if instruction.is_some_and(|id| Uuid::parse(id).is_none()) {
+                let message = "the goal or selected source is unavailable";
+                return Err(Refusal::new(404, "goal_source_unavailable", message));
+            }
+            let sources = shared.engine.core().goal_sources(goal);
+            sources.map(Answer::Json).ok_or_else(unknown_item)
         }
         ["goals", "items", item, "answer"] => {
             request.expect("POST")?;
@@ -277,6 +311,20 @@ fn talk(
             let accepted = engine.ask(id, &text, None, None, after_this)?;
             stream(engine, &accepted, out);
             Ok(Answer::Streamed)
+        }
+        ["sources"] => {
+            request.expect("GET")?;
+            let pages = engine.read_pages()?;
+            let agent = engine.core().config.agent.as_str().to_owned();
+            Ok(Answer::Json(views::pages(&agent, &pages)))
+        }
+        ["references"] => {
+            request.expect("GET")?;
+            let files = engine.work_files(request.query("q").unwrap_or_default());
+            let files = files.into_iter();
+            let files = files.map(|path| Json::object([("path", path.into())]));
+            let files = files.collect::<Vec<_>>();
+            Ok(Answer::Json(Json::object([("files", files.into())])))
         }
         ["messages", old, "correct"] => {
             request.expect("POST")?;
