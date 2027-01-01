@@ -124,7 +124,6 @@
         "services/browser/",
         "services/helper/macos/",
         "core/src/platform/nodes/",
-        "apps/lina-node/",
         "apps/lina-telegram/"
       ],
       "ignore_paths": []
@@ -262,7 +261,8 @@
         3115,
         3140,
         3352,
-        3419
+        3419,
+        3422
       ],
       "decision_lines": [
         {
@@ -275,7 +275,7 @@
         },
         {
           "name": "새 apps/",
-          "line": "lina-core, lina-node, lina-telegram, browser, web, client, glasses, native, helper"
+          "line": "lina-core, lina-telegram, browser, web, client, glasses, native, helper"
         },
         {
           "name": "판본 검사",

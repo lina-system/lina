@@ -44,7 +44,7 @@ def _started(paths: list[str], event: str, detect: str = "success") -> set[str]:
     ("README.md", set()),
     ("apps/web/src/app.tsx", _APP_CHECK),
     ("apps/glasses/src/lens.sim.ts", _APP_JOBS),
-    ("apps/lina-node/src/main.rs", {"ci-scripts"}),
+    ("apps/lina-telegram/src/main.rs", {"ci-scripts"}),
     ("crates/lina-talk/src/lib.rs", {"ci-scripts"}),
     ("crates/Cargo.lock", {"ci-scripts"}),
     ("contracts/module-graph.json", {"ci-scripts"}),

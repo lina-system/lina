@@ -138,9 +138,6 @@
       "lina-api",
       "lina-mail"
     ],
-    "apps/lina-node": [
-      "lina-contract"
-    ],
     "apps/lina-telegram": [
       "lina-contract"
     ]
@@ -171,7 +168,6 @@
       "tokio-rustls",
       "webpki-roots"
     ],
-    "apps/lina-node": [],
     "apps/lina-telegram": [
       "rustls",
       "webpki-roots"

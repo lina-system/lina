@@ -62,6 +62,6 @@ Five parts have no owner yet. Who owns them is decided when they are taken up:
 
 ## Consequences
 
-LINA's release follows Psyche's. `0.0.1` includes connecting the shared backend and removing LINA's copy. Until then the code in `core/`, `services/`, `crates/`, `apps/lina-node` and `apps/lina-telegram` stays, is repaired, and gets no new shared backend features. The new core links `psyche-system` and turns on only the parts that it uses.
+LINA's release follows Psyche's. `0.0.1` includes connecting the shared backend and removing LINA's copy. Until then the code in `core/`, `services/`, `crates/` and `apps/lina-telegram` stays, is repaired, and gets no new shared backend features. The new core links `psyche-system` and turns on only the parts that it uses.
 
 A later change must not add a second worker system, message store, directory or Git server to LINA, must not put goals or conversations into Psyche, and must keep the test of use for 0.1.0.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
-//! Shared types, work contracts and the core protocols for nodes and Telegram.
+//! Shared types, work contracts and the core protocol for Telegram.
 
 use std::{fmt, str::FromStr};
 
@@ -47,16 +47,7 @@ macro_rules! ids {
     )+};
 }
 
-ids!(
-    GoalId,
-    StepId,
-    RunId,
-    NodeId,
-    AgentId,
-    ConversationId,
-    ApprovalId,
-    OnceKey
-);
+ids!(GoalId, StepId, AgentId, ConversationId, ApprovalId, OnceKey);
 
 /// Numeric release triple. Ordering alone does not establish compatibility.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -99,6 +90,5 @@ pub mod fault;
 pub mod goals;
 pub mod hex;
 pub mod json;
-pub mod node;
 pub mod outward;
 pub mod uuid;

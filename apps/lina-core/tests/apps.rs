@@ -95,7 +95,7 @@ impl World {
         let tool = self.folder.join("tool");
         fs::write(
             &tool,
-            "#!/bin/sh\nread -r brief\necho \"$brief\" >> starts\n[ \"$brief\" = hold ] && exec sleep 60\necho \"result of $brief\"\n",
+            "#!/bin/sh\nread -r brief\necho \"$brief\" >> starts\necho $$ > pid\n[ \"$brief\" = hold ] && exec sleep 60\necho \"result of $brief\"\n",
         )
         .unwrap();
         fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
@@ -252,7 +252,9 @@ fn work_that_a_killed_worker_began_is_reported_as_cut_off_and_never_runs_again()
     assert!(world.join("state").status.success());
     let worker = world.worker();
     chat.enter("work hold");
-    wait("the work to start", || world.starts() == "hold\n");
+    let pid = || fs::read_to_string(world.folder.join("pid")).unwrap_or_default();
+    wait("the work to start", || pid().ends_with('\n'));
+    let pid = pid();
     // Process ends it with SIGKILL, so nothing could be reported.
     drop(worker);
     let _worker = world.worker();
@@ -260,6 +262,10 @@ fn work_that_a_killed_worker_began_is_reported_as_cut_off_and_never_runs_again()
         .telegram
         .shown("Could not finish \"work hold\": the work was cut off.");
     assert_eq!(times, 1);
+    wait("the end of what was left behind", || {
+        let asked = Command::new("kill").args(["-0", pid.trim()]).output();
+        !asked.unwrap().status.success()
+    });
     chat.enter("/goals");
     chat.read("work hold [stuck] 0/1");
     chat.enter("work sort the photos");

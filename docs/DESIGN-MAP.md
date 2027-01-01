@@ -89,7 +89,7 @@
 
 텔레그램, 브라우저와 macOS 도우미를 새 apps/로 모은다. 노드는 포이베, 메신저 연결은 테티스, 화면 조작은 테이아로 바꾸고 옛 코드를 없앤다.
 
-- **Live paths:** `services/node/`, `services/telegram/`, `services/browser/`, `services/helper/macos/`, `core/src/platform/nodes/`, `apps/lina-node/`, `apps/lina-telegram/`
+- **Live paths:** `services/node/`, `services/telegram/`, `services/browser/`, `services/helper/macos/`, `core/src/platform/nodes/`, `apps/lina-telegram/`
 
 | ID | Tier | Dialogue | Code Status | Milestone | Title | Focus |
 | --- | --- | --- | --- | --- | --- | --- |

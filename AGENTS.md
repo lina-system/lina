@@ -3,7 +3,7 @@
 LINA owns goals, conversations and the nine agents, the record of the day and to-dos, the vault, apps and their API, the macOS helper, LINA Remote, teams and its settings history.
 [Psyche](https://github.com/thisisjun786/psyche) is one kernel, two engines and twelve modules ([LINA 0001](docs/decisions/0001-lina-is-a-product-on-psyche.md)): `PIERIA · KERNEL` (Core Slot, Icarus, Daedalus), `MOIRAI · AGENT ENGINES` (Clotho, Lachesis, Atropos)
 and `GAIA · FOUNDATION ENGINES` (Mnemosyne, Themis, Rhea, Theia, Phoebe, Tethys). It owns the shared backend: stores of originals, directory, Git server, large files, workers, model gateway, clock, messenger and mail contract with its delivery ledger, and remote approvals.
-LINA's existing copy in `core/`, `services/`, `crates/`, `apps/lina-node` and `apps/lina-telegram` stays until a pull request connects Psyche's part and removes it. Add no new shared backend features to it.
+LINA's existing copy in `core/`, `services/`, `crates/` and `apps/lina-telegram` stays until a pull request connects Psyche's part and removes it. Add no new shared backend features to it.
 
 The replacement Rust workspace builds in `crates/`. `lina-core up` runs one conversation on Psyche's runtime.
 Keep the root workspace and its tests as reference until the new core has replaced them.
@@ -36,7 +36,7 @@ After editing the map, run `design-map build --write-doc` and `design-map check 
 crates/            replacement Rust workspace and domain libraries
 core/              reference server
 agents/            LINA's product definition, base texts and worker prompts
-apps/              clients and the replacement core, node and Telegram binaries
+apps/              clients and the replacement core and Telegram binaries
 services/          worker node, Telegram bridge, browser host, macOS helper
 contracts/         API schemas and the module graph
 deploy/            server and node install, slot image

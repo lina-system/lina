@@ -103,7 +103,7 @@ These workflows run outside `PR OK`.
 The root Rust workspace and goal partitions await the new core. The native app has its own Cargo workspace and workflow.
 The [replacement workspace](../../crates/Cargo.toml) has a separate lockfile. Changes under `crates/`
 or `apps/lina-*/` select **CI script tests**. On those PRs and full runs, the job checks and tests
-the workspace, denies Clippy warnings on all targets and runs the core, node and Telegram self-checks
+the workspace, denies Clippy warnings on all targets and runs the core and Telegram self-checks
 offline. To repeat the checks from `crates/`:
 
 ```sh
@@ -111,7 +111,6 @@ cargo check --workspace --locked
 cargo test --workspace --locked
 cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo run --locked -p lina-core -- --self-check
-cargo run --locked -p lina-node -- --self-check
 cargo run --locked -p lina-telegram -- --self-check
 ```
 
@@ -198,7 +197,7 @@ CI uses GitHub-hosted `ubuntu-24.04` and `macos-latest` runners. The native app 
 the local crates it may use, including build, test, optional and platform-specific dependencies.
 `rust_dev_crates` lists those that only its tests may use. The Psyche bridge implements the ports in
 `lina_contract::backend`, and only its tests start a `lina-api` server.
-The node and Telegram bridge depend only on `lina-contract`. Each domain exposes its SDK to
+The Telegram bridge depends only on `lina-contract`. Each domain exposes its SDK to
 `lina-api` and cannot import another domain. The core assembles the API and the Psyche bridge.
 
 `scripts/ci/check_domain_boundaries.py` checks SQL files and Rust string literals in the replacement

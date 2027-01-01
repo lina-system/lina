@@ -1314,13 +1314,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lina-node"
-version = "0.0.1"
-dependencies = [
- "lina-contract",
-]
-
-[[package]]
 name = "lina-permissions"
 version = "0.0.1"
 dependencies = [

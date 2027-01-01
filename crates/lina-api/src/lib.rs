@@ -68,12 +68,6 @@ pub struct Work {
     task: vault::TaskId,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum AssignmentError<E> {
-    NotQueued,
-    Claim(E),
-}
-
 pub enum Review<'a> {
     Core(goals::Evidence),
     Agent(&'a AgentId, bool),
@@ -90,31 +84,6 @@ impl Work {
             goals::StepKind::Worker => self.goal.agent(),
             goals::StepKind::Delegated(agent) => agent,
         }
-    }
-
-    /// The node host reserves capacity first. A refusal leaves the run queued.
-    /// Runs are append-only, so a retry gets a distinct protocol identifier.
-    pub fn assign<C, E>(
-        &mut self,
-        step: goals::StepId,
-        claim: impl FnOnce(&str) -> Result<C, E>,
-    ) -> Result<(goals::RunId, C), AssignmentError<E>> {
-        let goals::StepState::Queued(id) = self.goal.state(step) else {
-            return Err(AssignmentError::NotQueued);
-        };
-        let index = self
-            .goal
-            .runs()
-            .iter()
-            .position(|run| run.id == id)
-            .expect("queued run");
-        let claim =
-            claim(&format!("{}/run-{index}", self.task())).map_err(AssignmentError::Claim)?;
-        let run = self
-            .goal
-            .start(step)
-            .expect("exclusively borrowed queued step");
-        Ok((run, claim))
     }
 
     pub fn task(&self) -> &str {

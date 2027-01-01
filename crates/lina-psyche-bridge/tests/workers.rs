@@ -245,14 +245,16 @@ long) exec head -c 131073 /dev/zero ;;
 limit) exec head -c 131072 /dev/zero ;;
 bytes) printf '\377' ;;
 fails) echo half; echo secret >&2; exit 3 ;;
+xxx*) echo "${#brief}" ;;
 *) echo "$# $brief" ;;
 esac"#,
     );
     // What looks like a command to a shell is only text.
     let text = "사진 정리: $(id) `id` \"quoted\" ; rm -rf ~\nsecond line";
-    let orders = [text, "env", "long", "limit", "bytes", "fails"].map(|b| order("demo", b));
+    let big = "x".repeat(300_000);
+    let orders = [text, "env", "long", "limit", "bytes", "fails", &big].map(|b| order("demo", b));
     hub.workers.keep(orders.to_vec());
-    let [said, env, long, limit, bytes, fails] = orders.each_ref().map(|order| hub.end(order));
+    let [said, env, long, limit, bytes, fails, big] = orders.each_ref().map(|order| hub.end(order));
 
     assert!(said.finished);
     assert_eq!(said.result.unwrap(), format!("0 {text}\n"));
@@ -271,6 +273,7 @@ esac"#,
     }
     assert_eq!((fails.finished, fails.exit_code), (false, Some(3)));
     assert_eq!(fails.result.as_deref(), Some("half\n"), "no errors of it");
+    assert_eq!(big.result.as_deref(), Some("300000\n"));
     // Neither the brief nor the report stays on the machine.
     assert_eq!(fs::read_dir(home.join("runs")).unwrap().count(), 0);
 }
@@ -444,6 +447,88 @@ fn a_restart_of_the_core_keeps_its_machines_and_the_work_on_them() {
     hub.workers.keep(vec![]);
     thread::sleep(Duration::from_millis(200));
     assert_eq!(machine.poll(&[]).offers, [], "what is left is not wanted");
+}
+
+/// A worker finishes `brief` while the core is away and is then started again.
+/// Gives the folder, the new worker and the address of the core.
+fn finished_during_an_outage(wanted: &WorkOrder) -> (tempfile::TempDir, Worker, String) {
+    const TOOL: &str = r#"read -r brief
+echo "$brief" >> "${0%/*}/starts"
+while [ ! -e "${0%/*}/go" ]; do sleep 0.02; done
+echo "result of $brief""#;
+    let folder = tempfile::tempdir().unwrap();
+    let path = |name: &str| folder.path().join(name);
+    let hub = Hub::open(folder.path(), "127.0.0.1:0", LONG);
+    worker::join(&path("worker"), &hub.url, &hub.invite("demo"), "a").unwrap();
+    let worker = Worker::start(folder.path(), TOOL);
+    hub.workers.keep(vec![wanted.clone()]);
+    eventually("the start", || path("starts").exists());
+    eventually("the news of it", || !hub.steps(wanted).is_empty());
+    let address = hub.url.strip_prefix("https://").unwrap().to_owned();
+    drop(hub);
+    fs::write(path("go"), "").unwrap();
+    // The report leaves this folder when the worker has read it.
+    eventually("the end of the tool", || {
+        fs::read_dir(path("worker/runs")).unwrap().count() == 0
+    });
+    thread::sleep(Duration::from_millis(200));
+    drop(worker);
+    let worker = Worker::start(folder.path(), TOOL);
+    (folder, worker, address)
+}
+
+#[test]
+fn a_restarted_worker_still_delivers_what_it_finished_while_the_core_was_away() {
+    let wanted = order("demo", "the photos");
+    let (folder, _worker, address) = finished_during_an_outage(&wanted);
+    let hub = Hub::open(folder.path(), &address, LONG);
+    hub.workers.keep(vec![wanted.clone()]);
+    let end = hub.end(&wanted);
+    assert_eq!(end.result.as_deref(), Some("result of the photos\n"));
+    // The machine is free again, and the first work did not start twice.
+    let next = order("demo", "the songs");
+    hub.workers.keep(vec![wanted.clone(), next.clone()]);
+    assert!(hub.end(&next).finished);
+    let starts = fs::read_to_string(folder.path().join("starts")).unwrap();
+    assert_eq!(starts, "the photos\nthe songs\n");
+    assert_eq!(hub.steps(&wanted).len(), 1, "it ended once");
+}
+
+#[test]
+fn a_result_that_nobody_wants_after_an_outage_frees_the_machine_and_is_not_made_again() {
+    let old = order("demo", "the draft");
+    let (folder, _worker, address) = finished_during_an_outage(&old);
+    let hub = Hub::open(folder.path(), &address, LONG);
+    let next = order("demo", "the songs");
+    hub.workers.keep(vec![next.clone()]);
+    assert!(hub.end(&next).finished);
+    let starts = fs::read_to_string(folder.path().join("starts")).unwrap();
+    assert_eq!(starts, "the draft\nthe songs\n");
+}
+
+#[test]
+fn a_stopped_tool_is_gone_before_its_machine_starts_the_next_work() {
+    let folder = tempfile::tempdir().unwrap();
+    let hub = Hub::open(folder.path(), "127.0.0.1:0", LONG);
+    let home = folder.path().join("worker");
+    worker::join(&home, &hub.url, &hub.invite("demo"), "a").unwrap();
+    // The first one does not listen to a polite request.
+    let _worker = Worker::start(
+        folder.path(),
+        r#"read -r brief
+pid="${0%/*}/pid"
+if [ "$brief" = hang ]; then
+    trap '' TERM
+    echo $$ > "$pid.new" && mv "$pid.new" "$pid"
+    while :; do sleep 0.05; done
+fi
+kill -0 "$(cat "$pid")" 2>/dev/null && echo both || echo alone"#,
+    );
+    let (hang, next) = (order("demo", "hang"), order("demo", "next"));
+    hub.workers.keep(vec![hang]);
+    eventually("the start", || folder.path().join("pid").exists());
+    hub.workers.keep(vec![next.clone()]);
+    assert_eq!(hub.end(&next).result.as_deref(), Some("alone\n"));
 }
 
 #[test]
