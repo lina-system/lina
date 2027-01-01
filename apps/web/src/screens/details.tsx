@@ -15,7 +15,7 @@ import { CardReports } from "../report/viewer";
 import { currentPath, back, baseOf, href, isFrame, navigate, openTodoPanel, parse } from "../router";
 import { ago, dayLabel } from "../../../client/src/time";
 import { useActions } from "../ui/actions";
-import { CardMark, ItemCard, useCards } from "../ui/card";
+import { CardMark, ItemCard, OwnAnswer, useCards } from "../ui/card";
 import { CheckIcon, CloseIcon } from "../ui/icons";
 import { agentName, Box, CloseButton, ErrorLine, itemTime, Link, Refused, refusedProps, useApp, useDismiss } from "../ui/parts";
 import { PreparedLines } from "../ui/prepared";
@@ -182,13 +182,14 @@ function GoalBody({ item }: { item: GoalItem }) {
 }
 
 function TodoBody({ item }: { item: Item }) {
-  const { model, store } = useApp(), parent = !WORK_ONLY && item.goal_id ? model.items.get(item.goal_id) : null, parentTitle = parent?.kind === "goal" ? storedTitle(parent.title) : null;
-  const ownName = ownTitle(item);
+  const { model, store } = useApp(), actions = useActions(), parent = !WORK_ONLY && item.goal_id ? model.items.get(item.goal_id) : null, parentTitle = parent?.kind === "goal" ? storedTitle(parent.title) : null;
+  const ownName = ownTitle(item), card = useCards()(item);
   const title = parent && parentTitle ? <><Link href={href({ name: "goal", id: parent.id })}>{parentTitle}</Link>{ownName && `${CRUMB}${ownName}`}</> : itemHead(model, item);
   return (
     <article class="detail" data-testid="screen-item">
       <Header title={title}><DoneHead item={item} /><DueLine item={item} />{WORK_ONLY ? null : <TodoKeeper item={item} />}{parent?.kind === "goal" && !parentTitle && <Link href={href({ name: "goal", id: parent.id })}>{W.agentGoals}</Link>}</Header>
       {!WORK_ONLY && heldQuestion(item) && <ItemCard id={item.id} selected reasonShown />}
+      {!WORK_ONLY && !heldQuestion(item) && card.writes && <div><OwnAnswer key={item.id} card={card} /><ErrorLine line={actions.cardError(item.id)} /></div>}
       {item.kind === "todo" && <PreparedLines item={item} class="prepared" box />}
       {(item.kind === "task" || (item.kind === "todo" && item.task_id)) && <CardResults item={item} />}
       <StoryBoxes id={item.id} />

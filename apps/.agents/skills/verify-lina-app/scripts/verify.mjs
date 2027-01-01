@@ -848,16 +848,16 @@ const drivers = {
       return opened.name + " → " + mine.name + " → " + back.runs[1].join(" ");
     });
     const article = page.getByTestId("screen-item");
-    // lina-app#386: who keeps the to-do, and no place to type or answer on its detail.
+    // lina-app#386: who keeps the to-do, and no place to talk on its detail. Only a question without options has a field (lina#2926).
     const keptOnly = async (id) => {
       await article.getByTestId("item-keeper").waitFor();
       const keeper = (await article.getByTestId("item-keeper").innerText()).trim();
       check(/^\S+ 챙김$/.test(keeper), id + " keeper reads " + keeper);
-      check((await article.getByRole("textbox").count()) === 0, id + " has a text field");
+      check((await article.getByRole("textbox").count()) === (id === "T12" ? 1 : 0), id + " has " + (await article.getByRole("textbox").count()) + " text fields");
       for (const testid of ["talk", "item-talk-history", "decision", "decision-answer"]) check((await article.getByTestId(testid).count()) === 0, id + " draws " + testid);
       return keeper;
     };
-    await step("an agent's to-do with choices, an agent's question with none and the person's own to-do: the keeper and the way to its chat, no text box, no answer (lina-app#386)", async () => {
+    await step("an agent's to-do with choices, an agent's question with none and the person's own to-do: the keeper and the way to its chat, and a field only on the question with none (lina-app#386, lina#2926)", async () => {
       const read = [];
       for (const id of ["T2", "T12", "T3"]) {
         await openApp(page, "#/items/" + id);
@@ -872,6 +872,11 @@ const drivers = {
       check((await article.getByRole("button", { name: /금요일 오후|월요일 오전/ }).count()) === 0, "T2 offers its choices on the detail");
       const why = (await page.getByTestId("item-why").innerText()).replace(/\s+/g, " ");
       check(why.includes("금요일 오후가 사용량이 가장 적어요."), "왜 reads " + why);
+      await openApp(page, "#/items/T12");
+      await article.getByRole("textbox", { name: "답 달기" }).fill("배송, 환불, 교환");
+      await article.getByRole("button", { name: "답하기" }).click();
+      await waitCheck(page.waitForFunction(() => window.__linaScene.rows.find((row) => row.id === "T12").todo.answer === "배송, 환불, 교환", null, { timeout: 5_000 }), "the field did not answer the to-do");
+      check((await article.getByRole("textbox").count()) === 0, "the answered question keeps its field");
       return read.join(" | ");
     });
     await step("the way to the chat opens the keeper's chat at the card: its window, and in the 할 일 view its panel; the one text box is 메시지", async () => {

@@ -57,7 +57,7 @@ One word per state on every screen (lina-app#179). `client/src/words.ts` defines
 
 | State | Word | Time beside it |
 | --- | --- | --- |
-| planned | `예정` | none: it has not started |
+| planned | `예정` | none: it has not started; `결정 대기` for a goal that open judgements keep from starting |
 | in_progress | `진행 중` | since it started |
 | waiting | `대기`, or its wait's one word: `결정 필요` (what the person has to do), `다른 일 대기` | since its state moved |
 | waiting on an open decision | `결정 필요` (the record's own wait word when it gives one) | since the question was asked |

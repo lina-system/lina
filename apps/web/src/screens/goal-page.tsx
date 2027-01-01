@@ -144,6 +144,7 @@ export function GoalPage({ goal, told }: { goal: GoalItem; /** Changes when the 
   const { model, store, now } = useApp(), cardFor = useCards(), { steps, unread } = useGoalSteps(goal), { id } = goal;
   const { tasks_verified: done, tasks_planned: planned } = goalCounts(goal), counted = done !== null && planned, stopped = goal.state === "stopped";
   const todos = model.todos.rows.filter((todo) => todo.goal_id === id);
+  const held = readingOf(goal).reason === "ceiling", judgements = model.todos.rows.filter((todo) => todo.todo.judgement).length;
   // A goal the core does not give this person has no item, so it leaves no row and no word that it exists.
   const children = goal.goal.finish?.delegated.map((part) => part.goal) ?? [];
   useEffect(() => store.ensure(children.map((child) => ["item", child])), [store, children.join()]);
@@ -155,8 +156,9 @@ export function GoalPage({ goal, told }: { goal: GoalItem; /** Changes when the 
   return <div class="thread-context" data-testid="goal-page">
     <ul class="thread-rows">
       <ThreadRow to={{ name: "goal", id }} testid="thread-progress" mark={<GoalMark goal={goal} />}
-        title={stopped ? goalProgress(goal) : counted ? W.progressOf(done, planned) : STATE_WORD[readingOf(goal).state]}
+        title={stopped ? goalProgress(goal) : counted ? W.progressOf(done, planned) : held ? READING_WORD.ceiling : STATE_WORD[readingOf(goal).state]}
         line={stopped ? "" : (planned && unread) || nextLine(goal, counted || !goal.line ? steps : [], model.names, now)} />
+      {held && <ThreadRow to={{ name: "todos" }} testid="thread-held" tone="asks" mark={<TalkSvg d={ASKS} />} title={judgements ? T.heldBy(judgements) : T.asked} line={T.heldWhy} />}
       {steps.length > 0 && <Steps steps={steps} />}
       {todos.map((todo) => {
         // A wait that only a read can end takes no answer, so its row does not call it a question (lina#856).

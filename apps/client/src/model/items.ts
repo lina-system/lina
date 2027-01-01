@@ -24,6 +24,9 @@ const WORK_STATES: Partial<Record<Item["state"], WorkState>> = { not_started: "p
 export const workState = (state: Item["state"]): WorkState => WORK_STATES[state] ?? "stopped";
 export const latestRun = (task: TaskItem) => [...task.task.runs].sort((a, b) => b.attempt - a.attempt)[0];
 
+/** What the core writes on a goal that the open judgements keep from starting. Any other goal not started yet just waits for its turn. */
+const AT_CEILING = "judgement to-dos are at the ceiling";
+
 export function readingOf(item: Item, tasks: readonly TaskItem[] = []): { state: WorkState; reason: string | null } {
   const held = item.kind === "task" && (item.state === "running" || item.state === "waiting") ? latestRun(item)?.mid_state : null;
   if (held) return { state: held === "progress_stalled" ? "in_progress" : "waiting", reason: held };
@@ -35,7 +38,7 @@ export function readingOf(item: Item, tasks: readonly TaskItem[] = []): { state:
     if (latest?.state === "checking") return { state: "in_progress", reason: "verifying" };
     if (latest?.state === "unverified") return { state: workState(item.state), reason: "unchecked" };
   }
-  if (item.kind === "goal" && item.state === "not_started") return { state: "planned", reason: "ceiling" };
+  if (item.kind === "goal" && item.state === "not_started") return { state: "planned", reason: item.detail.includes(AT_CEILING) ? "ceiling" : null };
   const waits = item.kind === "goal" ? (item.goal.waits ?? []) : [];
   if (item.kind === "goal" && item.state === "waiting" && !item.on_person && !waits.some((w) => w.kind === "todo")) {
     const queued = waits.find((w) => w.kind === "queued");

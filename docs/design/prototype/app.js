@@ -485,6 +485,7 @@ document.addEventListener('submit', (e) => {
   if (f.id === 'goal-send') return goalTalk.post(d.goalText)
   if (f.id === 'add' && d.title.trim())
     tasks.push({ kind: 'todo', title: d.title.trim(), a: +d.agent, note: '직접 추가' })
+  if (f.matches('.own') && d.answer.trim()) finish(+f.dataset.i, d.answer.trim())
   if (f.id === 'idea' && d.idea.trim()) newDraft(d.idea.trim())
   if (f.id === 'revise' && d.edit.trim()) revise(d.edit.trim())
   if (f.id === 'send' && d.msg.trim()) send(d.msg)

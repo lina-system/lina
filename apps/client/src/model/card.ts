@@ -1,8 +1,8 @@
 import type { Answer, GoalItem, Item, Run, TaskItem, TodoItem } from "../api/client";
 import { imagesOnly } from "../../../web/src/markdown";
 import { dayLabel } from "../time";
-import { READING_WORD, SEP, STATE_WORD, W } from "../words";
-import { answerRefused, displayGoal, endable, ownTodo } from "./items";
+import { SEP, stateLabel, STATE_WORD, W } from "../words";
+import { answerRefused, displayGoal, endable, ownTodo, readingOf } from "./items";
 import { answerLabel, choices, goalAsk, todoTitle } from "./todos";
 
 /** An approval names the request it was read on, so the core refuses it once the card asks for something else. */
@@ -83,6 +83,8 @@ export interface Card {
   /** Why a question is asked, open or answered; null on every other card and when the agent gave none in words. */
   readonly reason: string | null;
   readonly status: string; readonly folded: boolean; readonly options: readonly CardOption[]; readonly pictures: boolean;
+  /** The question offers nothing to choose from, so it is answered in the person's own words. */
+  readonly writes: boolean;
   /** Why the core takes no answer to it from this device. */
   readonly refused: TodoItem["todo"]["accepts"]["reason"];
   readonly rest: boolean; readonly approval: { readonly line: string | null; readonly code: boolean; readonly wraps: boolean } | null; readonly file: ResultFile | null;
@@ -95,14 +97,14 @@ const closed = (item: Item) => item.state === "done" || item.state === "dropped"
 
 export function cardOf(item: Item, context: CardContext): Card {
   const name = context.names.get(item.agent) ?? "";
-  const card: Card = { id: item.id, mark: { kind: "done" }, title: item.title, struck: false, agent: item.agent, above: null, judgement: false, reason: null, status: item.line, folded: false, options: [], pictures: false, refused: answerRefused(item), rest: false, approval: null, file: item.state === "done" ? resultFile(item, context.rows) : null, spend: null };
+  const card: Card = { id: item.id, mark: { kind: "done" }, title: item.title, struck: false, agent: item.agent, above: null, judgement: false, reason: null, status: item.line, folded: false, options: [], pictures: false, writes: false, refused: answerRefused(item), rest: false, approval: null, file: item.state === "done" ? resultFile(item, context.rows) : null, spend: null };
   if (item.kind === "task") return { ...card, mark: { kind: "task", step: item.state === "not_started" ? "not_started" : item.state === "done" ? "passed" : "going" } };
   if (item.kind === "goal") {
     const spend = spendOf(item);
     if (item.state === "done") return { ...card, struck: true, spend };
     const { tasks_verified: verified, tasks_planned: planned } = goalCounts(item);
     const part = verified !== null && planned ? Math.min(1, verified / planned) : null;
-    const status = displayGoal(context.rows, item).state === "stopped" ? STATE_WORD.stopped : item.state === "stuck" ? [W.stuck, item.line].filter(Boolean).join(SEP) : item.state === "not_started" ? READING_WORD.ceiling : item.line;
+    const status = displayGoal(context.rows, item).state === "stopped" ? STATE_WORD.stopped : item.state === "stuck" ? [W.stuck, item.line].filter(Boolean).join(SEP) : item.state === "not_started" ? stateLabel(readingOf(item).state, readingOf(item).reason) : item.line;
     return { ...card, mark: { kind: "ring", part }, status, spend };
   }
   if (ownTodo(item)) {
@@ -154,6 +156,7 @@ export function cardOf(item: Item, context: CardContext): Card {
     above: mark.kind === "question" ? [judgement ? W.judgement : W.ask, name, owner === name ? null : owner].filter(Boolean).join(SEP) : null,
     status: wentAhead ? `${W.byDefault}${SEP}${taken}` : mark.kind === "question" ? "" : owner,
     options: [...options.filter((option) => option.recommended), ...options.filter((option) => !option.recommended)],
+    writes: mark.kind === "question" && !options.length && !wentAhead && card.refused !== "no_answer",
     pictures: options.every((option) => option.picture !== null),
     rest: canTakeRest(item) && context.rows.some((row) => row.id !== item.id && canTakeRest(row)),
   };

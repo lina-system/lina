@@ -15,6 +15,8 @@ function check(t, i) {
 }
 function decisions(t, i) {
   if (t.done) return `<b>${esc(t.done)}</b>`
+  if (t.options?.length === 0)
+    return `<form class="inline own" data-i="${i}"><input name="answer" aria-label="답 달기" placeholder="답 달기" autocomplete="off" required><button>답하기</button></form>`
   return (t.options || ['승인', '거절'])
     .map((s, j) => btn(`answer:${i}:${j}`, s, j ? 'subtle' : 'primary'))
     .join('')
@@ -54,8 +56,11 @@ function todo() {
     ${done.length ? `<details><summary>완료 ${done.length}</summary>${done.map(todoRow).join('')}</details>` : ''}</div>`
 }
 function answer(i, j) {
+  finish(i, tasks[i].options?.[j] || ['승인', '거절'][j])
+}
+function finish(i, words) {
   const t = tasks[i]
-  t.done = t.options?.[j] || ['승인', '거절'][j]
+  t.done = words
   if (t.run) t.run.history[t.run.history.indexOf(t.record)] = t.record.replace('승인 대기', t.done)
   expanded = -1
   notify(t.done)

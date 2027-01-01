@@ -702,10 +702,10 @@ test.describe("talk tab and sidebar rows", () => {
     }
   });
 
-  test("a question opened in 대화 has no answer field and no 대화 box of its own", async ({ page }, info) => {
+  test("a question opened in 대화 has its answer field and no 대화 box of its own", async ({ page }, info) => {
     await gotoSynthetic(page, "#/talk/ag-3?goal=G3-ask");
     await expect(page.getByTestId("item-keeper")).toHaveText(/ 챙김$/);
-    await expectCounts([[page.getByTestId("decision-answer"), 0], [page.getByRole("textbox", { name: "답 달기" }), 0], [page.getByTestId("talk"), 0]]);
+    await expectCounts([[page.getByTestId("decision-answer"), 0], [page.getByTestId("screen-item").getByRole("textbox", { name: "답 달기" }), 1], [page.getByTestId("talk"), 0]]);
     await page.screenshot({ path: info.outputPath("talk-goal.png") });
     await expectCounts([[chat(page).locator("textarea"), 1], [page.getByRole("textbox", { name: "메시지" }), phoneViewport(page) ? 0 : 1], [page.getByTestId("item-chat"), 0]]);
   });
