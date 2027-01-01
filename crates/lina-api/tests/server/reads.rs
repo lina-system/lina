@@ -9,7 +9,6 @@ use lina_api::client::Response;
 use lina_api::json::Json;
 
 use crate::common::*;
-use crate::nodes;
 
 fn open(store: &MemoryStore, script: &Script) -> Host {
     let config = Config {
@@ -222,11 +221,10 @@ fn a_notice_that_was_read_stays_read_after_a_restart() {
 #[test]
 fn the_notice_of_finished_work_is_one_line_and_its_text_can_be_searched() {
     let (store, script) = (MemoryStore::default(), Script::default());
-    let host = nodes::open(&store, &script, Duration::from_secs(15));
+    let host = Host::start(&store, &script);
     host.say("work sort\\nthe photos");
-    let held = host.offer("a").unwrap();
-    host.begin("a", &held);
-    assert_eq!(host.end("a", &held, "0", "42 Photos").0, 204);
+    let held = host.take("a");
+    host.end(&held, 0, "42 Photos");
     let notice = list(&read(&host, "notices"), "notices").remove(0);
     let sentence = notice.text_at(&["sentence"]).unwrap();
     assert!(sentence.starts_with("Finished \"work sort"), "{sentence}");

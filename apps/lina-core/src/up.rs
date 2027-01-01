@@ -14,12 +14,12 @@ use lina_api::client::Client;
 use lina_api::{Collectors, Server};
 use lina_mail::{Limits, MailAccount};
 use lina_psyche_bridge::{
-    Database, JournalStore, ModelSettings, Place, PsycheRuntime, RuntimeSettings,
+    Database, JournalStore, ModelSettings, Place, PsycheRuntime, RuntimeSettings, Workers,
 };
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::low_level::pipe;
 
-use crate::config::{Config, Core, Key, Model, Postgres};
+use crate::config::{self, Config, Core, Key, Model, Postgres};
 use crate::mail::{Agent, Mailbox};
 use crate::token::{self, Token};
 use crate::{bridge, demo, helper};
@@ -27,6 +27,8 @@ use crate::{bridge, demo, helper};
 /// Ending the run of a crash takes longest, because its programs have to be gone.
 const START: Duration = Duration::from_secs(60);
 const PACE: Duration = Duration::from_millis(20);
+/// How long another machine may be silent before its work is given to the next one.
+const SILENCE: Duration = Duration::from_secs(90);
 
 pub fn demo(config: Config) -> Result<(), String> {
     let mut outside = Outside::open(&config)?;
@@ -57,6 +59,21 @@ pub fn core(config: Config, core: Core) -> Result<(), String> {
         mail: sender.clone(),
     };
     let psyche = PsycheRuntime::open(database.clone(), settings).map_err(problem)?;
+    let mut workers = Workers::on_database(database.clone(), SILENCE).map_err(problem)?;
+    let joins = match core.workers {
+        Some(config::Workers { listen, tools }) => {
+            let certificate = core.data.join("workers.cert");
+            let address = workers.listen(&listen, &certificate).map_err(problem)?;
+            let mut files = vec![];
+            for tool in tools {
+                let file = core.data.join(format!("worker.{tool}.invitation"));
+                token::write_invitation(&file, &workers.invite(&tool).map_err(problem)?)?;
+                files.push((tool, file));
+            }
+            Some((address, files))
+        }
+        None => None,
+    };
     let journal = JournalStore::new(database);
     let messages = psyche.messages();
     exclude(&messages, &config)?;
@@ -75,6 +92,7 @@ pub fn core(config: Config, core: Core) -> Result<(), String> {
         Box::new(journal),
         Box::new(messages.clone()),
         Box::new(agent),
+        Box::new(workers),
     )
     .map_err(|error| format!("cannot serve on {}: {error}", config.listen))?;
     wait_until_ready(&server, &token.value, START)?;
@@ -85,6 +103,15 @@ pub fn core(config: Config, core: Core) -> Result<(), String> {
         server.addr(),
         config.token_file.display()
     );
+    if let Some((address, files)) = joins {
+        println!("Workers reach it on {address}.");
+        for (tool, file) in files {
+            println!(
+                "The next one for {tool} joins with the invitation in {}",
+                file.display()
+            );
+        }
+    }
     if let Some(sender) = sender {
         println!("A mail that you approve goes out from {sender}.");
     }
@@ -217,7 +244,7 @@ impl Outside {
 }
 
 /// Gets a byte for each signal that asks this process to end.
-fn end_signals() -> io::Result<UnixStream> {
+pub fn end_signals() -> io::Result<UnixStream> {
     let (signals, sender) = UnixStream::pair()?;
     for signal in [SIGHUP, SIGINT, SIGTERM] {
         pipe::register(signal, sender.try_clone()?)?;

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
-//! The built core, Telegram bridge, node and terminal client as separate processes on localhost.
+//! The built core, Telegram bridge, worker and terminal client as separate processes on localhost.
 //! Only Telegram itself is played by this test.
 
 mod common;
@@ -9,20 +9,19 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Output};
 
 use common::{BOT_TOKEN, OWNER, Process, Telegram, int, program, wait};
 use lina_api::client::Client;
 use lina_api::json::Json;
-
-/// The hash of `["demo",null,null,null,null]`.
-const SETUP: &str = "564be58e92faa41d64956988ca91783852539bd04ac602e4dcec7e149af6f050";
 
 /// One core and what connects to it. Each part ends with this.
 struct World {
     folder: PathBuf,
     _core: Process,
     address: String,
+    /// Where workers reach it.
+    hub: String,
     telegram: Telegram,
 }
 
@@ -39,12 +38,14 @@ impl World {
         );
         let line = core.read("LOCAL DEMO on ");
         let address = line.split_once("http://").unwrap().1.to_owned();
-        core.read("A lina-node joins as local-demo-node");
+        let line = core.read("A worker joins with: ");
+        let hub = line.split(' ').find(|word| word.starts_with("https://"));
         Self {
             telegram: Telegram::start(),
             folder,
             _core: core,
             address,
+            hub: hub.unwrap().to_owned(),
         }
     }
 
@@ -70,25 +71,37 @@ impl World {
         )
     }
 
-    fn node_token(&self) -> String {
-        fs::read_to_string(self.folder.join("token.node")).unwrap()
+    /// Joins a worker with the invitation of this start of the demo.
+    fn join(&self, folder: &str) -> Output {
+        self.worker_command(
+            &["join", &self.hub, "--invitation-file", "token.worker"],
+            folder,
+        )
+        .output()
+        .unwrap()
     }
 
-    fn node(&self) -> Process {
-        let tool = self.folder.join("worker");
+    fn worker_command(&self, args: &[&str], folder: &str) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_lina-core"));
+        command
+            .current_dir(&self.folder)
+            .arg("worker")
+            .args(args)
+            .args(["--folder", folder]);
+        command
+    }
+
+    fn worker(&self) -> Process {
+        let tool = self.folder.join("tool");
         fs::write(
             &tool,
             "#!/bin/sh\nread -r brief\necho \"$brief\" >> starts\n[ \"$brief\" = hold ] && exec sleep 60\necho \"result of $brief\"\n",
         )
         .unwrap();
         fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
-        Process::start(
-            Command::new(program("lina-node"))
-                .current_dir(&self.folder)
-                .args(["--serve", &self.address, "local-demo-node", "state"])
-                .args(["demo", "./worker"])
-                .env("LINA_NODE_TOKEN", self.node_token()),
-        )
+        let worker = Process::start(&mut self.worker_command(&["run", "./tool"], "state"));
+        worker.read("This machine works for the core");
+        worker
     }
 
     fn starts(&self) -> String {
@@ -128,23 +141,6 @@ impl World {
                         && (count("tasks_verified"), count("tasks_planned")) == (Some(1), Some(1))
                 })
         });
-    }
-
-    /// What a node sends that speaks the protocol by hand.
-    fn as_node(&self, route: &str, body: &str) -> (u16, Json) {
-        let mut stream = TcpStream::connect(&self.address).unwrap();
-        write!(
-            stream,
-            "POST /api/lina/node/{route} HTTP/1.1\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n{body}",
-            self.node_token(),
-            body.len()
-        )
-        .unwrap();
-        let mut answer = String::new();
-        stream.read_to_string(&mut answer).unwrap();
-        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
-        let status = head.split(' ').nth(1).unwrap().parse().unwrap();
-        (status, Json::parse(body).unwrap_or(Json::Null))
     }
 }
 
@@ -212,37 +208,21 @@ fn telegram_and_the_terminal_share_one_conversation_and_one_approval() {
 }
 
 #[test]
-fn the_node_works_for_the_conversation_and_an_old_claim_changes_nothing() {
-    let world = World::new("node");
+fn a_worker_works_for_the_conversation_and_stops_what_is_not_wanted_any_more() {
+    let world = World::new("worker");
     let _bridge = world.bridge();
     let mut chat = world.chat();
     world.telegram.says(30, "work sort the photos");
-    world.telegram.shown("I give this to a node.");
-
-    // A node takes the job and is never heard of again.
-    let (_, offer) = world.as_node(
-        "poll",
-        r#"{"build":"0.0.1","tools":["demo"],"room":1,"claims":[],"facts":{}}"#,
-    );
-    let field = |name| offer.text_at(&["prepare", name]).unwrap().to_owned();
-    let (run, claim) = (field("run"), field("claim"));
-    let start = format!(
-        r#"{{"start":{{"run":"{run}","claim":"{claim}","observed":{{"node":"0.0.1","setup":"{SETUP}"}}}}}}"#
-    );
-    let (_, given) = world.as_node("poll", &start);
-    let brief = given.text_at(&["run", "brief"]);
-    assert_eq!(brief, Some("sort the photos"));
+    world.telegram.shown("I give this to a worker.");
     chat.enter("/goals");
-    chat.read("work sort the photos [running] 0/1");
+    chat.read("work sort the photos [not_started] 0/1");
 
-    let _node = world.node();
+    assert!(world.join("state").status.success());
+    let again = world.join("another");
+    assert!(!again.status.success(), "an invitation is for one machine");
+    let _worker = world.worker();
     let (_, times) = world.telegram.shown("result of sort the photos");
     assert_eq!(times, 1);
-    let end =
-        format!(r#"{{"claim":"{claim}","cause":"exit","exit_code":0,"result":"old","head":null}}"#);
-    let (status, answer) = world.as_node(&format!("runs/{run}/end"), &end);
-    let code = answer.text_at(&["error", "code"]);
-    assert_eq!((status, code), (409, Some("stale_claim")));
     assert_eq!(world.starts(), "sort the photos\n");
     chat.enter("/history");
     chat.read("[lina] Finished \"work sort the photos\".");
@@ -251,7 +231,7 @@ fn the_node_works_for_the_conversation_and_an_old_claim_changes_nothing() {
     chat.enter("report");
     chat.read("The latest report: Finished \"work sort the photos\".");
 
-    // Work that is no longer wanted is ended on the node, which is then free again.
+    // Work that is no longer wanted is ended on the worker, which is then free again.
     chat.enter("work hold");
     wait("the work to start", || world.starts().ends_with("hold\n"));
     chat.enter("/edit work something else");
@@ -262,6 +242,29 @@ fn the_node_works_for_the_conversation_and_an_old_claim_changes_nothing() {
             .text_at(&["text"])
             .is_some_and(|text| text.contains("hold"))
     }));
+}
+
+#[test]
+fn work_that_a_killed_worker_began_is_reported_as_cut_off_and_never_runs_again() {
+    let world = World::new("killed-worker");
+    let _bridge = world.bridge();
+    let mut chat = world.chat();
+    assert!(world.join("state").status.success());
+    let worker = world.worker();
+    chat.enter("work hold");
+    wait("the work to start", || world.starts() == "hold\n");
+    // Process ends it with SIGKILL, so nothing could be reported.
+    drop(worker);
+    let _worker = world.worker();
+    let (_, times) = world
+        .telegram
+        .shown("Could not finish \"work hold\": the work was cut off.");
+    assert_eq!(times, 1);
+    chat.enter("/goals");
+    chat.read("work hold [stuck] 0/1");
+    chat.enter("work sort the photos");
+    world.telegram.shown("result of sort the photos");
+    assert_eq!(world.starts(), "hold\nsort the photos\n");
 }
 
 #[test]
@@ -384,7 +387,8 @@ fn without_a_language_the_owner_reads_korean_but_the_agent_is_not_translated() {
         world.telegram.seen().notices == ["승인했고, 보냈어요."]
     });
 
-    let _node = world.node();
+    assert!(world.join("state").status.success());
+    let _worker = world.worker();
     world.telegram.says(54, "work sort the photos");
     world
         .telegram

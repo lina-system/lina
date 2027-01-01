@@ -11,6 +11,15 @@ use std::time::SystemTime;
 use lina_channels::sdk as messenger;
 pub use lina_contract::backend::*;
 
+/// For a core that no machine works for. What a goal wants done by one waits.
+pub struct NoWorkers;
+
+impl WorkerBackend for NoWorkers {
+    fn keep(&self, _: Vec<WorkOrder>) {}
+    fn run(&self, _: &dyn WorkInbox) {}
+    fn close(&self) {}
+}
+
 /// A journal that lives as long as the process. Clones share it, which lets a
 /// test restart a core. It is not storage: an exit loses everything.
 #[derive(Clone, Default)]

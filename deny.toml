@@ -44,6 +44,9 @@ skip = [
     # 2026-12-30: psys-runtime's jsonschema 0.66 needs 0.2. lettre 0.11.26 does too, but it makes MIME boundaries
     # that can be guessed, so lina-mail stays on 0.11.27 (#3298).
     "email_address@0.2.10",
+    # 2027-01-02: rusqlite in psys-fleet, which keeps the workers of the local demo, needs 0.3. postgres-protocol
+    # needs 0.2 (#3419).
+    "fallible-iterator",
 ]
 
 [sources]

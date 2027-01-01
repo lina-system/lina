@@ -2,13 +2,10 @@
 //! What people write stays as they wrote it, from a messenger to the owner's screens and
 //! Telegram, also when it looks like it holds a secret.
 
-use std::time::Duration;
-
 use lina_api::backend::*;
 use lina_api::json::Json;
 
 use crate::common::*;
-use crate::nodes::open;
 
 /// Everyday Korean, code, settings, addresses and mails. The last ones have the form of a key.
 const ORIGINALS: [&str; 36] = [
@@ -168,12 +165,11 @@ fn a_mail_is_shown_for_approval_and_goes_out_as_it_was_written() {
 #[test]
 fn a_report_and_an_error_are_shown_as_they_were_written() {
     let (store, script) = (MemoryStore::default(), Script::default());
-    let host = open(&store, &script, Duration::from_secs(15));
+    let host = Host::start(&store, &script);
     for original in ["와이파이 비번: sunny-day-2026", "password: string", TOKEN] {
         host.say(&format!("work {original}"));
-        let held = host.offer("a").unwrap();
-        host.begin("a", &held);
-        assert_eq!(host.end("a", &held, "0", original).0, 204);
+        let held = host.take("a");
+        host.end(&held, 0, original);
         let send = sent(&host);
         let own = |name| send.text_at(&["own", name]).unwrap().to_owned();
         assert_eq!(own("title"), format!("work {original}"));

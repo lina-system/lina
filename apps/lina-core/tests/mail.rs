@@ -112,6 +112,7 @@ impl Host {
             Box::new(MemoryStore::default()),
             Box::new(MemoryChannels::default()),
             Box::new(runtime),
+            Box::new(NoWorkers),
         )
         .unwrap();
         let client = Client::new(&format!("http://{}", server.addr()), TOKEN).unwrap();

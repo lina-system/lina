@@ -815,6 +815,7 @@ mod tests {
                 Box::new(MemoryStore::default()),
                 Box::new(MemoryChannels::default()),
                 Box::new(sends.clone()),
+                Box::new(NoWorkers),
             )
             .unwrap();
             engine.start().unwrap();
@@ -853,6 +854,7 @@ mod tests {
                 Box::new(MemoryStore::default()),
                 Box::new(MemoryChannels::default()),
                 Box::new(sends.clone()),
+                Box::new(NoWorkers),
             )
             .unwrap();
             engine.start().unwrap();

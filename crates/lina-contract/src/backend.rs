@@ -337,17 +337,15 @@ pub enum AlertStep {
     Refused,
 }
 
-/// The claims of a job on a node, one after another.
+/// What became of a job on the owner's machines, one step after another.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum JobStep {
-    Claimed {
+    /// A machine holds it and may have begun.
+    Started {
         node: String,
-        claim_hash: [u8; 32],
     },
-    Started,
-    /// The node did not start it.
-    Released,
-    /// The node was silent for too long. Another claim may start the job again.
+    /// Nobody holds it for now. The machine was silent for too long or gave it back, and another
+    /// one may start it again.
     Lost,
     Ended(JobEnd),
 }
@@ -376,7 +374,7 @@ pub enum TodoStep {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobEnd {
-    /// SHA-256 of the report as the node sent it.
+    /// SHA-256 of the report as the machine sent it.
     pub digest: [u8; 32],
     /// The tool ended by itself, without an error and with a result.
     pub finished: bool,
@@ -413,6 +411,38 @@ pub trait StoreBackend: Send {
 
     /// The ledger that commits together with this journal.
     fn alerts(&mut self) -> &mut dyn AlertLedger;
+}
+
+/// Work for one of the owner's machines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkOrder {
+    /// Never given to other work, also not after this has ended.
+    pub id: Uuid,
+    /// Only a machine that offers this tool gets it.
+    pub tool: String,
+    pub brief: String,
+}
+
+/// Takes what became of the work.
+pub trait WorkInbox: Sync {
+    /// `number` rises with each piece of news about one order, and the same news always has the
+    /// same number. News comes again until this has succeeded once, so a number that was taken
+    /// before changes nothing and is a success.
+    fn accept(&self, order: Uuid, number: u64, step: JobStep) -> Result<(), Fault>;
+}
+
+/// Gives work to the owner's machines. The core says what it wants done, not what to do about it.
+pub trait WorkerBackend: Send + Sync {
+    /// All the work that is wanted now. What is missing in it is stopped wherever it runs, and its
+    /// text is then forgotten. Does not wait for any of that.
+    fn keep(&self, wanted: Vec<WorkOrder>);
+
+    /// Brings the machines in line with the last [`keep`](Self::keep) and hands over the news,
+    /// until [`close`](Self::close). Before the first one it does neither.
+    fn run(&self, inbox: &dyn WorkInbox);
+
+    /// Ends [`run`](Self::run). Work that runs on a machine goes on.
+    fn close(&self);
 }
 
 /// One message of an alert to the owner's Telegram chat. A long alert has several.

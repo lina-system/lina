@@ -324,6 +324,33 @@ impl Core {
     }
 }
 
+/// A machine whose program does one kind of work must not get the other kind.
+#[test]
+fn a_machine_joins_for_one_of_the_tools_that_the_settings_name() {
+    let home = Home::new();
+    home.configure("[workers]\nlisten = 127.0.0.1:0\ntool = songs\ntool = photos\n");
+    let core = home.up();
+    let line = core.process.read("Workers reach it on ");
+    let hub = line.split_once(" on ").unwrap().1.trim_end_matches('.');
+    let join = |folder: &str, invitation: &str| {
+        Command::new(env!("CARGO_BIN_EXE_lina-core"))
+            .current_dir(&home.folder)
+            .args(["worker", "join", &format!("https://{hub}")])
+            .args(["--folder", folder, "--invitation-file", invitation])
+            .output()
+            .unwrap()
+    };
+    for tool in ["songs", "photos"] {
+        core.process
+            .read(&format!("The next one for {tool} joins with "));
+        let joined = join(tool, &format!("data/worker.{tool}.invitation"));
+        assert!(joined.status.success(), "{joined:?}");
+    }
+    let again = join("third", "data/worker.songs.invitation");
+    assert!(!again.status.success(), "{again:?}");
+    core.terminate();
+}
+
 /// The answer to the question which mails to prepare.
 fn mails(body: &str) -> Json {
     let mail = Json::object([

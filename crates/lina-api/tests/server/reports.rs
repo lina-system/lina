@@ -3,14 +3,12 @@
 //! Each answer is made from the journal and the records of the runtime, so a restart keeps it.
 
 use std::path::Path;
-use std::time::Duration;
 
 use lina_api::backend::*;
 use lina_api::client::Response;
 use lina_api::json::Json;
 
 use crate::common::*;
-use crate::nodes;
 
 const HOURS: &str = "https://museum.example/hours";
 
@@ -166,28 +164,25 @@ fn a_correction_adds_a_version_and_a_withdrawal_takes_only_its_own() {
 #[test]
 fn a_part_that_is_finished_can_be_read_while_the_rest_goes_on() {
     let (store, script) = (MemoryStore::default(), Script::default());
-    let host = nodes::open(&store, &script, Duration::from_secs(15));
+    let host = Host::start(&store, &script);
     host.say("pair of songs");
-    let (one, two) = (host.offer("a").unwrap(), host.offer("b").unwrap());
-    host.begin("a", &one);
-    host.begin("b", &two);
+    let (one, two) = (host.take("a"), host.take("b"));
     assert!(reports(&host).is_empty());
-    assert_eq!(host.end("a", &one, "0", "The first song.").0, 204);
+    host.end(&one, 0, "The first song.");
     let part = reports(&host).remove(0);
     let path = format!("reports/{}", text(&part, "id"));
     assert_eq!(text(&read(&host, &path), "body"), "The first song.");
     assert_ne!(host.goal().0, "done");
 
     // What did not finish is told as a notice and proves nothing, so it is no result.
-    assert_eq!(host.end("b", &two, "1", "half a song").0, 204);
+    host.end(&two, 1, "half a song");
     assert_eq!(text(&read(&host, &path), "body"), "The first song.");
     assert_ne!(host.goal().0, "done");
 
     host.say("pair of photos");
     for (node, result) in [("a", "The first."), ("b", "The second.")] {
-        let held = host.offer(node).unwrap();
-        host.begin(node, &held);
-        assert_eq!(host.end(node, &held, "0", result).0, 204);
+        let held = host.take(node);
+        host.end(&held, 0, result);
     }
     let all = reports(&host);
     assert_eq!(all.len(), 2);

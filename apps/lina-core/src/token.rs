@@ -51,6 +51,29 @@ impl<'a> Token<'a> {
     }
 }
 
+/// Puts an invitation into a private file, in place of the one from the last start.
+pub fn write_invitation(path: &Path, value: &str) -> Result<(), String> {
+    let write = || {
+        match fs::remove_file(path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        write_new(path, value, |temp| fs::remove_file(temp))
+    };
+    write().map_err(|error| format!("cannot create the file {}: {error}", name(path)))
+}
+
+/// Makes the folder of a file, for the owner alone.
+pub fn make_folder(file: &Path) -> io::Result<()> {
+    match file.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        Some(dir) => fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir),
+        None => Ok(()),
+    }
+}
+
 /// What an error calls a file. It must not show where the owner keeps things.
 pub fn name(path: &Path) -> impl Display {
     path.file_name()
@@ -96,12 +119,7 @@ fn write_new(
     value: &str,
     remove_temp: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)?;
-    }
+    make_folder(path)?;
     // A concurrent start must never replace a token or read a partial write.
     let temp = path.with_file_name(format!(".lina-{}.tmp", random_token()?));
     let mut file = OpenOptions::new()

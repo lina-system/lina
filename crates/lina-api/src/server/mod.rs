@@ -3,8 +3,8 @@
 //! source for every route and field here.
 //!
 //! This file has the listener, who gets in and which file answers. [`app`] has the routes of
-//! LINA's clients. [`node`] and [`telegram`] have those that Psyche replaces (LINA 0001):
-//! each leaves with its file, its `mod` line and its arm in [`route`].
+//! LINA's clients. [`telegram`] has those that Psyche replaces (LINA 0001): it leaves with its
+//! file, its `mod` line and its arm in [`route`].
 
 use std::collections::HashMap;
 use std::io::{self, BufReader};
@@ -14,14 +14,13 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::backend::{Channels, Fault, RuntimeBackend, StoreBackend, Uuid};
+use crate::backend::{Channels, Fault, RuntimeBackend, StoreBackend, Uuid, WorkerBackend};
 use crate::engine::{Config, Engine, Refusal};
 use crate::http::{self, Request};
 use crate::json::Json;
 
 mod actions;
 mod app;
-mod node;
 mod settings;
 mod telegram;
 
@@ -52,13 +51,11 @@ impl Server {
         store: Box<dyn StoreBackend>,
         channels: Channels,
         runtime: Box<dyn RuntimeBackend>,
+        workers: Box<dyn WorkerBackend>,
     ) -> io::Result<Self> {
         let invalid = |message| io::Error::new(io::ErrorKind::InvalidInput, message);
-        if token.is_empty() || config.nodes.iter().any(|node| node.token.is_empty()) {
+        if token.is_empty() {
             return Err(invalid("a token is required"));
-        }
-        if config.node_lease.is_zero() {
-            return Err(invalid("a node needs a lease"));
         }
         let addrs: Vec<_> = listen.to_socket_addrs()?.collect();
         if addrs.is_empty() || !addrs.iter().all(|addr| addr.ip().is_loopback()) {
@@ -69,7 +66,7 @@ impl Server {
         let listener = TcpListener::bind(addrs.as_slice())?;
         let addr = listener.local_addr()?;
         let shared = Arc::new(Shared {
-            engine: Engine::new(config, store, channels, runtime)?,
+            engine: Engine::new(config, store, channels, runtime, workers)?,
             token,
             tickets: Mutex::default(),
             connections: AtomicUsize::new(0),
@@ -100,6 +97,8 @@ impl Server {
 
     /// Withdraws a message of the owner: its text, the reply and what it asked to send leave the
     /// journal, the runtime and the memory of this process. That something was sent stays.
+    /// A machine that works on it is told to stop, and the order that it got is forgotten once it
+    /// has, which can be after this returns.
     pub fn withdraw(&self, request: Uuid) -> Result<(), Fault> {
         self.shared.engine.withdraw(request)
     }
@@ -225,9 +224,6 @@ fn route(
     let ["api", "lina", path @ ..] = &path[..] else {
         return Err(not_found());
     };
-    if let ["node", path @ ..] = path {
-        return node::route(&shared.engine, request, path, reader);
-    }
     let admitted = request
         .header("x-lina-token")
         .is_some_and(|given| same(given, &shared.token))

@@ -8,7 +8,8 @@ which does not build. A green app check says nothing about a conversation with a
 The [replacement workspace](../../crates/Cargo.toml) builds separately from the root workspace.
 From `crates/`, run `cargo check --locked` and `cargo test --locked`. These cover the eleven libraries
 and the three entry points under `apps/lina-*`. [`lina-telegram`](../../apps/lina-telegram/README.md) works with
-`lina-core up`. [`lina-node`](../../apps/lina-node/README.md) runs, but only the demo below gives it work. The new core also
+`lina-core up`. A [worker](../../apps/lina-core/README.md#workers) on this or another computer takes work from both `up` and the demo below, but
+`up` opens no goal that needs one yet. [`lina-node`](../../apps/lina-node/README.md) builds, but no core here answers it any more. The new core also
 has no tools for files or commands and no recall by meaning yet ([#3110](https://github.com/lina-system/lina/issues/3110)).
 The table below describes the original sources and tests.
 
@@ -22,13 +23,14 @@ cargo run --manifest-path crates/Cargo.toml -p lina-core -- chat --server http:/
 ```
 
 `wait` keeps the demo replying until you stop it, and `send <text>` opens a goal that needs your
-approval. `work <text>` gives the text to a node as a job for the tool `demo`. `report` repeats the latest
-report of such work, `research <text>` opens a goal as if a page had been read, and `find <words>` answers from the messenger messages below. The demo writes the token
-of its one node, `local-demo-node`, beside its own token file with the ending `.node`:
+approval. `work <text>` gives the text to a worker as a job for the tool `demo`. `report` repeats the latest
+report of such work, `research <text>` opens a goal as if a page had been read, and `find <words>` answers from the messenger messages below. At each start the demo writes
+an invitation for one worker beside its own token file, with the ending `.worker`. Join once, then start the worker:
 
 ```sh
-LINA_NODE_TOKEN=$(cat ~/.lina/local-demo.token.node) cargo run --manifest-path crates/Cargo.toml -p lina-node -- \
-  --serve 127.0.0.1:7420 local-demo-node <state folder> demo /absolute/path/to/worker
+cargo run --manifest-path crates/Cargo.toml -p lina-core -- \
+  worker join https://127.0.0.1:7421 --invitation-file ~/.lina/local-demo.token.worker
+cargo run --manifest-path crates/Cargo.toml -p lina-core -- worker run /absolute/path/to/program
 ```
 
 `lina-core --local-demo --config FILE` runs the demo together with the Telegram bridge and messenger collectors
@@ -45,7 +47,7 @@ curl --data-binary @crates/lina-channels/tests/fixtures/imessage.jsonl \
   'http://127.0.0.1:7420/api/lina/channels/batches?source=imessage/owner&format=imessage'
 ```
 
-[A test](../../apps/lina-core/tests/apps.rs) runs the four programs together.
+[A test](../../apps/lina-core/tests/apps.rs) runs the programs together.
 
 [`lina-mail`](../../crates/lina-mail/README.md) sends an approved mail and checks it in the folder of sent mail.
 The demo sends real mail only with a config that [allows a trial](../../apps/lina-core/README.md#the-local-demo).

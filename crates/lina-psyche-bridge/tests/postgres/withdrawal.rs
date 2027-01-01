@@ -10,11 +10,11 @@ use crate::common::{RECEIPTS, Script, eventually, fault, withdraw_after_receipt}
 use crate::journal::{asked, host, key};
 use crate::support::{Cut, Sql, TestDb};
 
-/// Every row of LINA's tables that has the text, whatever its column.
-fn rows_with(owner: &Sql, text: &str) -> Vec<String> {
+/// Every row of LINA's tables and of the hub for its workers that has the text, whatever its column.
+pub fn rows_with(owner: &Sql, text: &str) -> Vec<String> {
     let tables = owner.rows(
         "SELECT schemaname || '.' || tablename FROM pg_tables
-         WHERE schemaname LIKE 'product\\_lina\\_%'",
+         WHERE schemaname LIKE 'product\\_lina\\_%' OR schemaname = 'psyche_fleet'",
     );
     assert!(tables.len() > 10);
     let mut found = vec![];

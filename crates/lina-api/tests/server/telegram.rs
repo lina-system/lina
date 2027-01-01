@@ -8,7 +8,6 @@ use lina_api::backend::*;
 use lina_api::json::Json;
 
 use crate::common::*;
-use crate::nodes::open;
 
 const BOT: i64 = 7;
 
@@ -376,24 +375,23 @@ fn a_late_and_an_interrupted_reply_are_marked() {
 #[test]
 fn the_mark_on_finished_work_keeps_its_words_and_is_cut_like_the_text() {
     let (store, script) = (MemoryStore::default(), Script::default());
-    let host = open(&store, &script, Duration::from_secs(15));
-    let work = |request: &str, exit: &str, result: &str| {
+    let host = Host::start(&store, &script);
+    let work = |request: &str, exit: i64, result: &str| {
         host.say(request);
-        let held = host.offer("a").unwrap();
-        host.begin("a", &held);
-        assert_eq!(host.end("a", &held, exit, result).0, 204);
+        let held = host.take("a");
+        host.end(&held, exit, result);
         let send = host.due();
         host.receipt(&send, "received", "null");
         send
     };
     let long = "x".repeat(4090) + " password: hunter2";
-    let send = work("work password: string", "0", &long);
+    let send = work("work password: string", 0, &long);
     assert_eq!(text(&send, &["own", "code"]), "work_finished");
     assert_eq!(text(&send, &["own", "title"]), "work password: string");
     let detail = text(&send, &["own", "detail"]);
     assert_eq!(detail, "x".repeat(4090) + " pass…");
 
-    let send = work("work hard", "3", "");
+    let send = work("work hard", 3, "");
     assert_eq!(
         send.get("own").unwrap().to_string(),
         r#"{"code":"work_failed","title":"work hard","exit_code":3}"#

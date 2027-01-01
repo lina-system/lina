@@ -255,11 +255,7 @@ pub(crate) fn encode(entry: &Entry) -> Result<(String, Vec<MailDraft>), Fault> {
         }
         Entry::Job { step, at } => {
             let mut value = match step {
-                JobStep::Claimed { node, claim_hash } => {
-                    json!({ "step": "claimed", "node": node, "claim_hash": hex(claim_hash) })
-                }
-                JobStep::Started => json!({ "step": "started" }),
-                JobStep::Released => json!({ "step": "released" }),
+                JobStep::Started { node } => json!({ "step": "started", "node": node }),
                 JobStep::Lost => json!({ "step": "lost" }),
                 JobStep::Ended(end) => json!({
                     "step": "ended",
@@ -583,12 +579,9 @@ pub(crate) fn decode(
         },
         "job" => Entry::Job {
             step: match value["step"].as_str().ok_or("step")? {
-                "claimed" => JobStep::Claimed {
+                "started" => JobStep::Started {
                     node: text(&value["node"])?,
-                    claim_hash: hash(&value["claim_hash"])?,
                 },
-                "started" => JobStep::Started,
-                "released" => JobStep::Released,
                 "lost" => JobStep::Lost,
                 "ended" => JobStep::Ended(JobEnd {
                     digest: hash(&value["digest"])?,
@@ -949,14 +942,9 @@ mod tests {
             exit_code: Some(-1),
             result: Some("salary".into()),
         };
-        let claimed = JobStep::Claimed {
-            node: "a".into(),
-            claim_hash: [1; 32],
-        };
+        let node = "a".into();
         let steps = [
-            claimed,
-            JobStep::Started,
-            JobStep::Released,
+            JobStep::Started { node },
             JobStep::Lost,
             JobStep::Ended(end),
         ];

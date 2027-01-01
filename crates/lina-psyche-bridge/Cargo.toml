@@ -11,13 +11,13 @@ publish.workspace = true
 # together with `PSYCHE_VERSION` and `made_for` in agents/product/product.yaml. No other LINA crate may link
 # Psyche (contracts/module-graph.json).
 psyche-system = { git = "https://github.com/thisisjun786/psyche", rev = "c2360f0934649bce776d733fa9e3d306e0773100", version = "=0.0.1-alpha.1", features = [
-    "channel", "cognition", "ledger-pg", "model", "storage", "tools",
+    "channel", "cognition", "fleet-pg", "ledger-pg", "model", "storage", "tools",
 ] }
 
 lina-channels = { path = "../lina-channels" }
 lina-contract = { path = "../lina-contract" }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
 
 [dev-dependencies]

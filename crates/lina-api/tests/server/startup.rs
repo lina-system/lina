@@ -138,6 +138,7 @@ fn plain_http_is_served_on_loopback_only() {
             Box::new(store),
             Box::new(MemoryChannels::default()),
             Box::new(script),
+            Box::new(NoWorkers),
         )
     };
     assert!(start("0.0.0.0:0", TOKEN).is_err());

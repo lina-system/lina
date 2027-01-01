@@ -21,7 +21,7 @@ use crate::product::instructions;
 use crate::{PRODUCT_ID, read_product};
 
 /// The one seat of an installation. Like the product ID it must never change.
-const SEAT: &str = "lina";
+pub(crate) const SEAT: &str = "lina";
 const DATABASE: &str = "lina";
 /// Row security does not hold for the owner of the tables, so nothing but the setup and the
 /// sources uses the owner's connection.
@@ -194,6 +194,11 @@ impl Database {
         Ok(seat
             .map_err(|error| down(error.0))?
             .with_kind_policy(allows))
+    }
+
+    /// The connection that may create tables, for an engine that brings its own.
+    pub(crate) fn owner(&self) -> Config {
+        self.owner.clone()
     }
 
     /// What the agent is told, from the product definition.

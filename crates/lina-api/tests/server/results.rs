@@ -5,14 +5,10 @@
 use std::thread;
 use std::time::{Duration, Instant};
 
-use lina_api::Config;
 use lina_api::backend::*;
 use lina_api::json::Json;
 
 use crate::common::*;
-use crate::nodes::open;
-
-const LEASE: Duration = Duration::from_secs(15);
 
 impl Host {
     /// The id and the state of every goal.
@@ -26,29 +22,28 @@ impl Host {
     }
 
     fn work(&self, result: &str) {
-        let held = self.offer("a").unwrap();
-        self.begin("a", &held);
-        assert_eq!(self.end("a", &held, "0", result).0, 204);
+        let held = self.take("a");
+        self.end(&held, 0, result);
     }
 }
 
 #[test]
 fn finished_work_that_is_verified_and_accepted_completes_its_goal() {
     let (store, script) = (MemoryStore::default(), Script::default());
-    let host = open(&store, &script, LEASE);
+    let host = Host::start(&store, &script);
     host.say("work sort the photos");
     host.work("42 photos");
     let done = ("done".to_owned(), Json::Int(1), Json::Int(1));
     eventually(|| host.goal() == done);
     drop(host);
-    let host = open(&store, &script, LEASE);
+    let host = Host::start(&store, &script);
     assert_eq!(host.goal(), done);
 }
 
 #[test]
 fn a_reported_success_alone_never_completes_a_goal() {
     let (store, script) = (MemoryStore::default(), Script::default());
-    let host = open(&store, &script, LEASE);
+    let host = Host::start(&store, &script);
     let shown = |state: &str, verified| (state.to_owned(), Json::Int(verified), Json::Int(1));
 
     script.with(|state| state.proofs = [Ok(Evidence::Missing)].into());
@@ -73,7 +68,7 @@ fn a_reported_success_alone_never_completes_a_goal() {
     eventually(|| host.goal() == shown("stuck", 1));
     script.with(|state| assert_eq!((state.checked.len(), state.judged), (3, 1)));
     drop(host);
-    let host = open(&store, &script, LEASE);
+    let host = Host::start(&store, &script);
     let states: Vec<_> = host.goals().into_iter().map(|(_, state)| state).collect();
     assert_eq!(states, ["stuck", "stuck"], "both answers were recorded");
 }
@@ -118,7 +113,7 @@ fn a_corrected_goal_does_not_wait_for_the_retry_of_its_old_result() {
     let (store, script) = (MemoryStore::default(), Script::default());
     let failed = || Err(fault(FaultKind::Transient));
     script.with(|state| state.proofs = [failed(), failed(), failed()].into());
-    let host = open(&store, &script, LEASE);
+    let host = Host::start(&store, &script);
     let (old, _) = host.say("work on the draft");
     host.work("the draft");
     script.until(|state| state.checked.len() == 3);
@@ -134,7 +129,7 @@ fn a_corrected_goal_does_not_wait_for_the_retry_of_its_old_result() {
 fn a_receipt_does_not_prove_what_a_node_did_in_the_same_goal() {
     let (store, script) = (MemoryStore::default(), Script::default());
     script.with(|state| state.proofs = [Ok(Evidence::Missing)].into());
-    let host = open(&store, &script, LEASE);
+    let host = Host::start(&store, &script);
     host.say("both the report");
     host.work("written");
     host.answer(&host.open_cards()[0], "approve");
@@ -174,19 +169,17 @@ fn a_stopped_reply_keeps_what_was_written_also_when_the_next_message_comes_at_on
 #[test]
 fn a_correction_changes_the_goal_and_does_not_open_a_second_one() {
     let (store, script) = (MemoryStore::default(), Script::default());
-    let host = open(&store, &script, LEASE);
+    let host = Host::start(&store, &script);
     let (old, _) = host.say("work on the draft");
     let goal = host.goals().remove(0).0;
-    let stale = host.offer("a").unwrap();
-    host.begin("a", &stale);
+    let stale = host.take("a");
     host.talk(Uuid::random().unwrap(), "work on the final", Some(old));
     let goals = host.goals();
     assert_eq!(goals.len(), 1, "{goals:?}");
     assert_eq!(goals[0].0, goal);
-    assert_eq!(host.end("a", &stale, "0", "the draft").0, 409);
-    let held = host.offer("a").unwrap();
-    let given = host.begin("a", &held);
-    assert_eq!(given.text_at(&["run", "brief"]), Some("on the final"));
+    host.end(&stale, 0, "the draft");
+    assert_ne!(host.goal().0, "done");
+    assert_eq!(host.take("a").brief, "on the final");
 }
 
 #[test]
@@ -206,7 +199,7 @@ fn a_rejected_send_no_longer_holds_up_the_goal_once_the_request_is_corrected() {
 #[test]
 fn an_unrelated_message_does_not_end_a_goal_whose_correction_waits_for_its_reply() {
     let (store, script) = (MemoryStore::default(), Script::default());
-    let host = open(&store, &script, LEASE);
+    let host = Host::start(&store, &script);
     let (old, _) = host.say("work on the draft");
     let correction = Uuid::random().unwrap();
     thread::scope(|scope| {
@@ -215,22 +208,19 @@ fn an_unrelated_message_does_not_end_a_goal_whose_correction_waits_for_its_reply
         host.client.stop("lina", &message_id(correction)).unwrap();
     });
     host.say("what time is it?");
-    for host in [&host, &open(&store, &script, LEASE)] {
+    for host in [&host, &Host::start(&store, &script)] {
         let [(_, state)] = &host.goals()[..] else {
             panic!("one goal");
         };
         assert_ne!(state, "stopped");
-        assert!(
-            host.offer("a").is_none(),
-            "nothing runs for the old request"
-        );
+        assert!(host.is_idle(), "nothing runs for the old request");
     }
 }
 
 #[test]
 fn a_later_reply_can_bring_the_plan_of_a_correction_that_got_none() {
     let (store, script) = (MemoryStore::default(), Script::default());
-    let host = open(&store, &script, LEASE);
+    let host = Host::start(&store, &script);
     let (old, _) = host.say("work on the draft");
     let goal = host.goals().remove(0).0;
     let correction = Uuid::random().unwrap();
@@ -261,14 +251,7 @@ fn a_later_reply_can_bring_the_plan_of_a_correction_that_got_none() {
 fn the_next_reply_knows_the_reports_and_the_messages_it_asked_for() {
     let (store, script) = (MemoryStore::default(), Script::default());
     let channels = MemoryChannels::default();
-    let config = Config {
-        nodes: vec![lina_api::NodeAccess {
-            id: "a".into(),
-            token: "a-token".into(),
-        }],
-        ..config()
-    };
-    let host = Host::with_channels(store, &channels, &script, config);
+    let host = Host::with_channels(store, &channels, &script, config());
     eventually(|| host.get("/health/ready").status == 200);
     let batch = r#"{"type":"batch","version":1,"source":"example/owner"}
 {"type":"message","room":"family","native_id":"1","author":{"id":"mina"},"timestamp_us":1700000000000000,"body":"dinner at seven"}
