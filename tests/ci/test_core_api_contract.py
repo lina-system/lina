@@ -274,13 +274,7 @@ def test_goals_and_approvals_match_the_contract_in_every_state(core: Core) -> No
 
 
 def test_the_reports_and_their_sources_match_the_contract(core: Core) -> None:
-    core.talk("work on the opening hours")
-    idle = {"build": "0.0.1", "tools": ["demo"], "room": 1, "claims": [], "facts": {}}
-    offer = core.call("platform-node", "POST", "/poll", 200, idle)["prepare"]
-    start = {"run": offer["run"], "claim": offer["claim"], "observed": {"node": "0.0.1", "setup": offer["setup"]}}
-    core.call("platform-node", "POST", "/poll", 200, {"start": start})
-    end = {"claim": offer["claim"], "cause": "exit", "exit_code": 0, "result": "It opens at nine.", "head": None}
-    core.call("platform-node", "POST", "/runs/{run}/end", 204, end, run=offer["run"])
+    core.talk("research the opening hours")
     (report,) = core.call("goals", "GET", "/reports", 200)["reports"]
     goal = report["item_id"]
     assert core.call("goals", "GET", "/reports", 200, query=f"?item={goal}")["reports"] == [report]
@@ -294,9 +288,8 @@ def test_the_reports_and_their_sources_match_the_contract(core: Core) -> None:
     core.call("goals", "GET", "/reports/{id}", 404, query="?version=9", id=report["id"])
     core.call("goals", "GET", "/reports/{id}", 404, id="none")
 
-    assert "It opens at nine." in whole["body"]
-    # The demo reads no page. The server tests cover the fields of one.
-    core.call("talk", "GET", "/agents/{agent}/talk/sources", 200, agent="lina")
+    (page,) = core.call("talk", "GET", "/agents/{agent}/talk/sources", 200, agent="lina")
+    assert page["origin"] in whole["body"]
     core.call("talk", "GET", "/agents/{agent}/talk/sources", 404, agent="nobody")
     core.call("talk", "GET", "/agents/{agent}/talk/references", 200, agent="lina", query="?q=a")
     core.call("talk", "GET", "/agents/{agent}/talk/references", 404, agent="nobody")
