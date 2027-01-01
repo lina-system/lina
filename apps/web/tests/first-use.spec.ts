@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { agentTalkPath, routePath, type AgentTalkHistory } from "../../client/src/api/client";
+import { agentTalkPath, EVENTS_PATH, routePath, type AgentTalkHistory } from "../../client/src/api/client";
 import { findClippedText, gotoSynthetic, phoneViewport, serveCore, settledAnimations } from "./helpers";
 
 // What a person meets on the first day (lina#2954), in both schemes.
@@ -22,6 +22,9 @@ test("the line about a chat kept on this device stays inside the message box bes
     if (away) await route.abort(); else await route.fulfill({ json: { agent: "ag-1", session_id: "app-ag-1", messages: [said("u1", "user", "Hello", now - 60), said("a1", "assistant", "Hello, I am here.", now - 50)] } });
     return true;
   } });
+  // When the event stream opens, the app drops its kept chats and reads them again. A stream that opened after the
+  // check below left the reload without a copy (lina#3236), so here it stays closed.
+  await page.routeWebSocket((url) => url.pathname === EVENTS_PATH, () => {});
   await page.goto("/app/#/talk/ag-1");
   await expect(page.getByTestId("talk-reply")).toBeVisible();
   await expect.poll(() => page.evaluate(() => Object.keys(localStorage).some((key) => key.endsWith(":talks")))).toBe(true);
