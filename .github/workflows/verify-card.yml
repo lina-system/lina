@@ -17,9 +17,9 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    uses: thisisjun786/design-map/.github/workflows/reusable-verify-card.yml@2a935767973ed2a197b73e2ef9b2da1b78d09f30 # untagged
+    uses: thisisjun786/daedalus/.github/workflows/reusable-verify-card.yml@a53b482198151862e3d1a85e49e1d1366e2e7b6a # v0.2.0
     with:
-      design_map_ref: 2a935767973ed2a197b73e2ef9b2da1b78d09f30
+      design_map_ref: a53b482198151862e3d1a85e49e1d1366e2e7b6a
       design_map_check: true
       check_doc: true
       post_pr_comment: true

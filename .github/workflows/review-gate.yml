@@ -17,9 +17,9 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-    uses: thisisjun786/design-map/.github/workflows/reusable-review-gate.yml@2a935767973ed2a197b73e2ef9b2da1b78d09f30 # untagged
+    uses: thisisjun786/daedalus/.github/workflows/reusable-review-gate.yml@a53b482198151862e3d1a85e49e1d1366e2e7b6a # v0.2.0
     with:
-      design_map_ref: 2a935767973ed2a197b73e2ef9b2da1b78d09f30
+      design_map_ref: a53b482198151862e3d1a85e49e1d1366e2e7b6a
       skip_label: skip-review-gate
       timeout_seconds: 600
       poll_interval_seconds: 15

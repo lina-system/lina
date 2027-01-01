@@ -17,7 +17,7 @@ jobs:
     name: Lint Workflows
     permissions:
       contents: read
-    uses: thisisjun786/design-map/.github/workflows/reusable-lint-workflows.yml@2a935767973ed2a197b73e2ef9b2da1b78d09f30 # untagged
+    uses: thisisjun786/daedalus/.github/workflows/reusable-lint-workflows.yml@a53b482198151862e3d1a85e49e1d1366e2e7b6a # v0.2.0
     with:
       run_zizmor: true
       zizmor_min_severity: medium

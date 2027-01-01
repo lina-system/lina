@@ -88,10 +88,10 @@ jobs:
           node-version: "24"
       - name: Design map integrity and generated doc sync
         run: |
-          git init "$RUNNER_TEMP/design-map"
-          git -C "$RUNNER_TEMP/design-map" fetch --depth 1 https://github.com/thisisjun786/design-map.git 2a935767973ed2a197b73e2ef9b2da1b78d09f30
-          git -C "$RUNNER_TEMP/design-map" checkout --detach FETCH_HEAD
-          node "$RUNNER_TEMP/design-map/bin/design-map.mjs" check --dir . --check-doc
+          git init "$RUNNER_TEMP/daedalus"
+          git -C "$RUNNER_TEMP/daedalus" fetch --depth 1 https://github.com/thisisjun786/daedalus.git a53b482198151862e3d1a85e49e1d1366e2e7b6a
+          git -C "$RUNNER_TEMP/daedalus" checkout --detach FETCH_HEAD
+          node "$RUNNER_TEMP/daedalus/bin/daedalus.mjs" check --dir . --check-doc
 
       - name: Check the canonical web app design
         run: |

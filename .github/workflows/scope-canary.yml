@@ -61,9 +61,9 @@ jobs:
       actions: read
       issues: write
       pull-requests: write
-    uses: thisisjun786/design-map/.github/workflows/reusable-scope-canary.yml@2a935767973ed2a197b73e2ef9b2da1b78d09f30 # untagged
+    uses: thisisjun786/daedalus/.github/workflows/reusable-scope-canary.yml@a53b482198151862e3d1a85e49e1d1366e2e7b6a # v0.2.0
     with:
-      design_map_ref: 2a935767973ed2a197b73e2ef9b2da1b78d09f30
+      design_map_ref: a53b482198151862e3d1a85e49e1d1366e2e7b6a
       failed_run_id: ${{ needs.detect.outputs.run_id }}
       failed_lane: ${{ matrix.lane }}
       classifier_cmd: 'EVENT_NAME=pull_request GITHUB_OUTPUT= python3 scripts/ci/classify_changes.py'
