@@ -20,14 +20,13 @@ _BASE = _AGENTS / "prompts" / "base"
 
 _ENTRIES = {
     "": {"product.yaml", "world.yaml", "README.md", "agents/", "texts/", "methods/"},
-    "texts": {"every-agent.md", "app-words.md"},
+    "texts": {"every-agent.md"},
     "methods": {"skills/", "kits/", "scenarios/"},
 }
 # Field: (required, type).
 _TOP = {"format": (True, str), "name": (True, str), "made_for": (True, str), "features": (False, list)}
 _AGENT = {"name": (True, str), "specialty": (False, str), "voice": (False, str), "model": (False, str),
-          "effort": (False, str), "timezone": (False, str), "color": (False, str), "domains": (False, list)}
-_DOMAIN = {"area": (True, str), "label": (True, str), "keywords": (False, list), "default": (False, bool)}
+          "effort": (False, str), "color": (False, str)}
 _WORLD = {"setting": (True, str), "places": (False, list)}
 
 # Psyche puts these rules in place of `{{shared}}` for every product (its `crates/behavior/shared.md`).
@@ -79,7 +78,6 @@ def faults(folder: Path) -> list[str]:
         found += [f"product.yaml: unknown feature {f}" for f in product.get("features", []) if f not in ("feelings", "world")]
     if (folder / "world.yaml").exists():
         read("world.yaml", _WORLD)
-    defaults: set[str] = set()
     for path in sorted((folder / "agents").glob("*")):
         file = f"agents/{path.name}"
         if not re.fullmatch(r"[a-z0-9_-]+\.yaml", path.name):
@@ -88,24 +86,10 @@ def faults(folder: Path) -> list[str]:
         agent = read(file, _AGENT)
         if "color" in agent and not re.fullmatch(r"#[0-9a-fA-F]{6}", agent["color"]):
             found.append(f"{file}: color is not # and six hexadecimal digits")
-        areas: set[str] = set()
-        for domain in agent.get("domains", []):
-            if wrong := _fields(file, domain, _DOMAIN):
-                found += wrong
-                continue
-            area = domain["area"].strip().lower()
-            if area in areas or (domain.get("default") and area in defaults):
-                found.append(f"{file}: the area {area} is taken")
-            areas.add(area)
-            if domain.get("default"):
-                defaults.add(area)
     for name in sorted(_ENTRIES["texts"]):
         path = folder / "texts" / name
         if path.exists() and not path.read_text(encoding="utf-8").strip():
             found.append(f"texts/{name}: empty")
-    words = folder / "texts" / "app-words.md"
-    if words.exists() and "\n" in words.read_text(encoding="utf-8").strip():
-        found.append("texts/app-words.md: more than one line")
     return found
 
 
@@ -127,11 +111,12 @@ def test_psyche_can_read_the_definition_of_lina():
     ("agents/lina.yaml", "name: LINA\nvoice:\n"),
     ("agents/lina.yaml", "name: LINA\nvoice: ' '\n"),
     ("agents/lina.yaml", "name: LINA\ncolor: blue\n"),
-    ("agents/second.yaml", "name: Second\ndomains: [{area: Work, label: A}, {area: work, label: B}]\n"),
+    ("agents/lina.yaml", "name: LINA\ntimezone: Asia/Seoul\n"),
+    ("agents/lina.yaml", "name: LINA\ndomains: [{area: work, label: Work}]\n"),
     ("product.yaml", "format: unstable-1\nname: LINA\n"),
     ("product.yaml", "format: unstable-1\nname: LINA\nmade_for: 0.1.0\nfeatures: [permit]\n"),
     ("world.yaml", "setting: ''\n"),
-    ("texts/app-words.md", "one\ntwo\n"),
+    ("texts/app-words.md", "one\n"),
     ("texts/every-agent.md", "\n"),
 ])
 def test_a_folder_psyche_would_refuse_is_a_fault(tmp_path, file, text):
@@ -149,8 +134,3 @@ def test_every_agent_gets_the_base_prompts_with_psyches_shared_rules_in_their_pl
         "Make the same change in agents/prompts/base/ and agents/product/texts/every-agent.md. "
         "A rule that Psyche supplies for {{shared}} changes in Psyche first."
     )
-
-
-def test_the_words_of_the_app_are_the_ones_the_base_prompt_names():
-    words = (_PRODUCT / "texts" / "app-words.md").read_text(encoding="utf-8").strip()
-    assert f"such as {words}, never your own." in _base()

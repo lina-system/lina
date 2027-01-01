@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
-//! A `psyche-worker` for tests, which `site.rs` compiles. The real one only reads public addresses,
+//! A `psyche-worker` for tests, which `site.rs` compiles. No real site has the names of the tests,
 //! so this one reads `https://<name>/<path>` from the test's web site. Every other tool goes to
 //! the real worker. It is no shell script, because macOS hides the environment of its own shell
 //! and Psyche then cannot tell whether a process is the one it started.

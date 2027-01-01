@@ -11,7 +11,6 @@ agents/
     agents/lina.yaml        one file for each agent, <id>.yaml
     world.yaml              the setting of World, which is off in 0.0.1
     texts/every-agent.md    instructions for every agent
-    texts/app-words.md      the names LINA shows the person, as one line
   prompts/
     base/                   the three base texts
     workers/                lead rules, result format, `research` and `browser` roles
@@ -19,7 +18,7 @@ agents/
 
 ## Product definition
 
-- `product/` follows the form of [Psyche's `crates/contract`](https://github.com/thisisjun786/psyche/blob/c2360f0934649bce776d733fa9e3d306e0773100/crates/contract/README.md). Its reader refuses the whole folder when it finds a file or field it does not know, so keep notes, prompts and drafts outside.
+- `product/` follows the form of [Psyche's `crates/contract`](https://github.com/thisisjun786/psyche/blob/c3dad4633b65b65d0e909e867f1eec9bd0a81bc3/crates/contract/README.md). Its reader refuses the whole folder when it finds a file or field it does not know, so keep notes, prompts and drafts outside.
 - `made_for` is the Psyche version that [`lina-psyche-bridge`](../crates/lina-psyche-bridge/Cargo.toml) pins. Change both in one pull request.
 - `lina_psyche_bridge::read_product` reads the folder with Psyche's own reader and adds the schemas of the seven domains, so `product.yaml` declares none. `lina-core up` reads it at each start.
 - `features` leaves `world` out until World is ready in Psyche ([decision](../.design-map/decisions.json)). `world.yaml` stays for that day.

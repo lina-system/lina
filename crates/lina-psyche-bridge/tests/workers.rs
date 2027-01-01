@@ -13,7 +13,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use lina_contract::backend::*;
-use lina_psyche_bridge::{Workers, worker};
+use lina_psyche_bridge::{PSYCHE_VERSION, Workers, worker};
 use psyche_system::phoebe::Refusal;
 use psyche_system::phoebe::http::HttpLink;
 use psyche_system::phoebe::key::{Secret, Token};
@@ -153,6 +153,11 @@ impl Machine {
     }
 
     fn poll(&self, held: &[&Offer]) -> Orders {
+        self.poll_as(Some(PSYCHE_VERSION), held)
+    }
+
+    /// As a worker of this version of Psyche. One from before the versions names none.
+    fn poll_as(&self, version: Option<&str>, held: &[&Offer]) -> Orders {
         let held = held.iter().map(|offer| Held {
             job: offer.job.clone(),
             epoch: offer.epoch,
@@ -160,6 +165,7 @@ impl Machine {
         });
         let held: Vec<_> = held.collect();
         let poll = Poll {
+            version: version.map(str::to_owned),
             room: 1 - held.len(),
             held,
             wait: 0,
@@ -387,6 +393,7 @@ fn only_an_invited_machine_gets_in_and_only_to_work_for_its_tool() {
 
     // Another key than the one that it joined with.
     let poll = || Poll {
+        version: Some(PSYCHE_VERSION.into()),
         held: vec![],
         room: 1,
         wait: 0,
@@ -408,6 +415,23 @@ fn only_an_invited_machine_gets_in_and_only_to_work_for_its_tool() {
     let offer = photos.take();
     assert_eq!(offer.payload["tool"], "photos");
     assert_eq!(songs.poll(&[]).offers, []);
+}
+
+#[test]
+fn a_worker_of_another_version_gets_no_work_until_it_is_brought_up_to_date() {
+    let folder = tempfile::tempdir().unwrap();
+    let hub = Hub::open(folder.path(), "127.0.0.1:0", LONG);
+    let (machine, other) = (Machine::join(&hub, "demo"), Machine::join(&hub, "songs"));
+    let wanted = order("demo", "the garden");
+    hub.workers
+        .keep(vec![wanted.clone(), order("songs", "a tune")]);
+    // The hub got its orders in this sequence, so the first one waits by now.
+    other.take();
+    for version in [None, Some("0.0.0"), Some("no version")] {
+        assert_eq!(machine.poll_as(version, &[]).offers, [], "{version:?}");
+    }
+    machine.finish(&machine.take(), "roses");
+    assert!(hub.end(&wanted).finished);
 }
 
 #[test]

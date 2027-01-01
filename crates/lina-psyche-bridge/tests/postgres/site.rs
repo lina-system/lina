@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
-//! A web site on this computer, and a `psyche-worker` that reads it. The real worker only reads
-//! public addresses, so this one serves `https://<name>/<path>` from the site and leaves every
+//! A web site on this computer, and a `psyche-worker` that reads it. No real site has
+//! the names of the tests, so this one serves `https://<name>/<path>` from the site and leaves every
 //! other tool to the real one, if there is one. The tests of `lina-core` use both too.
 
 use std::collections::HashMap;
@@ -52,7 +52,7 @@ impl Site {
         Self { url, visits }
     }
 
-    /// `place` is the address without `https://`.
+    /// `place` is the address without its scheme.
     pub fn page(&self, place: &str, page: Page) {
         self.visits().pages.insert(format!("/{place}"), page);
     }

@@ -84,8 +84,9 @@ order, and `up` then exits with success. SIGHUP does so under `nohup` too. `up` 
 ### Research on the web
 
 When an answer needs facts from the web, the agent gives the question to a worker. It can only use `web_search` and
-`web_fetch`, and LINA refuses any other kind of worker, also one that would only read files. The worker reads public
-`https` pages and nothing on your own network. It never asks you to open a site that refuses it. It goes on with what it can reach.
+`web_fetch`, and LINA refuses any other kind of worker, also one that would only read files. The worker reads `https` and
+`http` pages that this computer can reach, also on it and in your own network, such as a development server. It never asks you to open a
+site that refuses it. It goes on with what it can reach.
 
 - The reply ends with the pages that were read, and once with what could not be reached and why. LINA takes both from the
   record of the worker's calls, not from what the worker says.
@@ -222,7 +223,7 @@ A plugin that runs when the core is killed with SIGKILL is not ended with it.
 ## Workers
 
 A worker is a machine, this one or another, that runs one program of yours for the core. The list of workers and their work is kept by
-[Phoebe](https://github.com/thisisjun786/psyche/tree/c2360f0934649bce776d733fa9e3d306e0773100/crates/fleet) of Psyche, in the database of the core.
+[Phoebe](https://github.com/thisisjun786/psyche/tree/c3dad4633b65b65d0e909e867f1eec9bd0a81bc3/crates/fleet) of Psyche, in the database of the core.
 
 Each start with `[workers]` writes one invitation for each tool to the data folder, such as `worker.research.invitation`. It lets one machine join. Bring that file to the
 machine and run there:
@@ -239,6 +240,7 @@ The membership stays in `~/.lina/worker` or in the `--folder` of both commands.
   core never says which program runs. Of the environment it sees only `PSYCHE_FLEET_RUN`, with which the worker finds it again. It runs as
   your user and without a sandbox.
 - **One piece of work at a time.** A worker only gets work for the tool of its invitation. For two tools, join twice with two folders.
+- **The same version of Psyche.** A worker of another version stays joined and gets no new work until you update its `lina-core`.
 - **A worker that is silent** for 90 seconds loses its work, and another one gets it. What the first one still reports counts no more.
 - **A worker that was killed** in the middle of the work reports that it was cut off. The work is not repeated, because nobody knows what it
   already did. The goal then waits for you. So it does when the program fails or when five tries did not finish it.
@@ -269,5 +271,5 @@ LINA_TEST_PROGRAMS=/usr/lib/postgresql/18 \
   cargo test --manifest-path crates/Cargo.toml -p lina-core --features postgres-tests --test real
 ```
 
-[Five scenes](tests/real/scenes.rs) among them play a day with LINA in Telegram. The worker of Psyche refuses pages on this computer,
-so a program of the test reads those. `--features web-tests` adds a test in which the real worker reads `https://example.com/`.
+[Five scenes](tests/real/scenes.rs) among them play a day with LINA in Telegram. The worker of Psyche reads a page on this computer, and a
+program of the test reads the ones with invented names. `--features web-tests` adds a test in which the real worker reads `https://example.com/`.
