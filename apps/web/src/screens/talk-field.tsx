@@ -7,7 +7,7 @@ import {
   type Attached, hasAttached, type Mention, mentionAt, AddGlyph, readFiles, type Reference, ReferenceList, AttachedRow,
   useReferenceEntries, withoutMention, withPasted, withFiles, withReference,
 } from "./talk-attach";
-import { type QuoteControl, QuoteSlot } from "./talk-quote";
+import { type QuoteControl, QuoteSlot, type Selection } from "./talk-quote";
 import { useAskedFocus } from "../ui/ask-focus";
 import { useApp } from "../ui/parts";
 
@@ -31,10 +31,9 @@ const pastedFiles = (transfer: DataTransfer | null): File[] => {
   return Array.from(transfer.items ?? []).flatMap((item) => (item.kind === "file" ? [item.getAsFile()].filter((file): file is File => file !== null) : []));
 };
 
-type SelectionRange = { start: number; end: number };
 const textareaText = (text: string) => text.replace(/\r\n?/g, "\n");
 
-function pastedSlice(text: string, area: HTMLTextAreaElement, range: SelectionRange | null): string {
+function pastedSlice(text: string, area: HTMLTextAreaElement, range: Selection | null): string {
   const end = area.selectionStart, oldEnd = text.length - (area.value.length - end);
   if (range) {
     const suffix = text.slice(range.end), limit = area.value.length - suffix.length;
@@ -49,7 +48,7 @@ function pastedSlice(text: string, area: HTMLTextAreaElement, range: SelectionRa
 
 interface FieldProps {
   readonly agent: string; readonly className?: string; readonly text: string; readonly onText: (value: string) => void; readonly onEnter: () => void;
-  readonly attached: Attached; readonly onAttached: (next: Attached) => void; readonly onRefuse: (line: string) => void;
+  readonly attached: Attached; readonly onAttached: (change: (was: Attached) => Attached) => void; readonly onRefuse: (line: string) => void;
   readonly posting: boolean; readonly streaming: boolean; readonly open: boolean; readonly afterThis: boolean;
   readonly onAfterThis: () => void; readonly onSend: () => void; readonly onStop: () => void; readonly quote?: QuoteControl; readonly children?: ComponentChildren;
   readonly goalPicker?: ComponentChildren;
@@ -59,28 +58,31 @@ interface FieldProps {
   readonly reading: number;
   readonly onReading: (change: 1 | -1) => void;
   readonly card?: string;
+  /** Names the draft in the field: when another takes its place, the field takes that one's cursor. */
+  readonly layer?: number;
+  readonly selection?: Selection;
+  /** `text` is what the field held then. A press that changes the draft is told before the field shows the new one. */
+  readonly onSelection: (selection: Selection, text: string) => void;
+  /** Called when a read begins. What it returns puts the files in the draft they were chosen for, whatever is in the field by then. */
+  readonly onFiles: () => (change: (was: Attached) => Attached) => void;
+  /** What a message answers or quotes. A send that waits for a file does not go out to another one. */
+  readonly about?: string;
 }
 
-export function TalkField({ agent, className, text, onText, onEnter, attached, onAttached, onRefuse, posting, streaming, open, afterThis, onAfterThis, onSend, onStop, quote, children, card, goalPicker, placeholder, goal, reading, onReading }: FieldProps) {
+export function TalkField({ agent, className, text, onText, onEnter, attached, onAttached, onRefuse, posting, streaming, open, afterThis, onAfterThis, onSend, onStop, quote, children, card, goalPicker, placeholder, goal, reading, onReading, layer = 0, selection: kept, onSelection, onFiles, about }: FieldProps) {
   const { store } = useApp();
   const form = useRef<HTMLDivElement>(null), picker = useRef<HTMLInputElement>(null), focusField = () => form.current?.querySelector("textarea")?.focus();
   useAskedFocus(focusField);
   const [caret, setCaret] = useState(0), [picked, setPicked] = useState<{ readonly list: string; readonly at: number }>({ list: "", at: 0 }), [dismissed, setDismissed] = useState<string | null>(null), [dropping, setDropping] = useState(false);
-  // Files are read one choice at a time, so what is attached is read from here and not from a render that has gone by.
-  const current = useRef(attached);
-  current.current = attached;
   const clipboard = useRef<string | null>(null);
-  const selection = useRef<SelectionRange | null>(null);
+  const selection = useRef<Selection | null>(null);
   const rememberSelection = (event: Event) => {
     const area = event.target;
     if (area instanceof HTMLTextAreaElement) {
       selection.current = area.selectionStart === area.selectionEnd ? null : { start: area.selectionStart, end: area.selectionEnd };
     }
   };
-  const attachText = (pasted: string) => {
-    current.current = withPasted(current.current, pasted, "clipboard");
-    onAttached(current.current);
-  };
+  const attachText = (pasted: string) => onAttached((was) => withPasted(was, pasted, "clipboard"));
   const caretTo = useRef<number | null>(null);
   const mention: Mention | null = mentionAt(text, caret), entries = useReferenceEntries(agent, mention?.query ?? null);
   // The highlighted entry starts at the first whenever the word or what is offered for it changes.
@@ -91,6 +93,17 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
   const again = openedAgain();
   // Desktop opens ready for typing. Paint focus once the owner interacts or returns to the field.
   const showFocus = () => form.current?.removeAttribute("data-autofocus");
+  useLayoutEffect(() => {
+    const area = form.current?.querySelector("textarea");
+    if (!area || !kept || (area.selectionStart === kept.start && area.selectionEnd === kept.end)) return;
+    area.setSelectionRange(kept.start, kept.end);
+    setCaret(kept.start);
+  }, [layer]);
+  // The browser tells a selection a frame late, so one made right before the field goes is read from the field itself.
+  useLayoutEffect(() => {
+    const area = form.current?.querySelector("textarea");
+    return () => { if (area) onSelection({ start: area.selectionStart, end: area.selectionEnd }, area.value); };
+  }, []);
   useEffect(() => {
     if (form.current && !coarsePointer() && focusFree(form.current)) {
       focusField();
@@ -112,7 +125,7 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
   // A send asked for while a file is still being read waits for it, so the message never goes out without a
   // file the person already gave it. It goes out from the render that holds the file.
   const sendWhenRead = useRef(false);
-  useLayoutEffect(() => { sendWhenRead.current = false; }, [agent, goal]);
+  useLayoutEffect(() => { sendWhenRead.current = false; }, [agent, goal, layer, about]);
   const sendOnce = (send: () => void) => {
     if (reading > 0) sendWhenRead.current = !posting;
     else send();
@@ -123,16 +136,20 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
     onSend();
   }, [reading]);
   const take = async (files: readonly File[]) => {
+    const put = onFiles();
     onReading(1);
     try {
       const read = await readFiles(files, store.source.talkFileLimit);
-      const next = withFiles(current.current, read);
-      current.current = next.attached;
-      onAttached(next.attached);
-      if (next.refused.length) {
+      let refused: readonly string[] = [];
+      put((was) => {
+        const next = withFiles(was, read);
+        refused = next.refused;
+        return next.attached;
+      });
+      if (refused.length) {
         // A send that waited for this file does not go out without it.
         sendWhenRead.current = false;
-        onRefuse(next.refused.join(SEP));
+        onRefuse(refused.join(SEP));
       }
     } finally {
       onReading(-1);
@@ -142,10 +159,9 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
     if (!mention) return;
     const rest = withoutMention(text, mention);
     caretTo.current = rest.caret;
-    current.current = withReference(current.current, reference);
-    onAttached(current.current); onText(rest.text); focusField();
+    onAttached((was) => withReference(was, reference)); onText(rest.text); focusField();
   };
-  const readCaret = () => { const area = form.current?.querySelector("textarea"); if (area) setCaret(area.selectionStart); };
+  const readCaret = () => { const area = form.current?.querySelector("textarea"); if (area) { setCaret(area.selectionStart); onSelection({ start: area.selectionStart, end: area.selectionEnd }, area.value); } };
   const keys = (event: KeyboardEvent) => {
     if (!listed || isImeEvent(event) || event.shiftKey) return;
     const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
@@ -160,7 +176,7 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
     <div ref={form} class={`comment-form talk-form${className ? ` ${className}` : ""}${dropping ? " is-dropping" : ""}`}
       onPointerDown={showFocus} onFocusOut={showFocus} onKeyDown={showFocus}
       onKeyDownCapture={keys} onKeyUp={readCaret} onClick={readCaret} onInput={readCaret} onCompositionEnd={readCaret}
-      onSelectCapture={rememberSelection} onBeforeInputCapture={rememberSelection}
+      onSelect={readCaret} onSelectCapture={rememberSelection} onBeforeInputCapture={rememberSelection}
       onPaste={(event) => {
         const files = pastedFiles(event.clipboardData);
         if (files.length) {
@@ -196,7 +212,7 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
       onDragLeave={(event) => { if (!form.current?.contains(event.relatedTarget as Node | null)) setDropping(false); }}
       onDrop={(event) => { if (!hasFiles(event.dataTransfer)) return; event.preventDefault(); setDropping(false); void take(Array.from(event.dataTransfer?.files ?? [])); }}>
       {children}
-      <AttachedRow attached={attached} onChange={onAttached} />
+      <AttachedRow attached={attached} onChange={(next) => onAttached(() => next)} />
       <button type="button" class="talk-attach" aria-label={W.talkAttachFile} data-testid="talk-attach" onClick={() => picker.current?.click()}><AddGlyph /></button>
       {quote ? <QuoteSlot key={agent} agent={agent} control={quote} reading={reading > 0} onChosen={focusField} /> : null}
       <input ref={picker} type="file" multiple hidden tabIndex={-1} data-testid="talk-picker"

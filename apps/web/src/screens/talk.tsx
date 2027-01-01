@@ -19,7 +19,7 @@ import { href, linkClick, navigate, openedAgain, type MessageTarget } from "../r
 import { clock, clockAt } from "../../../client/src/time";
 import { type CardQuote, ItemCard, useCardItem, useCards } from "../ui/card";
 import { PanelIcon, TargetIcon } from "../ui/icons";
-import { AgentMark, agentName, ErrorLine, SeenCtx, useApp, useDismiss, useResize } from "../ui/parts";
+import { AgentMark, agentName, ErrorLine, SeenCtx, useApp, useResize } from "../ui/parts";
 import { useOpen, useSideNav } from "../ui/side-nav";
 import { MonitorCard } from "./agent-work";
 import { GoalSourcePicker } from "./goal-sources";
@@ -28,7 +28,7 @@ import { SEP, STATE_WORD, W } from "../../../client/src/words";
 import { DoingLine } from "./doing-line";
 import { type Attached, hasAttached, NO_ATTACHED, partsOf, SentAttachments, type Shown, shownOfHistory, shownOfSent } from "./talk-attach";
 import { TalkField, TalkSvg } from "./talk-field";
-import { afterRefusal, type Draft, EMPTY_DRAFT, type Quoted, type QuoteControl, type ReplyTo, restore, withQuote } from "./talk-quote";
+import { afterRefusal, attachAt, type Draft, EMPTY_DRAFT, layerOf, type Quoted, type QuoteControl, type ReplyTo, restore, usePickerDismiss, withQuote } from "./talk-quote";
 import { useStickToBottom } from "../kit/stick-to-bottom";
 import { Glass } from "../kit/glass";
 import { doingStep, keptStep, NOTE_TOOL, type StepView, ToolSteps, turnSteps, withStep } from "../kit/steps";
@@ -488,8 +488,8 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
     element.classList.remove("is-marked"); void element.offsetWidth; element.classList.add("is-marked");
   }, [mark, message, lines.length, markDrawn, again]);
   const jump = away ? <button type="button" class="talk-jump" data-testid="talk-jump" aria-label={W.toLatest(unseen)} onClick={toEnd}><TalkSvg d="M12 5v14M5 12l7 7 7-7" />{unseen ? <span class="talk-jump-count">{unseen}</span> : null}</button> : null;
-  const replyButton = ({ id, text, state }: ThreadLine) => onReply && id && text && (state === "kept" || state === "done") && (
-    <button type="button" class="talk-reply-button" onClick={() => onReply({ id, text: plainLine(referencesAsSummaries(text)) })}>
+  const replyButton = ({ id, text, state, agent: author }: ThreadLine) => onReply && id && text && (state === "kept" || state === "done") && (
+    <button type="button" class="talk-reply-button" onClick={() => onReply({ id, text: plainLine(referencesAsSummaries(text)), agent: author ?? agent ?? undefined })}>
       {W.talkReply}
     </button>
   );
@@ -528,7 +528,7 @@ export function Thread({ lines, historyPending, partial = false, layout, jumpSlo
                     {line.toGoal && line.outcome?.delivery && <GoalDelivery outcome={line.outcome} />}
                   </div>
                 ) : (
-                  <div key={line.key} class={`talk-turn is-agent${fresh(line) ? " is-arrived" : ""}`} data-testid="talk-reply" data-search-hit={message && line.id === message.id ? "" : undefined} aria-busy={line.state === "streaming" ? "true" : undefined}>
+                  <div key={line.key} class={`talk-turn is-agent${fresh(line) ? " is-arrived" : ""}`} data-testid="talk-reply" data-message={line.id} data-search-hit={message && line.id === message.id ? "" : undefined} aria-busy={line.state === "streaming" ? "true" : undefined}>
                     {line.label ? <KindLabel text={line.label} /> : null}
                     <AgentLine text={line.text} streaming={line.state === "streaming"} steps={line.steps} />
                     {index > 0 && replyButton(line)}
@@ -1016,6 +1016,10 @@ async function deliver(store: Store, agent: string, box: Outbox, turn: Sent, req
     box.turns.splice(box.turns.indexOf(turn), 1);
     if (box.revision === rowAt) keepLastLine(source, agent, held);
     if (question && result.code === "not_open") {
+      // The question is closed, so its words wait for a new choice: in an empty field, or on their own line beside a newer draft.
+      const { draft } = box;
+      if (draft.text || hasAttached(draft.attached) || draft.prior || draft.replyTo || box.readingPictures || talkTarget(store, agent)) { turn.state = "unsent"; box.turns.push(turn); }
+      else box.draft = { ...EMPTY_DRAFT, text: message, attached: turn.attached ?? NO_ATTACHED, needsTarget: true };
       box.window?.closed(question); box.window?.redraw(); box.window?.reread();
       store.ensure([["item", question]]);
       await store.invalidate([["items"], ["item", question]]);
@@ -1187,13 +1191,13 @@ export function pointAtGoal(store: Store, agent: string, goal: string | null): v
 }
 
 function GoalPicker({ agent, choose }: { agent: string; choose: (id: string) => void }) {
-  const { model } = useApp(), [open, setOpen] = useState(false), root = useRef<HTMLDivElement>(null);
+  const { model } = useApp(), [open, setOpen] = useState(false), root = useRef<HTMLDivElement>(null), opener = useRef<HTMLButtonElement>(null);
   const goals = currentGoals(model.agentGoals, agent);
-  useDismiss(open, () => setOpen(false), { ref: root, preventDefault: true });
+  usePickerDismiss(open, () => setOpen(false), opener, root);
   if (!goals.length) return null;
   return (
     <div ref={root} class="talk-goals">
-      <button type="button" class="talk-attach" aria-label={W.chooseGoal} title={W.chooseGoal} aria-expanded={open} data-testid="choose-goal" onClick={() => setOpen(!open)}><TargetIcon /></button>
+      <button ref={opener} type="button" class="talk-attach" aria-label={W.chooseGoal} title={W.chooseGoal} aria-expanded={open} data-testid="choose-goal" onClick={() => setOpen(!open)}><TargetIcon /></button>
       {open && <ul class="talk-mention" aria-label={W.chooseGoal} data-testid="goal-options">
         {goals.map(({ id, title }) => <li key={id}><button type="button" class="one-line" onClick={() => choose(id)}>{title}</button></li>)}
       </ul>}
@@ -1201,17 +1205,39 @@ function GoalPicker({ agent, choose }: { agent: string; choose: (id: string) => 
   );
 }
 
-function TargetLine({ agent, target }: { agent: string; target: TalkTarget }) {
+function TargetLine({ agent, target, onClear }: { agent: string; target: TalkTarget; onClear: () => void }) {
   const { store } = useApp(), name = goalName(store.listed().find((row) => row.id === target.id) ?? store.get("item", target.id));
   return (
     <p class="talk-target" data-testid="talk-target">
       <span class="talk-target-label">{W.sendTo}</span>
       <span class="talk-target-name one-line">{name}</span>
       <GoalSourcePicker agent={agent} target={target} />
-      <button type="button" class="talk-target-clear" aria-label={W.clearTalkTarget} onClick={() => setTalkTarget(store, agent, null)}><TalkSvg d="M6 6l12 12M18 6L6 18" /></button>
+      <button type="button" class="talk-target-clear" aria-label={W.clearTalkTarget} onClick={onClear}><TalkSvg d="M6 6l12 12M18 6L6 18" /></button>
     </p>
   );
 }
+
+/** The message a reply answers: who wrote it, its words, and the way back to it in the thread. */
+function ReplyLine({ agent, replyTo, onCancel }: { agent: string; replyTo: ReplyTo; onCancel: () => void }) {
+  const { model } = useApp(), author = agentName(model, replyTo.agent ?? agent);
+  const show = () => {
+    const original = [...document.querySelectorAll<HTMLElement>(".agent-talk [data-message]")].find((each) => each.dataset.message === replyTo.id);
+    if (!original) return;
+    original.tabIndex = -1;
+    original.focus({ preventScroll: true });
+    original.scrollIntoView?.({ block: "center" });
+  };
+  return (
+    <p class="talk-target" role="status" data-testid="talk-reply-to">
+      <span class="talk-target-label">{W.talkReply}{author ? `${SEP}${author}` : null}</span>
+      <button type="button" class="talk-target-name one-line" title={W.replyOriginal} aria-label={`${replyTo.text}${SEP}${W.replyOriginal}`} onClick={show}>{replyTo.text}</button>
+      <button type="button" class="talk-target-clear" aria-label={W.cancelReply} onClick={onCancel}><TalkSvg d="M6 6l12 12M18 6L6 18" /></button>
+    </p>
+  );
+}
+
+// The core lists no more saved pages than this, so one missing from a full list may still be there (`TalkSources`).
+const SOURCES_LISTED = 12;
 
 export function hasMessage(history: AgentTalkHistory, agent: string, message: MessageTarget) {
   return history.agent === agent && history.session_id === message.session && history.messages.some((m) => m.id === message.id);
@@ -1238,28 +1264,47 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
     const question = item?.kind === "todo" && item.agent === agent && item.todo.clarification && !item.todo.approval && openTodos([item]).length ? card : undefined;
     return { ...draft, text, question };
   });
-  const setAttached = (attached: Attached) => edit((draft) => ({ ...draft, attached }));
+  const setAttached = (change: (was: Attached) => Attached) => edit((draft) => ({ ...draft, attached: change(draft.attached) }));
   // A message to one goal (lina#793): kept in the agent's outbox until the history holds it, so a send that did not
   // reach the core keeps its line and its resend when the chat is left and opened again. Its reply stays in the goal.
   const target = useTalkTarget(store, agent), goalBox = outbox(store.source, agent);
   const redrawGoals = () => { redraw((c) => c + 1); outbox(store.source, agent).window?.redraw(); };
   const destination = target && goalStatus(store, agent, target.id);
-  const needsTarget = destination === "gone" || box.draft.needsTarget;
+  const needsTarget = destination === "gone" || box.draft.needsTarget, hadTarget = useRef(false);
+  // A draft left behind keeps its goal. Back in the chat nothing goes out until the goals were read again.
+  const [checking, setChecking] = useState(() => target !== null);
+  useEffect(() => {
+    if (!checking) return;
+    let live = true;
+    void store.invalidate([["items"]]).finally(() => { if (live) setChecking(false); });
+    return () => { live = false; };
+  }, [store]);
   useLayoutEffect(() => () => {
-    if (talkTarget(store, agent) && (box.readingPictures || box.draft.text || hasAttached(box.draft.attached))) {
-      box.draft = { ...box.draft, needsTarget: true };
-    }
-    setTalkTarget(store, agent, null);
+    const left = talkTarget(store, agent);
+    if (left && !left.source && !box.readingPictures && !box.draft.text && !hasAttached(box.draft.attached)) setTalkTarget(store, agent, null);
+  }, [agent, store]);
+  // A saved page may have been withdrawn while its question waited.
+  useEffect(() => {
+    const waiting = box.draft.quote;
+    if (!waiting || waiting.gone) return;
+    const abort = new AbortController(), { reference } = waiting.source;
+    void store.source.talkSources(agent, abort.signal).then((result) => {
+      if (abort.signal.aborted || result.kind !== "data" || result.data.length >= SOURCES_LISTED || result.data.some((each) => each.reference === reference)) return;
+      edit((draft) => draft.prior && draft.quote?.source.reference === reference ? { ...draft, quote: { ...draft.quote, gone: true } } : draft);
+    });
+    return () => abort.abort();
   }, [agent, store]);
   useLayoutEffect(() => {
     if (destination !== "gone" || talkTarget(store, agent) !== target) return;
     edit(draft => ({ ...draft, needsTarget: true }));
     setTalkTarget(store, agent, null);
   }, [destination, target]);
+  // The button pressed goes away with what it took back, so the focus goes to the words.
+  const focusField = () => window.setTimeout(() => document.querySelector<HTMLTextAreaElement>(".agent-talk-form textarea")?.focus());
   const quoteGoal = (goal: string) => {
     if (goalStatus(store, agent, goal) !== "open") return;
     pointAtGoal(store, agent, target?.id === goal ? null : goal);
-    window.setTimeout(() => document.querySelector<HTMLTextAreaElement>(".agent-talk-form textarea")?.focus());
+    focusField();
   };
   useEffect(() => { if (loaded && !suspended) drew(agent); }, [loaded, agent, drew, suspended]);
   const pacing = useRef<{ agent: string; atOpen: ReadonlySet<string>; paced: Paced; queue: readonly Arrival[] } | null>(null), heldByPace = useRef(false);
@@ -1418,7 +1463,7 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
     return deliverToGoal(sent);
   };
   const send = () => {
-    if (box.draft.needsTarget || target !== talkTarget(store, agent) || (target && goalStatus(store, agent, target.id) !== "open")) return;
+    if (checking || box.draft.needsTarget || target !== talkTarget(store, agent) || (target && goalStatus(store, agent, target.id) !== "open")) return;
     if (target) return sendToGoal(target);
     const question = box.draft.question, message = text.trim(), sentAttached = attached, queue = afterThis, boxNow = outbox(store.source, agent);
     if ((quoted ? !message || quoted.gone : !message && !hasAttached(sentAttached)) || boxNow.turns.some((t) => t.state === "sending")) return;
@@ -1448,8 +1493,8 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
   const quote: QuoteControl = {
     chosen: quoted, name, hasPrior: !!prior && (!!priorTarget || !!prior.text || !!prior.quote || hasAttached(prior.attached)),
     onChoose: (source) => { setError(null); edit((draft) => withQuote(draft, source)); },
-    onRemove: () => { setError(null); edit((draft) => ({ ...draft, quote: null })); },
-    onCancel: () => { setError(null); restoreDraft(); },
+    onRemove: () => { setError(null); edit((draft) => ({ ...draft, quote: null })); focusField(); },
+    onCancel: () => { setError(null); restoreDraft(); focusField(); },
   };
   const ownDraft = drawsOwnDraft(box.turns), kept = (lines ?? copyLines ?? []).filter((l) => !(ownDraft && l.draft));
   const all = withTurns(kept, box.applied, box.turns, stillPacing).lines.filter((l) => l.asked || l.mine || l.text || l.state === "streaming" || l.ref || l.draft || l.steps?.length || l.pace?.ready === false);
@@ -1470,23 +1515,23 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
   const loading = (lines === null && !shown.length) || (message && checked !== message);
   const failed = historyError && (message || !shown.length);
   const layout = !loading && !failed && shown.length ? threadLayout(shown, store, clockNow) : null;
+  if (target) hadTarget.current = true;
+  // Said to a screen reader when a goal is chosen, and when the field writes to the agent again.
+  const addressed = needsTarget || replyTo ? "" : target ? `${W.sendTo}${SEP}${goalName(store.listed().find((row) => row.id === target.id) ?? store.get("item", target.id))}` : hadTarget.current ? W.talkFieldTo(name) : "";
   const composer = (
     <TalkField agent={agent} goal={destination === "open" ? target?.id : undefined} reading={box.readingPictures} placeholder={name ? W.talkFieldTo(name) : undefined}
       onReading={change => { box.readingPictures += change; box.window?.redraw(); }}
-      className={wide ? "agent-talk-form" : "agent-talk-form glass"} text={text} onText={setText} onEnter={() => void send()} attached={attached} onAttached={setAttached} onRefuse={setError} posting={posting || !!needsTarget || destination === "unknown"} streaming={streaming} open={posting || streaming || queued || !!waiting} afterThis={afterThis} onAfterThis={() => edit((was) => ({ ...was, afterThis: !was.afterThis }))} quote={target || replyTo ? undefined : quote} onSend={() => void send()} onStop={stop} card={card} goalPicker={!target && !replyTo && !quoted && !prior && !box.draft.question ? <GoalPicker key={agent} agent={agent} choose={quoteGoal} /> : null}>
+      className={wide ? "agent-talk-form" : "agent-talk-form glass"} text={text} onText={setText} onEnter={() => void send()} attached={attached} onAttached={setAttached} layer={layerOf(box.draft)} about={replyTo?.id ?? quoted?.source.reference} selection={box.draft.selection}
+      onSelection={(selection, shown) => { if (shown && box.draft.text === shown) box.draft = { ...box.draft, selection }; }}
+      onFiles={() => { const layer = layerOf(box.draft); return (change) => edit((draft) => attachAt(draft, layer, change)); }} onRefuse={setError} posting={posting || !!needsTarget || destination === "unknown" || checking} streaming={streaming} open={posting || streaming || queued || !!waiting} afterThis={afterThis} onAfterThis={() => edit((was) => ({ ...was, afterThis: !was.afterThis }))} quote={target || replyTo ? undefined : quote} onSend={() => void send()} onStop={stop} card={card} goalPicker={!target && !replyTo && !quoted && !prior && !box.draft.question ? <GoalPicker key={agent} agent={agent} choose={quoteGoal} /> : null}>
       {needsTarget ? <p class="talk-target">
         <span class="talk-target-label" role="status">{W.chooseDestination}</span>
         <button type="button" class="text-button" onClick={() => {
           setTalkTarget(store, agent, null);
           edit(draft => ({ ...draft, needsTarget: false }));
+          focusField();
         }}>{W.chooseOrdinaryChat}</button>
-      </p> : target ? <TargetLine agent={agent} target={target} /> : replyTo ? (
-        <p class="talk-target" role="status">
-          <span class="talk-target-label">{W.talkReply}</span>
-          <span class="talk-target-name one-line">{replyTo.text}</span>
-          <button type="button" class="talk-target-clear" aria-label={W.cancelReply} onClick={() => edit(draft => ({ ...draft, replyTo: undefined }))}><TalkSvg d="M6 6l12 12M18 6L6 18" /></button>
-        </p>
-      ) : showsCopy ? null : <DoingLine agent={agent} turn={streaming ? doingWord(box.turns) : posting ? W.sendWhyBusy : null} />}
+      </p> : target ? <TargetLine agent={agent} target={target} onClear={() => { setTalkTarget(store, agent, null); focusField(); }} /> : replyTo ? <ReplyLine agent={agent} replyTo={replyTo} onCancel={() => { edit(draft => ({ ...draft, replyTo: undefined })); focusField(); }} /> : showsCopy ? null : <DoingLine agent={agent} turn={streaming ? doingWord(box.turns) : posting ? W.sendWhyBusy : null} />}
       {showsCopy ? <p class="doing-line" role="status" data-testid="talk-copy">{historyError ? W.talkCopyOnly : W.talkCopyFetching}</p> : null}
       {outcome?.kind === "todo" && outcome.todo.answer && <p class="sub" role="status">{outcome.title}{SEP}{answerLabel(outcome, outcome.todo.answer)}</p>}
       <ErrorLine line={error ?? (!owns && !streaming && !queued ? flight.failure : undefined)} />
@@ -1502,6 +1547,7 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
           : layout ? <Thread lines={shown} historyPending={lines === null && !showsCopy} partial={showsCopy} layout={layout} jumpSlot={jumpSlot} agent={agent} mark={card} message={message} onResend={resend} onReply={target || needsTarget || quoted ? undefined : reply} quote={{ goal: target?.id ?? null, toggle: quoteGoal }} /> : null}
       </div>
       <TalkControls jumpSlot={jumpSlot}>{layout?.approval}{composer}</TalkControls>
+      <span class="visually-hidden" role="status" data-testid="talk-destination">{addressed}</span>
     </section>
   );
 }

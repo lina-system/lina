@@ -103,8 +103,17 @@ Code and tables keep their own spacing.
   detail has no button for it. A message not answered is sent again under the same id, so the goal takes it once, and it keeps its line and its resend when the chat is left for another agent and opened again; the same words sent twice are two messages. While a goal is the target its `인용` is filled and its card takes the flat tint. A row right above the text field says `보낼 곳` and the goal's name, with a
   mark that takes it back. While it is set it takes the progress row's place, so the composer names one goal only;
   the progress row comes back once it is sent or taken back, and the panel button still opens the activity. Nothing else points the composer at a goal: not the progress row, not a new question, not
-  the goal open in the panel, not a source quoted into the composer (that quote stays apart from the target). Sent, cleared, or on leaving the agent's chat, the composer writes to the agent again; a
+  the goal open in the panel, not a source quoted into the composer (that quote stays apart from the target). Sent or cleared, or left with an empty field, the composer writes to the agent again. A draft
+  left behind keeps its goal, and back in the chat nothing goes out until the goals were read again; if the goal has closed,
+  the person chooses where the words go. A
   refused send brings the words and their goal back to an empty field and never sends them to the agent instead.
+- A draft comes back as it was left, with its cursor or selection, its attachments and its saved page, after another agent,
+  a goal, a report or a change of width. A saved page withdrawn meanwhile loses its preview and the question stays. Words for
+  a question that closed meanwhile wait for a new choice, or stand on their own line when a newer draft is in the field.
+  Drafts stay on the device they were written on.
+- `답장` puts a row above the field with the author and the message, which leads back to it in the thread. A choice of goal,
+  and its taking back, is said to a screen reader. Escape closes an open list of the composer before any panel. Taking
+  back a goal, a saved page or a reply puts the focus in the field.
 - The message stays in the thread as the owner's line, with the goal's name under it in small grey type. The name opens
   the goal. The goal's reply is read in the goal, not in the thread (lina#793).
 - On a phone the thread scrolls under the composer. Nothing of the thread shows at its rounded corners or in the strip

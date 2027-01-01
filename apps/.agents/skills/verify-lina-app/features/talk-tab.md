@@ -10,7 +10,7 @@ The chat list and the conversation it opens (lina-app#514). The owner chooses on
 
 ## Intended behavior
 
-- Each completed agent message has its own `답장` in muted text the size of the time. The first sits beside the group's time and each later one directly below its message. It is muted by color, never by opacity, so it meets text contrast at rest. On desktop it takes the full text color when the pointer or keyboard focus enters that message. On a phone it keeps a 44 px touch target. Choosing it shows the message above the field. `답장 취소` keeps the typed words. Sending and retrying carry the selected message id in `reply_to`, so a numbered answer can update an older list without touching a newer one (lina#1715).
+- Each completed agent message has its own `답장` in muted text the size of the time. The first sits beside the group's time and each later one directly below its message. It is muted by color, never by opacity, so it meets text contrast at rest. On desktop it takes the full text color when the pointer or keyboard focus enters that message. On a phone it keeps a 44 px touch target. Choosing it shows the author and the message above the field; a press on the message leads back to it in the thread. `답장 취소` keeps the typed words. Sending and retrying carry the selected message id in `reply_to`, so a numbered answer can update an older list without touching a newer one (lina#1715).
 
 - Opening `/app/` with no hash shows the phone list alone or, on a wide window, the goal list beside the chat of `lina_agent` (the first agent if unset). The wide list stays hidden if the owner folded it. `#/` and an unknown address open the same view. A direct item address opens its detail. The work-only install starts on work.
 - The talk route lists no ledger to-dos beside the conversation or above it.
@@ -54,6 +54,7 @@ The chat list and the conversation it opens (lina-app#514). The owner chooses on
 
 - Search lists matching messages below agents, goals, and to-dos. Each row shows the agent, chat, time, and an excerpt. Opening a row checks the chat again and scrolls to that message.
 - A refused goal message returns to an empty field with its goal. If another draft occupies the field, the original line keeps its picture, goal and retry across agent switches.
+- A draft comes back with its selection, attachments, saved page and goal after another agent, a goal, a report or a change of width (lina#3390, `web/src/draft-return.test.tsx`, `web/tests/draft-return.spec.ts`). Its goal is checked again before anything goes out. A goal that closed, or a question that closed, leaves the words in the field until the person chooses a destination. Nothing falls back to the ordinary chat.
 
 ## Sub-features
 
@@ -92,6 +93,7 @@ Preconditions:
 - **Hashless start (1280 and 390).** Open `/app/?source=synthetic` with no hash. The chat list shows its three agent links; on a wide window the first agent's chat stands beside it, on a phone no chat is drawn.
 - **Chat search (1280 and 390).** In the long chat, search for the first message. Open the oldest match and check that the first message is visible above the composer.
 - **Delegated to-do (1280 and 390).** Open a fresh `/app/?source=synthetic&todos=delegated` and choose `ag-4`. The conversation is on screen and no sidebar is open. The following steps use the default three-agent scene.
+- **Leave a draft and come back (1280 and 390).** Open `#/talk/ag-1`, choose a goal with `목표 지정`, type a message and select a word in it. Open `#/talk/ag-2`, `#/threads/ag-1/G1` and `#/todos`, and come back after each. The text, the selected word and `보낼 곳` are as they were. Use the keyboard alone to take the goal back, quote a page, cancel it and choose `답장`. `web/tests/draft-return.spec.ts` drives it.
 - **Quote a page.** Open `#/talk/ag-1` and type a draft. Choose the quotation button and select the saved page. Check its title, origin and excerpt above the empty question field. Type a question and cancel. The earlier draft returns without a new message.
 - **The list.** Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive talk-tab`. On a wide window fold the list, reload and reopen it with the same control. Check the three groups' counts and states. At both widths Pesk's preview reads `변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.` and Mirel has no second line. Pesk and Mirel have running marks, all three have wait dots, and the names carry no counts. Previews share one width. The build string stays off screen. For newest-message order and unseen dots use `&chats=demo` as in sidebar.md and `web/tests/chat-sidebar.spec.ts`.
 - **Choose an agent.** Choose the first agent. One earlier message of the owner reads `어디까지 왔어요?`; the one `screen-title` is in the bar (the phone's navbar, the wide toolbar), the agent's mark beside it, `agent-talk-name` shows once and not inside the window, no `메신저 대화와 따로 남음` shows, and no work panel is open.

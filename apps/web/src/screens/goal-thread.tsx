@@ -16,6 +16,7 @@ import { GoalPage } from "./goal-page";
 import { failedLine, goalStatus, keptLines, talkError, TalkControls, Thread, threadLayout, withGoalSends, type GoalSend, type ReadingPosition } from "./talk";
 import { hasAttached, NO_ATTACHED, partsOf, type Attached } from "./talk-attach";
 import { TalkField, TalkSvg } from "./talk-field";
+import type { Selection } from "./talk-quote";
 
 const PENCIL = "M4 20l1-4.5L16.5 4a2.1 2.1 0 0 1 3 3L8 18.5zM14.5 6l3 3", MORE = "M6 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0M13 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0M20 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0";
 type Address = Extract<Route, { name: "thread" }>;
@@ -55,16 +56,16 @@ function ThreadMenu({ id, agent, ordinary }: { id: string; agent: string; ordina
 
 interface Mailbox {
   readonly position: ReadingPosition; /** How far down a wide window's page was read. */ page?: number;
-  text: string; attached: Attached; reading: number; sends: GoalSend[]; error?: string;
+  text: string; attached: Attached; selection?: Selection; reading: number; sends: GoalSend[]; error?: string;
   view?: { redraw(): void; refresh(): void };
 }
 // A late completion can update a reopened thread, never the view that replaced it.
 const boxes = new WeakMap<Store, Map<string, Mailbox>>();
 export const clearGoalDrafts = (store: Store) => boxes.delete(store);
-export interface KeptGoalDraft extends Pick<Mailbox, "text" | "attached" | "sends" | "error"> { readonly key: string; }
+export interface KeptGoalDraft extends Pick<Mailbox, "text" | "attached" | "selection" | "sends" | "error"> { readonly key: string; }
 export const goalDraftsBusy = (store: Store) => [...(boxes.get(store)?.values() ?? [])].some((box) => box.reading > 0 || box.sends.some((s) => s.state === "sending"));
 export const keptGoalDrafts = (store: Store): KeptGoalDraft[] => [...(boxes.get(store) ?? [])]
-  .map(([key, { text, attached, sends, error }]) => ({ key, text, attached, error, sends: sends.filter((s) => s.state === "unsent") }))
+  .map(([key, { text, attached, selection, sends, error }]) => ({ key, text, attached, selection, error, sends: sends.filter((s) => s.state === "unsent") }))
   .filter((kept) => kept.text || hasAttached(kept.attached) || kept.sends.length > 0);
 export const restoreGoalDrafts = (store: Store, kept: readonly KeptGoalDraft[]) =>
   boxes.set(store, new Map(kept.map(({ key, ...draft }) => [key, { ...draft, position: {}, reading: 0 }])));
@@ -203,7 +204,8 @@ function Conversation({ goal, open }: { goal: GoalItem; open: boolean }) {
   const unsent = box.sends.some((s) => s.state === "unsent"), last = lines.filter((line) => line.text.trim()).at(-1);
   const says = unsent ? W.talkUnsentTurn : last && [!last.mine && `${agentName(model, agent)}:`, plainLine(referencesAsSummaries(last.text))].filter(Boolean).join(" ");
   const composer = writable() ? <TalkField agent={agent} goal={id} className={wide ? "agent-talk-form" : "agent-talk-form glass"} placeholder={W.talkFieldGoal(goal.title)} text={box.text} attached={box.attached} reading={box.reading}
-    onText={text => update({ text })} onAttached={attached => update({ attached })} onReading={delta => update({ reading: box.reading + delta })}
+    onText={text => update({ text })} onAttached={change => update({ attached: change(box.attached) })} onFiles={() => change => update({ attached: change(box.attached) })}
+    selection={box.selection} onSelection={(selection, shown) => { if (box.text === shown) box.selection = selection; }} onReading={delta => update({ reading: box.reading + delta })}
     onRefuse={error => update({ error })} posting={pending()} onSend={send} onEnter={send}
     open={false} streaming={false} afterThis={false} onAfterThis={() => {}} onStop={() => {}}>
     <p class="talk-target" data-testid="talk-target"><span class="talk-target-label">{W.sendTo}</span><span class="talk-target-name thread-to one-line">{goal.title}</span></p>
