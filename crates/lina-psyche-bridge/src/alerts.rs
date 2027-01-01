@@ -8,10 +8,15 @@
 //! The message in the ledger is only the ID of the part. The text stays with its request, so the
 //! records name nobody and outlive a withdrawal, and what may have arrived is never sent again.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Mutex, MutexGuard};
+
 use lina_api::backend::*;
 use psys_backend::Error;
 use psys_backend::channel::{Outbound, Place};
 use psys_backend::delivery::{Deliveries, Delivery, Found, Receipt, Sent, State};
+use psys_backend::store::{Change, Row, Store};
+use psys_outlets::BoxFuture;
 use psys_types::At;
 
 use crate::backend_store::JoinedStore;
@@ -104,14 +109,86 @@ async fn noted(ledger: Deliveries<'_>, id: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// The records in memory. The table has no index, so every read of one record looks at all of them, and
+/// the ledger reads one at a time. It is the only one that reads or writes here, so every version fits.
+struct Draft {
+    saved: BTreeMap<String, Row>,
+    rows: Mutex<BTreeMap<String, Row>>,
+}
+
+impl Draft {
+    async fn of(store: &dyn Store) -> Result<Self, Error> {
+        let saved: BTreeMap<_, _> = store.scan("").await?.into_iter().collect();
+        let rows = Mutex::new(saved.clone());
+        Ok(Self { saved, rows })
+    }
+
+    fn rows(&self) -> MutexGuard<'_, BTreeMap<String, Row>> {
+        self.rows.lock().expect("the draft")
+    }
+
+    /// What became of the records, as one commit.
+    fn changes(&self) -> Vec<Change> {
+        let rows = self.rows();
+        let keys: BTreeSet<_> = self.saved.keys().chain(rows.keys()).collect();
+        let changed = keys.into_iter().filter_map(|key| {
+            let (old, new) = (self.saved.get(key), rows.get(key));
+            (old != new).then(|| Change {
+                key: key.clone(),
+                expect: old.map_or(0, |row| row.version),
+                body: new.map(|row| row.body.clone()),
+            })
+        });
+        changed.collect()
+    }
+}
+
+impl Store for Draft {
+    fn get<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Row>, Error>> {
+        Box::pin(async move { Ok(self.rows().get(key).cloned()) })
+    }
+
+    fn scan<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<(String, Row)>, Error>> {
+        Box::pin(async move {
+            let rows = self.rows();
+            let from = rows.range(prefix.to_owned()..);
+            let found = from.take_while(|(key, _)| key.starts_with(prefix));
+            Ok(found.map(|(key, row)| (key.clone(), row.clone())).collect())
+        })
+    }
+
+    fn commit(&self, changes: Vec<Change>) -> BoxFuture<'_, Result<(), Error>> {
+        Box::pin(async move {
+            let mut rows = self.rows();
+            for Change { key, expect, body } in changes {
+                match body {
+                    Some(body) => {
+                        let version = expect + 1;
+                        rows.insert(key, Row { version, body });
+                    }
+                    None => drop(rows.remove(&key)),
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn durable(&self) -> bool {
+        false
+    }
+}
+
 impl AlertLedger for JournalStore {
     fn recover(&mut self, at: u64) -> Result<Vec<(AlertPart, AlertState)>, Fault> {
         let (database, store) = self.backend()?;
         let open = database.runtime.block_on(async {
-            let ledger = Deliveries::new(store);
+            let draft = Draft::of(store).await?;
+            let ledger = Deliveries::new(&draft);
             ledger.recover(At(at)).await?;
             ledger.forget(At(at.saturating_sub(KEPT))).await?;
-            ledger.open().await
+            let open = ledger.open().await?;
+            store.commit(draft.changes()).await?;
+            Ok(open)
         });
         let open = open.map_err(fault)?;
         let part = |delivery: &Delivery| Some((part_of(&delivery.id)?, state_of(delivery)));
@@ -150,7 +227,12 @@ impl AlertLedger for JournalStore {
         let (database, store) = self.backend()?;
         let number = database.runtime.block_on(async {
             let ledger = Deliveries::new(store);
-            match ledger.claim(&id, At(at)).await {
+            let mut claimed = ledger.claim(&id, At(at)).await;
+            if let Err(Error::NotYet(due)) = claimed {
+                // No retry is ever put off here, so the clock was set back since.
+                claimed = ledger.claim(&id, At(due)).await;
+            }
+            match claimed {
                 Ok(attempt) => return Ok(Some(attempt.number)),
                 // Nobody was given an attempt that is still open. So this one is from a claim whose
                 // answer was lost, now or the last time.
