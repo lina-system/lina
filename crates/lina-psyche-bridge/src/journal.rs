@@ -276,9 +276,12 @@ fn write(next: i64, key: LogKey, request: Uuid, entry: &Entry) -> Result<Written
         })
     });
     let event = event.transpose()?;
-    let shape = match event {
-        Some(_) => None,
-        None => Some(codec::encode(&entry.redacted())?.0),
+    // The ledger has the rest of a send, but it cannot tell a blank receipt from a withdrawn one.
+    let redacted = entry.redacted();
+    let in_ledger = codec::event(entry).map(|event| codec::from_event(event, None));
+    let shape = match in_ledger {
+        Some(Ok(stored)) if stored == redacted => None,
+        _ => Some(codec::encode(&redacted)?.0),
     };
     let (text, mails) = codec::encode(entry)?;
     let mails = mails.into_iter();
@@ -491,10 +494,11 @@ fn assemble(rows: Rows) -> Result<Journal, Unreadable> {
         }
         let kind: &str = row.get(4);
         let entry = match (kind, row.get::<_, Option<&str>>(6)) {
-            ("send", None) => {
-                codec::from_event(event(events.get(&key).ok_or("a missing event")?)?, body)?
-            }
-            ("send", Some(_)) | (_, None) => return Err("the shape of an entry"),
+            ("send", shape) => codec::from_event(
+                event(events.get(&key).ok_or("a missing event")?)?,
+                body.or(shape),
+            )?,
+            (_, None) => return Err("the shape of an entry"),
             (kind, Some(shape)) => match body {
                 Some(body) => {
                     codec::decode(kind, body, Some(mails.remove(&key).unwrap_or_default()))?
