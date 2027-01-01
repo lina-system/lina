@@ -1,12 +1,16 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import type { RefObject } from "preact";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { TalkSource, TalkSources } from "../../../client/src/api/client";
-import { useApp } from "../ui/parts";
+import { isImeEvent } from "../korean-input";
+import { useApp, useDismiss } from "../ui/parts";
 import type { TalkTarget } from "../ui/talk-target";
 import { W } from "../../../client/src/words";
 import { type Attached, hasAttached, NO_ATTACHED } from "./talk-attach";
 
-export interface ReplyTo { readonly id: string; readonly text: string; }
-interface Fields { readonly replyTo?: ReplyTo; readonly needsTarget?: boolean; readonly question?: string; readonly text: string; readonly attached: Attached; readonly afterThis: boolean; }
+/** `agent` wrote the message. A reply kept by an older build has none. */
+export interface ReplyTo { readonly id: string; readonly text: string; readonly agent?: string; }
+export interface Selection { readonly start: number; readonly end: number; }
+interface Fields { readonly replyTo?: ReplyTo; readonly needsTarget?: boolean; readonly question?: string; readonly text: string; readonly attached: Attached; readonly afterThis: boolean; readonly selection?: Selection; }
 export interface Quoted { readonly source: TalkSource; readonly gone: boolean; }
 export type Draft = Fields & ({ readonly prior: null; readonly priorTarget?: never; readonly quote: null } | { readonly prior: Draft; readonly priorTarget?: TalkTarget | null; readonly quote: Quoted | null });
 export const EMPTY_DRAFT: Draft = { text: "", attached: NO_ATTACHED, afterThis: false, prior: null, quote: null };
@@ -17,6 +21,12 @@ export function withQuote(draft: Draft, source: TalkSource): Draft {
 }
 
 export const restore = (draft: Draft): Draft => draft.prior ?? EMPTY_DRAFT;
+
+/** How many drafts are set aside under this one: it names a draft while others come and go above it. */
+export const layerOf = (draft: Draft): number => (draft.prior ? 1 + layerOf(draft.prior) : 0);
+export function attachAt(draft: Draft, layer: number, change: (attached: Attached) => Attached): Draft {
+  return draft.prior && layerOf(draft) > layer ? { ...draft, prior: attachAt(draft.prior, layer, change) } : { ...draft, attached: change(draft.attached) };
+}
 // A send from a draft with a prior one puts that prior back in the field, so on refusal the field is not the person's
 // new words: the refused message returns over it, and cancel brings it back.
 export function afterRefusal(draft: Draft, text: string, attached: Attached, quote: Quoted | null, overPrior: boolean, priorTarget: TalkTarget | null): Draft {
@@ -26,6 +36,23 @@ export function afterRefusal(draft: Draft, text: string, attached: Attached, quo
 }
 
 export interface QuoteControl { readonly chosen: Quoted | null; readonly hasPrior: boolean; readonly name: string; readonly onChoose: (source: TalkSource) => void; readonly onRemove: () => void; readonly onCancel: () => void; }
+
+/** Escape closes an open picker before any pane behind it, also from the message field, and a choice that had the focus gives it back. */
+export function usePickerDismiss(open: boolean, close: () => void, opener: RefObject<HTMLButtonElement | null>, root?: RefObject<HTMLElement | null>) {
+  useDismiss(open, close, { ...(root ? { ref: root } : {}), preventDefault: true });
+  useLayoutEffect(() => {
+    const form = opener.current?.closest<HTMLElement>(".talk-form");
+    if (!open || !form) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || isImeEvent(event) || event.defaultPrevented) return;
+      event.preventDefault(); event.stopPropagation();
+      if (document.activeElement?.closest(".talk-mention")) opener.current?.focus();
+      close();
+    };
+    form.addEventListener("keydown", onKey);
+    return () => form.removeEventListener("keydown", onKey);
+  }, [open]);
+}
 
 type Listed = { readonly kind: "loading" } | { readonly kind: "failed" } | { readonly kind: "ready"; readonly sources: TalkSources };
 const LOADING: Listed = { kind: "loading" };
@@ -68,15 +95,15 @@ export function QuoteSlot({ agent, control, reading, onChosen }: { agent: string
     });
     return () => { abort.abort(); document.removeEventListener("pointerdown", dismiss); };
   }, [open, store, agent]);
+  usePickerDismiss(open, () => setOpen(false), opener);
   const choose = (source: TalkSource) => { control.onChoose(source); setOpen(false); onChosen(); };
   return (
     <>
-      <button ref={opener} type="button" class="talk-attach talk-quote-open" aria-label={W.talkQuoteOpen} aria-expanded={open} aria-controls="talk-quote-picker" data-testid="talk-quote-open" disabled={reading} onKeyDown={(event) => { if (event.key === "Escape") setOpen(false); }} onClick={() => { setListed(LOADING); setOpen(!open); }}><QuoteGlyph /></button>
+      <button ref={opener} type="button" class="talk-attach talk-quote-open" aria-label={W.talkQuoteOpen} aria-expanded={open} aria-controls="talk-quote-picker" data-testid="talk-quote-open" disabled={reading} onClick={() => { setListed(LOADING); setOpen(!open); }}><QuoteGlyph /></button>
       {control.hasPrior && !control.chosen ? <button type="button" class="text-button" disabled={reading} onClick={control.onCancel}>{W.cancel}</button> : null}
       {control.chosen ? <QuoteCard {...control} chosen={control.chosen} reading={reading} /> : null}
       {open ? (
-        <ul class="talk-mention talk-quote-picker" id="talk-quote-picker" aria-label={W.talkQuotePick} data-testid="talk-quote-picker"
-          onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setOpen(false); opener.current?.focus(); } }}>
+        <ul class="talk-mention talk-quote-picker" id="talk-quote-picker" aria-label={W.talkQuotePick} data-testid="talk-quote-picker">
           {listed.kind === "loading" ? <li class="talk-quote-note" role="status">{W.loading}</li> : null}
           {listed.kind === "failed" ? <li class="talk-quote-note" role="status" data-testid="talk-quote-failed">{W.talkQuoteFailed}</li> : null}
           {listed.kind === "ready" && !listed.sources.length ? <li class="talk-quote-note" role="status" data-testid="talk-quote-none">{W.talkQuoteNone}</li> : null}

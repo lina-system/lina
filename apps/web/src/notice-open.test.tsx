@@ -9,7 +9,7 @@ import type { RouteName, Routes } from "../../client/src/api/client";
 import { approvalOf } from "./fixtures/approvals";
 import type { OpenRequest, PushHost } from "./push";
 import { W } from "../../client/src/words";
-import { openProfile } from "./test/helpers";
+import { openGate, openProfile } from "./test/helpers";
 
 afterEach(async () => {
   await act(async () => cleanup());
@@ -249,7 +249,7 @@ async function draftReply() {
   return { a, agent, source, ordinary, reply, view, send, post };
 }
 
-test("a draft for A shows its recorded answer and leaves the new question open", async () => {
+test("a draft for A shows its recorded answer, keeps its words for a new choice and leaves the new question open", async () => {
   const { a, agent, source, ordinary, reply, view, send } = await draftReply();
   const b = { ...todo("notice-b", agent, { clarification: true }), title: "출발 날짜 정하기" };
   source.scene.rows.push(b);
@@ -262,10 +262,27 @@ test("a draft for A shows its recorded answer and leaves the new question open",
   await waitFor(() => expect(second()).not.toBeNull());
   send();
   await waitFor(() => expect(reply).toHaveBeenCalledWith(a.id, expect.objectContaining({ parts: [{ type: "text", text: "2" }] })));
-  await waitFor(() => expect(view.container.querySelector('.agent-talk-form [role="status"]')?.textContent).toContain("다음 주 월요일"));
+  await waitFor(() => expect([...view.container.querySelectorAll('.agent-talk-form [role="status"]')].map((line) => line.textContent).join()).toContain("다음 주 월요일"));
   expect(ordinary).not.toHaveBeenCalled();
   expect(second()?.classList.contains("is-question")).toBe(true);
-  expect(field(view)?.value).toBe("");
+  expect(field(view)?.value).toBe("2");
+  fireEvent.keyDown(field(view)!, { key: "Enter" });
+  expect(ordinary).not.toHaveBeenCalled();
+  fireEvent.click(view.getByRole("button", { name: W.chooseOrdinaryChat })); send();
+  await waitFor(() => expect(ordinary).toHaveBeenCalledTimes(1));
+  expect(reply).toHaveBeenCalledTimes(1);
+});
+
+test("words for a question that closed stand on their own line when a newer draft is in the field", async () => {
+  const { a, source, ordinary, reply, view, send, post } = await draftReply(), gate = openGate();
+  reply.mockImplementation(async (...args) => { await gate.promise; return post(...args); });
+  await act(async () => { await source.answer(a.id, { text: "다음 주 월요일" }); });
+  send();
+  fireEvent.input(field(view)!, { target: { value: "새 글" } });
+  await act(async () => gate.open());
+  await waitFor(() => expect(view.getByTestId("talk-unsent").closest("[data-testid=talk-mine]")?.textContent).toContain("2"));
+  expect(field(view)?.value).toBe("새 글");
+  expect(ordinary).not.toHaveBeenCalled();
 });
 
 test("a collision and a lost response keep the same question and reuse the accepted id", async () => {

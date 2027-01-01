@@ -242,6 +242,8 @@
 .goal-source-picker { background: transparent; border: 0; }
 .talk-target-label { flex: none; color: var(--label-2); }
 .talk-target-name { flex: 1 1 auto; min-width: 0; color: var(--label); font-weight: var(--w-strong); }
+button.talk-target-name { text-align: left; }
+.stack button.talk-target-name { min-height: var(--hit); }
 .talk-target-clear { display: grid; flex: none; place-items: center; width: 32px; height: 32px; margin-left: auto; border-radius: var(--r-round); color: var(--label-2); }
 .talk-target-clear svg { width: 14px; height: 14px; }
 .stack .talk-target-clear { width: var(--hit); height: var(--hit); }

@@ -102,7 +102,7 @@ export const en: WordFile = {
     talkBusy: "The agent is busy", talkDown: "The agent is not connected", talkNoAgent: "No agent in charge",
     assignedBot: (name) => `Agent in charge${SEP}${name}`, forwardedFrom: (from) => `Forwarded${SEP}${from}`, talkTooLong: "Up to 4,000 characters", talkFailed: "No answer received", talkUnsent: "Not sent", talkUnsentTurn: "Unsent message", talkResend: "Send again",
     sourcePick: "Choose a desk source", sourceLoading: "Checking source", sourceFailed: "Could not check source · Choose again", sourceHidden: "Source cannot be opened", sourceAttached: "Attached", sourceSent: "Passed to the worker", sourceCited: "Cited by the worker", sourceClear: "Remove source", sourceOpen: "Open source",
-    talkReply: "Reply", cancelReply: "Cancel reply",
+    talkReply: "Reply", cancelReply: "Cancel reply", replyOriginal: "Go to the message",
     quote: "Quote", quoteGoal: (title) => `Quote ${title}`, sendTo: "Send to", clearTalkTarget: "Clear goal", goal: "Goal", goalCount: (n) => count(n, "goal"),
     goalDelivery: { queued: "Waiting", delivered: "Delivered", read: "Read", stopped: "Stopped", superseded: "Replaced by a new request", applied: "Applied" },
     talkPicturesTooLarge: "Photos up to 20 MB", talkAttachFile: "Add file", talkAttachedTooLarge: "Photos and files up to 20 MB together", talkFilesTooLong: "The attached files hold too much text",

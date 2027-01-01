@@ -1480,7 +1480,7 @@ for (const [width, unfolded] of [[1440, false], [1024, false], [1024, true]] as 
   });
 }
 
-test("quoting a goal from its row sends a draft that was left without its destination", async ({ page }) => {
+test("a draft comes back with its goal, and quoting that goal from its row again sends it there once", async ({ page }) => {
   test.skip(phoneViewport(page), "wide layout only");
   const posts: string[] = [];
   await serveCore(page, { routes: [...LIST_ROUTES, ["item", "G1"]], onApi: async (route, url) => {
@@ -1501,7 +1501,7 @@ test("quoting a goal from its row sends a draft that was left without its destin
   await list(page).getByTestId("goal-talk-1").locator("a").click();
   await expect(page).toHaveURL(/#\/talk\/ag-2$/);
   await list(page).getByTestId("goal-talk-0").locator("a").click();
-  await expect(page.getByText("보낼 곳 다시 선택")).toBeVisible();
+  await expect(page.getByTestId("talk-target")).toContainText("릴리스 노트 정리");
   await expect(field).toHaveValue("남겨 둔 말");
   await chatReady(page);
   await quote();

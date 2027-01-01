@@ -97,7 +97,7 @@ describe("a message to one goal, by quoting its card in the chat", () => {
     expect(item).not.toHaveBeenCalled();
   });
 
-  test("quoted again, or cleared, or left for another agent, the target is gone and the draft stays in the field", async () => {
+  test("quoted again, or cleared, or left with an empty field, the target is gone and the draft stays in the field", async () => {
     const source = new SyntheticSource({ todoList: true });
     const item = vi.spyOn(source, "talk"), agent = vi.spyOn(source, "agentTalk");
     const { talk } = await chat(source);
@@ -320,16 +320,19 @@ describe("a message to one goal, by quoting its card in the chat", () => {
     expect(agent).not.toHaveBeenCalled();
   });
 
-  test("a goal draft needs an explicit choice of ordinary chat after switching agents", async () => {
-    const source = new SyntheticSource({ todoList: true });
+  test("a goal draft whose goal closed while another agent was open needs an explicit choice of ordinary chat", async () => {
+    const source = new ClosingGoal({ todoList: true });
     const item = vi.spyOn(source, "talk"), agent = vi.spyOn(source, "agentTalk");
     const { talk } = await chat(source);
     fireEvent.click(await quote(talk, "릴리스 노트 정리"));
     typeText(field(talk), "일정을 알려 주세요");
     await act(async () => navigate({ name: "talk", id: "ag-2" }));
+    source.closeItem("G1");
     await act(async () => navigate({ name: "talk", id: "ag-1" }));
     const back = within(await screen.findByTestId("agent-talk"));
     await waitFor(() => expect(field(back).value).toBe("일정을 알려 주세요"));
+    fireEvent.keyDown(field(back), { key: "Enter" });
+    await back.findByRole("button", { name: "일반 대화 선택" });
     fireEvent.keyDown(field(back), { key: "Enter" });
     expect(agent).not.toHaveBeenCalled();
     expect(back.queryByTestId("talk-target")).toBeNull();
@@ -337,6 +340,23 @@ describe("a message to one goal, by quoting its card in the chat", () => {
     fireEvent.click(back.getByRole("button", { name: "보내기" }));
     await waitFor(() => expect(agent).toHaveBeenCalledTimes(1));
     expect(item).not.toHaveBeenCalled();
+  });
+
+  test("a draft whose goal closed meanwhile goes to the open goal chosen next, once", async () => {
+    const source = new ClosingGoal({ todoList: true }), item = vi.spyOn(source, "talk"), agent = vi.spyOn(source, "agentTalk");
+    source.scene.rows.find((row) => row.id === "G4")!.state = "running";
+    const { view, talk } = await chat(source);
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    typeText(field(talk), "일정을 알려 주세요");
+    source.closeItem("G1");
+    await act(async () => { await view.store.refresh(); });
+    await talk.findByRole("button", { name: "일반 대화 선택" });
+    fireEvent.click(await quote(talk, "온보딩 문서 갱신"));
+    await waitFor(() => expect(talk.queryByRole("button", { name: "일반 대화 선택" })).toBeNull());
+    fireEvent.click(talk.getByRole("button", { name: "보내기" }));
+    await waitFor(() => expect(item).toHaveBeenCalledTimes(1));
+    expect(item.mock.calls[0][0]).toBe("G4");
+    expect(agent).not.toHaveBeenCalled();
   });
 
   test("clearing a goal before its source loads never restores that goal or moves the source", async () => {
