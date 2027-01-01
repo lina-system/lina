@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use lina_talk::sdk::{TurnId, TurnState};
 
-use super::plan::check;
+use super::plan::{Plan, check};
 use super::{Card, Core, Engine, Phase, Refusal, guarded, now};
 use crate::backend::*;
 use crate::jobs::Job;
@@ -133,7 +133,7 @@ impl Core {
         match outcome {
             Outcome::Reply(reply) => {
                 let text = reply.text().to_owned();
-                match reply.into_plan() {
+                match Plan::of(reply) {
                     None => {
                         if !self.thread.answer(id, at, &text) {
                             return Err(LATE);
@@ -335,7 +335,7 @@ impl Engine {
                 if let Some(query) = self.runtime.search(&ask, &stop)? {
                     ask.found = Some(self.messengers.find(query));
                 }
-                self.runtime.reply(&ask, &ReplyLog(&write), &stop)
+                self.runtime.reply(&ask, &ReplyLog::new(&write), &stop)
             });
             core = self.core();
             core.running = None;

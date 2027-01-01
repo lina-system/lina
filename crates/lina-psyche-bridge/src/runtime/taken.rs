@@ -8,7 +8,7 @@ use psys_kit::evidence;
 use psys_record::Entries;
 use psys_types::{Block, Entry, Item, Note, RunId, SessionKey, SourceRef};
 
-use lina_api::backend::{Fault, Uuid};
+use lina_contract::backend::{Fault, Uuid};
 
 use super::{notes, research, session};
 use crate::database::request_source;

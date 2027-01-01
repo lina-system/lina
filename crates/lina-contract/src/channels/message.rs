@@ -4,7 +4,7 @@ use std::ops::Deref;
 use std::str::FromStr;
 use std::time::{Duration, SystemTime};
 
-use crate::sdk::{Holder, OriginalRef};
+use super::original::{Holder, OriginalRef};
 
 const MAX_ID_BYTES: usize = 512;
 /// How far a source's clock may run ahead of ours.

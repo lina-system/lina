@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use lina_goals::sdk::{GoalStatus, Outputs, StepState};
 
-use super::plan::renumber;
+use super::plan::{Plan, renumber};
 use super::{Core, Engine, Phase, RETRY, SELDOM, guarded, now};
 use crate::backend::*;
 use crate::{Review, Work};

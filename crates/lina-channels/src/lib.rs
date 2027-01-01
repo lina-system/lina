@@ -2,9 +2,7 @@
 //! Outside messenger accounts, rooms and messages.
 
 mod discord;
-mod exclusion;
 mod imessage;
-mod message;
 mod plugin;
 mod process;
 mod store;

@@ -4,7 +4,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use lina_api::backend::{Ask, ChannelMessage, Found, Uuid};
+use lina_contract::backend::{Ask, ChannelMessage, Found, Uuid};
 use psys_outlets::BoxFuture;
 use psys_outlets::outlets::{Cx, Heard, HeardIn, Note, Plug, PlugError, Seen, SourceRef};
 
@@ -274,7 +274,7 @@ mod tests {
             { "to": "kim@example.org", "subject": "Dinner", "body": "At [eight]." },
             { "to": "Lee", "subject": "Lunch", "body": "At noon." },
         ] });
-        let account = lina_api::backend::AccountId::new("me@example.org").unwrap();
+        let account = lina_contract::backend::AccountId::new("me@example.org").unwrap();
         let told = super::super::calls::read_mails(&mails, &ask, &account).told;
         let note = mail(ask.request_id, &told);
         assert!(is_prepared(&note) && note.text.contains("Not prepared"));

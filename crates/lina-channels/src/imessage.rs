@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 use std::io::BufRead;
 
-use crate::exclusion::ChannelExclusionPolicy;
-use crate::message::{
-    Attachment, Author, AuthorId, MessageDraft, NativeId, RoomId, RoomKey, SourceId,
-};
-use crate::plugin::{
-    Collected, Line, Lines, PassStatus, PluginBatch, optional_text, present, text,
+use crate::plugin::{Collected, Line, Lines, optional_text, present, text};
+use lina_contract::channels::{
+    Attachment, Author, AuthorId, ChannelExclusionPolicy, MessageDraft, NativeId, PassStatus,
+    PluginBatch, RoomId, RoomKey, SourceId,
 };
 use lina_contract::json::Json;
 

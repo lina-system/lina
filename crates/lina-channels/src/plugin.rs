@@ -2,13 +2,11 @@
 //! The contract an outside collector speaks. `README.md` describes the lines.
 
 use std::io::{self, BufRead, Read};
-use std::time::SystemTime;
 
-use crate::exclusion::ChannelExclusionPolicy;
-use crate::message::{
-    Attachment, Author, AuthorId, ChannelMessage, MessageDraft, NativeId, RoomId, RoomKey, SourceId,
+use lina_contract::channels::{
+    Attachment, Author, AuthorId, ChannelExclusionPolicy, ChannelMessage, MessageDraft, NativeId,
+    PassCode, PassStatus, PluginBatch, RoomId, RoomKey, SourceId,
 };
-use crate::sdk::{ChannelPass, ItemCount};
 use lina_contract::json::Json;
 
 pub const MAX_LINE_BYTES: usize = 1024 * 1024;
@@ -17,139 +15,18 @@ pub const MAX_MESSAGES: usize = 10_000;
 
 const VERSION: i64 = 1;
 
-/// Why a pass is incomplete. A fixed set, so no text of a plugin or provider,
-/// which may quote a credential, reaches a log or a store.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PassCode {
-    // A plugin reports these.
-    AuthExpired,
-    CredentialMissing,
-    GrantRefused,
-    RateLimited,
-    Unavailable,
-    /// The plugin gave another code or none.
-    Other,
-    // The host finds these.
-    NotStarted,
-    TimedOut,
-    /// The output ended before its status line.
-    Truncated,
-    /// Lines that do not follow the contract, or messages with impossible times.
-    Malformed,
-    TooLarge,
-    UnsupportedVersion,
-    WrongSource,
-}
-
-impl PassCode {
-    fn from_plugin(code: Option<&str>) -> Self {
-        [
-            Self::AuthExpired,
-            Self::CredentialMissing,
-            Self::GrantRefused,
-            Self::RateLimited,
-            Self::Unavailable,
-        ]
-        .into_iter()
-        .find(|known| Some(known.as_str()) == code)
-        .unwrap_or(Self::Other)
-    }
-
-    /// The code whose [`as_str`](Self::as_str) this is, for a store that reads it back.
-    pub fn parse(code: &str) -> Option<Self> {
-        [
-            Self::AuthExpired,
-            Self::CredentialMissing,
-            Self::GrantRefused,
-            Self::RateLimited,
-            Self::Unavailable,
-            Self::Other,
-            Self::NotStarted,
-            Self::TimedOut,
-            Self::Truncated,
-            Self::Malformed,
-            Self::TooLarge,
-            Self::UnsupportedVersion,
-            Self::WrongSource,
-        ]
-        .into_iter()
-        .find(|known| known.as_str() == code)
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::AuthExpired => "auth_expired",
-            Self::CredentialMissing => "credential_missing",
-            Self::GrantRefused => "grant_refused",
-            Self::RateLimited => "rate_limited",
-            Self::Unavailable => "unavailable",
-            Self::Other => "other",
-            Self::NotStarted => "not_started",
-            Self::TimedOut => "timed_out",
-            Self::Truncated => "truncated",
-            Self::Malformed => "malformed",
-            Self::TooLarge => "too_large",
-            Self::UnsupportedVersion => "unsupported_version",
-            Self::WrongSource => "wrong_source",
-        }
-    }
-
-    /// Whether only the owner can repair it, by signing in again.
-    pub fn needs_sign_in(self) -> bool {
-        matches!(self, Self::AuthExpired | Self::CredentialMissing)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PassStatus {
-    Complete,
-    /// Something is missing. A plugin may report it without a message to show,
-    /// when the part it could read held none.
-    Partial(PassCode),
-    /// Nothing was read. This never means that there are no messages.
-    Failed(PassCode),
-}
-
-/// What one pass over one source brought in.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PluginBatch {
-    pub source: SourceId,
-    pub messages: Vec<ChannelMessage>,
-    pub status: PassStatus,
-    /// Where the plugin wants to go on. Store it only together with the messages.
-    pub cursor: Option<String>,
-    /// Whether the plugin has more to read from `cursor` on. `None` when it does not say.
-    pub has_more: Option<bool>,
-    /// Items refused as malformed or with an impossible time.
-    pub rejected: u64,
-    /// Items dropped unread because the owner excluded their room or source.
-    pub excluded: u64,
-}
-
-impl PluginBatch {
-    pub(crate) fn failed(source: SourceId, code: PassCode) -> Self {
-        Self {
-            source,
-            messages: vec![],
-            status: PassStatus::Failed(code),
-            cursor: None,
-            has_more: None,
-            rejected: 0,
-            excluded: 0,
-        }
-    }
-
-    /// Records the pass. Only a complete one counts as good.
-    pub fn record_in(&self, pass: &mut ChannelPass, at: SystemTime) -> bool {
-        match self.status {
-            PassStatus::Complete => {
-                pass.record_good(at, ItemCount::Count(self.messages.len() as u64))
-            }
-            PassStatus::Partial(code) | PassStatus::Failed(code) => {
-                pass.record_failed(at, code.as_str())
-            }
-        }
-    }
+/// The code a plugin reports. Anything else becomes [`PassCode::Other`].
+fn pass_code(code: Option<&str>) -> PassCode {
+    [
+        PassCode::AuthExpired,
+        PassCode::CredentialMissing,
+        PassCode::GrantRefused,
+        PassCode::RateLimited,
+        PassCode::Unavailable,
+    ]
+    .into_iter()
+    .find(|known| Some(known.as_str()) == code)
+    .unwrap_or(PassCode::Other)
 }
 
 /// What the host asks of a plugin, as one line on its standard input.
@@ -243,7 +120,7 @@ pub fn read_plugin_batch(
             }
             Some("status") => {
                 let field = |name| line.as_ref().and_then(|line| text(line, name));
-                let code = PassCode::from_plugin(field("code"));
+                let code = pass_code(field("code"));
                 let status = match field("status") {
                     Some("ok") => PassStatus::Complete,
                     Some("partial") => PassStatus::Partial(code),

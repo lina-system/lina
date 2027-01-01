@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use lina_api::backend::{Fault, Uuid};
+use lina_contract::backend::{Fault, Uuid};
 use psys_backend::Error;
 use psys_backend::store::{Change, Row, Store};
 use psys_outlets::BoxFuture;

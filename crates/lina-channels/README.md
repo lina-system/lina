@@ -1,7 +1,7 @@
 # lina-channels
 
 Collects, excludes, searches and shows messages of outside messengers. It stores nothing itself:
-`ChannelStore` is the boundary to Psyche's storage, and `MemoryChannelStore` implements it for tests.
+`ChannelStore` of `lina-contract` is the boundary to Psyche's storage, and `MemoryChannelStore` implements it for tests.
 
 ## Collector plugins
 

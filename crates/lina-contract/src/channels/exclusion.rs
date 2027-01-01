@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 use std::collections::BTreeSet;
 
-use crate::message::{RoomId, RoomKey, SourceId};
+use super::message::{RoomId, RoomKey, SourceId};
 
 /// What the owner leaves out.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,7 +49,8 @@ impl ChannelExclusionPolicy {
         sources.chain(self.rooms.iter().cloned().map(Exclusion::Room))
     }
 
-    pub(crate) fn rooms_of(&self, source: &SourceId) -> impl Iterator<Item = &RoomId> {
+    /// The excluded rooms of one source.
+    pub fn rooms_of(&self, source: &SourceId) -> impl Iterator<Item = &RoomId> {
         self.rooms
             .iter()
             .filter(move |room| room.source == *source)

@@ -5,7 +5,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::act::{Accounts, ActKind, Controller, OutwardAct, Voice};
 use crate::approval::{ApprovalState, SingleUseApproval};
 use crate::delegation::{Delegation, DelegationState, Scope};
 use crate::grant::{Asker, GrantError, owner_only};
@@ -13,6 +12,7 @@ use crate::id::{ApprovalId, DelegationId, ProjectId};
 use crate::receipt::{
     ActKey, ActionReceipt, Attempt, Authority, ReceiptError, ReceiptState, ReceiverCheck, Report,
 };
+use lina_contract::outward::{Accounts, ActKind, Controller, OutwardAct, Voice};
 
 /// Why an act does not start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -89,7 +89,6 @@
     "crates/lina-contract": [],
     "crates/lina-psyche-bridge": [
       "lina-contract",
-      "lina-api",
       "lina-channels"
     ],
     "crates/lina-identity": [
@@ -144,6 +143,11 @@
     ],
     "apps/lina-telegram": [
       "lina-contract"
+    ]
+  },
+  "rust_dev_crates": {
+    "crates/lina-psyche-bridge": [
+      "lina-api"
     ]
   },
   "rust_external": {
