@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 use lina_capture::sdk::{
-    Background, CaptureError, EventId, Import, Intake, OriginalId, RawState, SourceId, SourceKind,
+    Background, CaptureError, EventId, Import, Intake, OriginalId, SourceId, SourceKind,
     SourceRegistry, WithdrawalTarget,
 };
 
@@ -60,7 +60,6 @@ fn readers_check_the_whole_observation_and_arrival_against_switch_history() {
 fn deliberate_imports_check_only_arrival_and_stay_until_forgotten() {
     for item in [Import::Text, Import::Link, Import::Photo, Import::File] {
         let kind = SourceKind::Submission(item);
-        assert_eq!(kind.raw_retention_days(), None);
         let mut registry = SourceRegistry::default();
         let id = original("owner", "phone");
         let source = &id.event.source;
@@ -68,10 +67,9 @@ fn deliberate_imports_check_only_arrival_and_stay_until_forgotten() {
         assert_eq!(registry.receive(&id, 1..1, 8), Err(CaptureError::Off));
         registry.switch(source, 10, true).unwrap();
         assert_eq!(registry.receive(&id, 1..9, 10), Ok(Intake::Kept));
-        assert!(registry.expire(u64::MAX).is_empty());
-        assert_eq!(registry.raw_state(&id), Some(RawState::Available));
+        assert!(registry.is_kept(&id));
         assert_eq!(registry.forget(&id.event).unwrap().event, id.event);
-        assert_eq!(registry.raw_state(&id), None);
+        assert!(!registry.is_kept(&id));
         assert_eq!(
             registry.receive(&id, 1..9, 12),
             Err(CaptureError::Forgotten)
@@ -80,62 +78,50 @@ fn deliberate_imports_check_only_arrival_and_stay_until_forgotten() {
 }
 
 #[test]
-fn expiry_removes_only_raw_material_thirty_days_after_first_receipt() {
-    for item in [
+fn originals_of_every_source_stay_until_forgotten_however_old_they_are() {
+    let readers = [
         Background::Speech,
         Background::Screen,
         Background::TypedText,
         Background::ComputerSound,
         Background::ExternalSummary,
-    ] {
-        let kind = SourceKind::Periodic(item);
-        assert_eq!(kind.raw_retention_days(), Some(30));
+    ]
+    .into_iter()
+    .flat_map(|item| [SourceKind::Periodic(item), SourceKind::Stream(item)]);
+    let imports = [Import::Text, Import::Link, Import::Photo, Import::File]
+        .into_iter()
+        .map(SourceKind::Submission);
+    for kind in readers.chain(imports) {
         let mut registry = SourceRegistry::default();
-        let id = original("owner", "reader");
-        registry
-            .register(id.event.source.clone(), kind, 0, true)
-            .unwrap();
-        registry.receive(&id, 1..5, 100).unwrap();
-        assert_eq!(registry.receive(&id, 1..5, 200), Ok(Intake::Repeated));
-        assert!(registry.expire(99 + MONTH).is_empty());
-        assert_eq!(registry.expire(100 + MONTH), std::slice::from_ref(&id));
-        assert_eq!(registry.raw_state(&id), Some(RawState::Expired));
-        assert!(registry.expire(u64::MAX).is_empty());
-        assert_eq!(registry.hold(&id, "later"), Err(CaptureError::Expired));
+        let old = original("owner", "reader");
+        let source = &old.event.source;
+        registry.register(source.clone(), kind, 0, true).unwrap();
+        assert_eq!(registry.receive(&old, 1..5, 100), Ok(Intake::Kept));
+
+        // Later arrivals, switches and retries are the only events that carry time.
+        let mut new = old.clone();
+        new.event.native_event_id = "43".into();
+        let later = 100 + 1_200 * MONTH;
         assert_eq!(
-            registry.receive(&id, 1..5, 101 + MONTH),
-            Err(CaptureError::Expired)
+            registry.receive(&new, later..later, later),
+            Ok(Intake::Kept)
         );
-        let plan = registry.forget(&id.event).unwrap();
-        assert_eq!(plan.event, id.event);
-        assert!(plan.targets.contains(&WithdrawalTarget::DerivedEvidence));
+        registry.switch(source, later, false).unwrap();
+        assert_eq!(registry.receive(&old, 1..5, u64::MAX), Ok(Intake::Repeated));
+        assert!(registry.is_kept(&old));
+
+        assert_eq!(registry.forget(&old.event).unwrap().event, old.event);
+        assert!(!registry.is_kept(&old));
+        assert!(registry.is_kept(&new));
+        assert_eq!(
+            registry.receive(&old, 1..5, u64::MAX),
+            Err(CaptureError::Forgotten)
+        );
     }
 }
 
 #[test]
-fn only_the_last_record_release_allows_expiry() {
-    let mut registry = SourceRegistry::default();
-    let id = original("owner", "mic");
-    registry
-        .register(
-            id.event.source.clone(),
-            SourceKind::Stream(Background::Speech),
-            0,
-            true,
-        )
-        .unwrap();
-    registry.receive(&id, 1..2, 2).unwrap();
-    for record in ["a", "b", "a"] {
-        registry.hold(&id, record).unwrap();
-    }
-    registry.release(&id, "a").unwrap();
-    assert!(registry.expire(MONTH + 2).is_empty());
-    registry.release(&id, "b").unwrap();
-    assert_eq!(registry.expire(MONTH + 2), [id]);
-}
-
-#[test]
-fn forgetting_overrides_holds_and_blocks_all_revisions_of_just_one_event() {
+fn forgetting_blocks_all_revisions_of_just_one_event() {
     let mut registry = SourceRegistry::default();
     let mut id = original("owner", "desk");
     let other_holder = original("group", "desk");
@@ -151,7 +137,6 @@ fn forgetting_overrides_holds_and_blocks_all_revisions_of_just_one_event() {
             .unwrap();
         registry.receive(item, 1..2, 2).unwrap();
     }
-    registry.hold(&id, "record").unwrap();
     id.revision = "2".into();
     registry.receive(&id, 2..3, 3).unwrap();
     let plan = registry.forget(&id.event).unwrap();
@@ -166,11 +151,11 @@ fn forgetting_overrides_holds_and_blocks_all_revisions_of_just_one_event() {
     );
     for revision in ["1", "2", "late"] {
         id.revision = revision.into();
-        assert_eq!(registry.raw_state(&id), None);
+        assert!(!registry.is_kept(&id));
         assert_eq!(registry.receive(&id, 1..2, 5), Err(CaptureError::Forgotten));
     }
     for item in [&other_holder, &other_source] {
-        assert_eq!(registry.raw_state(item), Some(RawState::Available));
+        assert!(registry.is_kept(item));
     }
     id.event.native_event_id = "43".into();
     assert_eq!(registry.receive(&id, 2..3, 6), Ok(Intake::Kept));
@@ -194,7 +179,7 @@ fn a_marker_can_precede_the_first_upload_and_is_idempotent() {
     let plan = registry.forget(&id.event).unwrap();
     assert_eq!(registry.forget(&id.event).unwrap(), plan);
     assert_eq!(registry.receive(&id, 1..3, 4), Err(CaptureError::Forgotten));
-    assert_eq!(registry.raw_state(&id), None);
+    assert!(!registry.is_kept(&id));
 }
 
 #[test]

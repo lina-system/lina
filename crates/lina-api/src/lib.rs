@@ -2,9 +2,7 @@
 //! Trusted, in-memory core assembly. Authentication, clocks, provider records
 //! and verified evidence come from the host, never from a model response.
 
-use lina_capture::sdk::{
-    CaptureError, EventId, OriginalId, RawState, SourceRegistry, WithdrawalTarget,
-};
+use lina_capture::sdk::{CaptureError, EventId, OriginalId, SourceRegistry, WithdrawalTarget};
 use lina_channels::sdk::{ConversationHandoff, OriginalRef};
 use lina_goals::sdk::{self as goals, Goal, GoalStatus, Step};
 use lina_identity::sdk::{Account, Actor, AgentId, Agents, Evidence, PersonId};
@@ -153,10 +151,8 @@ impl LinaCoreService {
         act: permit::OutwardAct,
         original: &OriginalId,
     ) -> Result<(), WorkError> {
-        match self.capture.raw_state(original) {
-            None => return Err(WorkError::Capture(CaptureError::UnknownOriginal)),
-            Some(RawState::Expired) => return Err(WorkError::Capture(CaptureError::Expired)),
-            Some(RawState::Available) => {}
+        if !self.capture.is_kept(original) {
+            return Err(WorkError::Capture(CaptureError::UnknownOriginal));
         }
         self.outbox
             .approve(by, id.clone(), act)
@@ -169,7 +165,7 @@ impl LinaCoreService {
     }
 
     /// Revoke linked approvals and deliver the withdrawal to the host's other
-    /// in-memory stores. Expiring raw content alone never follows this path.
+    /// in-memory stores.
     pub fn forget(
         &mut self,
         by: &permit::Asker,

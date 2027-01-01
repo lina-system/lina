@@ -47,15 +47,6 @@ pub enum SourceKind {
     Stream(Background),
 }
 
-impl SourceKind {
-    pub fn raw_retention_days(self) -> Option<u64> {
-        match self {
-            Self::Submission(_) => None,
-            Self::Periodic(_) | Self::Stream(_) => Some(30),
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaptureError {
     DuplicateSource,
@@ -64,7 +55,6 @@ pub enum CaptureError {
     InvalidObservation,
     OutOfOrder,
     Off,
-    Expired,
     Forgotten,
 }
 
@@ -75,12 +65,6 @@ pub enum Intake {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RawState {
-    Available,
-    Expired,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WithdrawalTarget {
     OriginalsAndExtractions,
     /// Remove this event's support, preserving independently supported records.
@@ -88,7 +72,7 @@ pub enum WithdrawalTarget {
     DependentDecisions,
 }
 
-/// Applies to every revision, including originals whose content already expired.
+/// Applies to every revision of the event.
 #[must_use]
 #[derive(Debug, PartialEq, Eq)]
 pub struct WithdrawalPlan {
@@ -141,16 +125,10 @@ impl Source {
     }
 }
 
-struct Original {
-    received_at: u64,
-    state: RawState,
-    records: HashSet<String>,
-}
-
 #[derive(Default)]
 pub struct SourceRegistry {
     sources: HashMap<SourceId, Source>,
-    originals: HashMap<OriginalId, Original>,
+    originals: HashSet<OriginalId>,
     forgotten: HashSet<EventId>,
 }
 
@@ -194,7 +172,7 @@ impl SourceRegistry {
     }
 
     /// A point is represented by t..t. Longer observations use [start, end).
-    /// A retry never renews the first receipt or restores expired content.
+    /// An original stays until its event is forgotten, however old it is.
     pub fn receive(
         &mut self,
         id: &OriginalId,
@@ -204,70 +182,19 @@ impl SourceRegistry {
         if self.forgotten.contains(&id.event) {
             return Err(CaptureError::Forgotten);
         }
-        if let Some(state) = self.raw_state(id) {
-            return match state {
-                RawState::Available => Ok(Intake::Repeated),
-                RawState::Expired => Err(CaptureError::Expired),
-            };
+        if self.is_kept(id) {
+            return Ok(Intake::Repeated);
         }
         let source = self
             .source(&id.event.source)
             .ok_or(CaptureError::UnknownSource)?;
         source.accepts(observed, received_at)?;
-        self.originals.insert(
-            id.clone(),
-            Original {
-                received_at,
-                state: RawState::Available,
-                records: HashSet::new(),
-            },
-        );
+        self.originals.insert(id.clone());
         Ok(Intake::Kept)
     }
 
-    pub fn raw_state(&self, id: &OriginalId) -> Option<RawState> {
-        self.originals.get(id).map(|original| original.state)
-    }
-
-    fn records(&mut self, id: &OriginalId) -> Result<&mut HashSet<String>, CaptureError> {
-        let original = self
-            .originals
-            .get_mut(id)
-            .ok_or(CaptureError::UnknownOriginal)?;
-        match original.state {
-            RawState::Expired => Err(CaptureError::Expired),
-            RawState::Available => Ok(&mut original.records),
-        }
-    }
-
-    pub fn hold(&mut self, id: &OriginalId, record: &str) -> Result<(), CaptureError> {
-        self.records(id)?.insert(record.into());
-        Ok(())
-    }
-
-    pub fn release(&mut self, id: &OriginalId, record: &str) -> Result<(), CaptureError> {
-        self.records(id)?.remove(record);
-        Ok(())
-    }
-
-    /// Remove only raw content and extraction text for these revisions. Their
-    /// citations and the memories derived from them remain.
-    #[must_use]
-    pub fn expire(&mut self, now: u64) -> Vec<OriginalId> {
-        let mut expired = Vec::new();
-        for (id, original) in &mut self.originals {
-            let Some(days) = self.sources[&id.event.source].kind.raw_retention_days() else {
-                continue;
-            };
-            if original.state == RawState::Available
-                && original.records.is_empty()
-                && now.saturating_sub(original.received_at) >= days * 86_400
-            {
-                original.state = RawState::Expired;
-                expired.push(id.clone());
-            }
-        }
-        expired
+    pub fn is_kept(&self, id: &OriginalId) -> bool {
+        self.originals.contains(id)
     }
 
     /// Mark even an event still in transit. A retry of the withdrawal yields
@@ -277,7 +204,7 @@ impl SourceRegistry {
             return Err(CaptureError::UnknownSource);
         }
         self.forgotten.insert(event.clone());
-        self.originals.retain(|id, _| &id.event != event);
+        self.originals.retain(|id| &id.event != event);
         Ok(WithdrawalPlan {
             event: event.clone(),
             targets: [

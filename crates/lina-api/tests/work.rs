@@ -480,7 +480,6 @@ fn an_owner_withdrawal_revokes_only_approvals_based_on_that_capture() {
         app.approve_using(&Asker::OwnerCard, card(id), letter(id), &original)
             .unwrap();
     }
-    assert_eq!(app.capture.expire(1 + 30 * 86400).len(), 2);
     assert_eq!(
         app.outbox.approval(&card("a")).unwrap().state(),
         ApprovalState::Open
