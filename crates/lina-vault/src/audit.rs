@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! What happened to each credential. A record names the credential and never holds its value.
 
-use std::collections::BTreeMap;
 use std::time::SystemTime;
 
-use crate::id::{CredentialId, GrantId, PersonId};
+use crate::id::{CredentialId, GrantId};
 use crate::vault::{Asker, VaultError};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,24 +34,20 @@ pub struct AuditEntry {
     pub event: AuditEvent,
 }
 
-/// One record per person. Entries are added at the end, and nothing here changes or removes one.
+/// One person's record. Entries are added at the end, and nothing here changes or removes one.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct AuditLog {
-    entries: BTreeMap<PersonId, Vec<AuditEntry>>,
-}
+pub(crate) struct AuditLog(Vec<AuditEntry>);
 
 impl AuditLog {
     pub(crate) fn add(
         &mut self,
         at: SystemTime,
-        holder: &PersonId,
         credential: &CredentialId,
         by: &Asker,
         event: AuditEvent,
     ) {
-        let entries = self.entries.entry(holder.clone()).or_default();
-        entries.push(AuditEntry {
-            number: entries.len() + 1,
+        self.0.push(AuditEntry {
+            number: self.0.len() + 1,
             at,
             credential: credential.clone(),
             by: by.clone(),
@@ -60,7 +55,7 @@ impl AuditLog {
         });
     }
 
-    pub(crate) fn of(&self, holder: &PersonId) -> &[AuditEntry] {
-        self.entries.get(holder).map_or(&[], Vec::as_slice)
+    pub(crate) fn entries(&self) -> &[AuditEntry] {
+        &self.0
     }
 }

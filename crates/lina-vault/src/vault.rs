@@ -128,9 +128,13 @@ pub struct SignInAttempt {
 /// Every credential, grant and record is kept under the person who holds it, so two people can use
 /// the same names and neither learns of the other's.
 #[derive(Clone, Debug, Default)]
-pub struct Vault {
-    credentials: BTreeMap<(PersonId, CredentialId), CredentialHandle>,
-    grants: BTreeMap<(PersonId, GrantId), SignInGrant>,
+pub struct Vault(BTreeMap<PersonId, Holdings>);
+
+/// What one person holds.
+#[derive(Clone, Debug, Default)]
+struct Holdings {
+    credentials: BTreeMap<CredentialId, CredentialHandle>,
+    grants: BTreeMap<GrantId, SignInGrant>,
     audit: AuditLog,
 }
 
@@ -144,18 +148,18 @@ impl Vault {
         site: Site,
     ) -> Result<(), VaultError> {
         let holder = person(by)?;
-        let key = (holder.clone(), id.clone());
-        if self.credentials.contains_key(&key) {
+        let own = self.0.entry(holder.clone()).or_default();
+        if own.credentials.contains_key(&id) {
             return Err(VaultError::Taken);
         }
-        self.audit.add(at, holder, &id, by, AuditEvent::Added);
+        own.audit.add(at, &id, by, AuditEvent::Added);
         let handle = CredentialHandle {
-            id,
+            id: id.clone(),
             holder: holder.clone(),
             site,
             state: CredentialState::Active,
         };
-        self.credentials.insert(key, handle);
+        own.credentials.insert(id, handle);
         Ok(())
     }
 
@@ -167,10 +171,10 @@ impl Vault {
         id: GrantId,
         scope: SignInScope,
     ) -> Result<(), VaultError> {
-        let holder = person(by)?;
-        let handle = self
+        let own = self.own(by, VaultError::NoSuchCredential)?;
+        let handle = own
             .credentials
-            .get(&(holder.clone(), scope.credential.clone()))
+            .get(&scope.credential)
             .ok_or(VaultError::NoSuchCredential)?;
         if handle.state == CredentialState::Retired {
             return Err(VaultError::Retired);
@@ -178,41 +182,29 @@ impl Vault {
         if handle.site != scope.site {
             return Err(VaultError::WrongSite);
         }
-        let key = (holder.clone(), id.clone());
-        if self.grants.contains_key(&key) {
+        if own.grants.contains_key(&id) {
             return Err(VaultError::Taken);
         }
-        self.audit
-            .add(at, holder, &scope.credential, by, AuditEvent::Granted(id));
-        self.grants.insert(key, SignInGrant::new(scope));
+        let event = AuditEvent::Granted(id.clone());
+        own.audit.add(at, &scope.credential, by, event);
+        own.grants.insert(id, SignInGrant::new(scope));
         Ok(())
     }
 
     pub fn withdraw(&mut self, at: SystemTime, by: &Asker, id: &GrantId) -> Result<(), VaultError> {
-        let holder = person(by)?;
-        let key = (holder.clone(), id.clone());
-        if !self.grants.contains_key(&key) {
-            return Err(VaultError::NoSuchGrant);
-        }
-        self.end_grants(
-            at,
-            by,
-            GrantState::Withdrawn,
-            AuditEvent::GrantWithdrawn,
-            |grant, _| *grant == key,
-        );
+        let own = self.own(by, VaultError::NoSuchGrant)?;
+        let grant = own.grants.get_mut(id).ok_or(VaultError::NoSuchGrant)?;
+        end_grant(&mut own.audit, at, by, id, grant, GrantState::Withdrawn);
         Ok(())
     }
 
     /// Ends every grant of a task. The core calls it when the task ends.
     pub fn end_task(&mut self, at: SystemTime, task: &TaskId) {
-        self.end_grants(
-            at,
-            &Asker::Core,
-            GrantState::TaskEnded,
-            AuditEvent::GrantEnded,
-            |_, scope| scope.task == *task,
-        );
+        for own in self.0.values_mut() {
+            own.end_grants(at, &Asker::Core, GrantState::TaskEnded, |scope| {
+                scope.task == *task
+            });
+        }
     }
 
     /// Closes a credential and every grant on it, for good.
@@ -222,23 +214,19 @@ impl Vault {
         by: &Asker,
         id: &CredentialId,
     ) -> Result<(), VaultError> {
-        let holder = person(by)?;
-        let handle = self
+        let own = self.own(by, VaultError::NoSuchCredential)?;
+        let handle = own
             .credentials
-            .get_mut(&(holder.clone(), id.clone()))
+            .get_mut(id)
             .ok_or(VaultError::NoSuchCredential)?;
         if handle.state == CredentialState::Retired {
             return Err(VaultError::Retired);
         }
         handle.state = CredentialState::Retired;
-        self.audit.add(at, holder, id, by, AuditEvent::Retired);
-        self.end_grants(
-            at,
-            by,
-            GrantState::CredentialRetired,
-            AuditEvent::GrantWithdrawn,
-            |(of, _), scope| of == holder && scope.credential == *id,
-        );
+        own.audit.add(at, id, by, AuditEvent::Retired);
+        own.end_grants(at, by, GrantState::CredentialRetired, |scope| {
+            scope.credential == *id
+        });
         Ok(())
     }
 
@@ -257,14 +245,11 @@ impl Vault {
             agent,
             task,
         } = attempt;
-        let grant = self
-            .grants
-            .get(&(holder.clone(), id.clone()))
-            .ok_or(VaultError::NoSuchGrant)?;
+        let own = self.0.get_mut(holder).ok_or(VaultError::NoSuchGrant)?;
+        let grant = own.grants.get(id).ok_or(VaultError::NoSuchGrant)?;
         let scope = grant.scope();
         let by = Asker::Agent(agent.clone());
-        let audit = &mut self.audit;
-        let mut record = |event| audit.add(at, holder, &scope.credential, &by, event);
+        let mut record = |event| own.audit.add(at, &scope.credential, &by, event);
 
         let covered =
             grant.state() == GrantState::Active && scope.agent == *agent && scope.task == *task;
@@ -301,9 +286,8 @@ impl Vault {
         &'a self,
         person: &'a PersonId,
     ) -> impl Iterator<Item = &'a CredentialHandle> {
-        self.credentials
-            .values()
-            .filter(move |handle| handle.holder == *person)
+        let own = self.0.get(person).into_iter();
+        own.flat_map(|own| own.credentials.values())
     }
 
     /// The grants on the person's own credentials, ended ones included.
@@ -311,33 +295,51 @@ impl Vault {
         &'a self,
         person: &'a PersonId,
     ) -> impl Iterator<Item = (&'a GrantId, &'a SignInGrant)> {
-        self.grants
-            .iter()
-            .filter(move |((holder, _), _)| holder == person)
-            .map(|((_, id), grant)| (id, grant))
+        self.0.get(person).into_iter().flat_map(|own| &own.grants)
     }
 
     /// What was done with the person's own credentials, oldest first.
     pub fn audit_of(&self, person: &PersonId) -> &[AuditEntry] {
-        self.audit.of(person)
+        self.0.get(person).map_or(&[], |own| own.audit.entries())
     }
 
+    /// What the person who asks holds, or `none` when nothing was ever added.
+    fn own(&mut self, by: &Asker, none: VaultError) -> Result<&mut Holdings, VaultError> {
+        self.0.get_mut(person(by)?).ok_or(none)
+    }
+}
+
+impl Holdings {
     fn end_grants(
         &mut self,
         at: SystemTime,
         by: &Asker,
         state: GrantState,
-        event: fn(GrantId) -> AuditEvent,
-        which: impl Fn(&(PersonId, GrantId), &SignInScope) -> bool,
+        which: impl Fn(&SignInScope) -> bool,
     ) {
-        for (key, grant) in &mut self.grants {
-            if which(key, grant.scope()) && grant.end(state) {
-                let (holder, id) = key;
-                let credential = &grant.scope().credential;
-                self.audit
-                    .add(at, holder, credential, by, event(id.clone()));
+        for (id, grant) in &mut self.grants {
+            if which(grant.scope()) {
+                end_grant(&mut self.audit, at, by, id, grant, state);
             }
         }
+    }
+}
+
+/// Ends a grant and records it, unless it had ended before.
+fn end_grant(
+    audit: &mut AuditLog,
+    at: SystemTime,
+    by: &Asker,
+    id: &GrantId,
+    grant: &mut SignInGrant,
+    state: GrantState,
+) {
+    if grant.end(state) {
+        let event = match state {
+            GrantState::TaskEnded => AuditEvent::GrantEnded,
+            _ => AuditEvent::GrantWithdrawn,
+        };
+        audit.add(at, &grant.scope().credential, by, event(id.clone()));
     }
 }
 
