@@ -64,7 +64,7 @@ impl Agents {
         name: &str,
         persona: &str,
     ) -> Result<(), AgentError> {
-        owner_only(by)?;
+        by.owner_or(AgentError::NotOwner)?;
         if self.agents.contains_key(&id) {
             return Err(AgentError::Taken);
         }
@@ -78,7 +78,7 @@ impl Agents {
     }
 
     pub fn rename(&mut self, by: &Actor, id: &AgentId, name: &str) -> Result<(), AgentError> {
-        owner_only(by)?;
+        by.owner_or(AgentError::NotOwner)?;
         let name = named(name)?;
         self.agents.get_mut(id).ok_or(AgentError::Unknown)?.name = name;
         Ok(())
@@ -91,20 +91,13 @@ impl Agents {
         id: &AgentId,
         persona: &str,
     ) -> Result<(), AgentError> {
-        owner_only(by)?;
+        by.owner_or(AgentError::NotOwner)?;
         self.agents.get_mut(id).ok_or(AgentError::Unknown)?.persona = persona.to_owned();
         Ok(())
     }
 
     pub fn get(&self, id: &AgentId) -> Option<&Agent> {
         self.agents.get(id)
-    }
-}
-
-fn owner_only(by: &Actor) -> Result<(), AgentError> {
-    match by {
-        Actor::Owner => Ok(()),
-        Actor::Agent(_) | Actor::External(_) => Err(AgentError::NotOwner),
     }
 }
 

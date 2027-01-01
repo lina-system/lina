@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::holder::{Actor, Holder};
-use crate::id::InvalidId;
+use crate::id::{InvalidId, checked};
 
 /// An account of an outside service, such as a mail address or a messenger account.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -16,15 +16,9 @@ pub struct Account {
 
 impl Account {
     pub fn new(service: &str, name: &str) -> Result<Self, InvalidId> {
-        let valid = |text: &str| {
-            !text.is_empty() && text.trim() == text && !text.chars().any(char::is_control)
-        };
-        if !valid(service) || !valid(name) {
-            return Err(InvalidId);
-        }
         Ok(Self {
-            service: service.to_owned(),
-            name: name.to_owned(),
+            service: checked(service.to_owned())?,
+            name: checked(name.to_owned())?,
         })
     }
 
@@ -133,7 +127,7 @@ impl Roster {
         holder: &Holder,
         answer: Answer,
     ) -> Result<(), LinkError> {
-        owner_only(by)?;
+        by.owner_or(LinkError::NotOwner)?;
         let pair = (account.clone(), holder.clone());
         if !self.open.contains_key(&pair) {
             return Err(LinkError::NotAsked);
@@ -156,23 +150,26 @@ impl Roster {
         account: &Account,
         holder: &Holder,
     ) -> Result<(), LinkError> {
-        owner_only(by)?;
+        by.owner_or(LinkError::NotOwner)?;
         person_only(holder)?;
         if self.links.contains_key(account) {
             return Err(LinkError::AlreadyLinked);
         }
         self.different.remove(&(account.clone(), holder.clone()));
-        self.open.retain(|(asked, _), _| asked != account);
+        // The questions about one account stand together, and the owner is the first holder.
+        let rest = self.open.range((account.clone(), Holder::Owner)..);
+        let asked = rest.map(|(pair, _)| pair).take_while(|(a, _)| a == account);
+        for pair in asked.cloned().collect::<Vec<_>>() {
+            self.open.remove(&pair);
+        }
         self.links.insert(account.clone(), holder.clone());
         Ok(())
     }
 
     pub fn split(&mut self, by: &Actor, account: &Account) -> Result<(), LinkError> {
-        owner_only(by)?;
-        match self.links.remove(account) {
-            Some(_) => Ok(()),
-            None => Err(LinkError::NotLinked),
-        }
+        by.owner_or(LinkError::NotOwner)?;
+        self.links.remove(account).ok_or(LinkError::NotLinked)?;
+        Ok(())
     }
 
     pub fn holder_of(&self, account: &Account) -> Option<&Holder> {
@@ -192,13 +189,6 @@ impl Roster {
             holder: holder.clone(),
             signs: signs.clone(),
         })
-    }
-}
-
-fn owner_only(by: &Actor) -> Result<(), LinkError> {
-    match by {
-        Actor::Owner => Ok(()),
-        Actor::Agent(_) | Actor::External(_) => Err(LinkError::NotOwner),
     }
 }
 

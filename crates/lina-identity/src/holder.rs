@@ -35,4 +35,12 @@ impl Actor {
             Actor::External(_) => EvidenceGrade::External,
         }
     }
+
+    /// Refuses everyone but the owner, an account linked to the owner too.
+    pub(crate) fn owner_or<E>(&self, refused: E) -> Result<(), E> {
+        match self {
+            Actor::Owner => Ok(()),
+            Actor::Agent(_) | Actor::External(_) => Err(refused),
+        }
+    }
 }
