@@ -229,7 +229,12 @@ impl Core {
         }
         row.research = research.clone();
         if let Some(found) = &research {
-            let result = found.report.clone();
+            // The pages count also when the worker said nothing about them.
+            let silent = found.report.trim().is_empty();
+            let result = match silent {
+                true => "The worker wrote no report.".to_owned(),
+                false => found.report.clone(),
+            };
             self.add_result(goal, &result, research, at);
         }
         Ok(())

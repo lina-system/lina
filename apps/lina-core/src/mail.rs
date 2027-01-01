@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! The one mail account, beside the runtime of the real core as of the demo.
 
-use std::path::PathBuf;
-
 use lina_api::backend::{
     AccountId, Accounts, ApprovedSend, Ask, Controller, Evidence, Fault, FaultKind, Finding,
-    Finished, Reply, ReplyLog, Research, RuntimeBackend, SearchQuery, Stop, Uuid, WebPage,
+    Finished, Reply, ReplyLog, RuntimeBackend, SearchQuery, Stop, Uuid,
 };
 use lina_mail::MailAccount;
 use lina_psyche_bridge::PsycheRuntime;
@@ -78,13 +76,5 @@ impl RuntimeBackend for Agent {
 
     fn judge(&self, work: &Finished, stop: &Stop) -> Result<bool, Fault> {
         self.psyche.judge(work, stop)
-    }
-
-    fn pages(&self, research: &Research) -> Result<Vec<WebPage>, Fault> {
-        self.psyche.pages(research)
-    }
-
-    fn work_folder(&self) -> Option<PathBuf> {
-        self.psyche.work_folder()
     }
 }

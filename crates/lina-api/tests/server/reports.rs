@@ -337,3 +337,21 @@ fn a_goal_names_no_file_as_its_source_while_messages_take_none() {
         assert_eq!(refused(&host, &path), (404, "unknown_item".into()));
     }
 }
+
+#[test]
+fn the_last_pages_of_one_long_research_are_kept_also_without_a_report() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = Host::start(&store, &script);
+    let urls: Vec<_> = (0..14).map(|n| format!("https://a.example/{n}")).collect();
+    script.with(|state| {
+        let page = |url: &String| (url.clone(), "A page.".to_owned());
+        state.pages = urls.iter().map(page).collect();
+    });
+    host.say(&format!("research {}", urls.join(",")));
+    let listed = read(&host, "agents/lina/talk/sources");
+    let origins = listed.list().iter().map(|one| text(one, "origin"));
+    let newest = urls.iter().rev().take(12);
+    assert!(origins.eq(newest), "{listed}");
+    let report = reports(&host).remove(0);
+    assert_eq!(text(&report, "summary"), "The worker wrote no report.");
+}

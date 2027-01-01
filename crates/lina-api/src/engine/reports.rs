@@ -79,7 +79,8 @@ impl Engine {
         let mut pages: Vec<WebPage> = vec![];
         for (_, research) in found.into_iter().rev() {
             // The records are files, so they are read without the lock of the core.
-            for page in guarded(|| self.runtime.pages(&research))? {
+            let read = guarded(|| self.runtime.pages(&research))?;
+            for page in read.into_iter().rev() {
                 let known = pages.iter().any(|known| known.url == page.url);
                 if !known && !page.text.trim().is_empty() {
                     pages.push(page);

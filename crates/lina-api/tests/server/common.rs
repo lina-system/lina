@@ -352,7 +352,7 @@ impl Script {
             "research" => {
                 let (source, report) = rest.split_once(' ').unwrap_or((rest, ""));
                 Ok(Reply::Researched {
-                    text: report.into(),
+                    text: format!("re: {report}"),
                     revises: ask.corrected.first().map(|corrected| corrected.goal),
                     steps: vec![Step::new(1)],
                     sends: vec![],
@@ -361,7 +361,7 @@ impl Script {
                         workers: vec!["child".into()],
                         brief: "look it up".into(),
                         report: report.into(),
-                        sources: vec![source.into()],
+                        sources: source.split(',').map(str::to_owned).collect(),
                     },
                 })
             }

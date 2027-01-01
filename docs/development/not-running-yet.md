@@ -23,7 +23,7 @@ cargo run --manifest-path crates/Cargo.toml -p lina-core -- chat --server http:/
 
 `wait` keeps the demo replying until you stop it, and `send <text>` opens a goal that needs your
 approval. `work <text>` gives the text to a node as a job for the tool `demo`. `report` repeats the latest
-report of such work, `research <text>` opens a goal as if a page had been read, and `find <words>` answers from the messenger messages below. The demo writes the token
+report of such work, and `find <words>` answers from the messenger messages below. The demo writes the token
 of its one node, `local-demo-node`, beside its own token file with the ending `.node`:
 
 ```sh
