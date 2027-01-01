@@ -196,6 +196,8 @@ CI uses GitHub-hosted `ubuntu-24.04` and `macos-latest` runners. The native app 
 `scripts/ci/check_module_graph.py` compares Cargo's view of the replacement workspace with
 `rust_crates` in [the module graph](../../contracts/module-graph.json). Each package path lists
 the local crates it may use, including build, test, optional and platform-specific dependencies.
+`rust_dev_crates` lists those that only its tests may use. The Psyche bridge implements the ports in
+`lina_contract::backend`, and only its tests start a `lina-api` server.
 The node and Telegram bridge depend only on `lina-contract`. Each domain exposes its SDK to
 `lina-api` and cannot import another domain. The core assembles the API and the Psyche bridge.
 

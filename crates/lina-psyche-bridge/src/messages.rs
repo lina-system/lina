@@ -9,8 +9,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use lina_api::backend::{ChannelStore, Fault, FaultKind};
 use lina_channels::sdk::*;
+use lina_contract::backend::{ChannelStore, Fault, FaultKind};
 use serde_json::{Value, json};
 use tokio_postgres::{Error, IsolationLevel, Row, Transaction};
 

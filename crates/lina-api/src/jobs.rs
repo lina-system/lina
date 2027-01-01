@@ -120,7 +120,7 @@ impl Core {
                     work.outcome_unknown(run)
                 }
                 .map_err(|_| "the step took no result")?;
-                let text = end.report(&row.title);
+                let text = report(&end, &row.title);
                 // A correction can change the title later.
                 let own = Own::work(&end, &row.title);
                 job.end = Some(end);
@@ -150,7 +150,7 @@ impl Core {
     /// Why the work of a step cannot go on by itself.
     pub(crate) fn job_failure(&self, goal: usize, step: StepId) -> Option<String> {
         let (_, end) = self.ended_job(goal, step)?;
-        (!end.finished).then(|| end.failure())
+        (!end.finished).then(|| failure(end))
     }
 
     pub(crate) fn job_result(&self, goal: usize, step: StepId) -> Option<StepResult> {
@@ -165,26 +165,24 @@ impl Core {
     }
 }
 
-impl JobEnd {
-    fn failure(&self) -> String {
-        match self.exit_code {
-            Some(code) => format!("the work ended with exit code {code}"),
-            None => "the work was cut off".into(),
-        }
+fn failure(end: &JobEnd) -> String {
+    match end.exit_code {
+        Some(code) => format!("the work ended with exit code {code}"),
+        None => "the work was cut off".into(),
     }
+}
 
-    fn report(&self, title: &str) -> String {
-        let result = self.result.as_deref().unwrap_or_default().trim();
-        let head = if self.finished {
-            format!("Finished \"{title}\".")
-        } else {
-            format!("Could not finish \"{title}\": {}.", self.failure())
-        };
-        if result.is_empty() {
-            head
-        } else {
-            format!("{head}\n{result}")
-        }
+fn report(end: &JobEnd, title: &str) -> String {
+    let result = end.result.as_deref().unwrap_or_default().trim();
+    let head = if end.finished {
+        format!("Finished \"{title}\".")
+    } else {
+        format!("Could not finish \"{title}\": {}.", failure(end))
+    };
+    if result.is_empty() {
+        head
+    } else {
+        format!("{head}\n{result}")
     }
 }
 

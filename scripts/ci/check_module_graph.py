@@ -128,12 +128,32 @@ def _check_external_rules(crates: dict, external: object) -> list[str]:
     return errors
 
 
-def _check_rust_workspace(repo: Path, crates: object, external: object) -> list[str]:
+def _check_dev_rules(crates: dict, dev: object) -> list[str]:
+    """Check the crates that only the tests of a package may use."""
+    if not isinstance(dev, dict):
+        return [f"{GRAPH_PATH}: 'rust_dev_crates' must map package paths to crates that only their tests use"]
+    errors: list[str] = []
+    names = {Path(path).name for path in crates}
+    for path, deps in dev.items():
+        if path not in crates:
+            errors.append(f"{GRAPH_PATH}: rust_dev_crates names {path}, which is not in rust_crates")
+        if not isinstance(deps, list) or not all(isinstance(d, str) for d in deps):
+            errors.append(f"{GRAPH_PATH}: rust_dev_crates for {path} must list crate names")
+            continue
+        for dep in deps:
+            if dep not in names:
+                errors.append(f"{GRAPH_PATH}: rust_dev_crates for {path} references unknown crate {dep}")
+            elif dep in (crates.get(path) or ()):
+                errors.append(f"{GRAPH_PATH}: {path} lists {dep} in both rust_crates and rust_dev_crates")
+    return errors
+
+
+def _check_rust_workspace(repo: Path, crates: object, external: object, dev: object) -> list[str]:
     """Check the replacement workspace separately from the ten product modules."""
     if not isinstance(crates, dict) or not crates:
         return [f"{GRAPH_PATH}: 'rust_crates' must map package paths to allowed dependencies"]
 
-    errors = _check_external_rules(crates, external)
+    errors = [*_check_external_rules(crates, external), *_check_dev_rules(crates, dev)]
     if errors:
         return errors
     allowed: dict[str, list[str]] = {}
@@ -173,7 +193,10 @@ def _check_rust_workspace(repo: Path, crates: object, external: object) -> list[
             if "path" not in dep and not target.startswith("lina-"):
                 permitted = target in external.get(member, ())
             else:
-                permitted = target in allowed.get(owner, ()) and dep.get("path") == str(paths.get(target))
+                rules = allowed.get(owner, ())
+                if dep["kind"] == "dev":
+                    rules = [*rules, *dev.get(member, ())]
+                permitted = target in rules and dep.get("path") == str(paths.get(target))
             if not permitted:
                 errors.append(f"{manifest}: undeclared or forbidden dependency {owner} -> {target}")
     return errors
@@ -192,7 +215,8 @@ def check_repo(repo: Path) -> list[str]:
     if not isinstance(modules, dict):
         return [f"{GRAPH_PATH}: 'modules' must be an object"]
 
-    errors = _check_rust_workspace(repo.resolve(), data.get("rust_crates"), data.get("rust_external"))
+    errors = _check_rust_workspace(repo.resolve(), data.get("rust_crates"), data.get("rust_external"),
+                                   data.get("rust_dev_crates"))
     actual_names = frozenset(modules.keys())
     if actual_names != EXPECTED_MODULES:
         missing = sorted(EXPECTED_MODULES - actual_names)

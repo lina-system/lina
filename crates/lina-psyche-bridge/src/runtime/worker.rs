@@ -9,7 +9,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use lina_api::backend::Fault;
+use lina_contract::backend::Fault;
 use psys_kit::hands::{Unbound, checked_worker};
 use psys_tools::catalog::WORKER_HELLO;
 

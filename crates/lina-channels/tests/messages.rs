@@ -303,10 +303,10 @@ fn an_expired_sign_in_a_partial_pass_and_an_empty_one_stay_apart() {
 
     // Only the complete pass counts as good.
     let mut pass = ChannelPass::new("example", "core");
-    read(&[HEADER, expired]).record_in(&mut pass, received(1));
+    pass.record(&read(&[HEADER, expired]), received(1));
     assert_eq!(pass.latest_good(), None);
     assert_eq!(pass.latest_failed().unwrap().code, "auth_expired");
-    read(&[HEADER, OK]).record_in(&mut pass, received(2));
+    pass.record(&read(&[HEADER, OK]), received(2));
     assert_eq!(pass.latest_good().unwrap().items, ItemCount::Count(0));
 }
 

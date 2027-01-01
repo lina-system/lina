@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use lina_api::backend::*;
+use lina_contract::backend::*;
 use tokio_postgres::{IsolationLevel, Row, Transaction};
 
 use crate::backend_store::BackendStore;

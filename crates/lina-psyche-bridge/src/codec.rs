@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use lina_api::backend::*;
+use lina_contract::backend::*;
 use lina_contract::hex::{hex, unhex};
 use serde_json::{Map, Value, json};
 

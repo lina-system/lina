@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard};
 
-use lina_api::backend::*;
+use lina_contract::backend::*;
 use psys_backend::Error;
 use psys_backend::channel::{Outbound, Place};
 use psys_backend::delivery::{Deliveries, Delivery, Found, Receipt, Sent, State};

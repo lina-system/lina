@@ -2,11 +2,11 @@
 //! Short questions to the model beside the conversation. Each answer is JSON of a fixed shape and
 //! does nothing by itself: a search only reads, and a mail waits for the owner's approval.
 
-use lina_api::backend::{
+use lina_channels::sdk::{RoomKey, RoomSummary};
+use lina_contract::backend::{
     AccountId, Ask, Fault, FaultKind, Finished, Found, MailDraft, RecipientId, SearchQuery,
     SendDraft, StepResult, TargetId, Uuid,
 };
-use lina_channels::sdk::{RoomKey, RoomSummary};
 use psys_types::{Json, Lane, Limits, Owner, Private, PrivateEnd, Shape, Urgency};
 use serde_json::{Value, json};
 

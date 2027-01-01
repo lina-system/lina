@@ -91,9 +91,12 @@ impl FromStr for ProtocolVersion {
     }
 }
 
+pub mod backend;
+pub mod channels;
 pub mod delivery;
 pub mod digest;
 pub mod fault;
+pub mod goals;
 pub mod hex;
 pub mod json;
 pub mod node;

@@ -8,8 +8,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::exclusion::ChannelExclusionPolicy;
-use crate::plugin::{MAX_BATCH_BYTES, PassCode, PluginBatch, PluginRequest, read_plugin_batch};
+use crate::plugin::{MAX_BATCH_BYTES, PluginRequest, read_plugin_batch};
+use lina_contract::channels::{ChannelExclusionPolicy, PassCode, PluginBatch};
 
 /// How long a plugin may take to exit after its output is read.
 const GRACE: Duration = Duration::from_secs(2);

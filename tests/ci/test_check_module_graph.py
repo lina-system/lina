@@ -150,6 +150,9 @@ def test_service_contract_and_api_sdk_edges_are_allowed(tmp_path: Path) -> None:
     ("crates", "talk", "dependencies", 'lina-vault = { path = "../lina-vault", optional = true }', "vault"),
     ("crates", "contract", "dependencies", 'lina-talk = { path = "../lina-talk" }', "talk"),
     ("crates", "api", "dependencies", 'lina-psyche-bridge = { path = "../lina-psyche-bridge" }', "psyche-bridge"),
+    ("crates", "psyche-bridge", "dependencies", 'lina-api = { path = "../lina-api" }', "api"),
+    ("crates", "psyche-bridge", "build-dependencies", 'lina-api = { path = "../lina-api" }', "api"),
+    ("crates", "psyche-bridge", "target.'cfg(unix)'.dependencies", 'server = { package = "lina-api", path = "../lina-api" }', "api"),
 ])
 def test_forbidden_workspace_edges(tmp_path: Path, folder, owner, section, dependency, target) -> None:
     _make_valid_repo(tmp_path)
@@ -158,6 +161,27 @@ def test_forbidden_workspace_edges(tmp_path: Path, folder, owner, section, depen
         manifest.write(f"[{section}]\n{dependency}\n")
     errors = mod.check_repo(tmp_path)
     assert any(path in e and f"lina-{owner} -> lina-{target}" in e for e in errors), errors
+
+
+def test_only_the_tests_of_the_bridge_may_use_the_api(tmp_path: Path) -> None:
+    _make_valid_repo(tmp_path)
+    with (tmp_path / "crates/lina-psyche-bridge/Cargo.toml").open("a") as manifest:
+        manifest.write('[dev-dependencies]\nlina-api = { path = "../lina-api" }\n')
+    assert mod.check_repo(tmp_path) == []
+
+
+@pytest.mark.parametrize("rules", [
+    None,
+    {"crates/lina-ghost": ["lina-api"]},
+    {"crates/lina-psyche-bridge": "lina-api"},
+    {"crates/lina-psyche-bridge": ["lina-ghost"]},
+    {"crates/lina-psyche-bridge": ["lina-contract"]},
+])
+def test_invalid_test_only_rules_fail(tmp_path: Path, rules) -> None:
+    graph = _make_valid_repo(tmp_path)
+    graph["rust_dev_crates"] = rules
+    (tmp_path / mod.GRAPH_PATH).write_text(json.dumps(graph), encoding="utf-8")
+    assert any("rust_dev_crates" in error for error in mod.check_repo(tmp_path))
 
 
 def test_telegram_may_use_its_declared_external_packages(tmp_path: Path) -> None:

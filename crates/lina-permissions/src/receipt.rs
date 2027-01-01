@@ -5,9 +5,8 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-pub use lina_contract::outward::Finding;
+use lina_contract::outward::{ActKind, Attachment, ContentDigest, Finding, OutwardAct};
 
-use crate::act::{ActKind, Attachment, ContentDigest, OutwardAct};
 use crate::grant::Asker;
 use crate::id::{AccountId, AgentId, ApprovalId, DelegationId, RecipientId, TargetId, TaskId};
 

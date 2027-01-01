@@ -45,6 +45,9 @@ version = "0.0.1"
 [[package]]
 name = "lina-goals"
 version = "0.0.1"
+dependencies = [
+ "lina-contract",
+]
 
 [[package]]
 name = "lina-identity"

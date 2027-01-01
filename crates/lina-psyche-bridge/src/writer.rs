@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use lina_api::backend::Fault;
+use lina_contract::backend::Fault;
 use psys_storage::products;
 use tokio::time::{sleep, timeout};
 use tokio_postgres::error::Severity;

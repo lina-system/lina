@@ -23,7 +23,6 @@ psys-storage = { git = "https://github.com/thisisjun786/psyche", rev = "d0cd0b67
 psys-tools = { git = "https://github.com/thisisjun786/psyche", rev = "d0cd0b6735bf1e452baef4d4d0482e6925b53361", version = "=0.0.1-alpha.1" }
 psys-types = { git = "https://github.com/thisisjun786/psyche", rev = "d0cd0b6735bf1e452baef4d4d0482e6925b53361", version = "=0.0.1-alpha.1" }
 
-lina-api = { path = "../lina-api" }
 lina-channels = { path = "../lina-channels" }
 lina-contract = { path = "../lina-contract" }
 serde_json = "1"
@@ -31,6 +30,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
 
 [dev-dependencies]
+# Only the tests start a server on these stores. The module graph refuses it above.
+lina-api = { path = "../lina-api" }
 tempfile = "3"
 
 [features]

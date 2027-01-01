@@ -83,7 +83,7 @@ impl ApprovedSend {
     }
 
     /// What `record` says about this attempt. Only the message id identifies it, and only the
-    /// approved content completes it. `RuntimeBackend::find` of `lina-api` uses this for what it reads.
+    /// approved content completes it. [`RuntimeBackend::find`](crate::backend::RuntimeBackend::find) uses this for what it reads.
     pub fn compare(&self, record: &ReceiverRecord) -> Finding {
         let bare = |id: &str| id.trim().trim_matches(['<', '>']).to_owned();
         if bare(&record.message_id) != bare(&self.message_id())

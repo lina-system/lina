@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! Who may send in whose name.
 
-pub use lina_contract::outward::{ActKind, Attachment, ContentDigest, Material, OutwardAct, Voice};
-
-use crate::id::{AccountId, AgentId};
+use super::id::{AccountId, AgentId};
 
 /// Who controls an outside account.
 #[derive(Clone, Debug, PartialEq, Eq)]

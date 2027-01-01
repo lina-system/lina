@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use lina_api::backend::{Fault, FaultKind, Uuid};
 use lina_channels::sdk::{MessageUid, RoomKey, SourceId};
+use lina_contract::backend::{Fault, FaultKind, Uuid};
 use lina_contract::hex::hex;
 use psys_seat_pg::{PostgresSeat, local_config};
 use psys_storage::products;

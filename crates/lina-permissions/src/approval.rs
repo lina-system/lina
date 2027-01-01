@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! The owner's approval of one exact act (LINA 0004, Psyche 0002).
 
-use crate::act::OutwardAct;
+use lina_contract::outward::OutwardAct;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ApprovalState {

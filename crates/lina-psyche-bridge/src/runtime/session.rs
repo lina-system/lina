@@ -7,7 +7,7 @@ use std::io::ErrorKind;
 use std::sync::Arc;
 use std::time::Duration;
 
-use lina_api::backend::{Fault, FaultKind, Uuid};
+use lina_contract::backend::{Fault, FaultKind, Uuid};
 use psys_cognition::moirai::{self, Moirai, Recall};
 use psys_kit::background::Background;
 use psys_kit::engines::{Engine, Engines, Kinds};

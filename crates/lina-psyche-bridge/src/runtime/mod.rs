@@ -22,11 +22,11 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use lina_api::backend::*;
 use lina_channels::sdk::{
     ChannelExclusionPolicy, Exclusion, IngestReport, MessageUid, Page, PassCode, PluginBatch,
     RoomContext, RoomSummary,
 };
+use lina_contract::backend::*;
 use psys_model::{Connection, Gateway};
 use psys_outlets::commit::RecordReader;
 use psys_outlets::model::Model;

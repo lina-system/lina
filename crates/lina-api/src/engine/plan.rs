@@ -8,6 +8,56 @@ use lina_goals::sdk::{Goal, StepKind};
 use super::Core;
 use crate::backend::*;
 
+/// The work of a reply that is more than text.
+#[derive(Clone)]
+pub(super) struct Plan {
+    pub(super) revises: Option<Uuid>,
+    pub(super) steps: Vec<Step>,
+    pub(super) sends: Vec<MailDraft>,
+    pub(super) jobs: Vec<JobDraft>,
+    pub(super) research: Option<Research>,
+}
+
+impl Plan {
+    /// `None` for a reply that is only text.
+    pub(super) fn of(reply: Reply) -> Option<Self> {
+        let (revises, steps, sends, jobs, research) = match reply {
+            Reply::Text(_) => return None,
+            Reply::Goal {
+                revises,
+                steps,
+                sends,
+                jobs,
+                ..
+            } => {
+                let sends = sends.into_iter().map(MailDraft::from).collect();
+                (revises, steps, sends, jobs, None)
+            }
+            Reply::Mail {
+                revises,
+                steps,
+                sends,
+                jobs,
+                ..
+            } => (revises, steps, sends, jobs, None),
+            Reply::Researched {
+                revises,
+                steps,
+                sends,
+                research,
+                ..
+            } => (revises, steps, sends, vec![], Some(research)),
+        };
+        Some(Self {
+            revises,
+            steps,
+            sends,
+            jobs,
+            research,
+        })
+    }
+}
+
 /// A saved step never changes, so the steps of a new plan get numbers the goal has not used.
 /// `None` when a step names one that is not in the plan.
 pub(super) fn renumber(goal: &Goal, plan: &mut Plan) -> Option<()> {
@@ -66,17 +116,71 @@ pub(super) fn check(core: &Core, turn: usize, mut reply: Reply) -> Result<Reply,
     let list = left_out.join("\n- ");
     match check_plan(core, turn, &reply) {
         Ok(()) if left_out.is_empty() => Ok(reply),
-        Ok(()) => Ok(reply.with_note(&format!(
-            "This part of the work was left out, and the rest goes on:\n- {list}"
-        ))),
+        Ok(()) => Ok(with_note(
+            reply,
+            &format!("This part of the work was left out, and the rest goes on:\n- {list}"),
+        )),
         // A plain answer to a correction would stop the goal, which waits for a plan instead.
         Err(wrong) if core.corrected_by(turn).is_some() => Err(wrong),
         Err(wrong) => {
             let why = if left_out.is_empty() { wrong } else { &list };
             let note = format!("None of the work in this reply was started:\n- {why}");
-            Ok(Reply::Text(reply.text().to_owned()).with_note(&note))
+            Ok(with_note(Reply::Text(reply.text().to_owned()), &note))
         }
     }
+}
+
+fn with_note(mut reply: Reply, note: &str) -> Reply {
+    let (Reply::Text(text)
+    | Reply::Goal { text, .. }
+    | Reply::Mail { text, .. }
+    | Reply::Researched { text, .. }) = &mut reply;
+    *text = format!("{}\n\n{note}", text.trim_end());
+    reply
+}
+
+/// Takes these steps out of the plan, with what they send or have a node do, and the sends and
+/// jobs at these places.
+fn remove(
+    reply: &mut Reply,
+    lost: &HashSet<StepId>,
+    sends_at: &HashSet<usize>,
+    jobs_at: &HashSet<usize>,
+) {
+    fn keep<T>(
+        all: &mut Vec<T>,
+        at: &HashSet<usize>,
+        lost: &HashSet<StepId>,
+        step: fn(&T) -> StepId,
+    ) {
+        let mut index = 0..;
+        all.retain(|one| {
+            let here = index.next().is_some_and(|index| at.contains(&index));
+            !here && !lost.contains(&step(one))
+        });
+    }
+    let steps = match reply {
+        Reply::Text(_) => return,
+        Reply::Goal {
+            steps, sends, jobs, ..
+        } => {
+            keep(sends, sends_at, lost, |send| send.step);
+            keep(jobs, jobs_at, lost, |job| job.step);
+            steps
+        }
+        Reply::Mail {
+            steps, sends, jobs, ..
+        } => {
+            keep(sends, sends_at, lost, |mail| mail.send.step);
+            keep(jobs, jobs_at, lost, |job| job.step);
+            steps
+        }
+        Reply::Researched { steps, sends, .. } => {
+            keep(sends, sends_at, lost, |mail| mail.send.step);
+            steps
+        }
+    };
+    steps.retain(|step| !lost.contains(&step.id));
 }
 
 /// Takes out each send and job that does not fit, with the steps that wait for it. One whose step
@@ -85,7 +189,7 @@ fn leave_out(reply: &mut Reply) -> Vec<String> {
     const TAKEN: &str = "its step belongs to something else";
     const EMPTY: &str = "it is empty or has no step of its own";
     const WAITS: &str = "it waits for something that was left out";
-    let Some(plan) = reply.clone().into_plan() else {
+    let Some(plan) = Plan::of(reply.clone()) else {
         return vec![];
     };
     let mut lost = HashSet::new();
@@ -167,7 +271,7 @@ fn leave_out(reply: &mut Reply) -> Vec<String> {
             lines.push(format!("step {}: {WAITS}", step.id));
         }
     }
-    reply.leave_out(&lost, &second_sends, &second_jobs);
+    remove(reply, &lost, &second_sends, &second_jobs);
     lines
 }
 
@@ -191,7 +295,7 @@ fn brief(text: &str) -> String {
 
 /// Whether the domains take the plan as a whole.
 fn check_plan(core: &Core, turn: usize, reply: &Reply) -> Result<(), &'static str> {
-    let Some(mut plan) = reply.clone().into_plan() else {
+    let Some(mut plan) = Plan::of(reply.clone()) else {
         return Ok(());
     };
     let steps = &plan.steps;

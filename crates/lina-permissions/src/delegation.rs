@@ -3,8 +3,8 @@
 
 use std::collections::BTreeSet;
 
-use crate::act::{ActKind, OutwardAct, Voice};
 use crate::id::{AccountId, AgentId, MaterialClass, ProjectId, RecipientId};
+use lina_contract::outward::{ActKind, OutwardAct, Voice};
 
 /// Fixed when the owner grants it. For another scope the owner grants another delegation.
 #[derive(Clone, Debug, PartialEq, Eq)]

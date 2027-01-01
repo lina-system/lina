@@ -1,23 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! A revision of the result is a plan version: a complete result only changes with a new one.
 
+pub use lina_contract::goals::Evidence;
+
 use crate::{Error, Goal, GoalStatus, ending::Ending, execution::*, plan::StepId};
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Evidence {
-    Verified(String),
-    Missing,
-    Unreadable,
-}
-
-impl Evidence {
-    pub(crate) fn reference(&self) -> Option<&str> {
-        match self {
-            Self::Verified(reference) if !reference.trim().is_empty() => Some(reference),
-            _ => None,
-        }
-    }
-}
 
 #[derive(Debug)]
 pub struct Judgment {
