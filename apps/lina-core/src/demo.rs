@@ -274,7 +274,7 @@ pub fn start(
     let address = workers
         .listen(&format!("127.0.0.1:{port}"), &beside(".workers.cert"))
         .map_err(problem)?;
-    let invitation = workers.invite(&[TOOL.to_owned()]).map_err(problem)?;
+    let invitation = workers.invite(TOOL).map_err(problem)?;
     let config = Config {
         // Nobody waits for a demo that only repeats what was said.
         quiet: Duration::from_millis(500),
@@ -314,7 +314,7 @@ pub fn start(
         "A worker joins with: lina-core worker join https://{address} --invitation-file {}",
         invited.display()
     );
-    println!("It then works with: lina-core worker run {TOOL} PROGRAM");
+    println!("It then works with: lina-core worker run PROGRAM");
     if let Some(sender) = sender {
         println!("WARNING: an approved mail really goes out from {sender}. {FORGETS}.");
     }

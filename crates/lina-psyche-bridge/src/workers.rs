@@ -117,9 +117,10 @@ impl Workers {
         Ok(bound)
     }
 
-    /// A word that lets one machine join, within a day. The machine then gets work for `tools`.
-    pub fn invite(&self, tools: &[String]) -> Result<String, Fault> {
-        let labels = tools.iter().map(|tool| label(tool)).collect();
+    /// A word that lets one machine join, within a day. The machine then gets work for `tool`
+    /// and for nothing else, so that it never takes what it has no program for.
+    pub fn invite(&self, tool: &str) -> Result<String, Fault> {
+        let labels = Labels::from([label(tool)]);
         let token = self.hub.invite(None, labels, INVITED_MINUTES);
         let token = self.runtime.block_on(token).map_err(failed)?;
         let pin = self.pin.as_ref().ok_or_else(|| down("nothing listens"))?;

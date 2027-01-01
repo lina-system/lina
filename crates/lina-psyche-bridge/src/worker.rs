@@ -52,10 +52,9 @@ pub fn join(folder: &Path, hub: &str, invitation: &str, name: &str) -> Result<()
     })
 }
 
-/// Works for the core that this machine joined, until `quit` returns. What runs then is ended.
+/// Runs `program` for the work of the core that this machine joined, until `quit` returns. What runs then is ended.
 pub fn work(
     folder: &Path,
-    tool: &str,
     program: &Path,
     quit: impl FnOnce() + Send + 'static,
 ) -> Result<(), Fault> {
@@ -66,7 +65,7 @@ pub fn work(
     let spool = Spool::open(folder).map_err(failed)?;
     let who = spool.identity().map_err(failed)?;
     let who = who.ok_or_else(|| down("this machine has not joined a core yet"))?;
-    let runner = Tool::new(folder, tool, program)
+    let runner = Tool::new(folder, program)
         .map_err(|error| down(format!("cannot prepare the folder of the worker: {error}")))?;
     let (ending, ended) = watch::channel(false);
     std::thread::spawn(move || {
@@ -90,14 +89,13 @@ fn is_program(path: &Path) -> bool {
 
 #[derive(Clone)]
 struct Tool {
-    name: String,
     program: PathBuf,
     /// The brief and the report of the present run.
     runs: PathBuf,
 }
 
 impl Tool {
-    fn new(folder: &Path, name: &str, program: PathBuf) -> io::Result<Self> {
+    fn new(folder: &Path, program: PathBuf) -> io::Result<Self> {
         let runs = folder.join("runs");
         // Left by a worker that was killed.
         match fs::remove_dir_all(&runs) {
@@ -105,12 +103,8 @@ impl Tool {
             _ => {}
         }
         DirBuilder::new().mode(0o700).create(&runs)?;
-        let (name, runs) = (name.to_owned(), std::path::absolute(runs)?);
-        Ok(Self {
-            name,
-            program,
-            runs,
-        })
+        let runs = std::path::absolute(runs)?;
+        Ok(Self { program, runs })
     }
 
     async fn work(self, mut task: Task) -> Ended {
@@ -118,7 +112,7 @@ impl Tool {
             .as_str()
             .unwrap_or_default()
             .to_owned();
-        if task.payload["tool"] != self.name.as_str() || !is_program(&self.program) {
+        if !is_program(&self.program) {
             tokio::select! {
                 () = tokio::time::sleep(HOLD_BACK) => {}
                 () = task.stopping() => {}

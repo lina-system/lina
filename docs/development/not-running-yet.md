@@ -30,7 +30,7 @@ an invitation for one worker beside its own token file, with the ending `.worker
 ```sh
 cargo run --manifest-path crates/Cargo.toml -p lina-core -- \
   worker join https://127.0.0.1:7421 --invitation-file ~/.lina/local-demo.token.worker
-cargo run --manifest-path crates/Cargo.toml -p lina-core -- worker run demo /absolute/path/to/program
+cargo run --manifest-path crates/Cargo.toml -p lina-core -- worker run /absolute/path/to/program
 ```
 
 `lina-core --local-demo --config FILE` runs the demo together with the Telegram bridge and messenger collectors

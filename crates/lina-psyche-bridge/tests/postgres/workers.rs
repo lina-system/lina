@@ -57,7 +57,7 @@ impl Place {
     ) -> (Host, String, String) {
         let mut workers = Workers::on_database(database.clone(), silence).unwrap();
         let address = workers.listen(listen, &self.path("cert")).unwrap();
-        let invitation = workers.invite(&["demo".to_owned()]).unwrap();
+        let invitation = workers.invite("demo").unwrap();
         let server = Server::start(
             "127.0.0.1:0",
             TOKEN.into(),
@@ -97,7 +97,7 @@ impl Worker {
         let (quit, asked) = channel::<()>();
         let (folder, tool) = (folder.to_owned(), tool.to_owned());
         let work = thread::spawn(move || {
-            worker::work(&folder, "demo", &tool, move || {
+            worker::work(&folder, &tool, move || {
                 let _ = asked.recv();
             })
         });

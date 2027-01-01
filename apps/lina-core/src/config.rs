@@ -58,7 +58,7 @@ pub struct Core {
 /// Other machines that work for this core.
 pub struct Workers {
     pub listen: String,
-    /// What the next one that joins gets work for.
+    /// Each one that joins gets work for one of them.
     pub tools: Vec<String>,
 }
 
@@ -298,6 +298,10 @@ impl Workers {
             .collect();
         if tools.is_empty() {
             return Err(section.error(section.line, "missing tool"));
+        }
+        // An invitation is a file with the name of its tool.
+        if let Some(tool) = section.all("tool").find(|tool| tool.value.contains('/')) {
+            return Err(section.error(tool.line, "a tool is a name and not a path"));
         }
         Ok(Self {
             listen: section.required("listen")?.value.to_owned(),

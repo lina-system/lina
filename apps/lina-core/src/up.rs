@@ -64,9 +64,13 @@ pub fn core(config: Config, core: Core) -> Result<(), String> {
         Some(config::Workers { listen, tools }) => {
             let certificate = core.data.join("workers.cert");
             let address = workers.listen(&listen, &certificate).map_err(problem)?;
-            let file = core.data.join("worker.invitation");
-            token::write_invitation(&file, &workers.invite(&tools).map_err(problem)?)?;
-            Some((address, file))
+            let mut files = vec![];
+            for tool in tools {
+                let file = core.data.join(format!("worker.{tool}.invitation"));
+                token::write_invitation(&file, &workers.invite(&tool).map_err(problem)?)?;
+                files.push((tool, file));
+            }
+            Some((address, files))
         }
         None => None,
     };
@@ -99,11 +103,14 @@ pub fn core(config: Config, core: Core) -> Result<(), String> {
         server.addr(),
         config.token_file.display()
     );
-    if let Some((address, file)) = joins {
-        println!(
-            "Workers reach it on {address}. The next one joins with the invitation in {}",
-            file.display()
-        );
+    if let Some((address, files)) = joins {
+        println!("Workers reach it on {address}.");
+        for (tool, file) in files {
+            println!(
+                "The next one for {tool} joins with the invitation in {}",
+                file.display()
+            );
+        }
     }
     if let Some(sender) = sender {
         println!("A mail that you approve goes out from {sender}.");

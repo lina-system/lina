@@ -99,8 +99,8 @@ impl World {
         )
         .unwrap();
         fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
-        let worker = Process::start(&mut self.worker_command(&["run", "demo", "./tool"], "state"));
-        worker.read("This machine works with the tool demo");
+        let worker = Process::start(&mut self.worker_command(&["run", "./tool"], "state"));
+        worker.read("This machine works for the core");
         worker
     }
 

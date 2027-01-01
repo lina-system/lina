@@ -10,7 +10,7 @@ use lina_psyche_bridge::worker;
 
 use crate::{token, up};
 
-const USAGE: &str = "usage: lina-core worker join URL --invitation-file FILE [--folder FOLDER] [--name NAME] | worker run TOOL PROGRAM [--folder FOLDER]";
+const USAGE: &str = "usage: lina-core worker join URL --invitation-file FILE [--folder FOLDER] [--name NAME] | worker run PROGRAM [--folder FOLDER]";
 
 struct Options<'a> {
     plain: Vec<&'a OsString>,
@@ -70,18 +70,17 @@ pub fn command(args: &[OsString]) -> Result<(), String> {
             let invitation = token::read_secret(file)?;
             let name = options.name.as_deref().unwrap_or("worker");
             worker::join(&options.folder()?, url, &invitation, name).map_err(problem)?;
-            println!("This machine has joined. Start it with: lina-core worker run TOOL PROGRAM");
+            println!("This machine has joined. Start it with: lina-core worker run PROGRAM");
             Ok(())
         }
-        (Some("run"), [tool, program], None) if options.name.is_none() => {
-            let tool = tool.to_str().ok_or(USAGE)?;
+        (Some("run"), [program], None) if options.name.is_none() => {
             let mut signals =
                 up::end_signals().map_err(|error| format!("cannot listen for signals: {error}"))?;
-            println!("This machine works with the tool {tool} until you stop it.");
+            println!("This machine works for the core until you stop it.");
             let quit = move || {
                 let _ = signals.read_exact(&mut [0]);
             };
-            worker::work(&options.folder()?, tool, Path::new(program), quit).map_err(problem)
+            worker::work(&options.folder()?, Path::new(program), quit).map_err(problem)
         }
         _ => Err(USAGE.into()),
     }

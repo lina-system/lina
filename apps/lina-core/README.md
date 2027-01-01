@@ -9,7 +9,7 @@ LINA's server for one person. It holds one conversation with one agent on
 | `lina-core --local-demo` | Shows the app API without a model, a database or Psyche. It takes `--listen` and `--token-file`, or `--config FILE` for a [demo with the other parts](#the-local-demo). |
 | `lina-core chat --server URL --token-file FILE` | Talks to a running core in the terminal. |
 | `lina-core worker join URL --invitation-file FILE` | Lets this machine [work for a core](#workers). Once per machine. |
-| `lina-core worker run TOOL PROGRAM` | Takes work for one tool and runs the program for it. |
+| `lina-core worker run PROGRAM` | Takes work and runs the program for it. |
 | `lina-core --self-check` | Tests the assembly without a connection. |
 
 ## Run it
@@ -161,7 +161,7 @@ Lets other machines [work for this core](#workers). Without this section none ca
 | Setting | |
 | --- | --- |
 | `listen` | Required. The address and port for the workers, such as `192.168.0.4:7431`. It is not the address of the app. |
-| `tool` | Required. What the next machine that joins gets work for. Repeat the line for several tools. |
+| `tool` | Required. A name for the work that a machine can do. Repeat the line for several. Each has its own invitation. |
 
 ### `[telegram]`
 
@@ -224,12 +224,12 @@ A plugin that runs when the core is killed with SIGKILL is not ended with it.
 A worker is a machine, this one or another, that runs one program of yours for the core. The list of workers and their work is kept by
 [Phoebe](https://github.com/thisisjun786/psyche/tree/c2360f0934649bce776d733fa9e3d306e0773100/crates/fleet) of Psyche, in the database of the core.
 
-Each start with `[workers]` writes an invitation for one machine to `worker.invitation` in the data folder. Bring that file to the
+Each start with `[workers]` writes one invitation for each tool to the data folder, such as `worker.research.invitation`. It lets one machine join. Bring that file to the
 machine and run there:
 
 ```sh
-lina-core worker join https://192.168.0.4:7431 --invitation-file worker.invitation --name desk
-lina-core worker run research /usr/local/bin/my-tool
+lina-core worker join https://192.168.0.4:7431 --invitation-file worker.research.invitation --name desk
+lina-core worker run /usr/local/bin/my-tool
 ```
 
 The connection is encrypted, and the invitation names the certificate of the core, so that the worker talks to no other one.
@@ -238,7 +238,7 @@ The membership stays in `~/.lina/worker` or in the `--folder` of both commands.
 - **The program** gets the brief on standard input and writes its report to standard output: UTF-8 text of up to 128 KiB. The
   core never says which program runs. Of the environment it sees only `PSYCHE_FLEET_RUN`, with which the worker finds it again. It runs as
   your user and without a sandbox.
-- **One piece of work at a time.** A worker only gets work for a tool that it was invited for and that is free.
+- **One piece of work at a time.** A worker only gets work for the tool of its invitation. For two tools, join twice with two folders.
 - **A worker that is silent** for 90 seconds loses its work, and another one gets it. What the first one still reports counts no more.
 - **A worker that was killed** in the middle of the work reports that it was cut off. The work is not repeated, because nobody knows what it
   already did. The goal then waits for you. So it does when the program fails or when five tries did not finish it.

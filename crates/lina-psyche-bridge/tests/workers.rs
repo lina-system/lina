@@ -86,7 +86,7 @@ impl Hub {
     }
 
     fn invite(&self, tool: &str) -> String {
-        self.workers.invite(&[tool.to_owned()]).unwrap()
+        self.workers.invite(tool).unwrap()
     }
 
     fn steps(&self, order: &WorkOrder) -> Vec<JobStep> {
@@ -205,14 +205,14 @@ struct Worker {
 }
 
 impl Worker {
-    fn start(folder: &Path, tool: &str, script: &str) -> Self {
+    fn start(folder: &Path, script: &str) -> Self {
         let program = folder.join("tool");
         fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
         let (quit, asked) = channel::<()>();
-        let (folder, tool) = (folder.join("worker"), tool.to_owned());
+        let folder = folder.join("worker");
         let work = thread::spawn(move || {
-            worker::work(&folder, &tool, &program, move || {
+            worker::work(&folder, &program, move || {
                 let _ = asked.recv();
             })
         });
@@ -238,7 +238,6 @@ fn a_tool_gets_the_brief_and_nothing_of_the_machine_and_its_report_comes_back() 
     worker::join(&home, &hub.url, &hub.invite("demo"), "a").unwrap();
     let _worker = Worker::start(
         folder.path(),
-        "demo",
         r#"brief=$(cat)
 case "$brief" in
 env) exec /usr/bin/env ;;
@@ -464,7 +463,7 @@ fn a_worker_says_what_it_lacks_before_it_works() {
     let folder = tempfile::tempdir().unwrap();
     let home = folder.path().join("worker");
     let problem = |program: &str| {
-        let work = worker::work(&home, "demo", Path::new(program), || {});
+        let work = worker::work(&home, Path::new(program), || {});
         work.unwrap_err().message
     };
     assert!(problem("/no/such/tool").contains("not a program"));
