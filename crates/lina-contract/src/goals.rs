@@ -98,6 +98,24 @@ impl Step {
     }
 }
 
+/// What a to-do of the owner says. An item of an external tracker also says where it comes from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TodoContent {
+    pub text: String,
+    /// A day as `YYYY-MM-DD`.
+    pub due: Option<String>,
+    /// Names the item in its tracker, so that a second delivery finds the same to-do.
+    pub once_key: Option<String>,
+    /// Orders the deliveries of one item.
+    pub revision: Option<i64>,
+    /// Its address or key in the tracker.
+    pub reference: Option<String>,
+    /// Whether it is closed in the tracker.
+    pub closed: Option<bool>,
+    pub milestone: Option<String>,
+    pub labels: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Evidence {
     Verified(String),

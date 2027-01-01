@@ -299,6 +299,15 @@ impl Core {
         Ok(())
     }
 
+    pub(super) fn apply_reconsidered(&mut self, card: usize, at: u64) -> Result<(), &'static str> {
+        if !self.has_open_rejection(&self.cards[card]) {
+            return Err("no rejection to take back");
+        }
+        self.cards[card].state = CardState::Open;
+        self.card_changed(card, at);
+        Ok(())
+    }
+
     pub(super) fn apply_sent(
         &mut self,
         card: usize,
@@ -466,6 +475,14 @@ impl Core {
 
     fn record_send(&mut self, card: usize, result: SendResult) -> Result<(), Fault> {
         self.record_card(card, Entry::Sent { result, at: now() })
+    }
+
+    pub(super) fn reconsider(&mut self, card: usize) -> Result<(), Fault> {
+        let key = LogKey {
+            request_id: self.cards[card].id,
+            log_seq: self.cards[card].next_seq,
+        };
+        self.record(key, Entry::Reconsidered { at: now() })
     }
 
     fn record_card(&mut self, card: usize, entry: Entry) -> Result<(), Fault> {

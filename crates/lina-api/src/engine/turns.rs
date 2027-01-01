@@ -68,6 +68,12 @@ pub(crate) fn cause(kind: FaultKind) -> &'static str {
 }
 
 impl Core {
+    /// Whether a later message took the place of the message `turn`.
+    pub(super) fn is_corrected(&self, turn: usize) -> bool {
+        let request = Some(self.turns[turn].request);
+        self.turns.iter().any(|later| later.corrects == request)
+    }
+
     pub(super) fn apply_asked(
         &mut self,
         request: Uuid,

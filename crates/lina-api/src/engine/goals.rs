@@ -19,7 +19,13 @@ pub(crate) struct GoalRow {
     pub(crate) turn: usize,
     /// The request was corrected. Nothing goes on until a reply brings the new plan.
     pub(crate) held: bool,
+    /// The request in the owner's words.
     pub(crate) title: String,
+    /// The title that the owner gave it instead.
+    pub(super) name: Option<String>,
+    pub(crate) area: Option<String>,
+    /// The owner opened it since its last change.
+    pub(super) seen: bool,
     /// The message whose reply brought the current plan.
     pub(crate) origin: Uuid,
     /// The owner withdrew that message, so the plan has no content any more.
@@ -27,7 +33,7 @@ pub(crate) struct GoalRow {
     pub(super) sends: Vec<MailDraft>,
     /// What the reply with the current plan had looked up.
     research: Option<Research>,
-    next_seq: u64,
+    pub(super) next_seq: u64,
     pub(crate) at: u64,
     pub(crate) changed: u64,
 }
@@ -36,6 +42,12 @@ pub(crate) struct GoalRow {
 enum Due {
     Check,
     Judgment,
+}
+
+impl GoalRow {
+    pub(crate) fn shown_title(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.title)
+    }
 }
 
 impl Core {
@@ -77,7 +89,7 @@ impl Core {
         Ok(())
     }
 
-    fn end_goal_work(&mut self, goal: usize, at: u64) {
+    pub(super) fn end_goal_work(&mut self, goal: usize, at: u64) {
         self.stop_jobs(goal);
         if let Some((reviewed, stop)) = &self.reviewing
             && *reviewed == goal
@@ -141,6 +153,9 @@ impl Core {
             turn,
             held: false,
             title: self.turns[turn].text.clone(),
+            name: None,
+            area: None,
+            seen: false,
             origin: self.turns[turn].request,
             withdrawn,
             sends: plan.sends,
@@ -293,6 +308,7 @@ impl Core {
     pub(crate) fn goal_changed(&mut self, goal: usize, at: u64) {
         let row = &mut self.goals[goal];
         row.changed = at;
+        row.seen = false;
         self.feed.push("goals", "item", row.id.to_string(), at);
     }
 

@@ -7,6 +7,7 @@ mod goals;
 mod plan;
 mod review;
 mod routines;
+mod todo;
 
 /// Public operations available to the app API.
 pub mod sdk {
@@ -16,6 +17,7 @@ pub mod sdk {
     pub use crate::plan::*;
     pub use crate::review::*;
     pub use crate::routines::*;
+    pub use crate::todo::*;
     pub use crate::{Error, Goal, GoalStatus, Handoff};
 }
 
@@ -42,6 +44,8 @@ pub enum Error {
     /// Both goals already dispatched work, so folding one could repeat it.
     BothStarted,
     Closed,
+    /// The time in which it could be taken back is over.
+    Expired,
 }
 
 /// The coarse state. `Goal::ending` tells the reasons for stopping apart.

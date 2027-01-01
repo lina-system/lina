@@ -20,11 +20,13 @@ use crate::jobs::Job;
 use crate::telegram::{Alert, Note, Origin};
 use crate::{LinaCoreService, Review};
 
+mod actions;
 mod goals;
 mod outbox;
 mod plan;
 mod turns;
 
+pub(crate) use actions::TodoRow;
 pub(crate) use goals::GoalRow;
 pub(crate) use outbox::{Card, CardState, Decision, Lookup};
 pub(crate) use turns::{Accepted, End, Turn, cause};
@@ -127,6 +129,7 @@ pub(crate) struct Core {
     by_request: HashMap<Uuid, usize>,
     pub(crate) goals: Vec<GoalRow>,
     pub(crate) cards: Vec<Card>,
+    pub(crate) todos: Vec<TodoRow>,
     /// Every answer of the owner to a card, in the order of the journal.
     pub(crate) decisions: Vec<Decision>,
     pub(crate) jobs: Vec<Job>,
@@ -178,6 +181,7 @@ impl Core {
             by_request: HashMap::new(),
             goals: vec![],
             cards: vec![],
+            todos: vec![],
             decisions: vec![],
             jobs: vec![],
             empty_polls: HashMap::new(),
@@ -222,7 +226,8 @@ impl Core {
             Entry::Decided { .. }
             | Entry::Sent { .. }
             | Entry::OutcomeAsked { .. }
-            | Entry::OutcomeAnswered { .. } => self.card(id).map(|card| self.cards[card].origin),
+            | Entry::OutcomeAnswered { .. }
+            | Entry::Reconsidered { .. } => self.card(id).map(|card| self.cards[card].origin),
             Entry::Job { .. } => {
                 let job = self.jobs.iter().find(|job| job.id == id);
                 job.map(|job| job.origin)
@@ -231,7 +236,13 @@ impl Core {
                 let goal = self.goals.iter().find(|row| row.id == id);
                 goal.map(|row| row.origin)
             }
+            Entry::Goal { .. } => {
+                let goal = self.goals.iter().find(|row| row.id == id);
+                // A name given after the withdrawal is not taken from what was withdrawn.
+                goal.filter(|row| !row.withdrawn).map(|row| row.origin)
+            }
             Entry::Asked { .. }
+            | Entry::Todo { .. }
             | Entry::Kept { .. }
             | Entry::Delta(_)
             | Entry::Ended { .. }
@@ -329,6 +340,12 @@ impl Core {
                 self.apply_review(key.request_id, Review::Agent(&agent, accepted), at)
             }
             Entry::Dropped { at } => self.apply_dropped(key.request_id, at),
+            Entry::Goal { step, at } => self.apply_goal_step(key.request_id, step, at, withdrawn),
+            Entry::Todo { step, at } => self.apply_todo_step(key.request_id, step, at),
+            Entry::Reconsidered { at } => {
+                let card = self.card(key.request_id).ok_or("no such card")?;
+                self.apply_reconsidered(card, at)
+            }
             Entry::Decided { send, at } => {
                 let card = self.card(key.request_id).ok_or("no such card")?;
                 self.apply_decided(card, send, at)

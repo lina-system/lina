@@ -4,6 +4,11 @@ use crate::{Error, Goal, GoalStatus, execution::*, review::Evidence};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ending {
     Completed,
+    /// The owner accepted the result as it is, whatever its checks say.
+    MarkedDone {
+        /// In Unix milliseconds.
+        at: u64,
+    },
     Stopped,
     Unattainable(Unattainable),
     /// The same work goes on in another goal. This one keeps its own history.
@@ -23,11 +28,52 @@ pub struct Unattainable {
     pub draft: Option<RunId>,
 }
 
+/// How long the owner can take a done mark back, in milliseconds. It corrects a slip of the hand.
+pub const UNDO_LIMIT: u64 = 10 * 60 * 1000;
+
 impl Goal {
+    /// Whether the owner can mark it done: nothing in its plan is left to do.
+    pub fn can_be_marked_done(&self) -> bool {
+        let over =
+            |state: &StepState| matches!(state, StepState::Reported(_) | StepState::Skipped(_));
+        self.ending.is_none() && self.states.values().all(over)
+    }
+
+    pub fn mark_done(&mut self, at: u64) -> Result<(), Error> {
+        self.ensure_open()?;
+        if !self.can_be_marked_done() {
+            return Err(Error::NotReady);
+        }
+        self.close(Ending::MarkedDone { at });
+        Ok(())
+    }
+
+    /// Whether the owner's own done mark still stands and can be taken back.
+    pub fn can_undo_done(&self, at: u64) -> Result<(), Error> {
+        let Some(Ending::MarkedDone { at: marked }) = self.ending else {
+            return Err(Error::NotReady);
+        };
+        // A wrong value found since has its own way: a corrected copy beside this goal.
+        if self.wrong.iter().any(|w| w.version == self.plans.len()) {
+            return Err(Error::NotReady);
+        }
+        if at.saturating_sub(marked) >= UNDO_LIMIT {
+            return Err(Error::Expired);
+        }
+        Ok(())
+    }
+
+    /// The goal is open again, with the checks it had before the mark.
+    pub fn undo_done(&mut self, at: u64) -> Result<(), Error> {
+        self.can_undo_done(at)?;
+        self.ending = None;
+        Ok(())
+    }
+
     pub fn status(&self) -> GoalStatus {
         match self.ending {
             None => GoalStatus::Open,
-            Some(Ending::Completed) => GoalStatus::Done,
+            Some(Ending::Completed | Ending::MarkedDone { .. }) => GoalStatus::Done,
             Some(_) => GoalStatus::Stopped,
         }
     }

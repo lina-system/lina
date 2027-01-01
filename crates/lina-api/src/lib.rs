@@ -280,6 +280,16 @@ impl LinaCoreService {
         Ok(())
     }
 
+    /// The owner accepts the result as it is. Like any other end, this ends the task's sign-ins.
+    pub fn mark_done(&mut self, work: &mut Work, at: SystemTime) -> Result<(), goals::Error> {
+        let since = at
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default();
+        work.goal.mark_done(since.as_millis() as u64)?;
+        self.vault.end_task(at, &work.task);
+        Ok(())
+    }
+
     /// Exercise the offline conversation-to-work boundary on a disposable instance.
     pub fn check_assembly(mut self) -> Result<(), &'static str> {
         let agent = AgentId::new("self-check").map_err(|_| "invalid diagnostic agent")?;

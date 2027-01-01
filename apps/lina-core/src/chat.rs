@@ -264,6 +264,10 @@ fn list_approvals(body: &Json) -> Vec<Approval> {
         let Some(id) = item.text_at(&["id"]) else {
             continue;
         };
+        // A to-do of the owner's own asks for nothing.
+        if item.text_at(&["todo", "opened_by"]) == Some("person") {
+            continue;
+        }
         listed.push(Approval {
             id: id.to_owned(),
             target: approval(&["target"]).to_owned(),

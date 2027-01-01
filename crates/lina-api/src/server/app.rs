@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use lina_talk::sdk::STARTED_EVENT;
 
-use super::{Answer, Shared, not_found};
+use super::{Answer, Shared, actions, not_found};
 use crate::backend::Uuid;
 use crate::digest::{hex, sha256};
 use crate::engine::{Accepted, Core, End, Engine, Phase, Refusal, now};
@@ -85,6 +85,16 @@ pub(super) fn route(
             }
             talk(shared, request, rest, reader, out)
         }
+        ["goals", "items"] if request.method == "POST" => {
+            client(request)?;
+            let body = request.body(reader, BODY)?;
+            add(shared, &body)
+        }
+        ["goals", "items", "check"] => {
+            request.expect("POST")?;
+            let first = actions::check(&request.body(reader, BODY)?)?;
+            shared.engine.check_off(first).map(Answer::Json)
+        }
         ["goals", "items"] => {
             request.expect("GET")?;
             items(&shared.engine.core(), request).map(Answer::Json)
@@ -100,6 +110,42 @@ pub(super) fn route(
             client(request)?;
             let body = request.body(reader, BODY)?;
             answer(shared, item_id(item)?, &body).map(Answer::Json)
+        }
+        ["goals", "items", item, "title"] => {
+            request.expect("POST")?;
+            client(request)?;
+            let title = actions::title(&request.body(reader, BODY)?)?;
+            let goal = item_id(item)?;
+            shared.engine.rename_goal(goal, &title).map(Answer::Json)
+        }
+        ["goals", "items", item, "area"] => {
+            request.expect("POST")?;
+            let area = actions::area(&request.body(reader, BODY)?)?;
+            let goal = item_id(item)?;
+            shared.engine.file_goal(goal, &area).map(Answer::Json)
+        }
+        ["goals", "items", item, "done"] => {
+            request.expect("POST")?;
+            let goal = item_id(item)?;
+            shared.engine.mark_goal_done(goal).map(Answer::Json)
+        }
+        ["goals", "items", item, "undo"] => {
+            request.expect("POST")?;
+            let goal = item_id(item)?;
+            shared.engine.undo_goal_done(goal).map(Answer::Json)
+        }
+        ["goals", "items", item, "seen"] => {
+            request.expect("POST")?;
+            shared.engine.see_goal(item_id(item)?).map(Answer::Json)
+        }
+        ["goals", "items", item, "hold"] => {
+            request.expect("POST")?;
+            actions::hold(&request.body(reader, BODY)?)?;
+            shared.engine.hold(item_id(item)?).map(Answer::Json)
+        }
+        ["goals", "items", item, "reopen"] => {
+            request.expect("POST")?;
+            shared.engine.reopen(item_id(item)?).map(Answer::Json)
         }
         ["channels", path @ ..] => {
             let body = |limit| request.bytes(reader, limit);
@@ -287,11 +333,29 @@ fn message(body: &Json, fields: &[&str]) -> Result<(Option<Uuid>, String), Refus
     Ok((id, text))
 }
 
+fn add(shared: &Shared, body: &Json) -> Result<Answer, Refusal> {
+    let (agent, todo) = actions::new_item(body)?;
+    if agent.is_some_and(|agent| agent != shared.engine.core().config.agent.as_str()) {
+        return Err(Refusal::new(404, "unknown_agent", "no such agent"));
+    }
+    let (item, opened) = shared.engine.add_todo(todo)?;
+    Ok(if opened {
+        Answer::Created(item)
+    } else {
+        Answer::Json(item)
+    })
+}
+
 fn answer(shared: &Shared, item: Uuid, body: &Json) -> Result<Json, Refusal> {
     let bad = |code, message: &str| Refusal::new(400, code, message);
     let Json::Object(fields) = body else {
         return Err(bad("invalid_answer", "an object is required"));
     };
+    if shared.engine.core().todo(item).is_some() {
+        let words = actions::words(body)?;
+        let item = shared.engine.answer_todo(item, words)?;
+        return Ok(Json::object([("items", vec![item].into())]));
+    }
     if fields
         .iter()
         .any(|(name, _)| name == "text" || name == "rest")
@@ -362,6 +426,7 @@ fn items(core: &Core, request: &Request) -> Result<Json, Refusal> {
         kind: kind.map(str::to_owned),
         on_person: flag("on_person")?,
         ended: flag("final")?,
+        in_conversation: request.query("conversation").is_some(),
         limit: match request.query("limit") {
             None => 50,
             Some(text) => number(text, usize::MAX)?,
