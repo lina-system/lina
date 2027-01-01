@@ -314,6 +314,17 @@ fn the_files_of_the_work_folder_can_be_named() {
     }
     let most = files("");
     assert_eq!((most.len(), most[49].as_str()), (50, "b47"));
+    std::fs::create_dir(folder.join("a")).unwrap();
+    for n in 0..60 {
+        std::fs::write(folder.join(format!("a/{n:02}")), "x").unwrap();
+    }
+    let most = files("");
+    assert_eq!(
+        most[..3],
+        [".env", "a.txt", "a/00"],
+        "the whole path counts"
+    );
+    assert!(most.is_sorted() && most.len() == 50);
     assert_eq!(refused(&host, "agents/other/talk/references").0, 404);
     std::fs::remove_dir_all(place).unwrap();
 }

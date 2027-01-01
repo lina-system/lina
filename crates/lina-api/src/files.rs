@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! The files in the work folder of the agent that a message can name.
 
+use std::cmp::Reverse;
 use std::ffi::OsString;
 use std::fs::{FileType, read_dir};
 use std::path::{Path, PathBuf};
@@ -43,7 +44,8 @@ pub(crate) fn matching(folder: &Path, part: &str) -> Vec<String> {
     found
 }
 
-/// What is in a folder, the last name first. One that cannot be read is empty.
+/// What is in a folder, the last name first. One that cannot be read is empty. A folder sorts with
+/// the slash that its paths go on with, so that `a.txt` comes before `a/b` as in the whole paths.
 fn entries(folder: &Path, left: &mut usize) -> Vec<(OsString, FileType)> {
     let read = read_dir(folder).into_iter().flatten().take(*left);
     let read: Vec<_> = read.collect();
@@ -51,6 +53,12 @@ fn entries(folder: &Path, left: &mut usize) -> Vec<(OsString, FileType)> {
     let named = read.into_iter().flatten();
     let named = named.filter_map(|entry| Some((entry.file_name(), entry.file_type().ok()?)));
     let mut named: Vec<_> = named.collect();
-    named.sort_by(|a, b| b.0.cmp(&a.0));
+    named.sort_by_cached_key(|(name, kind)| {
+        let mut key = name.clone();
+        if kind.is_dir() {
+            key.push("/");
+        }
+        Reverse(key)
+    });
     named
 }
