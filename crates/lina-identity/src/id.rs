@@ -15,6 +15,13 @@ impl fmt::Display for InvalidId {
 
 impl std::error::Error for InvalidId {}
 
+pub(crate) fn checked(text: String) -> Result<String, InvalidId> {
+    if text.is_empty() || text.trim() != text || text.chars().any(char::is_control) {
+        return Err(InvalidId);
+    }
+    Ok(text)
+}
+
 macro_rules! id {
     ($($(#[$doc:meta])* $name:ident),+ $(,)?) => {$(
         $(#[$doc])*
@@ -23,11 +30,7 @@ macro_rules! id {
 
         impl $name {
             pub fn new(text: impl Into<String>) -> Result<Self, InvalidId> {
-                let text = text.into();
-                if text.is_empty() || text.trim() != text || text.chars().any(char::is_control) {
-                    return Err(InvalidId);
-                }
-                Ok(Self(text))
+                checked(text.into()).map(Self)
             }
 
             pub fn as_str(&self) -> &str {
