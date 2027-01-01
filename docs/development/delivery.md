@@ -22,7 +22,7 @@ Put small related fixes in one pull request by default.
 
 - a store migration, or a change to a wire, command or API contract
 - permissions, secrets, sign-in or anything else in the scope of `SECURITY.md`
-- the manifesto and the architecture
+- the manifesto
 - a refactor or optimization across a module, and any `size/M` or `size/L` issue
 - a `main-red-fix` and a `priority/1` blocker
 

@@ -2,7 +2,7 @@
 
 [Cards](map.json) own the acceptance criteria for mapped work. [Decisions](decisions.json)
 connect them to settled choices and open questions. The [summary](../docs/DESIGN-MAP.md)
-is generated. Edit the inputs and keep the [architecture](../docs/ARCHITECTURE.md) authoritative.
+is generated. Edit the inputs and keep the [manifesto](../docs/MANIFESTO.md) authoritative.
 Reserve [decision records](../docs/decisions/README.md) for durable boundaries. Keep feature
 details on cards instead of adding long specifications.
 

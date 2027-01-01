@@ -24,7 +24,7 @@ Work can never depend on World. A goal may recall a World event as a labelled cl
 
 Every part that adds World behaviour must first pass the [World matrix](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/world.md#world-switch), which compares the same work with World off, calm and upset. Each new feature pays that cost.
 
-Off and broken are different states. A World that is on and stays broken stops the product, as [0016](0016-required-module-failure-stops-product.md) explains. The code does not do this yet. The server does not start the World runner, and the runner's own loop logs a failed cycle and continues. The [architecture](../ARCHITECTURE.md#world-engine-cradle) says only that work goes on when World is stopped.
+Off and broken are different states. A World that is on and stays broken stops the product, as [0016](0016-required-module-failure-stops-product.md) explains. The code does not do this yet. The server does not start the World runner, and the runner's own loop logs a failed cycle and continues.
 
 The switch exists in the API, and a new install starts with World off. World records still live in the core's `world` code because the separate module is not built. [Issue 2191](https://github.com/lina-system/lina/issues/2191) tracks its independent state and failure rule.
 

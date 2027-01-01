@@ -1,6 +1,6 @@
 # Agents
 
-> Architecture: [Agents](../docs/ARCHITECTURE.md#agents)
+> Documentation map: [Agents](../docs/README.md#agents)
 
 This folder holds what makes an agent a LINA agent: the product definition that Psyche reads, the base texts every agent starts from, and the prompts of the workers.
 
@@ -25,7 +25,7 @@ agents/
 - `features` leaves `world` out until World is ready in Psyche ([decision](../.design-map/decisions.json)). `world.yaml` stays for that day.
 - `name` is what people and models read. Storage knows the product by the ID `lina`, which never changes.
 - `lina` is the one agent the installer makes. Its `voice` is the character a new LINA begins with. A personal persona stays the owner's data. `lina-core up` puts its name, `specialty` and `voice` after the text for every agent. The other default agents and their areas follow in [#3005](https://github.com/lina-system/lina/issues/3005).
-- `world.yaml` states only what the [architecture](../docs/ARCHITECTURE.md#world-engine-cradle) and [agent roles](../docs/AGENT-ROLES.md) already say. Keep private places, characters and events out of this repository.
+- `world.yaml` states only what the [decision records](../docs/decisions/README.md) and [agent roles](../docs/AGENT-ROLES.md) already say. Keep private places, characters and events out of this repository.
 
 ## Base texts
 

@@ -2,7 +2,7 @@
 
 [Documentation map](../README.md) · [Development](README.md)
 
-The [architecture](../ARCHITECTURE.md#product-modules) defines ten product modules. Local paths belong to LINA. Links to [Psyche](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/README.md) show where shared code moved. Package and archive names describe the LINA distribution before the split (#2184). Aliases appear only in documentation and follow [Psyche System v1.1](../decisions/0034-psyche-proposes-core-commits.md#psyche-system-v11). The architecture and Psyche's code still use the earlier ones: Pieria for Lachesis, Moirai for Atropos and Cradle for Clotho.
+LINA has ten product modules. Local paths belong to LINA. Links to [Psyche](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/README.md) show where shared code moved. Package and archive names describe the LINA distribution before the split (#2184). Aliases appear only in documentation and follow [Psyche System v1.1](../decisions/0034-psyche-proposes-core-commits.md#psyche-system-v11). The documentation map and Psyche's code still use the earlier ones: Pieria for Lachesis, Moirai for Atropos and Cradle for Clotho.
 
 | Module | Alias | Responsibility | Source today | Packages | Binaries | Shipped in |
 | --- | --- | --- | --- | --- | --- | --- |

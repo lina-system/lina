@@ -453,8 +453,8 @@ until you run the command once more. It embeds those rows and switches back.
 
 ### Upgrading from `v0.0.1-alpha.1`
 
-The release after `v0.0.1-alpha.1` gives the store, the node program, the token header and some routes the names of
-[ARCHITECTURE.md](../ARCHITECTURE.md), and nothing answers an old name: the server and its nodes are upgraded together.
+The release after `v0.0.1-alpha.1` gives the store, the node program, the token header and some routes the names in
+the [module map](../development/modules.md), and nothing answers an old name: the server and its nodes are upgraded together.
 [docs/operations/upgrade-domain-names.md](upgrade-domain-names.md) lists what to do once with the steps above: stop the
 nodes, back up the store, compare every table's row count before and after, check a live chat, then upgrade each node.
 

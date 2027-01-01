@@ -1,6 +1,6 @@
 # Services
 
-> Architecture: [Services](../docs/ARCHITECTURE.md#services)
+> Documentation map: [Services](../docs/README.md#services)
 
 Programs and device hosts owned by the `services` product module.
 

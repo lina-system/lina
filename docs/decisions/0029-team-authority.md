@@ -1,6 +1,6 @@
 # 0029. In a team, the owner of the work decides and each person approves their own name
 
-**Accepted** · [Decision index](README.md) · [Authority and recovery](../ARCHITECTURE.md#authority-and-recovery)
+**Accepted** · [Decision index](README.md) · [Authority and recovery](../README.md#authority-and-recovery)
 
 ## The choice
 
@@ -31,7 +31,7 @@ A member can ask [their own agent](0028-personal-and-team-one-product.md) to rev
 
 None of this is built or tested. Three things have to change first:
 
-- The architecture accepts instructions only from the owner's devices, and the [core](../../core/src/adapters/serve/gate.rs) admits one owner login. The owner has to approve new wording first.
+- Only the owner's devices may give instructions, and the [core](../../core/src/adapters/serve/gate.rs) admits one owner login.
 - A goal names a responsible agent and has no field for a responsible member.
 - When an outward act starts, the core [uses the stored approval](../../core/src/permissions/outward.rs) without checking again who gave it. A departed member's approval would still count.
 

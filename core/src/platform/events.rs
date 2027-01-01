@@ -18,8 +18,7 @@ const APPEND: &str = "INSERT INTO public.events (source, kind, id) VALUES ('talk
 const IDLE: Duration = Duration::from_secs(3);
 /// The contract sends a batch at most this often, so changes close together go in one batch.
 const GAP: Duration = Duration::from_millis(300);
-/// A client further behind than this many events reloads a snapshot (`resync`) instead of replaying them all
-/// (ARCHITECTURE.md, concurrency and failure recovery).
+/// A client further behind than this many events reloads a snapshot (`resync`) instead of replaying them all.
 const BACKLOG: i64 = 500;
 /// How often an open socket looks again at the rights of its device: no event says that a device was renamed or signed in
 /// to another account, or that a failed lookup works again.

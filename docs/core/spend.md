@@ -1,6 +1,6 @@
 # Paid tools and goal budgets
 
-> Architecture: [Authority and recovery](../ARCHITECTURE.md#authority-and-recovery)
+> Documentation map: [Authority and recovery](../README.md#authority-and-recovery)
 
 A kit asks the core to run a paid tool. Only the owner can approve spending. All amounts use one currency. The API and store use millionths of a unit. Cards show decimal units.
 

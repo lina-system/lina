@@ -2,7 +2,7 @@
 
 **Accepted, amended 2026-12-30** · [Decision index](README.md) · [Where each step runs](../core/capture.md#where-each-step-runs)
 
-> **Amended 2026-12-30.** [0037](0037-protect-actions-not-tools.md) turns automatic masking of content off until the owner names a rule for it. Where the text below says that LINA masks text, card, account or national ID numbers, read it as the earlier rule. The architecture still states that rule, and existing code follows it until both change. The person's choice of where a day record is processed is unchanged, and values in the vault still go only to approved places. The original reasoning is kept below.
+> **Amended 2026-12-30.** [0037](0037-protect-actions-not-tools.md) turns automatic masking of content off until the owner names a rule for it. Where the text below says that LINA masks text, card, account or national ID numbers, read it as the earlier rule. Existing code still follows that rule until it changes. The person's choice of where a day record is processed is unchanged, and values in the vault still go only to approved places. The original reasoning is kept below.
 
 ## The choice
 
@@ -26,7 +26,7 @@ Each processing step has to know the choice and stop when its place is unavailab
 
 No device source feeds the day record yet, and the choice is not built. [Issue 1971](https://github.com/lina-system/lina/issues/1971) tracks the models for capture. Three things differ today:
 
-- The core masks the text of every capture before any model sees it. The [architecture](../ARCHITECTURE.md#core) now allows the exception for a chosen outside model, and the code does not have it.
+- The core masks the text of every capture before any model sees it. The exception for a chosen outside model is not built.
 - The capture guide keeps ambient sound and screens as text only and plans an outside fallback for slow local transcription. That fallback must not override a local choice.
 - Messages the person types are masked [for credentials only](../core/capture.md#what-exists-today). Card and account numbers stay in them.
 

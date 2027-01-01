@@ -39,6 +39,6 @@ subfolders) with `python3 scripts/ci/check_rust_fmt.py`.
 
 ## Check the documentation map
 
-Run `python3 scripts/ci/check_arch_doc_links.py` at the repository root. The [link checker](../../scripts/ci/check_arch_doc_links.py) compares heading positions, line counts, and links in both architecture editions.
+Run `python3 scripts/ci/check_arch_doc_links.py` at the repository root. The [link checker](../../scripts/ci/check_arch_doc_links.py) compares headings, line counts and links between the English and Korean editions of the manifesto and the agent roles, and resolves the local links in `docs/`.
 
-Each mapped architecture section ends with a link to the matching section in the [map](../README.md). Each **Primary** document links back to the English architecture section in its `> Architecture:` header. Design principles and the library overview span several sections.
+Each section of the [map](../README.md) lists its **Primary** documents. Each local one names that section in its `> Documentation map:` header. The checker fails when either side is missing.

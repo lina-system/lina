@@ -1,4 +1,4 @@
-//! The scheduler, part of the shared core platform (ARCHITECTURE.md, core domain rules): routines (on/off schedules
+//! The scheduler, part of the shared core platform: routines (on/off schedules
 //! and core jobs), their cron slots, and the tick that fires them. It owns `public.routines` and `public.fires`, and
 //! reaches a domain only through that domain's code.
 

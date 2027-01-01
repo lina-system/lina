@@ -1,6 +1,6 @@
 # UX laws
 
-> Architecture: [Apps](../ARCHITECTURE.md#apps)
+> Documentation map: [Apps](../README.md#apps)
 
 [Design notes](README.md) · [DESIGN.md](../../DESIGN.md) · [Feature map](../../apps/.agents/skills/verify-lina-app/features/README.md)
 

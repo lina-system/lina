@@ -36,9 +36,8 @@ FIX_LABELS = frozenset({"dev-red-fix", "main-red-fix"})
 APPROVED_LABELS = frozenset({"dev-red-approved", "main-red-approved"})
 FREEZE_CONTEXT = "Manifesto freeze"
 FROZEN_PATHS = {
-    f"{folder}{name}{suffix}": label
+    f"{folder}MANIFESTO{suffix}": "manifesto-approved"
     for folder in ("docs/", "")
-    for name, label in (("MANIFESTO", "manifesto-approved"), ("ARCHITECTURE", "architecture-approved"))
     for suffix in (".md", ".ko.md")
 }
 RED = frozenset({"failure", "cancelled", "timed_out", "action_required", "startup_failure"})
@@ -136,7 +135,7 @@ def freeze_status(files: list[dict[str, Any]], labels: frozenset[str], owner_lab
                   recorded: frozenset[str]) -> Status:
     """``owner_labels``: the labels whose latest ``labeled`` event came from an admin, as for either trunk override."""
     if not (touched := frozen_touched(files)):
-        return Status("success", "Manifesto and architecture files unchanged")
+        return Status("success", "Manifesto files unchanged")
     needed = sorted({FROZEN_PATHS[name] for name in touched})
     if missing := [label for label in needed if label not in labels]:
         return Status("failure", _limit(f"Files are frozen: need {' and '.join(missing)} and a record for each document"))

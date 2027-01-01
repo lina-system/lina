@@ -1,6 +1,6 @@
 # 0032. The core is the server, and apps and LINA OS are its clients
 
-**Accepted** · [Decision index](README.md) · [Apps](../ARCHITECTURE.md#apps)
+**Accepted** · [Decision index](README.md) · [Apps](../README.md#apps)
 
 ## The choice
 

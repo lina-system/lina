@@ -1,6 +1,6 @@
 # 0021. The service fixes the models and a subscription changes only who pays
 
-**Accepted** · [Decision index](README.md) · [Agent runtime](../ARCHITECTURE.md#agent-runtime-icarus)
+**Accepted** · [Decision index](README.md) · [Agent runtime](../README.md#agent-runtime-icarus)
 
 ## The choice
 

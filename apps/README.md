@@ -1,6 +1,6 @@
 # LINA web app
 
-> Architecture: [Apps](../docs/ARCHITECTURE.md#apps)
+> Documentation map: [Apps](../docs/README.md#apps)
 
 UI changes start by updating the canonical prototype in docs/design/prototype/ and passing its checker before porting to apps/web/src/.
 

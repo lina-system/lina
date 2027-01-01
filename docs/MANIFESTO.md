@@ -78,4 +78,4 @@ Humanity has already spent enough decades building the clipboard interface. Ther
 
 > **You bring the intent. LINA carries it through.**
 
-*LINA grew out of [OpenClaw](https://github.com/openclaw/openclaw), [Hermes Agent](https://github.com/NousResearch/hermes-agent) and [oh-my-pi](https://github.com/can1357/oh-my-pi). Its way of working is inspired by the ultrawork spirit of [omo](https://omo.dev), and learned from [pstack](https://github.com/cursor/plugins/tree/main/pstack) and [paperthin](https://github.com/LilMGenius/paperthin).*
+*LINA runs on [Psyche](https://github.com/thisisjun786/psyche).*

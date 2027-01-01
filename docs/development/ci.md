@@ -45,7 +45,7 @@ Renaming one of those four, or taking the `ci` label off the nightly or the push
 | **Automated review** | `codex-review-gate.yml` | No P0 or P1 finding in the newest automated review of the current head, except inline findings that a maintainer [declined](delivery.md#declining-a-finding) with a reason. Resolving a thread alone does not clear one. |
 | **Linked issue** | `codex-review-gate.yml` | Pull request body closes an open issue in this repository or carries the `no-issue` label. |
 | **main green** | `codex-review-gate.yml` | Quick and CI both passed their latest decided `main` runs, started by a push or by hand, or the pull request carries `main-red-fix` (fixing main's red without adding new failures) or `main-red-approved`. See [retry and refresh timing](#automatic-revert-proposals) and [the switch from dev to main](#the-switch-from-dev-to-main). |
-| **Manifesto freeze** | `codex-review-gate.yml` | The administrator [records the owner's decision](#protected-document-review) for each changed document. |
+| **Manifesto freeze** | `codex-review-gate.yml` | The administrator [records the owner's decision](#protected-document-review) for a changed manifesto. |
 
 `merge-gate-signal.yml` signals pull request changes without checking out code. `codex-review-gate.yml` runs `scripts/ci/codex_review_gate.py` from the default branch to set the statuses on the pull request head.
 
@@ -123,11 +123,11 @@ Runtime package tests moved with the runtime to Psyche. LINA's engine contracts 
 
 ## Protected document review
 
-Only the owner approves the text. One explicit reply in conversation can cover several documents when the review identifies each document and its exact revision. The owner needs no key, signature or GitHub action. Protection covers the English and Korean editions of the manifesto and architecture under `docs/` and at their former root paths, including either side of a rename.
+Only the owner approves the text. One explicit reply in conversation can cover both editions when the review identifies each file and its exact revision. The owner needs no key, signature or GitHub action. Protection covers the English and Korean editions of the manifesto under `docs/` and at their former root paths, including either side of a rename.
 
 1. The designated delegate checks the original decision, its scope and any withdrawal against the exact text in both editions. Keep that evidence private. A prior decision still applies to identical reviewed text within its scope. Stop if the decision is missing or unclear. Changed protected text needs a new decision.
-2. The delegate may use the same administrator account that opened the pull request. Apply `manifesto-approved` or `architecture-approved` for each approved document. Find its latest `labeled` event ID in the pull request's issue events.
-3. From that account, post one new comment per document in this exact format, replacing the placeholders. Use the full pull request head SHA. Keep private details out of the comment.
+2. The delegate may use the same administrator account that opened the pull request. Apply `manifesto-approved`. Find its latest `labeled` event ID in the pull request's issue events.
+3. From that account, post one new comment in this exact format, replacing the placeholders. Use the full pull request head SHA. Keep private details out of the comment.
 
    `Owner approval recorded for <repository>#<number> at <head> (<label>, event <id>).`
 
@@ -204,7 +204,7 @@ crates. Only the owning crate may name a `lina_<domain>` schema. The bridge can 
 The checker also looks up unqualified table names in the historical inventory, preferring local
 tables and respecting names defined by a query's `WITH` clause.
 
-The same script checks production code under `core/src/<domain>` against the [architecture](../ARCHITECTURE.md#shared-contracts).
+The same script checks production code under `core/src/<domain>` against these rules.
 
 - **Directions.** Direct `crate::<domain>` references follow the allowed arrows. `talk` uses `goals`, `memory`, `world`, `permissions` and `channels`. `goals` uses `memory`, `world` and `permissions`. `memory` uses `permissions`, `channels` and `capture`. `world` uses `permissions` because every risky call passes `permissions` first. `channels` uses `talk`, `memory` and `permissions`. `capture` uses `memory` and `permissions`.
 - **Imports.** Memory may also use `talk::records` and goals may use `talk::goals`. Node code can use only the `lina_core` paths in `NODE_API`.
@@ -222,7 +222,7 @@ In docs, OpenAPI descriptions and comments, `channel` names only an outside mess
 
 - **Known misuses** (`CHANNEL_MISUSE`), such as `notification channel`, `event channel` or `channel bridges`, fail in every file it reads.
 - **Any other use** must match a listed form (`CHANNEL_FORMS`), such as `channel message`, `Slack channel` or `public channels`. The domain's own files (`CHANNEL_HOMES`) may also use the bare word.
-- **Exceptions** (`CHANNEL_EXCEPTIONS`) are path prefixes with a reason. The changelog, release notes, architecture and manifesto are left out as for the old names.
+- **Exceptions** (`CHANNEL_EXCEPTIONS`) are path prefixes with a reason. The changelog, release notes and manifesto are left out as for the old names.
 
 Name the thing itself ("messenger bridges", "the stop sender"), or say `outside channel`. Add a form only when it always means a messenger. Names in code, code spans, code fences and string literals are not read, so `mpsc::channel()` passes but a comment about `the event channel` written without code marks fails.
 

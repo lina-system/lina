@@ -1,6 +1,6 @@
 # Capture (`capture`)
 
-> Architecture: [Core](../ARCHITECTURE.md#core)
+> Documentation map: [Core](../README.md#core)
 
 `capture` is the core domain for what the owner's devices collect outside a conversation. This page is its source contract ([#1965](https://github.com/lina-system/lina/issues/1965)). It says which domain keeps an original, how an original is named, who may call whom, and when an original goes.
 
@@ -312,4 +312,3 @@ No other domain call to or from `capture` is allowed.
 - **Which outside steps may be on by default**, and under which retention terms ([#1971](https://github.com/lina-system/lina/issues/1971)). They are off until then, the transcription fallback of D6 included.
 - **Whether the 30 days start when an original is received or when it was observed.** The table counts from the received time, so a late upload stays longer.
 - **Whether typed text and imports are always `external`.** This page grades them so.
-- **How the architecture names local models.** It sends every model call through one gateway, while transcription, speaker labels and screen text run on local models.

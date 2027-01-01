@@ -1,8 +1,8 @@
 # Nodes and worker runs (`lina-node`)
 
-> Architecture: [Services](../ARCHITECTURE.md#services)
+> Documentation map: [Services](../README.md#services)
 
-> **Changing.** [Decision 0038](../decisions/0038-multi-server-psyche-and-shared-backend.md) moves worker nodes to Psyche and lets any device the person names as a worker take work. The user computer rules below describe the current code and architecture until that part is connected.
+> **Changing.** [Decision 0038](../decisions/0038-multi-server-psyche-and-shared-backend.md) moves worker nodes to Psyche and lets any device the person names as a worker take work. The user computer rules below describe the current code until that part is connected.
 
 The core places work, [storage](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/storage.md) keeps the results, and **nodes** run the work. Each work machine runs one `lina-node` daemon. A **worker** lasts for one task run. A replacement machine joins with its own capacity. No default, brief, or placement rule names a host.
 

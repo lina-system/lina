@@ -10,7 +10,7 @@ Use this procedure whenever you add or change an HTTP route, WebSocket frame, or
 
 ## Contract surfaces
 
-1. Source specs, one per owning domain of ARCHITECTURE.md: `contracts/openapi/talk.yaml`, `contracts/openapi/goals.yaml`,
+1. Source specs, one per owning core domain: `contracts/openapi/talk.yaml`, `contracts/openapi/goals.yaml`,
    `contracts/openapi/world.yaml`, `contracts/openapi/memory.yaml`, `contracts/openapi/permissions.yaml`, `contracts/openapi/channels.yaml` (outside messenger
    intake, coverage and left-out rooms), `contracts/openapi/capture.yaml`, `contracts/openapi/platform.yaml` (shared core platform:
    settings, push, nodes, usage, the scheduler, the event stream) and `contracts/openapi/platform-node.yaml`

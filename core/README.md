@@ -1,6 +1,6 @@
 # Core
 
-> Architecture: [Core](../docs/ARCHITECTURE.md#core)
+> Documentation map: [Core](../docs/README.md#core)
 
 Central Rust server (`lina-core`) owning owner and agent identities, access grants, source records, work state, and verification.
 

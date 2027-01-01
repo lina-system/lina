@@ -22,4 +22,4 @@ Take the example one step further. The reviewer finds the signed agreement while
 
 When changing how agents are selected, try the example with a different reviewer. The first observation may change. The consent requirement stays the same. Responsibility for checking the receipt moves only when another agent accepts a [handoff](../AGENT-ROLES.md#separate-conversation-advice-handoffs-and-workers) of the release goal.
 
-See [existing checks and proposed behavior](../AGENT-ROLES.md#existing-checks-and-proposed-behavior) for what has been verified.
+The [handoff tests](../../core/tests/goals_suite/handoff.rs) check that a delegated part opens one linked goal for its intended agent.

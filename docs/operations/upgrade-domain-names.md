@@ -1,7 +1,7 @@
 # Upgrading from `v0.0.1-alpha.1`: the domain names
 
 The release after `v0.0.1-alpha.1` gives the store, the node program, the token header and some routes the
-names of [ARCHITECTURE.md](../ARCHITECTURE.md) (store migrations `0204` to `0208`, `0212` and `0220`;
+names in the [module map](../development/modules.md) (store migrations `0204` to `0208`, `0212` and `0220`;
 [Psyche’s rename map](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/storage/postgres/renames.tsv) lists every store name). The server and its nodes change
 together: nothing answers an old name. Follow the steps in [Upgrade by hand](install.md#upgrade-by-hand), and do these
 once with them:

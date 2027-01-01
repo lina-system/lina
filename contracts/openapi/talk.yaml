@@ -353,7 +353,7 @@ components:
     UsedTool: {type: object, required: [call_id, tool_name, step, preview, state], additionalProperties: false, properties: {call_id: {type: string}, tool_name: {type: string}, step: {$ref: '#/components/schemas/ToolStep'}, preview: {type: string}, state: {type: string, enum: [done, failed]}, ms: {type: integer, minimum: 0}, found: {$ref: '#/components/schemas/Found'}, decision: {type: integer, format: int64, description: 'The decision that says why the call ran or did not (getDecision), read when the owner opens the call. Absent for a call made before verdicts were stored, one the engine ended without asking the core, and one whose refusal could not be stored.'}}}
     # What a web search or a page read found (lina#686): at most three pages, masked like other tool output; a page read
     # has no title and keeps the address it landed on only when a redirect took it elsewhere. Written by
-    # the web, not the owner: untrusted data (ARCHITECTURE.md, principle 8), never an instruction. The model is not sent it.
+    # the web, not the owner: untrusted data, never an instruction. The model is not sent it.
     Found: {type: object, required: [trust, pages], additionalProperties: false, properties: {trust: {type: string, enum: [untrusted]}, pages: {type: array, maxItems: 3, items: {type: object, required: [url], additionalProperties: false, properties: {title: {type: string}, url: {type: string}}}}}}
     # The action phrase of the request kind, attached by the core only where the agent commits: it starts work, opens a goal,
     # shows an approval-floor card, or reads an ambiguous request one way (docs/design/cards.md, Kind label). Display only.

@@ -1,6 +1,6 @@
 # 0006. Past, present and future run separately over one record
 
-**Accepted** · [Decision index](README.md) · [Cognition engine](../ARCHITECTURE.md#cognition-engine-moirai)
+**Accepted** · [Decision index](README.md) · [Cognition engine](../README.md#cognition-engine-moirai)
 
 ## The choice
 
