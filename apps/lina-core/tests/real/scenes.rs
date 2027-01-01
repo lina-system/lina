@@ -3,8 +3,8 @@
 //! in Telegram. `lina-core`, `lina-telegram`, `psyche-worker` and PostgreSQL are the real programs.
 //! The test plays Telegram, the model, the mail provider and the web.
 //!
-//! The real worker reads public addresses only and refuses a site on this computer. Where a scene
-//! needs a page, the worker of the test reads it and leaves everything else to the real one.
+//! The real worker reads a site on this computer as the owner can. Where a scene needs a page with
+//! another name, the worker of the test reads it and leaves everything else to the real one.
 
 use std::fs;
 use std::io::Write;
@@ -64,7 +64,7 @@ impl Scene {
 
 impl Home {
     /// Makes the records of the conversation this many days older, while no core runs. Returns the
-    /// day that they are from now.
+    /// day that they are from now, as this computer has it. A memory names the day of the person.
     fn age(&self, days: u64) -> String {
         const AT: &str = r#"\"at\":"#;
         const SUM: &str = r#","sha256":""#;
@@ -103,9 +103,7 @@ impl Home {
             } else {
                 time
             };
-            let date = Command::new("date")
-                .args(["-u", option, &time, "+%F"])
-                .output();
+            let date = Command::new("date").args([*option, &time, "+%F"]).output();
             date.ok().filter(|date| date.status.success())
         });
         String::from_utf8(day.unwrap().stdout)
@@ -341,19 +339,25 @@ fn scene_4_a_worker_researches_the_web_and_nothing_else() {
 
 /// With nothing between LINA and the worker of Psyche.
 #[test]
-fn scene_4_the_real_worker_refuses_this_computer_and_says_why_once() {
+fn scene_4_the_real_worker_reads_a_page_of_this_computer_and_names_what_failed_once() {
     let site = Site::start();
     let scene = Scene::new(|_| String::new());
     let core = scene.home.up();
-    let port = site.url.rsplit(':').next().unwrap();
-    let page = format!("https://127.0.0.1:{port}/hours");
+    site.text("hours", "The workshop opens at nine.");
+    let page = format!("{}/hours", site.url.replace("127.0.0.1", "localhost"));
+    let gone = format!("{}/prices", site.url);
     let model = &scene.home.model;
-    model.researches("The hours?", &[&page, &page], "I got nothing.", "No idea.");
-    let reply = scene.asks(1, "When does it open?", "No idea.");
-    let why = format!("Could not be reached:\n- {page}: the address is not on the public internet");
-    assert!(reply.ends_with(&why), "{reply}");
-    assert!(site.visits().asked.is_empty());
-    core.reaches("stuck", 0);
+    let pages = [gone.as_str(), &page, &gone];
+    model.researches("The hours?", &pages, "It opens at nine.", "At nine.");
+    let reply = scene.asks(1, "When does my workshop open?", "At nine.");
+    let told =
+        format!(":\n- {page}\n\nCould not be reached:\n- {gone}: the server answered HTTP 404");
+    assert!(reply.contains("Pages read on "), "{reply}");
+    assert!(reply.ends_with(&told), "{reply}");
+    let read = model.worker().pop().unwrap();
+    assert!(read.contains("The workshop opens at nine."), "{read}");
+    assert_eq!(site.visits().asked, ["/prices", "/hours", "/prices"]);
+    core.reaches("done", 1);
     core.terminate();
 }
 

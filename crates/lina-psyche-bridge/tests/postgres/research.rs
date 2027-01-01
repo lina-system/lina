@@ -78,9 +78,10 @@ fn research_names_the_pages_that_were_read_and_completes_its_goal() {
     let host = place.host();
     place.site.text("museum.example/hours", "Open from nine.");
     place.site.page("museum.example/news", Page::Status(403));
+    // Not every site has https, and the record keeps the address that was really read.
+    let opens = "http://museum.example/hours";
     let blocked = "https://museum.example/news";
-    // The address is asked for as a page often links to it.
-    let pages = [blocked, "http://museum.example/hours", blocked];
+    let pages = [blocked, opens, blocked];
     let (report, answer) = ("It opens at nine.", "The museum opens at nine.");
     place
         .model
@@ -90,7 +91,7 @@ fn research_names_the_pages_that_were_read_and_completes_its_goal() {
     let (said, sources) = reply.split_once("\n\nPages read on ").unwrap();
     assert_eq!(said, answer);
     let list =
-        format!(":\n- {OPENS}\n\nCould not be reached:\n- {blocked}: the server answered HTTP 403");
+        format!(":\n- {opens}\n\nCould not be reached:\n- {blocked}: the server answered HTTP 403");
     assert!(sources.ends_with(&list), "{sources}");
     eventually(|| host.goal() == shown("done", 1));
 
@@ -104,7 +105,7 @@ fn research_names_the_pages_that_were_read_and_completes_its_goal() {
     drop(state);
 
     // The app reads the same pages from the same record, also after a restart.
-    let read = [(OPENS.to_owned(), "Open from nine.".to_owned())];
+    let read = [(opens.to_owned(), "Open from nine.".to_owned())];
     assert_eq!(listed(&host), read);
     fs::write(place.folder.path().join("psyche/work/plan.txt"), "x").unwrap();
     drop(host);

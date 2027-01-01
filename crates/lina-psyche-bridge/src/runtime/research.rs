@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! Research on the web by a worker of the conversation.
 //!
-//! The conversation hands a question to a worker, which can only search the web and read public
+//! The conversation hands a question to a worker, which can only search the web and read its
 //! pages. LINA takes what the worker read from the record that the runtime kept of its calls, and
 //! never from what the worker or the conversation says about it.
 
@@ -204,14 +204,6 @@ fn call<'a>(items: &'a [Item], id: &str) -> Option<(&'a str, &'a str)> {
     })
 }
 
-/// The address that the worker program asks for, which is always the safe one.
-fn address(url: String) -> String {
-    match url.get(..7) {
-        Some(scheme) if scheme.eq_ignore_ascii_case("http://") => format!("https://{}", &url[7..]),
-        _ => url,
-    }
-}
-
 fn why(how: How, text: &str) -> String {
     let reason = text.strip_prefix("Web lookup failed: ");
     let reason = reason.and_then(|text| Some(text.split_once(". Try another address")?.0));
@@ -239,7 +231,7 @@ impl Reached {
                 continue;
             };
             let what = match catalog::parse(tool, args) {
-                Ok(Action::WebFetch { url, .. }) => address(url),
+                Ok(Action::WebFetch { url, .. }) => url,
                 Ok(Action::WebSearch { .. }) => "a web search".into(),
                 _ => continue,
             };
@@ -632,7 +624,8 @@ mod tests {
             launches: vec![],
         });
         let told = reached.told();
-        let read = "Pages read on 1970-01-01:\n- https://a.example/\n\n\
+        let read = "Pages read on 1970-01-01:\n- http://a.example/\n\n\
+                    Pages read on 1970-01-02:\n- https://a.example/\n\n\
                     Pages read on 1970-01-03:\n- https://c.example/\n\n";
         assert!(told.starts_with(read), "{told}");
         let missing = "Could not be reached:\n- https://b.example/: the server answered HTTP 403";

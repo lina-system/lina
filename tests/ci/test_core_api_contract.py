@@ -26,6 +26,8 @@ ROOT = Path(__file__).resolve().parents[2]
 SPECS = {
     name: YAML(typ="safe").load(ROOT / "contracts/openapi" / f"{name}.yaml") for name in ("channels", "talk", "goals", "permissions", "platform", "world")
 }
+# The core gives work only to a worker of the Psyche that it was built with.
+_PSYCHE_VERSION = YAML(typ="safe").load(ROOT / "agents/product/product.yaml")["made_for"]
 TYPES = {"object": dict, "array": list, "string": str, "boolean": bool, "integer": int, "number": (int, float)}
 IGNORED = {"description", "discriminator", "default", "maxLength", "minLength"}
 
@@ -113,7 +115,8 @@ class Worker:
 
     def take(self) -> dict:
         until = time.monotonic() + 20
-        while not (offers := self.ask("poll", {"held": [], "room": 1, "wait": 0})["offers"]):
+        poll = {"version": _PSYCHE_VERSION, "held": [], "room": 1, "wait": 0}
+        while not (offers := self.ask("poll", poll)["offers"]):
             assert time.monotonic() < until, "the core gave no work"
             time.sleep(0.02)
         return offers[0]
