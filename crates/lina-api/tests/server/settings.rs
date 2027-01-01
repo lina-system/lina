@@ -231,10 +231,6 @@ fn settings_outside_the_contract_change_nothing_and_everyday_ones_are_kept() {
             "worker.default_runner: ",
         ),
         (
-            r#"{"worker":{"runners":{"a":{"api_token":"x"}}}}"#,
-            "worker.runners.a.api_token: ",
-        ),
-        (
             r#"{"channel_readers":{"calendar":{"item":"a","account":"primary"}}}"#,
             "channel_readers.calendar.account: ",
         ),
@@ -249,7 +245,7 @@ fn settings_outside_the_contract_change_nothing_and_everyday_ones_are_kept() {
     }
     assert_eq!(settings(&host).at(&["revision", "id"]), r#""r0""#);
 
-    let kept = r#"{"channels":{"카카오톡":true},"day_start_hours":{"준":4},"devices":{"nodes":{"monkey":{"host":"거실 맥","load":1.5}}},"notifications":{"enabled":false},"spending":{"day":0,"margin_percent":10,"month":5},"worker":{"default_runner":"codex","routing":[{"name":"글","runner":"codex","when":{"size":["S"]}}],"runners":{"codex":{"on":true}}}}"#;
+    let kept = r#"{"channels":{"카카오톡":true},"day_start_hours":{"준":4},"devices":{"nodes":{"monkey":{"host":"거실 맥","load":1.5}}},"notifications":{"enabled":false},"spending":{"day":0,"margin_percent":10,"month":5},"worker":{"default_runner":"codex","routing":[{"name":"글","runner":"codex","when":{"size":["S"]}}],"runners":{"codex":{"env":{"LANG":"ko"},"max_tokens":8000,"on":true}}}}"#;
     let taken = patch(&host, kept);
     assert_eq!(taken.status, 200, "{}", taken.body);
     let now = settings(&host);

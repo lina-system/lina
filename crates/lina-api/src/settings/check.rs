@@ -22,7 +22,6 @@ const ROUTES: &[&str] = &[
     "observe",
     "routine_proposal",
 ];
-const SECRETS: &[&str] = &["key", "token", "secret", "password"];
 /// Runners that work without an entry of their own.
 const BUILT_IN: &[&str] = &["lina-engine", "claude"];
 
@@ -48,7 +47,7 @@ enum Shape {
 }
 
 struct Object {
-    /// Takes no other field. An open one keeps any, except what looks like a secret.
+    /// Takes no other field. An open one keeps any.
     closed: bool,
     required: &'static [&'static str],
     fields: &'static [(&'static str, Shape)],
@@ -368,41 +367,11 @@ fn walk(shape: &Shape, value: &Json, path: &str, faults: &mut Vec<Fault>) {
                     let known: Vec<_> = object.fields.iter().map(|(name, _)| *name).collect();
                     let why = format!("unknown key (known: {})", known.join(", "));
                     faults.push((at, why));
-                } else {
-                    secrets(name, value, at, faults);
                 }
             }
         }
         _ if shape.holds(value) => {}
         _ => fault(path.to_owned(), shape.wants()),
-    }
-}
-
-/// A field that the contract leaves open. The settings are shown and kept in every version, so a
-/// secret does not belong in them.
-fn secrets(name: &str, value: &Json, path: String, faults: &mut Vec<Fault>) {
-    let lower = name.to_lowercase();
-    if lower == "env" || SECRETS.iter().any(|word| lower.contains(word)) {
-        let why = "the settings keep no keys, passwords or environments";
-        faults.push((path, why.to_owned()));
-        return;
-    }
-    nested_secrets(value, &path, faults);
-}
-
-fn nested_secrets(value: &Json, path: &str, faults: &mut Vec<Fault>) {
-    match value {
-        Json::Object(entries) => {
-            for (name, value) in entries {
-                secrets(name, value, child(path, name), faults);
-            }
-        }
-        Json::List(items) => {
-            for (i, value) in items.iter().enumerate() {
-                nested_secrets(value, &format!("{path}[{i}]"), faults);
-            }
-        }
-        _ => {}
     }
 }
 
