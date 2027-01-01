@@ -32,11 +32,14 @@ pub struct Unattainable {
 pub const UNDO_LIMIT: u64 = 10 * 60 * 1000;
 
 impl Goal {
+    pub(crate) fn nothing_left(&self) -> bool {
+        let over = |s: &StepState| matches!(s, StepState::Reported(_) | StepState::Skipped(_));
+        self.states.values().all(over)
+    }
+
     /// Whether the owner can mark it done: nothing in its plan is left to do.
     pub fn can_be_marked_done(&self) -> bool {
-        let over =
-            |state: &StepState| matches!(state, StepState::Reported(_) | StepState::Skipped(_));
-        self.ending.is_none() && self.states.values().all(over)
+        self.ending.is_none() && self.nothing_left()
     }
 
     pub fn mark_done(&mut self, at: u64) -> Result<(), Error> {

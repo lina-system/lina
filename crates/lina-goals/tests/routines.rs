@@ -93,3 +93,19 @@ fn paused_counts_toward_the_agent_limit_and_removal_frees_one_slot() {
         .unwrap();
     assert!(book.register("a", 900).is_ok());
 }
+
+#[test]
+fn a_slot_after_a_pause_gets_a_fire_of_its_own() {
+    let mut book = Routines::default();
+    let id = book.register("a", 3600).unwrap();
+    let routine = book.get_mut(id).unwrap();
+    let cancelled = routine.due(3600, 3600).unwrap();
+    routine.stop(RoutineState::Paused).unwrap();
+    routine.resume(4000).unwrap();
+    // The same slot was before the pause and stays cancelled.
+    assert_eq!(routine.due(3600, 4000), Err(RoutineError::InvalidRun));
+    let fire = routine.due(4200, 4200).unwrap();
+    assert_ne!(fire, cancelled);
+    assert_eq!(routine.due(4200, 4300), Ok(fire));
+    routine.start(fire, 4300).unwrap();
+}

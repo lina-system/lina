@@ -372,3 +372,25 @@ fn dropping_a_prerequisite_holds_its_existing_dependants_and_leaves_other_work_l
     finish(&mut g, 3, Outputs::new());
     assert!(Goal::new(20, "jun", "lina", "missing dependency", vec![booking()]).is_err());
 }
+
+#[test]
+fn a_goal_that_completes_without_the_failed_step_withdraws_its_access_request() {
+    let login = Access::Login("shop".into());
+    let mut buy = booking();
+    buy.needs.push(login.clone());
+    let mut g = goal(vec![quote(1), buy.clone()]);
+    finish(&mut g, 1, price(true));
+    let run = g.start(2).unwrap();
+    g.lose_access(run, login).unwrap();
+    // The corrected quote is over the budget, so nobody has to sign in any more.
+    let mut corrected = quote(3);
+    corrected.replaces = Some(1);
+    g.revise(vec![corrected, buy]).unwrap();
+    finish(&mut g, 3, price(false));
+    assert_eq!(g.state(2), StepState::Skipped(Skip::Condition));
+    g.record_evidence(2, Evidence::Verified("quote".into()))
+        .unwrap();
+    g.judge("lina", 2, true).unwrap();
+    assert_eq!(g.ending(), Some(&Ending::Completed));
+    assert!(g.take_events().is_empty());
+}
