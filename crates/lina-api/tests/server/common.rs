@@ -632,7 +632,8 @@ pub fn withdraw_after_receipt(
         let path = format!("/api/lina/goals/items/{}/done", goal.unwrap());
         assert_eq!(host.client.call("POST", &path, None).unwrap().status, 200);
     }
-    assert_eq!(host.goal().0, before, "{receipt:?}");
+    // The goal is judged after the answer to the approval.
+    eventually(|| host.goal().0 == before);
     drop(host);
     assert_eq!(start().goal().0, before, "{receipt:?} after a restart");
     withdraw(request);
