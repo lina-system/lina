@@ -1,8 +1,8 @@
 # Multi-agent routing and independent replies
 
-> Architecture: [Agents](../ARCHITECTURE.md#agents)
+> Documentation map: [Agents](../README.md#agents)
 
-Aligns with [Agents](../ARCHITECTURE.md#agents), [Agent runtime (Icarus)](../ARCHITECTURE.md#agent-runtime-icarus), and [Core domains](../ARCHITECTURE.md#core).
+Aligns with [Agents](../README.md#agents), [Agent runtime (Icarus)](../README.md#agent-runtime-icarus), and [Core domains](../README.md#core).
 
 [Design notes](README.md) · [Agent roles](../AGENT-ROLES.md) · [Conversation (`talk`)](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/talk.md)
 

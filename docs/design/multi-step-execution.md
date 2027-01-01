@@ -1,10 +1,10 @@
 # Multi-step goals
 
-> Architecture: [Core domains](../ARCHITECTURE.md#core)
+> Documentation map: [Core domains](../README.md#core)
 
 [Design notes](README.md) · [Goals](../core/goals.md#when-a-step-starts-and-what-a-retry-uses) · [Issue #675](https://github.com/lina-system/lina/issues/675)
 
-A goal is the multi-step run, a task is a step, and a run is one attempt at a step. There is no second workflow model. This note follows [Authority and recovery](../ARCHITECTURE.md#authority-and-recovery): PostgreSQL holds what is needed to go on, one core at a time holds the [exclusive core lock](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/README.md#shared-core-platform), and a restart alone never repeats a send or a change.
+A goal is the multi-step run, a task is a step, and a run is one attempt at a step. There is no second workflow model. This note follows the rules under [Authority and recovery](../README.md#authority-and-recovery): PostgreSQL holds what is needed to go on, one core at a time holds the [exclusive core lock](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/README.md#shared-core-platform), and a restart alone never repeats a send or a change.
 
 ## Invariant
 

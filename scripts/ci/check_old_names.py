@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Fail when a name that gave way to a name of ARCHITECTURE.md comes back.
+"""Fail when a retired name comes back.
 
     python3 scripts/ci/check_old_names.py [--root <checkout>]
 
 The old names are the store names of scripts/ci/store_renames.tsv and the rules below: the work machine program, the
 header, the routes and API fields, the settings key, the module paths, engines other than lina-agent-runtime, and the
 engine program's names before lina-agent-runtime. The engine's stored tool name stays lina-engine and is no old name.
-Migrations that already ran, the changelog, release notes, the frozen ARCHITECTURE and MANIFESTO and the map itself
+Migrations that already ran, the changelog, release notes, the frozen MANIFESTO and the map itself
 keep the old names. A file that must name one (the one-time moves and their tests) is listed in ALLOWED with why.
 
 The word "channel" is held the same way: in docs, API descriptions and comments it names only an outside messenger of
@@ -159,7 +159,7 @@ SPAN = re.compile(r"(?<!`)(?P<marks>`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)(?P=marks
 # Paths no rule reads.
 SKIPPED = re.compile(
     r"^(CHANGELOG\.md|.*/CHANGELOG\.md|changelog\.d/.*|docs/releases/.*|LICENSES/.*"
-    r"|(?:docs/)?(?:ARCHITECTURE|MANIFESTO)(?:\.ko)?\.md"
+    r"|(?:docs/)?MANIFESTO(?:\.ko)?\.md"
     r"|.*\.lock|.*lock\.json|.*\.generated\.ts|storage/postgres/renames\.tsv"
     r"|scripts/ci/check_old_names\.py|tests/ci/test_check_old_names\.py)$"
 )

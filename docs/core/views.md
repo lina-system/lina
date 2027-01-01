@@ -1,6 +1,6 @@
 # Views (`views`)
 
-> Architecture: [Core](../ARCHITECTURE.md#core) · [Apps](../ARCHITECTURE.md#apps)
+> Documentation map: [Core](../README.md#core) · [Apps](../README.md#apps)
 
 A view is a small tool an agent builds for the person from a fixed toolkit and keeps in the Desk: a list to fill in, a choice among files, notes on them, a status filter (`core/src/platform/views.rs`, lina#26). The person opens it in the app and the agent with its `view` tool, and both read and change the same records.
 

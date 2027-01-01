@@ -1,6 +1,6 @@
 # Spool ingest, external channels, and roster
 
-> Architecture: [Core](../ARCHITECTURE.md#core) · [Services](../ARCHITECTURE.md#services)
+> Documentation map: [Core](../README.md#core) · [Services](../README.md#services)
 
 The `channels` domain covers outside messenger accounts, rooms, messages, and delivery. Its module lives in `core/src/channels` and its records in the `channels` schema. [channels.yaml](../../contracts/openapi/channels.yaml) defines the intake, coverage and left-out room routes, which `core/src/channels/routes.rs` serves.
 

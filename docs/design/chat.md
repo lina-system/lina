@@ -1,6 +1,6 @@
 # The chat window
 
-> Architecture: [Apps](../ARCHITECTURE.md#apps)
+> Documentation map: [Apps](../README.md#apps)
 
 Layout and rendering rules for an agent's chat in `lina-app`, at every window size. Card contents and controls are in
 [cards.md](cards.md). The styles are in `apps/web/src/chat.css`; `apps/web/tests/chat-layout.spec.ts` checks the rules on the

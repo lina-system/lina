@@ -1,6 +1,6 @@
 # 0008. World follows real time and catches up without a flood
 
-**Accepted** · [Decision index](README.md) · [World engine](../ARCHITECTURE.md#world-engine-cradle)
+**Accepted** · [Decision index](README.md) · [World engine](../README.md#world-engine-cradle)
 
 ## The choice
 

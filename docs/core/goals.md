@@ -1,10 +1,10 @@
 # Goals, driver loop, and run verification
 
-> Architecture: [Core](../ARCHITECTURE.md#core) · [From request to verification](../ARCHITECTURE.md#from-request-to-verification)
+> Documentation map: [Core](../README.md#core) · [From request to verification](../README.md#from-request-to-verification)
 
 Goals and tasks live in the `goals` schema (`core/src/goals.rs`, shared across agents without agent RLS; see [contracts/openapi/goals.yaml](../../contracts/openapi/goals.yaml) and [contracts/openapi/platform.yaml](../../contracts/openapi/platform.yaml)). Every committed state change appends an event to `public.events`.
 
-The [workflow examples](../WORKFLOWS.md) use *to-do* for an action the person wants or needs to take personally. The storage term `todo` covers more. A record in `goals.todos` can also represent a question or an approval. Showing the record in the same list does not turn a question into a personal action. See the [card controls](../design/cards.md#questions-and-approvals) for the different ways to respond.
+LINA uses *to-do* for an action the person wants or needs to take personally. The storage term `todo` covers more. A record in `goals.todos` can also represent a question or an approval. Showing the record in the same list does not turn a question into a personal action. See the [card controls](../design/cards.md#questions-and-approvals) for the different ways to respond.
 
 ## Model cost per goal
 
@@ -419,7 +419,7 @@ An `end` row can carry a branch, files, pictures and numbers with their sources.
 
 > **Not decided.** Where LINA calls a model, which model answers and how are settled in Psyche once it is complete, or discussed separately (owner decision, 2026-12-27). This section and its subsections describe code from before the split and its measurements. A switch that is on here is not a choice for LINA's new core.
 
-A switch describes how the judge handles a case **if called**. An enabled row alone says nothing about a live caller, a configured model, or a proven benefit. The [core makes a single request](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md#the-judges-requests) without tools. Agent runs that use tools or span multiple turns stay on the [same runtime](../ARCHITECTURE.md#agent-runtime-icarus). The five [core domains](../ARCHITECTURE.md#core) retain their decisions.
+A switch describes how the judge handles a case **if called**. An enabled row alone says nothing about a live caller, a configured model, or a proven benefit. The [core makes a single request](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md#the-judges-requests) without tools. Agent runs that use tools or span multiple turns stay on the [same runtime](../README.md#agent-runtime-icarus). The five [core domains](../README.md#core) retain their decisions.
 
 ### Current interface
 
@@ -752,7 +752,7 @@ Every person-facing notification from goals, to-dos, talk notices, and core chec
 
 ## Preparing an opportunity
 
-**Product direction.** A current, specific personal interest can justify starting a goal for enjoyment, learning, or a new experience. No request, obligation, deadline, loss, or waiting party is required. The [pottery example](../WORKFLOWS.md#when-an-interest-meets-an-opportunity) illustrates this scope. It gives no authority to change team procedures. Meeting these conditions permits preparation; it never obliges the agent to prepare or offer anything. An agent may also infer an interest the person has never stated. It may then make a light check with the sources and access it already has and propose a goal. Neither the inference nor the proposal by itself authorizes a full goal, continued work, or any outside action. The limits on cost and scope for that check are researched in [#2164](https://github.com/lina-system/lina/issues/2164). The steps below are a design proposal for an interest the person expressed. The [existing intake routes](#unified-intake) do not establish that the core makes this judgment or that any access has been granted.
+**Product direction.** A current, specific personal interest can justify starting a goal for enjoyment, learning, or a new experience. No request, obligation, deadline, loss, or waiting party is required. For example, when the person has said they would like to try a beginner's pottery class, an agent may compare two studios before enrollment opens. That gives no authority to change team procedures. Meeting these conditions permits preparation; it never obliges the agent to prepare or offer anything. An agent may also infer an interest the person has never stated. It may then make a light check with the sources and access it already has and propose a goal. Neither the inference nor the proposal by itself authorizes a full goal, continued work, or any outside action. The limits on cost and scope for that check are researched in [#2164](https://github.com/lina-system/lina/issues/2164). The steps below are a design proposal for an interest the person expressed. The [existing intake routes](#unified-intake) do not establish that the core makes this judgment or that any access has been granted.
 
 1. **Check the match.** Identify what the person wants to try and which concrete opportunity is available now. Keep the source, date, and limits on access. Distinguish the person's own interest from someone else's enthusiasm or an instruction in a newsletter. Check for a newer correction or withdrawal. A stale remark alone is insufficient. Use no fixed count, age cutoff, or score.
 2. **Reuse the result.** Match the intended outcome and decision against ongoing and completed work, including other agents' work visible in this scope. Reuse a sufficient comparison. If work toward it is under way, give its owner only new evidence they may see. Open a goal only for an outcome that still needs separate verification. Check again before starting or resuming so duplicate notices cannot create parallel goals or repeat the offer. Never assume access to a private conversation.

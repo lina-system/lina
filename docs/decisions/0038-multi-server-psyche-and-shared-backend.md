@@ -78,6 +78,4 @@ The outbound gate follows [0037](0037-protect-actions-not-tools.md) and [Psyche'
 
 Nothing has moved yet. The code in `core/`, `services/`, `crates/`, `apps/lina-node` and `apps/lina-telegram` stays until a later change connects Psyche's part and removes LINA's copy. `0.0.1` grows by this work. A single computer remains a complete installation.
 
-The [architecture](../ARCHITECTURE.md#services) still differs. It gives worker nodes and scheduling to LINA's Services and core, and bars a user computer from running a node, with one exception for a sole computer that hosts the core. It also describes the model gateway as an external service. Only the owner approves its text, so those differences stay open here.
-
 A later change must not add a second worker system to LINA, let a device take work that the person did not name as a worker, open the proxy beyond the person's private network, or put goals and conversations into Psyche.

@@ -1,4 +1,4 @@
-//! What a run may send out through its node's gate (ARCHITECTURE.md, nodes and workers; lina#619).
+//! What a run may send out through its node's gate (docs/core/nodes.md; lina#619).
 //! A request that fetches passes. A request that sends goes only to the core, the model gateway
 //! and the hosts the run's kit declared; any other send is asked of Permissions through the core.
 //! `lina-node` does the I/O; the destination rules live here.

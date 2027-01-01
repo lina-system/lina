@@ -4,7 +4,7 @@
     python3 scripts/ci/check_domain_boundaries.py            # check the working tree
     python3 scripts/ci/check_domain_boundaries.py --shrink   # drop allowlist entries the code no longer has
 
-ARCHITECTURE.md (Core domains) gives each domain its own code and schema.
+Each core domain has its own code and schema (docs/development/ci.md).
 
 - use: domain imports follow ARROWS, with memory also allowed to use talk::records and goals also allowed to use talk::goals.
   The node binary uses lina_core only through NODE_API.
@@ -84,7 +84,7 @@ ARROWS = {
 NODE_API = ("goals::contract", "nodes", "wire", "http_client", "large_files",
             "permissions::keep::remote::Inventory", "permissions::keep::remote::Retention",
             "permissions::keep::remote::Operation", "permissions::keep::remote::Outcome")
-# Shared-platform modules under core/src (ARCHITECTURE.md, core domain rules) and the `public` tables each
+# Shared-platform modules under core/src and the `public` tables each
 # owns. Only modules that hold their own tables are listed: this is table ownership, not new arrows.
 PLATFORM = {
     "scheduler": {("public", "routines"), ("public", "fires")},
@@ -295,7 +295,7 @@ def main() -> int:
     for key, count in sorted(gone.items()):
         print(f"gone from the code, remove from {ALLOWLIST}: {entry(key, count)}")
     if new:
-        print("A domain may reach another only along ARCHITECTURE.md's arrows and only through that domain's code, "
+        print("A domain may reach another only along the allowed arrows and only through that domain's code, "
               "never its tables. Call the owning domain's function instead.")
     if gone:
         print("Run `python3 scripts/ci/check_domain_boundaries.py --shrink`, so the removed crossing cannot return. "

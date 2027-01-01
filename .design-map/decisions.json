@@ -2,6 +2,17 @@
   "version": 1,
   "entries": [
     {
+      "id": "top-level-docs-manifesto-center",
+      "kind": "changed",
+      "date": "2027-01-01",
+      "title": "상위 문서는 선언문 중심",
+      "now": "선언문과 에이전트 역할만 상위 문서로 둔다. 문구 승인 잠금은 선언문에만 건다. 경계는 결정 기록, 세부 규칙은 모듈 문서가 맡는다.",
+      "was": "선언문·아키텍처·에이전트 역할·워크플로 네 쌍을 두고 선언문과 아키텍처를 잠갔다.",
+      "item_ids": [
+        "pillar/design-map"
+      ]
+    },
+    {
       "id": "psyche-v11-three-engines-and-brand",
       "kind": "changed",
       "date": "2027-01-01",

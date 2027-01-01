@@ -61,7 +61,7 @@ To change things from the app, register your own device: set `LINA_SERVE_FLAGS=-
 
 ## Architecture
 
-The [documentation map](docs/README.md) connects the product design to implementation guides and tests. The [module map](docs/development/modules.md) and [`contracts/module-graph.json`](contracts/module-graph.json) define the ten product modules and allowed dependencies. Changes to the manifesto and architecture require the owner's approval.
+The [documentation map](docs/README.md) connects the product design to implementation guides and tests. The [module map](docs/development/modules.md) and [`contracts/module-graph.json`](contracts/module-graph.json) define the ten product modules and allowed dependencies. Changes to the manifesto require the owner's approval.
 
 <details>
 <summary><b>What lives in each folder</b></summary>

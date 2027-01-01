@@ -8,7 +8,6 @@ Regression for #1572: a failed dev push that is being re-run stays red, and a fi
 Regression for #1677: an older reading of dev does not overwrite a newer one on the same commit.
 Regression for #1686: a 502 is tried again, and one pull request's failed read does not end the run.
 Regression for #195: a pull request that touches MANIFESTO.md or MANIFESTO.ko.md needs the approval label.
-Regression for #595: ARCHITECTURE.md and ARCHITECTURE.ko.md are frozen behind their own label.
 Regression for #451: a failed read of the open pull requests or of dev's runs says gh's error and judges none,
 and a dev push sweep sets dev green alone, from the open-list read.
 Regression for #2952: a "Declined: <reason>" answer from a maintainer clears that one inline finding.
@@ -990,28 +989,20 @@ def _file(name: str, status: str = "modified", previous: str | None = None) -> d
 
 
 APPROVED = frozenset({"manifesto-approved"})
-ARCH_APPROVED = frozenset({"architecture-approved"})
 MANIFESTO_NEEDED = ("manifesto-approved",)
-ARCH_NEEDED = ("architecture-approved",)
 # files, labels, then None for success or the labels the failure must name.
 FREEZE = {
     "no frozen file": ([_file("README.md"), _file("docs/AGENT-ROLES.md"), _file("docs/AGENT-ROLES.ko.md"),
-                        _file("docs/WORKFLOWS.md"), _file("docs/WORKFLOWS.ko.md")], frozenset(), None),
-    "root copies restored": ([_file("MANIFESTO.md"), _file("ARCHITECTURE.ko.md")], frozenset(), MANIFESTO_NEEDED + ARCH_NEEDED),
-    "move into docs": ([_file("docs/ARCHITECTURE.md", "renamed", previous="ARCHITECTURE.md")], frozenset(), ARCH_NEEDED),
+                        _file("docs/decisions/README.md")], frozenset(), None),
+    "retired architecture paths are open": ([_file("docs/ARCHITECTURE.md", "removed"), _file("ARCHITECTURE.ko.md", "added")], frozenset(), None),
+    "root copy restored": ([_file("MANIFESTO.md", "added")], frozenset(), MANIFESTO_NEEDED),
+    "move into docs": ([_file("docs/MANIFESTO.md", "renamed", previous="MANIFESTO.md")], frozenset(), MANIFESTO_NEEDED),
     "modified, no label": ([_file("docs/MANIFESTO.md")], frozenset({"bug"}), MANIFESTO_NEEDED),
     "korean copy removed, no label": ([_file("docs/MANIFESTO.ko.md", "removed")], frozenset(), MANIFESTO_NEEDED),
     "renamed away, no label": ([_file("docs/old.md", "renamed", previous="docs/MANIFESTO.md")], frozenset(), MANIFESTO_NEEDED),
     "renamed onto it, no label": ([_file("docs/MANIFESTO.ko.md", "renamed", previous="x.md")], frozenset(), MANIFESTO_NEEDED),
     "modified with the label": ([_file("docs/MANIFESTO.md"), _file("docs/MANIFESTO.ko.md")], APPROVED, None),
-    "architecture modified, no label": ([_file("docs/ARCHITECTURE.md")], frozenset({"documentation"}), ARCH_NEEDED),
-    "architecture modified with the label": ([_file("docs/ARCHITECTURE.md")], ARCH_APPROVED, None),
-    "korean architecture added, no label": ([_file("docs/ARCHITECTURE.ko.md", "added")], frozenset(), ARCH_NEEDED),
-    "korean architecture added with the label": ([_file("docs/ARCHITECTURE.ko.md", "added")], ARCH_APPROVED, None),
-    "architecture with the manifesto label": ([_file("docs/ARCHITECTURE.md")], APPROVED, ARCH_NEEDED),
-    "both changed, only the architecture label": ([_file("docs/MANIFESTO.md"), _file("docs/ARCHITECTURE.ko.md")], ARCH_APPROVED, MANIFESTO_NEEDED),
-    "both changed, no label": ([_file("docs/MANIFESTO.ko.md"), _file("docs/ARCHITECTURE.md")], frozenset(), MANIFESTO_NEEDED + ARCH_NEEDED),
-    "both changed, both labels": ([_file("docs/MANIFESTO.md"), _file("docs/ARCHITECTURE.md")], APPROVED | ARCH_APPROVED, None),
+    "both editions changed, unrelated label": ([_file("docs/MANIFESTO.md"), _file("docs/MANIFESTO.ko.md")], frozenset({"documentation"}), MANIFESTO_NEEDED),
 }
 
 
@@ -1060,7 +1051,7 @@ def _record(pr, label, event_id, comment_id):
 
 
 # The judged label's events, as (event, actor), then whether the freeze passes. The pull request
-# changes both frozen documents and carries both labels; the owner set the other label first.
+# changes the manifesto and carries its label.
 FREEZE_ACTOR = {
     "the owner set it": ([("labeled", "owner")], "success"),
     "a maintainer set it": ([("labeled", "maintainer")], "failure"),
@@ -1071,21 +1062,17 @@ FREEZE_ACTOR = {
     "a contributor set it, the owner removed and re-added it": (
         [("labeled", "contributor"), ("unlabeled", "owner"), ("labeled", "owner")], "success"),
 }
-DOCUMENTS = {"architecture": ("architecture-approved", "manifesto-approved"),
-             "manifesto": ("manifesto-approved", "architecture-approved")}
 
-
-@pytest.mark.parametrize("judged,other", DOCUMENTS.values(), ids=DOCUMENTS.keys())
 @pytest.mark.parametrize("history,state", FREEZE_ACTOR.values(), ids=FREEZE_ACTOR.keys())
-def test_a_frozen_files_label_counts_only_when_the_owner_set_it_last(monkeypatch, judged, other, history, state):
+def test_a_frozen_files_label_counts_only_when_the_owner_set_it_last(monkeypatch, history, state):
     """A record still needs a current label applied by an administrator."""
-    events = [_label_event("labeled", other, "owner"),
-              *({"event": event, "label": {"name": judged}, "actor": actor and {"login": actor}} for event, actor in history)]
+    judged = "manifesto-approved"
+    events = [{"event": event, "label": {"name": judged}, "actor": actor and {"login": actor}} for event, actor in history]
     for i, event in enumerate(events, 1):
         event.update(id=i, created_at="2026-01-01T00:00:00Z")
-    comments = [_record(760, other, 1, 21), _record(760, judged, len(events), 22)]
+    comments = [_record(760, judged, len(events), 22)]
     pull = {"number": 760, "state": "open", "merged": False,
-            "head": {"sha": HEAD, "ref": "docs/760-architecture"}, "labels": [{"name": judged}, {"name": other}],
+            "head": {"sha": HEAD, "ref": "docs/760-manifesto"}, "labels": [{"name": judged}],
             "html_url": "https://github.com/lina-system/lina/pull/760"}
 
     def fake_gh(*args: str) -> str:
@@ -1095,7 +1082,7 @@ def test_a_frozen_files_label_counts_only_when_the_owner_set_it_last(monkeypatch
         if path == f"repos/{REPO}/pulls/760":
             return json.dumps(pull)
         if path.startswith(f"repos/{REPO}/pulls/760/files"):
-            return json.dumps(_file("docs/ARCHITECTURE.md")) + "\n" + json.dumps(_file("docs/MANIFESTO.md"))
+            return json.dumps(_file("docs/MANIFESTO.md"))
         if path.startswith(f"repos/{REPO}/issues/760/comments"):
             return "\n".join(json.dumps(c) for c in comments)
         if path.startswith(f"repos/{REPO}/issues/760/events"):
@@ -1110,12 +1097,12 @@ def test_a_frozen_files_label_counts_only_when_the_owner_set_it_last(monkeypatch
     assert status.state == state, status.description
     assert len(status.description) <= gate.DESCRIPTION_LIMIT
     if state == "failure":
-        assert judged in status.description and other not in status.description
+        assert judged in status.description
 
 
 def test_a_pull_request_that_leaves_the_frozen_files_alone_reads_no_label_events(monkeypatch):
     pull = {"number": 77, "state": "open", "merged": False, "head": {"sha": HEAD, "ref": "fix/77-x"},
-            "labels": [{"name": "architecture-approved"}], "html_url": "https://github.com/lina-system/lina/pull/77"}
+            "labels": [{"name": "manifesto-approved"}], "html_url": "https://github.com/lina-system/lina/pull/77"}
 
     def fake_gh(*args: str) -> str:
         path = next((a for a in args if a.startswith("repos/") or a == "graphql"), "")
@@ -1284,7 +1271,7 @@ def test_an_unchanged_status_is_not_posted_again(monkeypatch, missing):
     dev_description = f"dev push CI is green at {dev[:7]}"
     review_description = f"Waiting for automated review of {HEAD[:7]}"
     linked_description = "No 'Closes #n': link an issue, or add the 'no-issue' label"
-    freeze_description = "Manifesto and architecture files unchanged"
+    freeze_description = "Manifesto files unchanged"
     other_url = "https://github.com/lina-system/lina/actions/runs/1"
     unchanged_dev = {"context": "dev green", "state": "success", "description": dev_description,
                      "target_url": other_url}
@@ -1468,14 +1455,14 @@ def test_a_failed_shared_read_says_ghs_error_and_judges_none(monkeypatch, capsys
     assert posted == []
 
 
-@pytest.mark.parametrize("label,other", DOCUMENTS.values(), ids=DOCUMENTS.keys())
-def test_document_decision_belongs_to_one_review_round(monkeypatch, label, other):
+def test_document_decision_belongs_to_one_review_round(monkeypatch):
     """The administrator who opened the PR can record the owner's decision for this revision."""
+    label = "manifesto-approved"
     pull = {"number": 7, "user": {"login": "owner"}, "state": "open", "head": {"sha": HEAD, "ref": "docs/7-text"},
             "labels": [{"name": label}], "changed_files": 1}
     when = "2026-01-01T00:00:00Z"
     events = [dict(_label_event("labeled", label, "owner"), id=10, created_at=when)]
-    files = [_file("docs/" + label.split("-")[0].upper() + ".ko.md")]
+    files = [_file("docs/MANIFESTO.ko.md")]
     comment = {"id": 20, "user": {"login": "owner"}, "body": ""}
     comments = [comment]
 
@@ -1503,7 +1490,7 @@ def test_document_decision_belongs_to_one_review_round(monkeypatch, label, other
     assert verdict() == "failure"
     comment.update(_record(7, label, 10, 20))
     receipt = comment["body"]
-    for replacement in (receipt.replace("#7", "#8"), receipt.replace(label, other), receipt.replace(HEAD, OLD),
+    for replacement in (receipt.replace("#7", "#8"), receipt.replace(label, "main-red-approved"), receipt.replace(HEAD, OLD),
                         receipt.replace(REPO, "example/project"), "Approved"):
         comment["body"] = replacement
         assert verdict() == "failure"
@@ -1528,13 +1515,6 @@ def test_document_decision_belongs_to_one_review_round(monkeypatch, label, other
     assert verdict() == "failure"
     comments[:] = [comment]
     assert verdict() == "success"
-    files.append(_file("docs/" + other.split("-")[0].upper() + ".md"))
-    pull["changed_files"] = 2
-    pull["labels"].append({"name": other})
-    events.append(dict(_label_event("labeled", other, "owner"), id=11, created_at=when))
-    assert verdict() == "failure"
-    files.pop()
-    pull["changed_files"] = 1
     pull["labels"] = []
     events.append(dict(_label_event("unlabeled", label, "owner"), id=12))
     assert verdict() == "failure"
@@ -1616,11 +1596,11 @@ def _large_pr_judge(monkeypatch, *, file_count: int, changed_files: int, base_do
 def test_large_pr_with_unchanged_frozen_trees_passes_freeze(monkeypatch):
     docs = [
         {"path": "MANIFESTO.md", "type": "blob", "mode": "100644", "sha": "a" * 40},
-        {"path": "ARCHITECTURE.md", "type": "blob", "mode": "100644", "sha": "b" * 40},
+        {"path": "docs/MANIFESTO.ko.md", "type": "blob", "mode": "100644", "sha": "b" * 40},
     ]
     status, reads = _large_pr_judge(monkeypatch, file_count=3000, changed_files=8890, base_docs=docs, head_docs=docs,
                                     labels=["manifesto-approved"])
-    assert status == gate.Status("success", "Manifesto and architecture files unchanged")
+    assert status == gate.Status("success", "Manifesto files unchanged")
     assert not any("/events" in r or "/collaborators/" in r for r in reads)
 
 

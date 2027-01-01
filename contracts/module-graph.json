@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "Allowed dependency DAG for LINA's ten product modules (docs/ARCHITECTURE.md, #2184).",
+  "description": "Allowed dependency DAG for LINA's ten product modules (docs/development/modules.md, #2184).",
   "invariants": {
     "agent_runtime_only_contracts": true,
     "isolated_group": [

@@ -1,12 +1,12 @@
 # Core database
 
-> Architecture: [Storage (Mnemosyne)](ARCHITECTURE.md#storage-mnemosyne)
+> Documentation map: [Storage (Mnemosyne)](README.md#storage-mnemosyne)
 
 All structured persistent state lives in PostgreSQL with `pgvector` (Docker Compose project `lina-server`, service `db`, volume `lina-server-pgdata`). Psyche maintains the [PostgreSQL setup](https://github.com/thisisjun786/psyche/tree/995242520892a07d3242651888b3018eab69d300/storage/postgres), including the [init script](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/storage/postgres/initdb/10-lina-store.sh). Applied [migrations](#migrations) are immutable.
 
 ## Schemas
 
-One schema per domain of [ARCHITECTURE.md](ARCHITECTURE.md), plus `public` for shared platform tables.
+One schema per [core domain](development/modules.md#record-ownership), plus `public` for shared platform tables.
 
 | Schema | Holds |
 | --- | --- |

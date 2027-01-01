@@ -40,6 +40,6 @@ The cost is that some harm outside the list is noticed only after it happened. A
 
 This is about content that passes through. It does not open the vault: values LINA keeps for the person still go only to the places approved for them.
 
-The code still masks and has other guards from before this record. Later changes remove them. The [architecture](../ARCHITECTURE.md) also still requires secrets in text, and card, account and national ID numbers in capture records, to be masked before recording. Only the owner approves its text, so that difference stays open here.
+The code still masks and has other guards from before this record. Later changes remove them.
 
 A later change may remove a guard or make a limit more exact. It must not lengthen the list or bring masking back without the owner, and must not let one refused step end the rest.

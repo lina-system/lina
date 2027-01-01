@@ -1,6 +1,6 @@
 # Web app design and M4 review
 
-> Architecture: [Apps](../ARCHITECTURE.md#apps)
+> Documentation map: [Apps](../README.md#apps)
 
 ## Invariant
 

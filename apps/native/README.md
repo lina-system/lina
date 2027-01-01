@@ -1,6 +1,6 @@
 # LINA native apps
 
-> Architecture: [Apps](../../docs/ARCHITECTURE.md#apps)
+> Documentation map: [Apps](../../docs/README.md#apps)
 
 Cargo workspace for the native desktop and mobile apps.
 

@@ -20,7 +20,7 @@ Three parties share the work. The worker carries it out. The core checks the evi
 
 ## Consequences
 
-Every task has to say in advance what will prove it. That takes effort when planning, and a finished result may wait for its check. Judgments of quality stay with the agent, and the core records them [separately from its own checks](../ARCHITECTURE.md#from-request-to-verification). When a report and the stored record disagree, the record wins. A source that cannot be read leaves the result unconfirmed. It proves neither success nor failure.
+Every task has to say in advance what will prove it. That takes effort when planning, and a finished result may wait for its check. Judgments of quality stay with the agent, and the core records them [separately from its own checks](../README.md#from-request-to-verification). When a report and the stored record disagree, the record wins. A source that cannot be read leaves the result unconfirmed. It proves neither success nor failure.
 
 Making a file and delivering it need separate evidence. A finished stage plan says nothing about whether the venue received it.
 

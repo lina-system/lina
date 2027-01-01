@@ -293,7 +293,7 @@ fn etag(version: &str) -> HeaderValue {
 }
 
 /// The version a writer read: `If-Match: "<version>"` to replace a file, `If-None-Match: *` to make one. A write
-/// names one or the other, so it never replaces a file its writer did not read (ARCHITECTURE.md, concurrency).
+/// names one or the other, so it never replaces a file its writer did not read.
 fn precondition(headers: &HeaderMap) -> Result<Option<String>, Refusal> {
     if let Some(held) = headers.get(header::IF_MATCH) {
         let held = held.to_str().unwrap_or_default().trim();

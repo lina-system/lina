@@ -30,8 +30,6 @@ jobs:
         contracts/
         core/src/permissions/
         core/src/permissions.rs
-        docs/ARCHITECTURE.md
-        docs/ARCHITECTURE.ko.md
         docs/MANIFESTO.md
         docs/MANIFESTO.ko.md
         docs/decisions/

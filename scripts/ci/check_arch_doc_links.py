@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify docs/ARCHITECTURE*.md <-> docs/README.md <-> detailed docs links and parity.
+"""Verify the top-level document pairs, docs/README.md <-> detailed docs links, and local links in docs/.
 
     python3 scripts/ci/check_arch_doc_links.py [--root <checkout>]
 """
@@ -13,15 +13,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-ARCH_EN = "docs/ARCHITECTURE.md"
-
-EXEMPT_SECTIONS = frozenset({
-    "design-principles",
-    "structure-and-execution",
-    "data-and-memory",
-    "safety-and-boundaries",
-    "library-and-extensions",
-})
+MAP = "docs/README.md"
 
 COMPONENT_DOCS = frozenset({
     "agents/README.md",
@@ -33,7 +25,7 @@ COMPONENT_DOCS = frozenset({
     "services/helper/macos/README.md",
 })
 
-NON_ARCH_DOCS = frozenset({
+TOOL_DOCS = frozenset({
     "docs/core/browser.md",
     "docs/core/grade.md",
 })
@@ -43,25 +35,10 @@ MAP_EXTRA_SECTIONS = frozenset({
     "operations-and-delivery",
 })
 
-TOP_LEVEL_PAIRS = ("MANIFESTO", "AGENT-ROLES", "WORKFLOWS")
-TOP_LEVEL_DOCS = (
-    "docs/MANIFESTO.md",
-    "docs/MANIFESTO.ko.md",
-    "docs/ARCHITECTURE.md",
-    "docs/ARCHITECTURE.ko.md",
-    "docs/AGENT-ROLES.md",
-    "docs/AGENT-ROLES.ko.md",
-    "docs/WORKFLOWS.md",
-    "docs/WORKFLOWS.ko.md",
-)
-EXTRA_LINK_CHECKED_DOCS = (
-    "README.md",
-    "docs/api/README.md",
-    "docs/design/README.md",
-    "docs/MANIFESTO.md",
-    "docs/MANIFESTO.ko.md",
-)
-_ARCH_FORBIDDEN_RE = re.compile(r"\bnot yet\b|아직 구현|아직 없", re.IGNORECASE)
+TOP_LEVEL_PAIRS = ("MANIFESTO", "AGENT-ROLES")
+# Release notes keep the links of their time.
+UNCHECKED_DOCS = "docs/releases/"
+
 _TOP_LEVEL_HYGIENE_RULES = (
     (re.compile(r"하위 에이전트"), "use `서브에이전트` instead of `하위 에이전트`"),
     (re.compile(r"상시 업무"), "use `루틴` instead of `상시 업무`"),
@@ -73,9 +50,7 @@ _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 _LINK_RE = re.compile(r"\[[^\]]+\]\(([^)\s]+)\)")
 _EXTERNAL_RE = re.compile(r"[a-zA-Z][\w+.-]*:|//")
 _INLINE_CODE_RE = re.compile(r"(`+).+?\1")
-_EN_POINTER_RE = re.compile(r"^> Detailed docs:\s*(.+)$")
-_KO_POINTER_RE = re.compile(r"^> 세부 문서:\s*(.+)$")
-_ARCH_HEADER_RE = re.compile(r"^> Architecture:\s*(.+)$")
+_MAP_HEADER_RE = re.compile(r"^> Documentation map:\s*(.+)$")
 _PRIMARY_LINE_RE = re.compile(r"^- \*\*Primary:\*\*\s*(.+)$")
 
 
@@ -199,7 +174,7 @@ def verify_anchor(
     return None
 
 
-def parse_arch_header(
+def parse_map_header(
     root: Path, doc_path: Path, lines: list[str], valid_slugs: set[str],
 ) -> tuple[set[str] | None, list[str]]:
     rel = doc_path.relative_to(root).as_posix()
@@ -211,7 +186,7 @@ def parse_arch_header(
     for line in lines[h1_idx + 1 : h1_idx + 6]:
         if not line.strip():
             continue
-        match = _ARCH_HEADER_RE.match(line)
+        match = _MAP_HEADER_RE.match(line)
         if match:
             header_line = match.group(1)
         break
@@ -223,7 +198,7 @@ def parse_arch_header(
     slugs: set[str] = set()
     targets = _LINK_RE.findall(header_line)
     if not targets:
-        errors.append(f"{rel}: `> Architecture:` header contains no markdown links")
+        errors.append(f"{rel}: `> Documentation map:` header contains no markdown links")
         return slugs, errors
 
     for target in targets:
@@ -231,162 +206,85 @@ def parse_arch_header(
         if err:
             errors.append(f"{rel}: {err}")
             continue
-        if target_rel != ARCH_EN:
-            errors.append(f"{rel}: `> Architecture:` link `{target}` must target `{ARCH_EN}`")
+        if target_rel != MAP:
+            errors.append(f"{rel}: `> Documentation map:` link `{target}` must target `{MAP}`")
             continue
         if not anchor:
-            errors.append(f"{rel}: `> Architecture:` link `{target}` must include a `#<section>` anchor")
+            errors.append(f"{rel}: `> Documentation map:` link `{target}` must include a `#<section>` anchor")
             continue
         if anchor not in valid_slugs:
-            errors.append(f"{rel}: `> Architecture:` anchor `#{anchor}` is not a mapped ARCHITECTURE.md section")
+            errors.append(f"{rel}: `> Documentation map:` anchor `#{anchor}` is not a mapped docs/README.md section")
             continue
         slugs.add(anchor)
     return slugs, errors
 
 
+def _edition_links(lines: list[str]) -> list[str]:
+    """Links without what a translation changes: the edition suffix and the anchor of a translated heading."""
+    return sorted(target.partition("#")[0].replace(".ko.md", ".md") for target in markdown_links(lines))
+
+
 def check_top_level_docs(root: Path) -> list[str]:
     errors: list[str] = []
     for name in TOP_LEVEL_PAIRS:
-        en_path = root / f"docs/{name}.md"
-        ko_path = root / f"docs/{name}.ko.md"
-        if not (en_path.is_file() and ko_path.is_file()):
-            continue
-        en_levels = [h.level for h in extract_headings(en_path.read_text(encoding="utf-8"))]
-        ko_levels = [h.level for h in extract_headings(ko_path.read_text(encoding="utf-8"))]
-        if en_levels != ko_levels:
-            errors.append(
-                f"docs/{name}.md and docs/{name}.ko.md heading levels differ: EN={en_levels} vs KO={ko_levels}"
-            )
+        pair = f"docs/{name}.md and docs/{name}.ko.md"
+        en_text, ko_text = ((root / f"docs/{name}{suffix}").read_text(encoding="utf-8") for suffix in (".md", ".ko.md"))
+        en_count, ko_count = len(en_text.splitlines()), len(ko_text.splitlines())
+        if en_count != ko_count:
+            errors.append(f"{pair} differ in line count ({en_count} vs {ko_count})")
+        en_headings, ko_headings = extract_headings(en_text), extract_headings(ko_text)
+        if [(h.level, h.line_no) for h in en_headings] != [(h.level, h.line_no) for h in ko_headings]:
+            errors.append(f"{pair} must match in heading levels and line numbers")
+        else:
+            sections = zip(split_sections(en_text, en_headings), split_sections(ko_text, ko_headings), strict=True)
+            for (heading, en_lines), (_, ko_lines) in sections:
+                if (en_links := _edition_links(en_lines)) != (ko_links := _edition_links(ko_lines)):
+                    label = "intro" if heading is None else f"#{heading.slug}"
+                    errors.append(f"{pair} links differ in {label}: EN={en_links} vs KO={ko_links}")
 
-    for rel in TOP_LEVEL_DOCS:
-        doc_path = root / rel
-        if not doc_path.is_file():
-            continue
-        in_fence = False
-        is_arch = rel in ("docs/ARCHITECTURE.md", "docs/ARCHITECTURE.ko.md")
-        for line_no, line in enumerate(doc_path.read_text(encoding="utf-8").splitlines(), 1):
-            stripped = line.lstrip()
-            if stripped.startswith(("```", "~~~")):
-                in_fence = not in_fence
-                continue
-            if in_fence:
-                continue
-            if is_arch and (m := _ARCH_FORBIDDEN_RE.search(line)):
-                errors.append(f"{rel}:{line_no}: forbidden architecture phrasing `{m.group(0)}` (track gaps as issues)")
-            for pattern, message in _TOP_LEVEL_HYGIENE_RULES:
-                if pattern.search(line):
-                    errors.append(f"{rel}:{line_no}: {message}")
+        for suffix, text in ((".md", en_text), (".ko.md", ko_text)):
+            in_fence = False
+            for line_no, line in enumerate(text.splitlines(), 1):
+                if line.lstrip().startswith(("```", "~~~")):
+                    in_fence = not in_fence
+                    continue
+                if in_fence:
+                    continue
+                for pattern, message in _TOP_LEVEL_HYGIENE_RULES:
+                    if pattern.search(line):
+                        errors.append(f"docs/{name}{suffix}:{line_no}: {message}")
     return errors
 
 
 def check_repo(root: Path) -> list[str]:
     errors: list[str] = []
-    heading_cache: dict[str, set[str]] = {}
-
-    arch_en_path = root / ARCH_EN
-    arch_ko_path = root / "docs/ARCHITECTURE.ko.md"
-    map_path = root / "docs/README.md"
-
-    for required in (arch_en_path, arch_ko_path, map_path):
-        if not required.is_file():
-            errors.append(f"missing required file: {required.relative_to(root).as_posix()}")
+    map_path = root / MAP
+    top_level = [f"docs/{name}{suffix}" for name in TOP_LEVEL_PAIRS for suffix in (".md", ".ko.md")]
+    for required in (MAP, *top_level):
+        if not (root / required).is_file():
+            errors.append(f"missing required file: {required}")
     if errors:
         return errors
 
-    en_text = arch_en_path.read_text(encoding="utf-8")
-    ko_text = arch_ko_path.read_text(encoding="utf-8")
     map_text = map_path.read_text(encoding="utf-8")
+    map_sections = split_sections(map_text, extract_headings(map_text))
+    map_targets = {resolve_target(root, map_path, target)[0] for target in relative_links(map_sections[0][1])}
+    for rel in top_level:
+        if rel not in map_targets:
+            errors.append(f"{MAP}: the intro must link to `{rel}`")
 
-    en_headings = extract_headings(en_text)
-    ko_headings = extract_headings(ko_text)
-    map_headings = extract_headings(map_text)
-
-    heading_cache[ARCH_EN] = {h.slug for h in en_headings}
-    heading_cache["docs/README.md"] = {h.slug for h in map_headings}
-
-    en_sections = split_sections(en_text, en_headings)
-    ko_sections = split_sections(ko_text, ko_headings)
-
-    en_count, ko_count = len(en_text.splitlines()), len(ko_text.splitlines())
-    if en_count != ko_count:
-        errors.append(f"ARCHITECTURE.md and ARCHITECTURE.ko.md differ in line count ({en_count} vs {ko_count})")
-    if [(h.level, h.line_no) for h in en_headings] != [(h.level, h.line_no) for h in ko_headings]:
-        errors.append("ARCHITECTURE.md and ARCHITECTURE.ko.md must match in heading levels and line numbers")
-    if len(en_sections) != len(ko_sections):
-        return errors
-
-    def check_links(source: Path, label: str, targets: list[str]) -> None:
-        for target in targets:
-            rel, anchor, err = resolve_target(root, source, target)
-            if not err and rel and anchor:
-                err = verify_anchor(root, rel, anchor, heading_cache)
-            if err:
-                errors.append(f"{source.relative_to(root)} ({label}): {err}")
-
-    mapped_slugs: set[str] = set()
-
-    for (en_h, en_lines), (_, ko_lines) in zip(en_sections, ko_sections, strict=True):
-        en_links = relative_links(en_lines)
-        ko_links = relative_links(ko_lines)
-
-        ko_norm = ["MANIFESTO.md" if t == "MANIFESTO.ko.md" else t for t in ko_links]
-        section_label = "intro" if en_h is None else f"#{en_h.slug}"
-        if en_links != ko_norm:
-            errors.append(
-                f"ARCHITECTURE.md and ARCHITECTURE.ko.md links differ in {section_label}: "
-                f"EN={en_links} vs KO={ko_links}"
-            )
-
-        check_links(arch_en_path, section_label, en_links)
-        check_links(arch_ko_path, section_label, ko_links)
-
-        if en_h is None:
-            if map_path.name not in en_links:
-                errors.append("ARCHITECTURE.md intro must link to `docs/README.md`")
-            continue
-
-        exempt = en_h.slug in EXEMPT_SECTIONS
-        if not exempt:
-            mapped_slugs.add(en_h.slug)
-        expected_target = f"{map_path.name}#{en_h.slug}"
-        for src, lines, pattern in (
-            (arch_en_path, en_lines, _EN_POINTER_RE),
-            (arch_ko_path, ko_lines, _KO_POINTER_RE),
-        ):
-            pointers = [line for line in lines if pattern.match(line)]
-            label = f"{src.name} #{en_h.slug}"
-            if exempt:
-                if pointers:
-                    errors.append(f"{label}: exempt section must not carry a detailed docs pointer")
-            elif len(pointers) != 1 or relative_links(pointers) != [expected_target]:
-                errors.append(f"{label}: expected exactly one pointer linking `{expected_target}`")
-            elif next(line for line in reversed(lines) if line.strip()) != pointers[0]:
-                errors.append(f"{label}: the pointer must end the section")
-
-    map_sections = split_sections(map_text, map_headings)
-    map_primary: dict[str, set[str]] = {slug: set() for slug in mapped_slugs}
-    seen_map_arch_slugs: set[str] = set()
-
+    map_primary: dict[str, set[str]] = {}
     for map_h, map_lines in map_sections:
-        sec_label = "intro" if map_h is None else f"#{map_h.slug}"
-        check_links(map_path, sec_label, relative_links(map_lines))
-
         if map_h is None or map_h.slug in MAP_EXTRA_SECTIONS:
             continue
-        if map_h.slug not in mapped_slugs:
-            errors.append(
-                f"docs/README.md: section `## {map_h.title}` (#{map_h.slug}) does not match any mapped ARCHITECTURE.md section"
-            )
-            continue
-
-        seen_map_arch_slugs.add(map_h.slug)
+        map_primary[map_h.slug] = set()
         primary_lines = [m.group(1) for line in map_lines if (m := _PRIMARY_LINE_RE.match(line))]
         if len(primary_lines) != 1:
-            errors.append(f"docs/README.md #{map_h.slug}: expected exactly one `- **Primary:**` line")
+            errors.append(f"{MAP} #{map_h.slug}: expected exactly one `- **Primary:**` line")
             continue
         primary_targets = markdown_links(primary_lines)
         if not primary_targets:
-            errors.append(f"docs/README.md #{map_h.slug}: `- **Primary:**` lists no docs")
+            errors.append(f"{MAP} #{map_h.slug}: `- **Primary:**` lists no docs")
             continue
         for target in primary_targets:
             if _EXTERNAL_RE.match(target):
@@ -394,72 +292,69 @@ def check_repo(root: Path) -> list[str]:
             rel, _, err = resolve_target(root, map_path, target)
             if err or rel is None:
                 continue
-            if rel in NON_ARCH_DOCS:
-                errors.append(f"docs/README.md #{map_h.slug}: tool doc `{rel}` cannot be a Primary architecture doc")
+            if rel in TOOL_DOCS:
+                errors.append(f"{MAP} #{map_h.slug}: tool doc `{rel}` cannot be a Primary doc")
                 continue
             map_primary[map_h.slug].add(rel)
 
-    for missing_slug in sorted(mapped_slugs - seen_map_arch_slugs):
-        errors.append(f"docs/README.md: missing section for ARCHITECTURE.md `#{missing_slug}`")
-
-    scanned_docs = {"docs/store.md", *COMPONENT_DOCS}
+    mapped_docs = {"docs/store.md", *COMPONENT_DOCS}
     for docs in map_primary.values():
-        scanned_docs.update(docs)
-    for pattern in ("docs/core/*.md", "docs/AGENT-ROLES*.md"):
-        scanned_docs.update(path.relative_to(root).as_posix() for path in root.glob(pattern))
-    for path in sorted((root / "docs" / "design").glob("*.md")):
-        rel = path.relative_to(root).as_posix()
-        if rel != "docs/design/README.md":
-            scanned_docs.add(rel)
+        mapped_docs.update(docs)
+    for pattern in ("docs/core/*.md", "docs/AGENT-ROLES*.md", "docs/design/*.md"):
+        mapped_docs.update(path.relative_to(root).as_posix() for path in root.glob(pattern))
+    mapped_docs.discard("docs/design/README.md")
 
-    for pattern in ("docs/WORKFLOWS*.md", "toolbox/LIBRARY-GUIDE*.md", "docs/development/*.md", "docs/operations/*.md"):
-        for path in sorted(root.glob(pattern)):
-            check_links(path, "body", relative_links(path.read_text(encoding="utf-8").splitlines()))
-    for rel in EXTRA_LINK_CHECKED_DOCS:
+    linked_docs = {path.relative_to(root).as_posix() for path in root.glob("docs/**/*.md")}
+    linked_docs = {rel for rel in linked_docs if not rel.startswith(UNCHECKED_DOCS)}
+    if (root / "README.md").is_file():
+        linked_docs.add("README.md")
+
+    heading_cache: dict[str, set[str]] = {}
+    for rel in sorted(linked_docs | mapped_docs):
         doc_path = root / rel
-        if doc_path.is_file():
-            check_links(doc_path, "body", relative_links(doc_path.read_text(encoding="utf-8").splitlines()))
+        if not doc_path.is_file():
+            continue
+        for target in relative_links(doc_path.read_text(encoding="utf-8").splitlines()):
+            target_rel, anchor, err = resolve_target(root, doc_path, target)
+            if not err and target_rel and anchor:
+                err = verify_anchor(root, target_rel, anchor, heading_cache)
+            if err:
+                errors.append(f"{rel}: {err}")
+
     errors.extend(check_top_level_docs(root))
     errors.extend(check_root_readme(root))
 
-    doc_backlinks: dict[str, set[str]] = {slug: set() for slug in mapped_slugs}
-    for rel in sorted(scanned_docs):
+    doc_backlinks: dict[str, set[str]] = {slug: set() for slug in map_primary}
+    for rel in sorted(mapped_docs):
         doc_path = root / rel
         if not doc_path.is_file():
             errors.append(f"mapped doc missing: {rel}")
             continue
         lines = doc_path.read_text(encoding="utf-8").splitlines()
-        check_links(doc_path, "body", relative_links(lines))
         for line in prose_lines(lines):
             for path in re.findall(r"`((?:scripts|core/src)/[\w./-]+\.\w+)`", _LINK_RE.sub("", line)):
                 if not (root / path).is_file():
                     errors.append(f"{rel}: missing file `{path}`. Update the path or link its external source.")
-        slugs, doc_errors = parse_arch_header(root, doc_path, lines, mapped_slugs)
+        slugs, doc_errors = parse_map_header(root, doc_path, lines, set(map_primary))
         errors.extend(doc_errors)
-        if rel in NON_ARCH_DOCS:
+        if rel in TOOL_DOCS:
             if slugs is not None:
-                errors.append(f"{rel}: listed in NON_ARCH_DOCS and must not carry `> Architecture:`")
+                errors.append(f"{rel}: listed in TOOL_DOCS and must not carry `> Documentation map:`")
             continue
         if slugs is None:
             errors.append(
-                f"{rel}: missing `> Architecture:` header below H1 (add it and register in docs/README.md, "
-                "or list in NON_ARCH_DOCS if it is a dev/eval tool)"
+                f"{rel}: missing `> Documentation map:` header below H1 (add it and register in {MAP}, "
+                "or list in TOOL_DOCS if it is a dev/eval tool)"
             )
             continue
         for slug in slugs:
             doc_backlinks[slug].add(rel)
 
-    for slug in sorted(mapped_slugs):
-        only_in_map = sorted(map_primary[slug] - doc_backlinks[slug])
-        only_in_doc = sorted(doc_backlinks[slug] - map_primary[slug])
-        for rel in only_in_map:
-            errors.append(
-                f"docs/README.md #{slug} lists `{rel}` as Primary, but `{rel}` lacks `#{slug}` in `> Architecture:`"
-            )
-        for rel in only_in_doc:
-            errors.append(
-                f"`{rel}` declares `> Architecture: ...#{slug}`, but docs/README.md #{slug} does not list it as Primary"
-            )
+    for slug, primary in sorted(map_primary.items()):
+        for rel in sorted(primary - doc_backlinks[slug]):
+            errors.append(f"{MAP} #{slug} lists `{rel}` as Primary, but `{rel}` lacks `#{slug}` in `> Documentation map:`")
+        for rel in sorted(doc_backlinks[slug] - primary):
+            errors.append(f"`{rel}` declares `> Documentation map: ...#{slug}`, but {MAP} #{slug} does not list it as Primary")
 
     return errors
 

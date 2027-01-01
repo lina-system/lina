@@ -1,6 +1,6 @@
 # 0028. Personal and team use are one product with different rules
 
-**Accepted** · [Decision index](README.md) · [Personal and group records](../ARCHITECTURE.md#cognition-engine-moirai)
+**Accepted** · [Decision index](README.md) · [Personal and group records](../README.md#cognition-engine-moirai)
 
 ## The choice
 
@@ -32,6 +32,6 @@ Every feature has to define its behaviour in both modes. A later change must kee
 
 Team use comes after 0.2.0, and most of it is not built. The store can already mark a memory as [a person's or a group's](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/pages.md#scopes-rls-and-trust-grades). Goals and decisions still open only for the owner. We found no workspaces, member accounts or member chat in the core.
 
-[World has one switch](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/world.md#world-switch) for the whole install, so two spaces on one server cannot differ. The architecture lets personal and group records cross only through explicit sharing, and does not say whether joining a team counts.
+[World has one switch](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/world.md#world-switch) for the whole install, so two spaces on one server cannot differ. Personal and group records cross only through explicit sharing. Whether joining a team counts is not settled.
 
 [Issue 2142](https://github.com/lina-system/lina/issues/2142) tracks this separation, but speaks of several agents per team. A [store test](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/core/tests/store_rules/holder_isolation.rs) covers separate memories. Nobody has tested two people on one server. [Record 0029](0029-team-authority.md) covers who decides.

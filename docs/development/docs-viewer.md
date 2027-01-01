@@ -53,4 +53,4 @@ bun scripts/docs-viewer/build.mjs --check
 bun test scripts/docs-viewer
 ```
 
-`--check` writes a JSON report to standard output without creating a site. It fails on broken local Markdown references, missing partners for Korean editions, and incompatible heading structures. The report distinguishes missing, stale, invalid, and matched translations. Missing or stale translations leave the English source visible. Run the [documentation map check](README.md#check-the-documentation-map) after changing architecture links.
+`--check` writes a JSON report to standard output without creating a site. It fails on broken local Markdown references, missing partners for Korean editions, and incompatible heading structures. The report distinguishes missing, stale, invalid, and matched translations. Missing or stale translations leave the English source visible. Run the [documentation map check](README.md#check-the-documentation-map) after changing its links.

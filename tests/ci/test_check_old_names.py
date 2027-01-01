@@ -1,4 +1,4 @@
-"""scripts/ci/check_old_names.py: a name that gave way to a name of ARCHITECTURE.md fails when it comes back, and so does a misused "channel"."""
+"""scripts/ci/check_old_names.py: a retired name fails when it comes back, and so does a misused "channel"."""
 
 from __future__ import annotations
 
@@ -189,8 +189,7 @@ def test_what_already_ran_or_was_released_keeps_its_names(tmp_path: Path):
         "CHANGELOG.md": old,
         "changelog.d/627.md": old,
         "docs/releases/v0.0.1.md": old,
-        "ARCHITECTURE.md": old,
-        "docs/ARCHITECTURE.md": old,
+        "MANIFESTO.md": old,
         "docs/MANIFESTO.ko.md": old,
     })
     assert proc.returncode == 0, proc.stderr
@@ -276,7 +275,7 @@ def test_a_listed_exception_may_use_channel_otherwise(tmp_path: Path):
     proc = _check(tmp_path, {
         "agent-runtime/docs/a.md": text,
         "CHANGELOG.md": text,
-        "docs/ARCHITECTURE.md": text,
+        "docs/MANIFESTO.md": text,
         "storage/postgres/migrations/0379_a.sql": "-- " + text,
     })
     assert proc.returncode == 0, proc.stderr

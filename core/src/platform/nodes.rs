@@ -1,4 +1,4 @@
-//! The node registry, part of the shared core platform (ARCHITECTURE.md, core domain rules): hashed invite codes and
+//! The node registry, part of the shared core platform: hashed invite codes and
 //! tokens, polls, reported tools and facts, failing tools, sign-in and restart asks, the node list and the machine
 //! roster. It owns `public.nodes`, `public.node_asks`, `public.node_probes` and `public.machine_roster`, and reaches a domain only through that domain's code.
 //! Which node a run goes to is goals' dispatch (`goals::run_claim`).
@@ -85,7 +85,7 @@ macro_rules! in_roster {
     };
 }
 
-/// Only the helper controls the screen of a user computer (docs/ARCHITECTURE.md, Services), so the node beside the
+/// Only the helper controls the screen of a user computer (docs/core/machines.md), so the node beside the
 /// server there offers no screen rights to runs, whatever the OS granted it.
 const FACTS: &str = concat!(
     "UPDATE public.nodes n SET facts = told.facts

@@ -1,8 +1,8 @@
 # The person's machines: roles, live capacity, baseline and upkeep
 
-> Architecture: [Services](../ARCHITECTURE.md#services)
+> Documentation map: [Services](../README.md#services)
 
-> **Changing.** [Decision 0038](../decisions/0038-multi-server-psyche-and-shared-backend.md) moves worker nodes to Psyche and lets any device the person names as a worker take work. The user computer rules below describe the current code and architecture until that part is connected.
+> **Changing.** [Decision 0038](../decisions/0038-multi-server-psyche-and-shared-backend.md) moves worker nodes to Psyche and lets any device the person names as a worker take work. The user computer rules below describe the current code until that part is connected.
 
 A person who runs LINA may own one laptop or a rack of machines. LINA gives every machine one or more of five **roles**. A role says what the machine is for. **Live capacity** says how much more work the machine can take right now, and its node measures it on every poll. A **baseline** says what must be installed, what must not be there, and how to check both. LINA keeps each machine at its baseline. The person does not check machines by hand, and no agent has to remember why a program is there.
 
@@ -43,7 +43,7 @@ One installation cleaned up its machines by hand over one day ([#1018](https://g
 
 | Role | What it is for | What LINA runs there | Node mode | Must not be there |
 | --- | --- | --- | --- | --- |
-| **User computer** | The computer the person works on | Owner-initiated local work, client access, optional local inference and permission-scoped screen assistance through the helper. No worker capacity, even when idle: a daily device never runs `lina-node` ([ARCHITECTURE.md](../ARCHITECTURE.md#services)). | Not a node | Services other machines depend on, `lina-node` |
+| **User computer** | The computer the person works on | Owner-initiated local work, client access, optional local inference and permission-scoped screen assistance through the helper. No worker capacity, even when idle: a daily device never runs `lina-node`. | Not a node | Services other machines depend on, `lina-node` |
 | **Linux build server** | Development, builds and tests | LINA Worker runs: agents, builds, tests, each in its own container slot | Container slots | State outside slots: databases, services or files left by finished runs |
 | **Mac build machine** | Work that needs Apple platforms: building, signing, simulators | LINA Worker runs on the host | Whole device | The same, and the person's personal accounts |
 | **GPU server** | Accelerator work, and build work if it has room | GPU runs, each holding one whole physical GPU, plus Linux build runs | Container slots | The same as a Linux build server |

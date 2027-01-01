@@ -78,4 +78,4 @@ LINA는 목표를 이루는 데 필요한 일을 스스로 나누고, 깊이 파
 
 > **의도는 당신이 가져오세요. LINA가 끝까지 이어 갑니다.**
 
-*LINA는 [OpenClaw](https://github.com/openclaw/openclaw), [Hermes Agent](https://github.com/NousResearch/hermes-agent), [oh-my-pi](https://github.com/can1357/oh-my-pi)에서 자라났습니다. 일하는 방식은 [omo](https://omo.dev/)의 울트라워크 정신에서 영감을 얻고, [pstack](https://github.com/cursor/plugins/tree/main/pstack)과 [paperthin](https://github.com/LilMGenius/paperthin)에서 배웠습니다.*
+*LINA는 [Psyche](https://github.com/thisisjun786/psyche) 위에서 움직입니다.*

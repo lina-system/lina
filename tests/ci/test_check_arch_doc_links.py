@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 from scripts.ci import check_arch_doc_links as mod
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -21,71 +23,20 @@ def _make_valid_repo(tmp: Path) -> None:
     for folder in ("agents", "apps", "apps/native", "cognition-engine", "contracts", "core", "agent-runtime", "toolbox", "services", "services/helper/macos", "storage"):
         doc = f"{folder}/README.md"
         root = "../" * len(Path(folder).parts)
-        _write(tmp, doc, f"# Component\n\n> Architecture: [Core domains]({root}docs/ARCHITECTURE.md#core-domains)\n")
+        _write(tmp, doc, f"# Component\n\n> Documentation map: [Core domains]({root}docs/README.md#core-domains)\n")
         components.append(f"[{doc}](../{doc})")
-    _write(tmp, "docs/MANIFESTO.md", "# Manifesto\n")
-    _write(tmp, "docs/MANIFESTO.ko.md", "# 선언문\n")
-    _write(
-        tmp,
-        "docs/ARCHITECTURE.md",
-        "\n".join([
-            "# Architecture",
-            "",
-            "Built on [Manifesto](MANIFESTO.md). Indexed in [docs/README.md](README.md).",
-            "",
-            "## Design principles",
-            "",
-            "### Structure and execution",
-            "",
-            "1. Principle.",
-            "",
-            "## Storage layout",
-            "",
-            "Stores.",
-            "",
-            "> Detailed docs: [docs/README.md#storage-layout](README.md#storage-layout)",
-            "",
-            "## Core domains",
-            "",
-            "Domains.",
-            "",
-            "> Detailed docs: [docs/README.md#core-domains](README.md#core-domains)",
-            "",
-        ]),
-    )
-    _write(
-        tmp,
-        "docs/ARCHITECTURE.ko.md",
-        "\n".join([
-            "# 아키텍처",
-            "",
-            "[선언문](MANIFESTO.ko.md) 토대. [docs/README.md](README.md)에 정리.",
-            "",
-            "## 설계 원칙",
-            "",
-            "### 구조와 실행",
-            "",
-            "1. 원칙.",
-            "",
-            "## 스토리지 구성",
-            "",
-            "저장소.",
-            "",
-            "> 세부 문서: [docs/README.md#storage-layout](README.md#storage-layout)",
-            "",
-            "## 코어 도메인",
-            "",
-            "도메인.",
-            "",
-            "> 세부 문서: [docs/README.md#core-domains](README.md#core-domains)",
-            "",
-        ]),
-    )
+    _write(tmp, "docs/MANIFESTO.md", "# Manifesto\n\n[Map](README.md)\n\n## Why\n\nReason.\n")
+    _write(tmp, "docs/MANIFESTO.ko.md", "# 선언문\n\n[지도](README.md)\n\n## 이유\n\n까닭.\n")
+    header = "> Documentation map: [Core domains](README.md#core-domains)"
+    _write(tmp, "docs/AGENT-ROLES.md", f"# Agent roles\n\n{header}\n\n[한국어](AGENT-ROLES.ko.md)\n")
+    _write(tmp, "docs/AGENT-ROLES.ko.md", f"# 에이전트 역할\n\n{header}\n\n[English](AGENT-ROLES.md)\n")
     _write(
         tmp,
         "docs/README.md",
         "\n".join([
             "# Doc map",
+            "",
+            "[Manifesto](MANIFESTO.md) [선언문](MANIFESTO.ko.md) [Roles](AGENT-ROLES.md) [역할](AGENT-ROLES.ko.md)",
             "",
             "## Storage layout",
             "",
@@ -93,7 +44,7 @@ def _make_valid_repo(tmp: Path) -> None:
             "",
             "## Core domains",
             "",
-            "- **Primary:** [docs/core/talk.md](core/talk.md), " + ", ".join(components),
+            "- **Primary:** [docs/core/talk.md](core/talk.md), [Roles](AGENT-ROLES.md), [역할](AGENT-ROLES.ko.md), " + ", ".join(components),
             "",
             "## Development and evaluation tools",
             "",
@@ -104,12 +55,12 @@ def _make_valid_repo(tmp: Path) -> None:
     _write(
         tmp,
         "docs/store.md",
-        "# Store\n\n> Architecture: [Storage layout](ARCHITECTURE.md#storage-layout)\n",
+        "# Store\n\n> Documentation map: [Storage layout](README.md#storage-layout)\n",
     )
     _write(
         tmp,
         "docs/core/talk.md",
-        "# Talk\n\n> Architecture: [Core domains](../ARCHITECTURE.md#core-domains)\n",
+        "# Talk\n\n> Documentation map: [Core domains](../README.md#core-domains)\n",
     )
     _write(tmp, "docs/core/browser.md", "# Browser\n\nTool doc.\n")
 
@@ -123,7 +74,7 @@ def test_map_reaches_both_editions_and_the_delivery_process() -> None:
     for entry in (ROOT / "AGENTS.md", ROOT / "README.md"):
         assert "docs/README.md" in mod.relative_links(entry.read_text(encoding="utf-8").splitlines())
     targets = mod.markdown_links(index.read_text(encoding="utf-8").splitlines())
-    guides = ("MANIFESTO", "ARCHITECTURE", "AGENT-ROLES", "WORKFLOWS", "design/agent-roles-guide")
+    guides = ("MANIFESTO", "AGENT-ROLES", "design/agent-roles-guide")
     for guide in guides:
         assert f"{guide}.md" in targets
         assert f"{guide}.ko.md" in targets
@@ -154,13 +105,13 @@ def test_only_used_guide_references_count_as_links() -> None:
     ]) == ["https://example.org/guide.md"]
 
 
-def test_workflow_links_resolve_from_their_own_directory(tmp_path: Path) -> None:
+def test_every_doc_link_resolves_from_its_own_directory(tmp_path: Path) -> None:
     _make_valid_repo(tmp_path)
-    _write(tmp_path, "toolbox/LIBRARY-GUIDE.ko.md", "# Guide\n")
-    _write(tmp_path, "docs/WORKFLOWS.ko.md", "[Guide](../toolbox/LIBRARY-GUIDE.ko.md)\n")
+    _write(tmp_path, "docs/decisions/0001-a.md", "# A\n\n[Map](../README.md#core-domains)\n")
+    _write(tmp_path, "docs/releases/v1.md", "# v1\n\n[Removed since](../ARCHITECTURE.md)\n")
     assert mod.check_repo(tmp_path) == []
-    _write(tmp_path, "docs/WORKFLOWS.ko.md", "[Guide](toolbox/LIBRARY-GUIDE.ko.md)\n")
-    assert any("docs/WORKFLOWS.ko.md" in err and "LIBRARY-GUIDE.ko.md" in err for err in mod.check_repo(tmp_path))
+    _write(tmp_path, "docs/decisions/0001-a.md", "# A\n\n[Gone](../ARCHITECTURE.md#core)\n")
+    assert any("docs/decisions/0001-a.md" in e and "ARCHITECTURE.md" in e for e in mod.check_repo(tmp_path))
 
 
 def test_minimal_valid_repo_passes(tmp_path: Path) -> None:
@@ -168,25 +119,22 @@ def test_minimal_valid_repo_passes(tmp_path: Path) -> None:
     assert mod.check_repo(tmp_path) == []
 
 
-def test_missing_ko_pointer_fails(tmp_path: Path) -> None:
+@pytest.mark.parametrize("name", ["MANIFESTO.md", "MANIFESTO.ko.md", "AGENT-ROLES.md", "AGENT-ROLES.ko.md"])
+def test_each_top_level_edition_must_exist_and_be_in_the_map(tmp_path: Path, name: str) -> None:
     _make_valid_repo(tmp_path)
-    ko = tmp_path / "docs/ARCHITECTURE.ko.md"
-    ko.write_text(
-        ko.read_text(encoding="utf-8").replace(
-            "> 세부 문서: [docs/README.md#core-domains](README.md#core-domains)\n",
-            "",
-        ),
-        encoding="utf-8",
-    )
-    errors = mod.check_repo(tmp_path)
-    assert any("ARCHITECTURE.ko.md" in e and "core-domains" in e for e in errors)
+    index = tmp_path / "docs/README.md"
+    intro, rest = index.read_text(encoding="utf-8").split("\n## ", 1)
+    index.write_text(intro.replace(f"({name})", "(store.md)") + "\n## " + rest, encoding="utf-8")
+    assert any("intro must link" in e and name in e for e in mod.check_repo(tmp_path))
+    (tmp_path / "docs" / name).unlink()
+    assert mod.check_repo(tmp_path) == [f"missing required file: docs/{name}"]
 
 
 def test_orphan_core_doc_fails(tmp_path: Path) -> None:
     _make_valid_repo(tmp_path)
-    _write(tmp_path, "docs/core/orphan.md", "# Orphan\n\nNo architecture header.\n")
+    _write(tmp_path, "docs/core/orphan.md", "# Orphan\n\nNo map header.\n")
     errors = mod.check_repo(tmp_path)
-    assert any("docs/core/orphan.md" in e and "missing `> Architecture:`" in e for e in errors)
+    assert any("docs/core/orphan.md" in e and "missing `> Documentation map:`" in e for e in errors)
 
 
 def test_unidirectional_mismatch_fails(tmp_path: Path) -> None:
@@ -194,8 +142,8 @@ def test_unidirectional_mismatch_fails(tmp_path: Path) -> None:
     _write(
         tmp_path,
         "docs/core/talk.md",
-        "# Talk\n\n> Architecture: [Core domains](../ARCHITECTURE.md#core-domains), "
-        "[Storage layout](../ARCHITECTURE.md#storage-layout)\n",
+        "# Talk\n\n> Documentation map: [Core domains](../README.md#core-domains), "
+        "[Storage layout](../README.md#storage-layout)\n",
     )
     errors = mod.check_repo(tmp_path)
     assert any("docs/core/talk.md" in e and "storage-layout" in e for e in errors)
@@ -212,40 +160,33 @@ def test_broken_supplementary_anchor_fails(tmp_path: Path) -> None:
     assert any("no-such" in e for e in errors)
 
 
-def test_tool_doc_in_non_arch_cannot_declare_header(tmp_path: Path) -> None:
+def test_tool_doc_cannot_declare_header(tmp_path: Path) -> None:
     _make_valid_repo(tmp_path)
     _write(
         tmp_path,
         "docs/core/browser.md",
-        "# Browser\n\n> Architecture: [Core domains](../ARCHITECTURE.md#core-domains)\n",
+        "# Browser\n\n> Documentation map: [Core domains](../README.md#core-domains)\n",
     )
     errors = mod.check_repo(tmp_path)
-    assert any("NON_ARCH_DOCS" in e for e in errors)
+    assert any("TOOL_DOCS" in e for e in errors)
 
 
-def test_pointer_must_end_each_section(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "old,new,message",
+    [
+        ("까닭.", "까닭.\n추가 내용.", "line count"),
+        ("\n\n## 이유\n", "\n## 이유\n\n", "heading levels and line numbers"),
+        ("[지도](README.md)", "지도", "links differ in intro"),
+    ],
+    ids=["line count", "heading position", "links"],
+)
+def test_translation_must_mirror_the_english_edition(tmp_path: Path, old: str, new: str, message: str) -> None:
     _make_valid_repo(tmp_path)
-    names = ("ARCHITECTURE.md", "ARCHITECTURE.ko.md")
-    for name in names:
-        file = tmp_path / "docs" / name
-        file.write_text(file.read_text() + "\nMore text.\n")
-    errors = mod.check_repo(tmp_path)
-    for name in names:
-        assert any(name in e and "core-domains" in e and "end" in e for e in errors)
-
-
-def test_translation_must_keep_line_count(tmp_path: Path) -> None:
-    _make_valid_repo(tmp_path)
-    ko = tmp_path / "docs/ARCHITECTURE.ko.md"
-    ko.write_text(ko.read_text().replace("원칙.", "원칙.\n추가 내용."))
-    assert any("line count" in e for e in mod.check_repo(tmp_path))
-
-
-def test_translation_must_keep_heading_positions(tmp_path: Path) -> None:
-    _make_valid_repo(tmp_path)
-    ko = tmp_path / "docs/ARCHITECTURE.ko.md"
-    ko.write_text(ko.read_text().replace("\n\n## 코어 도메인\n", "\n## 코어 도메인\n\n"))
-    assert any("heading" in e for e in mod.check_repo(tmp_path))
+    ko = tmp_path / "docs/MANIFESTO.ko.md"
+    text = ko.read_text(encoding="utf-8")
+    assert old in text
+    ko.write_text(text.replace(old, new), encoding="utf-8")
+    assert any("MANIFESTO" in e and message in e for e in mod.check_repo(tmp_path))
 
 
 def test_unlisted_component_cannot_disappear_from_the_map(tmp_path: Path) -> None:
@@ -300,31 +241,14 @@ def test_extra_readmes_body_links_are_checked(tmp_path: Path) -> None:
     assert any("docs/design/README.md" in e and "#absent" in e for e in errors)
 
 
-def test_top_level_pair_heading_levels_must_match(tmp_path: Path) -> None:
-    _make_valid_repo(tmp_path)
-    _write(tmp_path, "docs/WORKFLOWS.md", "# Workflows\n\n## One\n\n### Sub\n")
-    _write(tmp_path, "docs/WORKFLOWS.ko.md", "# 워크플로\n\n## 하나\n\n## 둘\n")
-    errors = mod.check_repo(tmp_path)
-    assert any("WORKFLOWS" in e and "heading levels" in e for e in errors)
-
-
-def test_architecture_forbids_not_yet_outside_code_fences(tmp_path: Path) -> None:
-    _make_valid_repo(tmp_path)
-    arch = tmp_path / "docs/ARCHITECTURE.md"
-    arch.write_text(arch.read_text(encoding="utf-8").replace("Stores.", "Not yet built."), encoding="utf-8")
-    errors = mod.check_repo(tmp_path)
-    assert any("docs/ARCHITECTURE.md" in e and "Not yet" in e for e in errors)
-
-
 def test_top_level_hygiene_rules_catch_retired_terms_and_dashes(tmp_path: Path) -> None:
     _make_valid_repo(tmp_path)
-    _write(tmp_path, "docs/WORKFLOWS.ko.md", "# 워크플로\n\n하위 에이전트와 상시 업무를 쓴다.\n")
-    _write(tmp_path, "docs/WORKFLOWS.md", "# Workflows\n\nA LINA Worker runs — always.\n")
+    for name, text in (("AGENT-ROLES.ko.md", "하위 에이전트와 상시 업무를 쓴다."), ("AGENT-ROLES.md", "A LINA Worker runs — always.")):
+        doc = tmp_path / "docs" / name
+        doc.write_text(doc.read_text(encoding="utf-8") + f"\n{text}\n", encoding="utf-8")
     errors = mod.check_repo(tmp_path)
-    assert any("서브에이전트" in e for e in errors)
-    assert any("루틴" in e for e in errors)
-    assert any("LINA Worker" in e for e in errors)
-    assert any("em/en dashes" in e for e in errors)
+    for expected in ("서브에이전트", "루틴", "LINA Worker", "em/en dashes"):
+        assert any(expected in e for e in errors)
 
 
 def test_root_readme_rejects_missing_directory_row(tmp_path: Path) -> None:

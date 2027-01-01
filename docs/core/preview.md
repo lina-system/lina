@@ -1,6 +1,6 @@
 # Preview of a run's web result
 
-> Architecture: [Services](../ARCHITECTURE.md#services)
+> Documentation map: [Services](../README.md#services)
 
 A run that builds a web app can serve it while it runs, and the owner opens it from the client at one short-lived address of the core. The owner fetches nothing, and nothing runs on the owner's device. The node carries the requests over calls it makes itself, so the core never connects to a node ([nodes.md](nodes.md)).
 

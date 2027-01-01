@@ -45,7 +45,7 @@ steps! {
 }
 
 /// What a web search or a page read found (lina#686): at most three pages, written by the web, not the owner, so
-/// marked untrusted (ARCHITECTURE.md, principle 8) and masked like other tool output. The model never reads it.
+/// marked untrusted and masked like other tool output. The model never reads it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "trust", rename = "untrusted")]
 pub struct Found {

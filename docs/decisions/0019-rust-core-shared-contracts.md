@@ -1,6 +1,6 @@
 # 0019. Rust at the centre, TypeScript where it earns its place, one shared contract
 
-**Accepted** · [Decision index](README.md) · [Shared contracts](../ARCHITECTURE.md#shared-contracts)
+**Accepted** · [Decision index](README.md) · [Shared contracts](../README.md#shared-contracts)
 
 ## The choice
 

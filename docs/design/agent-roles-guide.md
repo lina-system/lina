@@ -1,6 +1,6 @@
 # Giving an agent an assignment
 
-> Architecture: [Agents](../ARCHITECTURE.md#agents)
+> Documentation map: [Agents](../README.md#agents)
 
 [How agents work together](../AGENT-ROLES.md) · [한국어](agent-roles-guide.ko.md)
 

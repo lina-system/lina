@@ -14,7 +14,7 @@ Before editing a folder, read the nearest `AGENTS.md` and the ones above it ([mo
 applies to `core/`, `apps/` and `services/`. Open the matching skill for your change.
 
 - Issue to merged pull request: `.agents/skills/delivery/SKILL.md`
-- Top-level docs (manifesto, architecture, roles, workflows): `.agents/skills/top-level-docs/SKILL.md`
+- Top-level docs (manifesto, agent roles, documentation map): `.agents/skills/top-level-docs/SKILL.md`
 - [Review documentation changes offline](docs/development/docs-viewer.md)
 - PostgreSQL migrations and upgrades: [Psyche's migration procedure](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/.agents/skills/store-migration/SKILL.md)
 - OpenAPI schemas and generated app client types: `.agents/skills/api-contract/SKILL.md`
@@ -91,8 +91,8 @@ The [module map](docs/development/modules.md) links each moved component to its 
 - **Security:** `SECURITY.md` defines scope. Report in-scope vulnerabilities privately via GitHub
   Security Advisories, never in public issues, PRs, commits, or comments. Public hardening must
   name the boundary that fails with a repro on `main`.
-- **Manifesto and architecture:** follow `docs/MANIFESTO.md` and `docs/ARCHITECTURE.md`, and track gaps
-  as issues. Only the owner approves the exact text. A designated delegate may
+- **Manifesto:** follow `docs/MANIFESTO.md` and the [decision records](docs/decisions/README.md), and track gaps
+  as issues. Only the owner approves the manifesto's exact text. A designated delegate may
   [record that decision](docs/development/ci.md#protected-document-review) and handle the PR, even
   from the submitting account. Never infer approval from authorship.
 - For a user-visible change, add `changelog.d/<issue>.md` ([format](changelog.d/README.md)).

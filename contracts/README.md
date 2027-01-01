@@ -1,6 +1,6 @@
 # Shared contracts
 
-> Architecture: [Shared contracts](../docs/ARCHITECTURE.md#shared-contracts)
+> Documentation map: [Shared contracts](../docs/README.md#shared-contracts)
 
 Cross-module schemas, data formats, and versions owned by the `contracts` product module.
 
