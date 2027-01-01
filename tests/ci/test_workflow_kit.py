@@ -7,9 +7,9 @@ import pytest
 from ruamel.yaml import YAML
 
 _WORKFLOWS = Path(__file__).resolve().parents[2] / ".github/workflows"
-_KIT = "thisisjun786/design-map"
-# The shared kit has no release tags. Every caller moves to a reviewed revision together.
-_PIN = "2a935767973ed2a197b73e2ef9b2da1b78d09f30"
+_KIT = "thisisjun786/t3-daedalus"
+# Daedalus for T3 v0.2.1
+_PIN = "451ad2206a3f13f2605eb626dee8149ba0630326"
 
 
 def test_ci_fetches_the_same_toolkit_as_verify_card(tmp_path):
@@ -29,11 +29,11 @@ def test_ci_fetches_the_same_toolkit_as_verify_card(tmp_path):
     result = subprocess.run(["bash", "-ec", stubs + step["run"]], cwd=tmp_path,
                             env={"RUNNER_TEMP": str(tmp_path), **step.get("env", {})},
                             capture_output=True, text=True, check=True)
-    kit = tmp_path / "design-map"
+    kit = tmp_path / "daedalus"
     assert result.stdout.splitlines() == [
         f"fetch {kit} https://github.com/{_KIT}.git {_PIN}",
         f"checkout {kit} FETCH_HEAD",
-        f"node {kit}/bin/design-map.mjs check --dir . --check-doc",
+        f"node {kit}/bin/daedalus.mjs check --dir . --check-doc",
     ]
 
 

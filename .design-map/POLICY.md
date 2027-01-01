@@ -41,18 +41,18 @@ Until then, describe the remaining work in `current_gap`.
 
 ## Regenerate and check
 
-Use Node 24 and the [design-map CLI](https://github.com/thisisjun786/design-map) from the
+Use Node 24 and the [Daedalus CLI](https://github.com/thisisjun786/t3-daedalus) from the
 repository root. The following commands use the same revision as Lint and Verify Card.
 
 ```sh
 kit=$(mktemp -d)
 git init "$kit"
-git -C "$kit" fetch --depth 1 https://github.com/thisisjun786/design-map.git 2a935767973ed2a197b73e2ef9b2da1b78d09f30
+git -C "$kit" fetch --depth 1 https://github.com/thisisjun786/t3-daedalus.git 451ad2206a3f13f2605eb626dee8149ba0630326
 git -C "$kit" checkout --detach FETCH_HEAD
-node "$kit/bin/design-map.mjs" build --write-doc
-node "$kit/bin/design-map.mjs" check --dir . --check-doc
+node "$kit/bin/daedalus.mjs" build --write-doc
+node "$kit/bin/daedalus.mjs" check --dir . --check-doc
 ```
 
-For the optional global CLI, run `npm i -g git+https://github.com/thisisjun786/design-map.git`.
-Then use `design-map build --write-doc` and `design-map check --check-doc`.
+For the optional global CLI, run `npm i -g git+https://github.com/thisisjun786/t3-daedalus.git#451ad2206a3f13f2605eb626dee8149ba0630326`.
+Then use `daedalus build --write-doc` and `daedalus check --check-doc`.
 The local viewer in `.design-map/dist/` stays out of version control.
