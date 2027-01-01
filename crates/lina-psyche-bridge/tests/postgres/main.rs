@@ -30,6 +30,10 @@ mod model;
 mod research;
 mod roles;
 mod runtime;
+mod screen;
+#[allow(dead_code)]
+#[path = "../../../lina-api/tests/server/settings.rs"]
+mod settings;
 #[allow(dead_code)]
 mod site;
 mod support;

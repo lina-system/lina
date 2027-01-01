@@ -119,6 +119,21 @@ pub enum Entry {
     Commanded {
         at: u64,
     },
+    /// The owner read these reports of the core.
+    NoticesRead {
+        notices: Vec<Uuid>,
+        at: u64,
+    },
+    /// The owner changed the settings of the app.
+    Settings {
+        /// All settings after the change, as the text of a JSON object.
+        document: String,
+        /// The kind of client that it came from.
+        device: String,
+        /// It brought back the version before the last one.
+        rolled_back: bool,
+        at: u64,
+    },
     /// The owner withdrew the request behind an open goal, so nothing goes on for it.
     Dropped {
         at: u64,
@@ -199,6 +214,7 @@ impl Entry {
                 TodoStep::Answered(text) if !text.is_empty() => *text = gone(),
                 TodoStep::Answered(_) | TodoStep::Reopened => {}
             },
+            Self::Settings { document, .. } => *document = "{}".into(),
             Self::Sent { .. }
             | Self::Turn { .. }
             | Self::Goal { .. }
@@ -211,6 +227,7 @@ impl Entry {
             | Self::Alerted { .. }
             | Self::Judged { .. }
             | Self::Commanded { .. }
+            | Self::NoticesRead { .. }
             | Self::Dropped { .. } => {}
         }
         entry

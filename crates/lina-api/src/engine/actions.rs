@@ -149,7 +149,10 @@ impl Core {
 
 impl Engine {
     /// Runs an act on the core that is ready and tells everyone who waits for a change.
-    fn act<T>(&self, act: impl FnOnce(&mut Core) -> Result<T, Refusal>) -> Result<T, Refusal> {
+    pub(super) fn act<T>(
+        &self,
+        act: impl FnOnce(&mut Core) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
         let mut core = self.core();
         core.ready()?;
         let result = act(&mut core);

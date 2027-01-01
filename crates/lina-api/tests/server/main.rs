@@ -14,6 +14,7 @@ mod nodes;
 mod originals;
 mod reads;
 mod results;
+mod settings;
 mod startup;
 mod stopped;
 mod talk;

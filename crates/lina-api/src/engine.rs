@@ -22,14 +22,18 @@ use crate::{LinaCoreService, Review};
 
 mod actions;
 mod goals;
+mod notices;
 mod outbox;
 mod plan;
+mod settings;
 mod turns;
 mod waiting;
 
 pub(crate) use actions::TodoRow;
 pub(crate) use goals::GoalRow;
+pub(crate) use notices::unknown_notice;
 pub(crate) use outbox::{Card, CardState, Decision, Lookup};
+pub(crate) use settings::{Edit, Refused, Revision};
 pub(crate) use turns::{Accepted, End, Turn, cause};
 pub(crate) use waiting::{EditState, Edited};
 
@@ -146,6 +150,12 @@ pub(crate) struct Core {
     pub(crate) empty_polls: HashMap<String, (Uuid, Vec<String>)>,
     pub(crate) notes: Vec<Note>,
     pub(crate) alerts: Vec<Alert>,
+    /// The reports that the owner has read.
+    pub(crate) read_notices: HashSet<Uuid>,
+    /// How many entries of the journal say so.
+    notices_log: u64,
+    /// Every version of the settings, oldest first.
+    pub(crate) settings: Vec<Revision>,
     /// The Telegram messages whose command changed the exclusions.
     pub(crate) commanded: HashSet<Uuid>,
     /// The one run of this conversation, which can belong to a replaced turn.
@@ -198,6 +208,9 @@ impl Core {
             empty_polls: HashMap::new(),
             notes: vec![],
             alerts: vec![],
+            read_notices: HashSet::new(),
+            notices_log: 0,
+            settings: vec![],
             commanded: HashSet::new(),
             running: None,
             reviewing: None,
@@ -261,6 +274,8 @@ impl Core {
             | Entry::Turn { .. }
             | Entry::Ended { .. }
             | Entry::Alerted { .. }
+            | Entry::NoticesRead { .. }
+            | Entry::Settings { .. }
             | Entry::Commanded { .. } => None,
         };
         origin.unwrap_or(id)
@@ -343,6 +358,16 @@ impl Core {
                 self.commanded.insert(key.request_id);
                 Ok(())
             }
+            Entry::NoticesRead { notices, at } => {
+                self.apply_notices_read(notices, at);
+                Ok(())
+            }
+            Entry::Settings {
+                document,
+                device,
+                rolled_back,
+                at,
+            } => self.apply_settings(&document, device, rolled_back, at),
             Entry::Alerted { step, .. } => self.apply_alerted(key.request_id, step),
             Entry::Job { step, at } => self.apply_job(key.request_id, step, at),
             Entry::Delta(text) => {

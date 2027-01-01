@@ -14,7 +14,9 @@ use lina_talk::sdk::STARTED_EVENT;
 use super::{Answer, Shared, actions, not_found};
 use crate::backend::Uuid;
 use crate::digest::{hex, sha256};
-use crate::engine::{Accepted, Core, EditState, Edited, End, Engine, Phase, Refusal, now};
+use crate::engine::{
+    Accepted, Core, EditState, Edited, End, Engine, Phase, Refusal, now, unknown_notice,
+};
 use crate::http::{BODY, Request};
 use crate::ids::random_token;
 use crate::json::Json;
@@ -53,9 +55,19 @@ pub(super) fn route(
         ["notices"] => {
             request.expect("GET")?;
             let notices = shared.engine.core().notices(request.query("before"));
-            notices
-                .map(Answer::Json)
-                .ok_or_else(|| Refusal::new(404, "unknown_notice", "no notice has this id"))
+            notices.map(Answer::Json).ok_or_else(unknown_notice)
+        }
+        ["notices", "read"] => {
+            request.expect("POST")?;
+            let body = request.body(reader, BODY)?;
+            let through = body.text_at(&["through"]).and_then(Uuid::parse);
+            let through = through.ok_or_else(unknown_notice)?;
+            shared.engine.read_notices(through).map(Answer::Json)
+        }
+        ["notices", notice, "read"] => {
+            request.expect("POST")?;
+            let notice = Uuid::parse(notice).ok_or_else(unknown_notice)?;
+            shared.engine.read_notice(notice).map(Answer::Json)
         }
         ["talk", "search"] => {
             request.expect("POST")?;
@@ -213,12 +225,13 @@ fn item_id(text: &str) -> Result<Uuid, Refusal> {
     Uuid::parse(text).ok_or_else(unknown_item)
 }
 
+pub(super) const CLIENTS: [&str; 6] = [
+    "web", "desktop", "mobile", "glasses", "telegram", "terminal",
+];
+
 fn client(request: &Request) -> Result<(), Refusal> {
-    const KNOWN: [&str; 6] = [
-        "web", "desktop", "mobile", "glasses", "telegram", "terminal",
-    ];
     match request.header("x-lina-client") {
-        Some(name) if KNOWN.contains(&name) => Ok(()),
+        Some(name) if CLIENTS.contains(&name) => Ok(()),
         _ => Err(Refusal::new(
             400,
             "invalid_client",
@@ -314,7 +327,7 @@ fn talk(
     }
 }
 
-fn number(text: &str, most: usize) -> Result<usize, Refusal> {
+pub(super) fn number(text: &str, most: usize) -> Result<usize, Refusal> {
     text.parse()
         .ok()
         .filter(|number| (1..=most).contains(number))

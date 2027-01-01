@@ -86,18 +86,23 @@ class Core:
         self.address = address
         self.app = {"X-Lina-Token": token, "X-Lina-Client": "terminal"}
         self.node = {"Authorization": f"Bearer {node_token}"}
+        self.etag = ""
 
-    def call(self, spec: str, method: str, route: str, status: int, body: object = None, query: str = "", **path: str) -> Any:
+    def call(
+        self, spec: str, method: str, route: str, status: int, body: object = None, query: str = "",
+        headers: dict[str, str] | None = None, **path: str,
+    ) -> Any:  # fmt: skip
         """Ask one route of the contract, and check the status and the body against what it promises."""
         document = SPECS[spec]
         operation = document["paths"][route][method.lower()]
         prefix = document["paths"][route].get("servers", document["servers"])[0]["url"].rstrip("/")
-        headers = self.node if spec == "platform-node" else self.app
+        headers = {**(self.node if spec == "platform-node" else self.app), **(headers or {})}
         connection = http.client.HTTPConnection(self.address, timeout=20)
-        content = body if isinstance(body, bytes) else body and json.dumps(body)
+        content = body if body is None or isinstance(body, bytes) else json.dumps(body)
         connection.request(method, prefix + route.format(**path) + query, content, headers)
         response = connection.getresponse()
         text = response.read().decode()
+        self.etag = response.headers.get("ETag", "")
         assert response.status == status, text
         promised = operation["responses"][str(status)]
         if "$ref" in promised:
@@ -330,6 +335,12 @@ def test_the_reads_of_the_first_screen_match_the_contract(core: Core) -> None:
     last = notices["notices"][-1]["id"]
     assert core.call("talk", "GET", "/notices", 200, query=f"?before={last}")["notices"] == []
     core.call("talk", "GET", "/notices", 404, query=f"?before={uuid.uuid4()}")
+    assert core.call("talk", "POST", "/notices/{id}/read", 200, id=last)["read"] is True
+    core.call("talk", "POST", "/notices/{id}/read", 404, id=str(uuid.uuid4()))
+    newest = notices["notices"][0]["id"]
+    assert core.call("talk", "POST", "/notices/read", 200, {"through": newest}) == {"unread": 0}
+    core.call("talk", "POST", "/notices/read", 404, {"through": str(uuid.uuid4())})
+    assert all(notice["read"] for notice in core.call("talk", "GET", "/notices", 200)["notices"])
 
     for spec, route in (("talk", "/talk/search"), ("goals", "/goals/search")):
         assert core.call(spec, "POST", route, 200, {"query": "CONTRACT reads"})["matches"]
@@ -342,6 +353,38 @@ def test_the_reads_of_the_first_screen_match_the_contract(core: Core) -> None:
     assert one == {**newest, "label": card["title"]}
     core.call("permissions", "GET", "/decisions", 400, query="?kind=unknown")
     core.call("permissions", "GET", "/decisions/{id}", 404, id="999999")
+
+
+def test_the_settings_match_the_contract(core: Core) -> None:
+    def change(method: str, route: str, status: int, body: object = None, held: str | None = None) -> Any:
+        core.call("platform", "GET", "/settings", 200)
+        headers = {"If-Match": held or core.etag, "Content-Type": "application/merge-patch+json"}
+        return core.call("platform", method, route, status, body, headers=headers)
+
+    first = core.call("platform", "GET", "/settings", 200)
+    core.call("platform", "GET", "/settings", 304, headers={"If-None-Match": core.etag})
+    old = core.etag
+    wanted = {"channels": {"mail": True}, "worker": {"default_runner": "claude"}}
+    written = change("PATCH", "/settings", 200, wanted)
+    assert {line["path"] for line in written["changes"]} == {"channels.mail", "worker.default_runner"}
+    after = core.call("platform", "GET", "/settings", 200)
+    assert (after["settings"], after["revision"]) == (wanted, written["revision"])
+    change("PATCH", "/settings", 400, [])
+    change("PATCH", "/settings", 422, {"day_start_hour": 24})
+    change("PATCH", "/settings", 412, {"day_start_hour": 4}, old)
+    assert core.etag not in ("", old)
+    core.call("platform", "PATCH", "/settings", 428, {"day_start_hour": 4})
+
+    change("POST", "/settings/rollback", 412, held=old)
+    core.call("platform", "POST", "/settings/rollback", 428)
+    back = change("POST", "/settings/rollback", 200)["revision"]["id"]
+    assert core.call("platform", "GET", "/settings", 200)["settings"] == first["settings"]
+    lines = core.call("platform", "GET", "/settings/history", 200, query="?limit=1")["revisions"]
+    assert [line["rev"] for line in lines] == [back]
+    core.call("platform", "GET", "/settings/history", 400, query="?limit=0")
+    one = core.call("platform", "GET", "/settings/history/{rev}", 200, rev=written["revision"]["id"])
+    assert one["settings"] == wanted
+    core.call("platform", "GET", "/settings/history/{rev}", 404, rev="r999")
 
 
 def test_the_acts_on_goals_and_to_dos_match_the_contract(core: Core) -> None:
