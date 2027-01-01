@@ -176,17 +176,17 @@ impl ChannelMessage {
             }
         }
         // PostgreSQL text cannot hold a NUL. Everything else stays as it was written.
-        let clean = |text: &str| text.replace('\0', "");
-        draft.body = clean(&draft.body);
-        for name in [&mut draft.room_name, &mut draft.author.name]
-            .into_iter()
-            .flatten()
-        {
-            *name = clean(name);
-        }
+        let clean = |text: &mut String| {
+            if text.contains('\0') {
+                text.retain(|c| c != '\0');
+            }
+        };
+        clean(&mut draft.body);
+        draft.room_name.as_mut().map(clean);
+        draft.author.name.as_mut().map(clean);
         for attachment in &mut draft.attachments {
-            attachment.name = clean(&attachment.name);
-            attachment.kind = attachment.kind.as_deref().map(clean);
+            clean(&mut attachment.name);
+            attachment.kind.as_mut().map(clean);
         }
         Ok(Self(draft))
     }
