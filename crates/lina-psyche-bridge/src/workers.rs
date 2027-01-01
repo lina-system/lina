@@ -56,7 +56,7 @@ impl Workers {
     /// The ledger is in the database of the journal. After `silence` the work of a machine is given
     /// to another one.
     pub fn on_database(database: Arc<Database>, silence: Duration) -> Result<Self, Fault> {
-        let runtime = runtime("lina-workers")?;
+        let runtime = runtime()?;
         let ledger = runtime.block_on(FleetLedger::open(database.owner(), SEAT));
         Self::open(
             runtime,
@@ -69,7 +69,7 @@ impl Workers {
     /// For the local demo, which has no database. The ledger is a private file.
     pub fn in_file(file: &Path, silence: Duration) -> Result<Self, Fault> {
         let ledger = SqliteLedger::open(file).map_err(failed)?;
-        Self::open(runtime("lina-workers")?, Arc::new(ledger), silence, None)
+        Self::open(runtime()?, Arc::new(ledger), silence, None)
     }
 
     fn open(
@@ -311,10 +311,10 @@ fn cut_off() -> JobStep {
     ended(false, &Value::Null)
 }
 
-pub(crate) fn runtime(name: &str) -> Result<Runtime, Fault> {
+pub(crate) fn runtime() -> Result<Runtime, Fault> {
     Builder::new_multi_thread()
         .worker_threads(2)
-        .thread_name(name)
+        .thread_name("lina-phoebe")
         .enable_all()
         .build()
         .map_err(|error| down(error.to_string()))

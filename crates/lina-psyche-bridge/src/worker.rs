@@ -44,7 +44,7 @@ const START: &str = r#"unset PWD OLDPWD SHLVL; exec "$0" <"$1" >"$2" 2>/dev/null
 pub fn join(folder: &Path, hub: &str, invitation: &str, name: &str) -> Result<(), Fault> {
     let token = Token::parse(invitation).ok_or_else(|| down("this is not an invitation"))?;
     let spool = Spool::open(folder).map_err(failed)?;
-    runtime("lina-worker")?.block_on(async {
+    runtime()?.block_on(async {
         let link = HttpLink::new(hub, token.pin.as_ref()).map_err(failed)?;
         let joined = worker::join(&spool, &link, hub, &token, name).await;
         joined.map_err(|error| down(error.to_string()))?;
@@ -73,7 +73,7 @@ pub fn work(
         quit();
         let _ = ending.send(true);
     });
-    let quit = runtime("lina-worker")?.block_on(async {
+    let quit = runtime()?.block_on(async {
         let link = HttpLink::new(&who.hub, who.pin.as_ref()).map_err(failed)?;
         let worker = Worker::new(spool, Arc::new(link), Arc::new(runner), 1, PACE);
         worker.work(ended).await.map_err(failed)
