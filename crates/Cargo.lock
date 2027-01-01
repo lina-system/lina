@@ -1563,7 +1563,7 @@ dependencies = [
 [[package]]
 name = "psys-backend"
 version = "0.0.1-alpha.1"
-source = "git+https://github.com/thisisjun786/psyche?rev=d473a6c1c5a3db83e6041bbddf1328a888066bc9#d473a6c1c5a3db83e6041bbddf1328a888066bc9"
+source = "git+https://github.com/thisisjun786/psyche?rev=d0cd0b6735bf1e452baef4d4d0482e6925b53361#d0cd0b6735bf1e452baef4d4d0482e6925b53361"
 dependencies = [
  "base16ct",
  "hmac",
@@ -1581,7 +1581,7 @@ dependencies = [
 [[package]]
 name = "psys-cognition"
 version = "0.0.1-alpha.1"
-source = "git+https://github.com/thisisjun786/psyche?rev=d473a6c1c5a3db83e6041bbddf1328a888066bc9#d473a6c1c5a3db83e6041bbddf1328a888066bc9"
+source = "git+https://github.com/thisisjun786/psyche?rev=d0cd0b6735bf1e452baef4d4d0482e6925b53361#d0cd0b6735bf1e452baef4d4d0482e6925b53361"
 dependencies = [
  "psys-outlets",
  "psys-types",
@@ -1593,7 +1593,7 @@ dependencies = [
 [[package]]
 name = "psys-contract"
 version = "0.0.1-alpha.1"
-source = "git+https://github.com/thisisjun786/psyche?rev=d473a6c1c5a3db83e6041bbddf1328a888066bc9#d473a6c1c5a3db83e6041bbddf1328a888066bc9"
+source = "git+https://github.com/thisisjun786/psyche?rev=d0cd0b6735bf1e452baef4d4d0482e6925b53361#d0cd0b6735bf1e452baef4d4d0482e6925b53361"
 dependencies = [
  "semver",
  "serde",
@@ -1602,17 +1602,32 @@ dependencies = [
 ]
 
 [[package]]
-name = "psys-kit"
+name = "psys-fleet"
 version = "0.0.1-alpha.1"
-source = "git+https://github.com/thisisjun786/psyche?rev=d473a6c1c5a3db83e6041bbddf1328a888066bc9#d473a6c1c5a3db83e6041bbddf1328a888066bc9"
+source = "git+https://github.com/thisisjun786/psyche?rev=d0cd0b6735bf1e452baef4d4d0482e6925b53361#d0cd0b6735bf1e452baef4d4d0482e6925b53361"
 dependencies = [
  "base16ct",
+ "getrandom 0.4.4",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.27",
+]
+
+[[package]]
+name = "psys-kit"
+version = "0.0.1-alpha.1"
+source = "git+https://github.com/thisisjun786/psyche?rev=d0cd0b6735bf1e452baef4d4d0482e6925b53361#d0cd0b6735bf1e452baef4d4d0482e6925b53361"
+dependencies = [
+ "base16ct",
+ "psys-contract",
  "psys-outlets",
  "psys-permission",
  "psys-record",
  "psys-runtime",
  "psys-tools",
  "psys-types",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
@@ -1623,7 +1638,7 @@ dependencies = [
 [[package]]
 name = "psys-loop"
 version = "0.0.1-alpha.1"
-source = "git+https://github.com/thisisjun786/psyche?rev=d473a6c1c5a3db83e6041bbddf1328a888066bc9#d473a6c1c5a3db83e6041bbddf1328a888066bc9"
+source = "git+https://github.com/thisisjun786/psyche?rev=d0cd0b6735bf1e452baef4d4d0482e6925b53361#d0cd0b6735bf1e452baef4d4d0482e6925b53361"
 dependencies = [
  "psys-types",
 ]
@@ -1631,7 +1646,7 @@ dependencies = [
 [[package]]
 name = "psys-model"
 version = "0.0.1-alpha.1"
-source = "git+https://github.com/thisisjun786/psyche?rev=d473a6c1c5a3db83e6041bbddf1328a888066bc9#d473a6c1c5a3db83e6041bbddf1328a888066bc9"
+source = "git+https://github.com/thisisjun786/psyche?rev=d0cd0b6735bf1e452baef4d4d0482e6925b53361#d0cd0b6735bf1e452baef4d4d0482e6925b53361"
 dependencies = [
  "base16ct",
  "base64 0.23.1",
@@ -1653,7 +1668,7 @@ dependencies = [
 [[package]]
 name = "psys-outlets"
 version = "0.0.1-alpha.1"
-source = "git+https://github.com/thisisjun786/psyche?rev=d473a6c1c5a3db83e6041bbddf1328a888066bc9#d473a6c1c5a3db83e6041bbddf1328a888066bc9"
+source = "git+https://github.com/thisisjun786/psyche?rev=d0cd0b6735bf1e452baef4d4d0482e6925b53361#d0cd0b6735bf1e452baef4d4d0482e6925b53361"
 dependencies = [
  "base16ct",
  "png",
@@ -1666,7 +1681,7 @@ dependencies = [
 [[package]]
 name = "psys-permission"
 version = "0.0.1-alpha.1"
-source = "git+https://github.com/thisisjun786/psyche?rev=d473a6c1c5a3db83e6041bbddf1328a888066bc9#d473a6c1c5a3db83e6041bbddf1328a888066bc9"
+source = "git+https://github.com/thisisjun786/psyche?rev=d0cd0b6735bf1e452baef4d4d0482e6925b53361#d0cd0b6735bf1e452baef4d4d0482e6925b53361"
 dependencies = [
  "psys-types",
  "sha2",
@@ -1675,8 +1690,9 @@ dependencies = [
 [[package]]
 name = "psys-record"
 version = "0.0.1-alpha.1"
-source = "git+https://github.com/thisisjun786/psyche?rev=d473a6c1c5a3db83e6041bbddf1328a888066bc9#d473a6c1c5a3db83e6041bbddf1328a888066bc9"
+source = "git+https://github.com/thisisjun786/psyche?rev=d0cd0b6735bf1e452baef4d4d0482e6925b53361#d0cd0b6735bf1e452baef4d4d0482e6925b53361"
 dependencies = [
+ "base64 0.23.1",
  "psys-outlets",
  "psys-permission",
  "psys-types",
@@ -1689,7 +1705,7 @@ dependencies = [
 [[package]]
 name = "psys-runtime"
 version = "0.0.1-alpha.1"
-source = "git+https://github.com/thisisjun786/psyche?rev=d473a6c1c5a3db83e6041bbddf1328a888066bc9#d473a6c1c5a3db83e6041bbddf1328a888066bc9"
+source = "git+https://github.com/thisisjun786/psyche?rev=d0cd0b6735bf1e452baef4d4d0482e6925b53361#d0cd0b6735bf1e452baef4d4d0482e6925b53361"
 dependencies = [
  "jsonschema",
  "libc",
@@ -1706,11 +1722,14 @@ dependencies = [
 [[package]]
 name = "psys-seat-pg"
 version = "0.0.1-alpha.1"
-source = "git+https://github.com/thisisjun786/psyche?rev=d473a6c1c5a3db83e6041bbddf1328a888066bc9#d473a6c1c5a3db83e6041bbddf1328a888066bc9"
+source = "git+https://github.com/thisisjun786/psyche?rev=d0cd0b6735bf1e452baef4d4d0482e6925b53361#d0cd0b6735bf1e452baef4d4d0482e6925b53361"
 dependencies = [
+ "psys-backend",
+ "psys-fleet",
  "psys-outlets",
  "psys-storage",
  "psys-types",
+ "serde_json",
  "tokio",
  "tokio-postgres",
 ]
@@ -1718,18 +1737,20 @@ dependencies = [
 [[package]]
 name = "psys-storage"
 version = "0.0.1-alpha.1"
-source = "git+https://github.com/thisisjun786/psyche?rev=d473a6c1c5a3db83e6041bbddf1328a888066bc9#d473a6c1c5a3db83e6041bbddf1328a888066bc9"
+source = "git+https://github.com/thisisjun786/psyche?rev=d0cd0b6735bf1e452baef4d4d0482e6925b53361#d0cd0b6735bf1e452baef4d4d0482e6925b53361"
 dependencies = [
  "base16ct",
  "base64 0.23.1",
  "chrono",
  "futures-util",
  "hmac",
+ "psys-contract",
  "regex",
  "reqwest",
  "rustix",
  "rustls",
  "serde",
+ "serde_json",
  "sha2",
  "thiserror 2.0.27",
  "tokio",
@@ -1741,10 +1762,12 @@ dependencies = [
 [[package]]
 name = "psys-tools"
 version = "0.0.1-alpha.1"
-source = "git+https://github.com/thisisjun786/psyche?rev=d473a6c1c5a3db83e6041bbddf1328a888066bc9#d473a6c1c5a3db83e6041bbddf1328a888066bc9"
+source = "git+https://github.com/thisisjun786/psyche?rev=d0cd0b6735bf1e452baef4d4d0482e6925b53361#d0cd0b6735bf1e452baef4d4d0482e6925b53361"
 dependencies = [
+ "httpdate",
  "jsonschema",
  "libc",
+ "psys-contract",
  "psys-outlets",
  "psys-record",
  "psys-types",
@@ -1761,7 +1784,7 @@ dependencies = [
 [[package]]
 name = "psys-types"
 version = "0.0.1-alpha.1"
-source = "git+https://github.com/thisisjun786/psyche?rev=d473a6c1c5a3db83e6041bbddf1328a888066bc9#d473a6c1c5a3db83e6041bbddf1328a888066bc9"
+source = "git+https://github.com/thisisjun786/psyche?rev=d0cd0b6735bf1e452baef4d4d0482e6925b53361#d0cd0b6735bf1e452baef4d4d0482e6925b53361"
 
 [[package]]
 name = "quote"
