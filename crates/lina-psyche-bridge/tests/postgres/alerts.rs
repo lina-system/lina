@@ -6,9 +6,9 @@ use std::collections::BTreeSet;
 
 use lina_api::backend::*;
 use lina_psyche_bridge::JournalStore;
-use psys_backend::delivery::Deliveries;
-use psys_backend::store::{Change, FileStore, Store};
-use psys_types::At;
+use psyche_system::backend::delivery::Deliveries;
+use psyche_system::backend::store::{Change, FileStore, Store};
+use psyche_system::types::At;
 
 use crate::alert_histories::{self, BOT, Random, post, receipt, run, write_reply};
 use crate::common::{Host, Script, eventually};

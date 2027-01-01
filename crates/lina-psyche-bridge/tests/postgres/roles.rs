@@ -4,8 +4,8 @@
 
 use lina_api::backend::{StoreBackend, Uuid};
 use lina_psyche_bridge::{JournalStore, PRODUCT_ID};
-use psys_seat_pg::PostgresSeat;
-use psys_types::SourceRef;
+use psyche_system::ledger_pg::PostgresSeat;
+use psyche_system::types::SourceRef;
 use tokio::runtime::Runtime;
 
 use crate::journal::{asked, key};

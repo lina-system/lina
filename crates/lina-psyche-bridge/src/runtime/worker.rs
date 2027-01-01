@@ -10,8 +10,8 @@ use std::thread;
 use std::time::Duration;
 
 use lina_contract::backend::Fault;
-use psys_kit::hands::{Unbound, checked_worker};
-use psys_tools::catalog::WORKER_HELLO;
+use psyche_system::kit::hands::{Unbound, checked_worker};
+use psyche_system::tools::catalog::WORKER_HELLO;
 
 use crate::PSYCHE_VERSION;
 use crate::database::down;

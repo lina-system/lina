@@ -7,7 +7,7 @@ use lina_contract::backend::{
     AccountId, Ask, Fault, FaultKind, Finished, Found, MailDraft, RecipientId, SearchQuery,
     SendDraft, StepResult, TargetId, Uuid,
 };
-use psys_types::{Json, Lane, Limits, Owner, Private, PrivateEnd, Shape, Urgency};
+use psyche_system::types::{Json, Lane, Limits, Owner, Private, PrivateEnd, Shape, Urgency};
 use serde_json::{Value, json};
 
 use super::notes::{clip, message_text, utc};

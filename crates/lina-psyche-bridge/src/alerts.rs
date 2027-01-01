@@ -12,12 +12,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard};
 
 use lina_contract::backend::*;
-use psys_backend::Error;
-use psys_backend::channel::{Outbound, Place};
-use psys_backend::delivery::{Deliveries, Delivery, Found, Receipt, Sent, State};
-use psys_backend::store::{Change, Row, Store};
-use psys_outlets::BoxFuture;
-use psys_types::At;
+use psyche_system::backend::Error;
+use psyche_system::backend::channel::{Outbound, Place};
+use psyche_system::backend::delivery::{Deliveries, Delivery, Found, Receipt, Sent, State};
+use psyche_system::backend::store::{Change, Row, RowError, Store};
+use psyche_system::outlets::BoxFuture;
+use psyche_system::types::At;
 
 use crate::backend_store::JoinedStore;
 use crate::database::down;
@@ -42,12 +42,12 @@ fn part_of(id: &str) -> Option<AlertPart> {
 
 fn state_of(delivery: &Delivery) -> AlertState {
     match &delivery.state {
-        State::Pending
+        State::Planned
         | State::Failed {
             retry_ms: Some(_), ..
         } => AlertState::Due,
-        State::InFlight | State::Unknown { .. } => AlertState::Out,
-        State::Confirmed(_) => AlertState::Received,
+        State::Dispatching | State::Uncertain { .. } => AlertState::Out,
+        State::Delivered(_) => AlertState::Received,
         State::Failed { retry_ms: None, .. } | State::Cancelled | State::Altered { .. } => {
             AlertState::Refused
         }
@@ -74,7 +74,7 @@ async fn settle(
         return Ok(None);
     };
     // A restart makes an attempt unknown, and the bridge can still say what became of it.
-    let unknown = matches!(old.state, State::Unknown { .. }) && old.attempts == attempt;
+    let unknown = matches!(old.state, State::Uncertain { .. }) && old.attempts == attempt;
     let refused = |retry_after_ms| Sent::Refused {
         reason: "Telegram did not take it".into(),
         retry_after_ms,
@@ -119,7 +119,7 @@ struct Draft {
 }
 
 impl Draft {
-    async fn of(store: &dyn Store) -> Result<Self, Error> {
+    async fn of(store: &dyn Store) -> Result<Self, RowError> {
         let saved: BTreeMap<_, _> = store.scan("").await?.into_iter().collect();
         let rows = Mutex::new(saved.clone());
         Ok(Self { saved, rows })
@@ -146,11 +146,11 @@ impl Draft {
 }
 
 impl Store for Draft {
-    fn get<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Row>, Error>> {
+    fn get<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Row>, RowError>> {
         Box::pin(async move { Ok(self.rows().get(key).cloned()) })
     }
 
-    fn scan<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<(String, Row)>, Error>> {
+    fn scan<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<(String, Row)>, RowError>> {
         Box::pin(async move {
             let rows = self.rows();
             let from = rows.range(prefix.to_owned()..);
@@ -159,7 +159,7 @@ impl Store for Draft {
         })
     }
 
-    fn commit(&self, changes: Vec<Change>) -> BoxFuture<'_, Result<(), Error>> {
+    fn commit(&self, changes: Vec<Change>) -> BoxFuture<'_, Result<(), RowError>> {
         Box::pin(async move {
             let mut rows = self.rows();
             for Change { key, expect, body } in changes {
@@ -244,7 +244,7 @@ impl AlertLedger for JournalStore {
             }
             let found = ledger.get(&id).await.map_err(fault)?;
             match found.ok_or(Error::NoSuch).map_err(fault)? {
-                found if found.state == State::InFlight => Ok(Some(found.attempts)),
+                found if found.state == State::Dispatching => Ok(Some(found.attempts)),
                 found if state_of(&found) == AlertState::Due => Err(Fault::new(
                     FaultKind::Transient,
                     "the attempt was not saved; try it again",
@@ -317,5 +317,36 @@ impl AlertLedger for JournalStore {
         let (database, store) = self.backend()?;
         let found = database.runtime.block_on(Deliveries::new(store).get(&id));
         Ok(found.map_err(fault)?.map(|delivery| delivery.attempts))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An installation keeps the alerts that an earlier Psyche wrote. A name that is read as another
+    /// state would send an alert twice or never.
+    #[test]
+    fn alerts_saved_by_the_psyche_before_psyche_system_keep_their_state() {
+        let receipt = r#"{"confirmed":{"message":"7","at_ms":1}}"#;
+        for (saved, wanted) in [
+            (r#""pending""#, AlertState::Due),
+            (r#""in_flight""#, AlertState::Out),
+            (r#"{"unknown":{"reason":"?"}}"#, AlertState::Out),
+            (receipt, AlertState::Received),
+            (r#"{"failed":{"reason":"?","retry_ms":1}}"#, AlertState::Due),
+            (
+                r#"{"failed":{"reason":"?","retry_ms":null}}"#,
+                AlertState::Refused,
+            ),
+            (r#""cancelled""#, AlertState::Refused),
+            (r#"{"altered":{"reason":"?"}}"#, AlertState::Refused),
+        ] {
+            let row = format!(
+                r#"{{"id":"a","digest":"d","message":null,"state":{saved},"attempts":1,"changed_ms":1}}"#
+            );
+            let delivery: Delivery = serde_json::from_str(&row).unwrap();
+            assert!(state_of(&delivery) == wanted, "{saved}");
+        }
     }
 }

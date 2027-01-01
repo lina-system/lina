@@ -13,10 +13,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use lina_contract::backend::{Fault, Uuid};
-use psys_backend::Error;
-use psys_backend::store::{Change, Row, Store};
-use psys_outlets::BoxFuture;
-use psys_storage::products;
+use psyche_system::backend::store::{Change, Row, RowError, Store};
+use psyche_system::mnemosyne::products;
+use psyche_system::outlets::BoxFuture;
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 use tokio_postgres::types::Type;
@@ -56,7 +55,7 @@ impl BackendStore {
         })
     }
 
-    async fn run(&self, work: Work<'_>) -> Result<Rows, Error> {
+    async fn run(&self, work: Work<'_>) -> Result<Rows, RowError> {
         let mut place = self.client.lock().await;
         // It goes back only after a clean end. A call that is dropped half way drops it too.
         let mut client = match place.take().filter(|client| !client.is_closed()) {
@@ -77,8 +76,8 @@ impl BackendStore {
         };
         let result = timeout(WAIT, once)
             .await
-            .unwrap_or_else(|_| Err(Error::Unsure("PostgreSQL did not answer in time".into())));
-        if matches!(result, Ok(_) | Err(Error::Conflict)) {
+            .unwrap_or_else(|_| Err(RowError::Unsure("PostgreSQL did not answer in time".into())));
+        if matches!(result, Ok(_) | Err(RowError::Conflict)) {
             *place = Some(client);
         }
         result
@@ -86,15 +85,15 @@ impl BackendStore {
 }
 
 impl Store for BackendStore {
-    fn get<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Row>, Error>> {
+    fn get<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Row>, RowError>> {
         Box::pin(async move { Ok(first(self.run(Work::Get(key)).await?)) })
     }
 
-    fn scan<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Rows, Error>> {
+    fn scan<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Rows, RowError>> {
         Box::pin(self.run(Work::Scan(prefix)))
     }
 
-    fn commit(&self, changes: Vec<Change>) -> BoxFuture<'_, Result<(), Error>> {
+    fn commit(&self, changes: Vec<Change>) -> BoxFuture<'_, Result<(), RowError>> {
         Box::pin(async move { self.run(Work::Commit(&changes)).await.map(drop) })
     }
 
@@ -105,8 +104,8 @@ impl Store for BackendStore {
 
 /// The store inside an open transaction of the caller, who commits it.
 ///
-/// After [`Error::Conflict`] nothing was changed and the transaction can go on. After
-/// [`Error::Unsure`] or a withdrawn source PostgreSQL has given the transaction up: roll it back,
+/// After [`RowError::Conflict`] nothing was changed and the transaction can go on. After
+/// [`RowError::Unsure`] or a withdrawn source PostgreSQL has given the transaction up: roll it back,
 /// because committing it saves nothing and reports no error.
 pub struct JoinedStore<'a> {
     tx: &'a Transaction<'a>,
@@ -148,21 +147,21 @@ impl<'a> JoinedStore<'a> {
         })
     }
 
-    async fn run(&self, work: Work<'_>) -> Result<Rows, Error> {
+    async fn run(&self, work: Work<'_>) -> Result<Rows, RowError> {
         work.run(self.tx, self.seat, &self.source).await
     }
 }
 
 impl Store for JoinedStore<'_> {
-    fn get<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Row>, Error>> {
+    fn get<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<Row>, RowError>> {
         Box::pin(async move { Ok(first(self.run(Work::Get(key)).await?)) })
     }
 
-    fn scan<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Rows, Error>> {
+    fn scan<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Rows, RowError>> {
         Box::pin(self.run(Work::Scan(prefix)))
     }
 
-    fn commit(&self, changes: Vec<Change>) -> BoxFuture<'_, Result<(), Error>> {
+    fn commit(&self, changes: Vec<Change>) -> BoxFuture<'_, Result<(), RowError>> {
         Box::pin(async move { self.run(Work::Commit(&changes)).await.map(drop) })
     }
 
@@ -179,7 +178,7 @@ enum Work<'a> {
 }
 
 impl Work<'_> {
-    async fn run(self, tx: &Transaction<'_>, seat: i32, source: &str) -> Result<Rows, Error> {
+    async fn run(self, tx: &Transaction<'_>, seat: i32, source: &str) -> Result<Rows, RowError> {
         // PostgreSQL's text has no NUL, so no saved key has one, and asking would be an error.
         let (sql, text) = match self {
             Self::Get(text) | Self::Scan(text) if text.contains('\0') => return Ok(vec![]),
@@ -213,7 +212,7 @@ async fn commit(
     seat: i32,
     source: &str,
     changes: &[Change],
-) -> Result<(), Error> {
+) -> Result<(), RowError> {
     if changes.is_empty() {
         return Ok(());
     }
@@ -221,11 +220,11 @@ async fn commit(
         change.key.contains('\0') || change.body.as_ref().is_some_and(|body| body.contains('\0'))
     };
     if changes.iter().any(nul) {
-        return Err(Error::Invalid("a record cannot have a NUL character"));
+        return Err(RowError::Invalid("a record cannot have a NUL character"));
     }
     let mut keys = HashSet::new();
     if !changes.iter().all(|change| keys.insert(&change.key)) {
-        return Err(Error::Conflict);
+        return Err(RowError::Conflict);
     }
     let keys: Vec<_> = changes.iter().map(|change| &change.key).collect();
     let bodies: Vec<_> = changes.iter().map(|change| &change.body).collect();
@@ -233,7 +232,7 @@ async fn commit(
     let versions = changes.iter().map(|change| i64::try_from(change.expect));
     let versions: Vec<_> = versions
         .collect::<Result<_, _>>()
-        .map_err(|_| Error::Conflict)?;
+        .map_err(|_| RowError::Conflict)?;
     lock(tx, seat).await?;
     // One statement, because PostgreSQL's locks do not keep two commits in the same transaction
     // apart, and because a call that is dropped half way must not leave a part of its changes there.
@@ -281,16 +280,16 @@ async fn commit(
     if row.get(0) {
         Ok(())
     } else {
-        Err(Error::Conflict)
+        Err(RowError::Conflict)
     }
 }
 
 /// A new connection, once every commit that was going on has ended. The answer to one of them may have
 /// been lost, here or before a restart, and nothing read after this is out of date because of it.
-async fn connect(database: &Database, seat: i32) -> Result<Client, Error> {
+async fn connect(database: &Database, seat: i32) -> Result<Client, RowError> {
     let client = match database.connect_in_background().await {
-        Ok(client) => client.map_err(|fault| Error::Unsure(fault.message))?,
-        Err(_) => return Err(Error::Unsure("the storage has stopped".into())),
+        Ok(client) => client.map_err(|fault| RowError::Unsure(fault.message))?,
+        Err(_) => return Err(RowError::Unsure("the storage has stopped".into())),
     };
     lock(&client, seat).await?;
     Ok(client)
@@ -306,7 +305,7 @@ fn seat_of(database: &Database) -> Result<i32, Fault> {
 }
 
 /// Until the transaction ends. Outside of one that is at once.
-async fn lock(client: &impl GenericClient, seat: i32) -> Result<(), Error> {
+async fn lock(client: &impl GenericClient, seat: i32) -> Result<(), RowError> {
     client
         .query_typed(
             "SELECT pg_catalog.pg_advisory_xact_lock($1, $2)",
@@ -317,14 +316,14 @@ async fn lock(client: &impl GenericClient, seat: i32) -> Result<(), Error> {
     Ok(())
 }
 
-async fn scope(tx: &Transaction<'_>, seat: i32) -> Result<(), Error> {
+async fn scope(tx: &Transaction<'_>, seat: i32) -> Result<(), RowError> {
     let done = products::scope(tx, seat.into()).await;
-    done.map_err(|_| Error::Unsure("PostgreSQL: choosing the seat failed".into()))
+    done.map_err(|_| RowError::Unsure("PostgreSQL: choosing the seat failed".into()))
 }
 
-fn unsure(error: tokio_postgres::Error) -> Error {
+fn unsure(error: tokio_postgres::Error) -> RowError {
     if no_source(&error) {
-        return Error::Invalid("the source of this record was withdrawn or never registered");
+        return RowError::Invalid("the source of this record was withdrawn or never registered");
     }
-    Error::Unsure(failed("the backend store", &error).message)
+    RowError::Unsure(failed("the backend store", &error).message)
 }

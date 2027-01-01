@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use psys_contract::{Contract, Fault, Unreadable};
+use psyche_system::contract::{Contract, Fault, Unreadable};
 
 use crate::product_schemas;
 

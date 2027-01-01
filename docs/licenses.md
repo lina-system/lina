@@ -25,13 +25,13 @@ They remain under the [Sustainable Use License 1.0](../LICENSE).
 
 | Module | Licence | What is allowed | What needs a separate written grant |
 | --- | --- | --- | --- |
-| Psyche, including Moirai (cognition engine) and Cradle (world engine) | [AGPL-3.0-only](https://github.com/thisisjun786/psyche/blob/d0cd0b6735bf1e452baef4d4d0482e6925b53361/docs/licenses.md#licence-policy), or a commercial licence from the copyright holder | Everything the AGPL allows, sale included, with the source offered to whoever gets the program or uses a modified version over a network | Use that does not meet the AGPL |
+| Psyche, including Moirai (cognition engine) and Cradle (world engine) | [AGPL-3.0-only](https://github.com/thisisjun786/psyche/blob/c2360f0934649bce776d733fa9e3d306e0773100/docs/licenses.md#licence-policy), or a commercial licence from the copyright holder | Everything the AGPL allows, sale included, with the source offered to whoever gets the program or uses a modified version over a network | Use that does not meet the AGPL |
 | Everything else of LINA's own, including core, goals, nodes, services and apps | [Sustainable Use License 1.0](../LICENSE) | Internal business, personal and non-commercial use and changes. Free, non-commercial sharing. | Commercial distribution, sale, and offering it to others as a service |
 | Third-party parts | Their own licences ([Slices](#slices)) | What each licence allows | Nothing from LINA |
 
 ### Psyche as a dependency
 
-`crates/lina-psyche-bridge` links Psyche's `psys-*` crates at the commit named in its
+`crates/lina-psyche-bridge` links Psyche's `psyche-system` package at the commit named in its
 [manifest](../crates/lina-psyche-bridge/Cargo.toml). No other LINA crate may
 (`scripts/ci/check_module_graph.py`), and none of Psyche's code is copied into this tree.
 
@@ -39,7 +39,7 @@ They remain under the [Sustainable Use License 1.0](../LICENSE).
 - That gives nobody else a commercial licence for Psyche. Whoever takes Psyche's code from its repository has the AGPL
   or a licence of their own.
 - Psyche accepts only permissive third-party packages. Its
-  [`deny.toml`](https://github.com/thisisjun786/psyche/blob/d0cd0b6735bf1e452baef4d4d0482e6925b53361/deny.toml) lists the
+  [`deny.toml`](https://github.com/thisisjun786/psyche/blob/c2360f0934649bce776d733fa9e3d306e0773100/deny.toml) lists the
   allowed licences and keeps GPL and AGPL packages out.
 
 ### Files under the LINA Module License
