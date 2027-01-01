@@ -229,6 +229,7 @@ impl Core {
             kind: None,
             on_person: None,
             ended: None,
+            in_conversation: false,
             limit: usize::MAX,
         };
         let items = self.items(&everything);

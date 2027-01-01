@@ -300,7 +300,7 @@ impl Core {
     }
 
     pub(super) fn apply_reconsidered(&mut self, card: usize, at: u64) -> Result<(), &'static str> {
-        if !self.can_be_reopened(&self.cards[card]) {
+        if !self.has_open_rejection(&self.cards[card]) {
             return Err("no rejection to take back");
         }
         self.cards[card].state = CardState::Open;

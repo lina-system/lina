@@ -384,6 +384,42 @@ fn a_rejected_send_is_opened_again_and_goes_out_once_when_it_is_approved() {
 }
 
 #[test]
+fn a_rejection_that_was_taken_back_replays_after_its_request_was_withdrawn() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = Host::start(&store, &script);
+    let (request, _) = host.say("send the report");
+    let card = host.open_cards().remove(0);
+    host.answer(&card, "reject");
+    done(&host, &format!("/{card}/reopen"), "");
+    host.server.withdraw(request).unwrap();
+    assert!(host.open_cards().is_empty());
+    let shown = items(&host);
+    drop(host);
+    let host = Host::start(&store, &script);
+    assert_eq!(items(&host), shown);
+    let reopen = refused(&host, &format!("/{card}/reopen"), "");
+    assert_eq!(reopen, conflict("not_reopenable"));
+}
+
+#[test]
+fn a_to_do_of_the_owner_belongs_to_no_conversation() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = Host::start(&store, &script);
+    host.say("send the report");
+    let of_the_conversation = || {
+        let goals = host.client.items("kind=goal").unwrap().body;
+        let goal = &goals.get("items").unwrap().list()[0];
+        let session = text(goal, &["conversation_id"]).unwrap();
+        let found = host.client.items(&format!("conversation={session}"));
+        found.unwrap().body.to_string()
+    };
+    let before = of_the_conversation();
+    assert_eq!(post(&host, "", r#"{"text": "milk"}"#).status, 201);
+    assert_eq!(of_the_conversation(), before);
+    assert!(items(&host).contains("milk"));
+}
+
+#[test]
 fn a_rejection_stays_once_the_request_was_corrected() {
     let (store, script) = (MemoryStore::default(), Script::default());
     let host = Host::start(&store, &script);

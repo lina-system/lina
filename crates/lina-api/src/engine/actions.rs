@@ -113,9 +113,14 @@ impl Core {
     /// Whether the owner can take their rejection back: the send still waits in the goal's plan.
     /// An approval is used up at once, so there is nothing of it to take back.
     pub(crate) fn can_be_reopened(&self, card: &Card) -> bool {
+        !card.withdrawn && self.has_open_rejection(card)
+    }
+
+    /// What a journal entry needs to replay. The request can have been withdrawn after the
+    /// rejection was taken back.
+    pub(super) fn has_open_rejection(&self, card: &Card) -> bool {
         let goal = &self.goals[card.goal];
         card.state == CardState::Rejected
-            && !card.withdrawn
             && !goal.held
             && goal.work.goal.status() == GoalStatus::Open
             && matches!(goal.work.goal.state(card.step), StepState::Queued(_))

@@ -426,6 +426,7 @@ fn items(core: &Core, request: &Request) -> Result<Json, Refusal> {
         kind: kind.map(str::to_owned),
         on_person: flag("on_person")?,
         ended: flag("final")?,
+        in_conversation: request.query("conversation").is_some(),
         limit: match request.query("limit") {
             None => 50,
             Some(text) => number(text, usize::MAX)?,

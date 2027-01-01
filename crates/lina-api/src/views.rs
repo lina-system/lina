@@ -25,6 +25,8 @@ pub(crate) struct ItemFilter {
     pub(crate) kind: Option<String>,
     pub(crate) on_person: Option<bool>,
     pub(crate) ended: Option<bool>,
+    /// Only what belongs to the conversation, so none of the owner's own to-dos.
+    pub(crate) in_conversation: bool,
     pub(crate) limit: usize,
 }
 
@@ -188,7 +190,8 @@ impl Core {
             let item = self.question_item(card, card.asked_at?);
             Some((card.changed, "todo", state, state == "waiting", item))
         });
-        let todos = self.todos.iter().map(|row| {
+        let own = self.todos.iter().filter(|_| !filter.in_conversation);
+        let todos = own.map(|row| {
             let state = todo_state(row);
             let open = row.todo.end().is_none();
             (row.changed, "todo", state, open, self.todo_item(row))
