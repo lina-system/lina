@@ -145,6 +145,32 @@ fn messages_through_two_bots_are_each_answered_by_their_own() {
 }
 
 #[test]
+fn a_message_that_was_withdrawn_before_the_reply_brings_no_bot_into_it() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let config = Config {
+        quiet: Duration::from_millis(800),
+        ..config()
+    };
+    let host = Host::open(store, &script, config);
+    eventually(|| host.get("/health/ready").status == 200);
+    std::thread::scope(|scope| {
+        let client = host.client.clone();
+        let id = Uuid::random().unwrap().to_string();
+        scope.spawn(move || client.talk("lina", &id, "private", None, |_, _| {}));
+        eventually(|| host.history().len() == 1);
+        host.receives(1, false, r#"{"text":"from the chat"}"#);
+        let history = host.client.history("lina").unwrap().body;
+        let last = history.get("messages").unwrap().list().last().unwrap();
+        let id = last.text_at(&["id"]).unwrap().rsplit(':').next().unwrap();
+        host.server
+            .withdraw(Uuid::from_simple(id).unwrap())
+            .unwrap();
+    });
+    eventually(|| host.answers() == ["re: private"]);
+    assert_eq!(host.claim(BOT), None);
+}
+
+#[test]
 fn a_send_is_repeated_only_after_telegram_certainly_did_not_take_it() {
     let (store, script) = (MemoryStore::default(), Script::default());
     let host = Host::start(&store, &script);

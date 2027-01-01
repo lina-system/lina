@@ -195,9 +195,11 @@ pub(crate) fn encode(entry: &Entry) -> Result<(String, Vec<MailDraft>), Fault> {
                 TurnStep::Joined { opener } => {
                     json!({ "step": "joined", "opener": opener.to_string() })
                 }
-                TurnStep::Begun { deadline } => {
-                    json!({ "step": "begun", "deadline": bigint(*deadline)? })
-                }
+                TurnStep::Begun { deadline, without } => json!({
+                    "step": "begun",
+                    "deadline": bigint(*deadline)?,
+                    "without": without.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+                }),
                 TurnStep::Held { edit } => json!({ "step": "held", "edit": edit }),
                 TurnStep::Edited { edit, text } => {
                     json!({ "step": "edited", "edit": edit, "text": text })
@@ -506,6 +508,10 @@ pub(crate) fn decode(
                 },
                 "begun" => TurnStep::Begun {
                     deadline: number(&value["deadline"])?,
+                    without: list(&value["without"])?
+                        .iter()
+                        .map(id)
+                        .collect::<Result<_, _>>()?,
                 },
                 "held" => TurnStep::Held {
                     edit: text(&value["edit"])?,
@@ -942,7 +948,10 @@ mod tests {
         let edit = || "edit".to_owned();
         let steps = [
             TurnStep::Joined { opener },
-            TurnStep::Begun { deadline: at },
+            TurnStep::Begun {
+                deadline: at,
+                without: vec![opener],
+            },
             TurnStep::Held { edit: edit() },
             TurnStep::Edited {
                 edit: edit(),

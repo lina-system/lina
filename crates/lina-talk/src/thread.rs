@@ -136,9 +136,9 @@ impl Thread {
         requests.join("\n")
     }
 
-    /// One answer covers both from here on. What had joined `id` comes along.
+    /// The answer to `into` covers `id` from here on. What had joined `id` comes along.
     pub fn join(&mut self, id: TurnId, into: TurnId) -> bool {
-        if id == into || !self.is_pending(id) || !self.is_pending(into) {
+        if id == into || !self.is_pending(self.opener(id)) || !self.is_pending(into) {
             return false;
         }
         self.turns[id.index].state = TurnState::Joined { into };

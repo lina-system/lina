@@ -30,8 +30,9 @@ The model is asked beside the reply whether the message is about the same reques
   written does not count. The model is told to look at what it had already done before it does it again. If something
   of the stopped reply may still run, nothing begins again and the turn fails with `outcome_unknown`.
 - **It is not,** or the question got no answer. The message waits for a reply of its own, and the running one goes on.
-  A further message is asked about by itself. If it is not about the running request either and came within the quiet
-  time, it shares the reply of the one that waits. An edit asks the question again.
+
+The question is about each message by itself, also when it waits together with others, and again after an edit. Only
+messages that came after the one being answered are asked about.
 
 The stream of a reply that began again sends no more pieces. Its `assistant.completed` has the whole answer.
 

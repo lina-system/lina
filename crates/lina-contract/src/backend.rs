@@ -252,14 +252,15 @@ pub enum Arrival {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TurnStep {
-    /// The reply to `opener` answers it too, with everything that had joined it. A reply that had
-    /// begun starts over.
+    /// The reply to `opener` answers it too. A reply that had begun starts over.
     Joined {
         opener: Uuid,
     },
     /// The message entered a request to the model, with what joined it. It can begin again.
     Begun {
         deadline: u64,
+        /// Had joined it, and was withdrawn before.
+        without: Vec<Uuid>,
     },
     /// The owner edits it, so its reply does not begin.
     Held {

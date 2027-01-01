@@ -47,8 +47,8 @@ pub(crate) struct Turn {
     pub(super) since: u64,
     /// The owner wants it done after everything before it.
     pub(super) apart: bool,
-    /// The running reply that it is not about, and how many messages that was found out for.
-    pub(super) sorted: Option<(usize, usize)>,
+    /// The running reply that it is not about.
+    pub(super) sorted: Option<usize>,
     /// The messages whose replies the model made with this one.
     pub(super) answered_by: Vec<usize>,
     pub(super) edits: Vec<Edit>,
@@ -173,9 +173,6 @@ impl Core {
             unsure: None,
             over: false,
         });
-        if corrects.is_some() {
-            self.gathered(self.turns.len() - 1);
-        }
         self.talk_changed(at);
         Ok(())
     }
@@ -229,12 +226,6 @@ impl Core {
             }
             Outcome::TimedOut => {
                 if !self.pending(turn) || !self.thread.expire(id, at) {
-                    return Err(LATE);
-                }
-            }
-            // A message that was withdrawn before the model had it leaves the others.
-            Outcome::Interrupted if self.opener(turn) != turn => {
-                if !self.thread.leave(id) {
                     return Err(LATE);
                 }
             }
@@ -423,10 +414,11 @@ impl Engine {
             };
             let limit = core.config.reply_limit;
             let deadline = time.saturating_add(limit.as_millis() as u64);
-            if core
-                .record_turn(turn, TurnStep::Begun { deadline })
-                .is_err()
-            {
+            let gone = core.members(turn).map(|member| &core.turns[member]);
+            let gone = gone.filter(|member| member.withdrawn);
+            let without = gone.map(|member| member.request).collect();
+            let step = TurnStep::Begun { deadline, without };
+            if core.record_turn(turn, step).is_err() {
                 // The phase has the fault.
                 continue;
             }
@@ -649,9 +641,6 @@ impl Engine {
             turns.find_map(|(turn, (state, row))| match state.state {
                 TurnState::Pending { deadline } if row.runs > 0 || row.withdrawn => {
                     Some((turn, deadline))
-                }
-                TurnState::Joined { into } if row.withdrawn && !row.given && !row.ended => {
-                    core.pending(into.index()).then_some((turn, 0))
                 }
                 _ => None,
             })

@@ -166,7 +166,7 @@ fn converse(client: &Client, id: &str, text: &str, corrects: Option<&str>, taken
     let mut problem = String::new();
     for _ in 0..TRIES {
         let mut duplicate = false;
-        let mut written = String::new();
+        let mut stopped = false;
         let sent = client.talk(AGENT, id, text, corrects, |event, data| match event {
             "talk.started" => {
                 let delivery = data.text_at(&["delivery"]);
@@ -178,21 +178,13 @@ fn converse(client: &Client, id: &str, text: &str, corrects: Option<&str>, taken
                 let _ = taken.send(());
             }
             "run.started" => say("(Lina is replying. /stop ends it.)"),
-            "assistant.delta" => {
-                written.push_str(data.text_at(&["delta"]).unwrap_or_default());
-            }
             "assistant.completed" => {
                 say(&format!(
                     "lina> {}",
                     data.text_at(&["content"]).unwrap_or_default()
                 ));
             }
-            "run.cancelled" => {
-                if !written.trim().is_empty() {
-                    say(&format!("lina> {written}"));
-                }
-                say("(stopped)");
-            }
+            "run.cancelled" => stopped = true,
             "error" => say(&format!(
                 "! The reply failed: {} ({})",
                 data.text_at(&["message"]).unwrap_or("no reason given"),
@@ -205,7 +197,16 @@ fn converse(client: &Client, id: &str, text: &str, corrects: Option<&str>, taken
                 Ok(()) => return,
                 Err(error) => problem = error,
             },
-            Ok(Sent::Streamed) => return,
+            Ok(Sent::Streamed) => {
+                if stopped {
+                    // The history knows what still counts of the reply.
+                    if let Ok((_, Some(kept))) = shown(client, id) {
+                        say(&format!("lina> {kept}"));
+                    }
+                    say("(stopped)");
+                }
+                return;
+            }
             Ok(Sent::Refused(response)) if response.status != 503 => {
                 return say(&refused(&response));
             }
@@ -222,38 +223,42 @@ fn converse(client: &Client, id: &str, text: &str, corrects: Option<&str>, taken
 /// The stream of a repeated message has no reply. The history has it once it ended.
 fn settled(client: &Client, id: &str) -> Result<(), String> {
     loop {
-        let history = client.history(AGENT).map_err(|error| error.to_string())?;
-        if history.status != 200 {
-            return Err(refused(&history));
-        }
-        let messages = history
-            .body
-            .get("messages")
-            .map(Json::list)
-            .unwrap_or_default();
-        let own = Uuid::parse(id).map(|id| format!("agent:{AGENT}:{}", id.simple()));
-        let own = messages
-            .iter()
-            .find(|message| message.text_at(&["id"]) == own.as_deref());
-        // The reply can be the one to another message, which this one joined.
-        let turn = own.and_then(|message| message.text_at(&["turn_id"]));
-        let answer = messages.iter().find(|message| {
-            message.text_at(&["turn_id"]) == turn && message.text_at(&["role"]) == Some("assistant")
-        });
-        match own.and_then(|message| message.text_at(&["state"])) {
-            Some("queued" | "running") => thread::sleep(PAUSE),
-            Some("complete") => {
-                let answer = answer.and_then(|message| message.text_at(&["content"]));
+        let (state, answer) = shown(client, id)?;
+        match &*state {
+            "queued" | "running" => thread::sleep(PAUSE),
+            "complete" => {
                 say(&format!("lina> {}", answer.unwrap_or_default()));
                 return Ok(());
             }
-            Some(state) => {
+            _ => {
                 say(&format!("(the reply ended: {state})"));
                 return Ok(());
             }
-            None => return Err("the server does not know this message".into()),
         }
     }
+}
+
+/// The state of a message and the reply to it in the history.
+fn shown(client: &Client, id: &str) -> Result<(String, Option<String>), String> {
+    let history = client.history(AGENT).map_err(|error| error.to_string())?;
+    if history.status != 200 {
+        return Err(refused(&history));
+    }
+    let messages = history.body.get("messages");
+    let messages = messages.map(Json::list).unwrap_or_default();
+    let own = Uuid::parse(id).map(|id| format!("agent:{AGENT}:{}", id.simple()));
+    let own = messages
+        .iter()
+        .find(|message| message.text_at(&["id"]) == own.as_deref())
+        .ok_or("the server does not know this message")?;
+    // The reply can be the one to another message, which this one joined.
+    let turn = own.text_at(&["turn_id"]);
+    let answer = messages.iter().find(|message| {
+        message.text_at(&["turn_id"]) == turn && message.text_at(&["role"]) == Some("assistant")
+    });
+    let answer = answer.and_then(|message| message.text_at(&["content"]));
+    let state = own.text_at(&["state"]).unwrap_or_default();
+    Ok((state.to_owned(), answer.map(str::to_owned)))
 }
 
 fn open_approvals(client: &Client) -> io::Result<Response> {

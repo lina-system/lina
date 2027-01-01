@@ -63,7 +63,12 @@ fn one_answer_covers_every_request_that_joined_and_a_correction_keeps_the_others
     let day = thread.queue("On Friday", 10);
     let count = thread.queue("For two", 10);
     assert!(thread.join(count, day) && thread.join(day, dinner));
-    assert!(!thread.join(day, music) && !thread.join(dinner, dinner));
+    assert!(!thread.join(music, day) && !thread.join(dinner, dinner));
+    // Each can go elsewhere or open a turn by itself, and the others stay together.
+    assert!(thread.join(day, music) && thread.join(day, dinner));
+    assert!(thread.reopen(day) && !thread.reopen(day));
+    assert_eq!(thread.request(day), "On Friday\nFor two");
+    assert!(thread.join(day, dinner));
     assert_eq!(thread.request(dinner), "Book dinner\nOn Friday\nFor two");
     assert_eq!(thread.opener(count), dinner);
     assert!(thread.reword(day, "On Monday"));

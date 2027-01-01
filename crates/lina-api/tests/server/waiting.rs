@@ -526,7 +526,10 @@ fn a_reply_that_was_to_begin_again_when_the_core_died_is_not_run_a_second_time()
         telegram: None,
     };
     append(first, 0, asked("pay the bill"));
-    let step = TurnStep::Begun { deadline: 9 };
+    let step = TurnStep::Begun {
+        deadline: 9,
+        without: vec![],
+    };
     append(first, 1, Entry::Turn { step, at: 1 });
     append(second, 0, asked("also the other"));
     let step = TurnStep::Joined { opener: first };
@@ -600,4 +603,218 @@ fn a_stop_before_the_reply_begins_again_keeps_nothing_of_the_first_one() {
     });
     assert_eq!(host.state("hold a table"), "interrupted");
     assert!(host.answers().is_empty(), "{:?}", host.answers());
+}
+
+#[test]
+fn a_reply_without_the_withdrawn_message_outlives_a_restart() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = slow(store.clone(), &script);
+    let ids = thread::scope(|scope| {
+        let (first, opener) = send(scope, &host, "dinner");
+        let (second, _) = send(scope, &host, "for two");
+        opener.join().unwrap();
+        [first, second]
+    });
+    host.server.withdraw(ids[0]).unwrap();
+    let fixed = host.talk(id(), "for three", Some(ids[1]));
+    assert_eq!(fixed.answer.as_deref(), Some("re: for three"));
+    let history = host.history();
+    drop(host);
+    assert_eq!(slow(store, &script).history(), history);
+}
+
+#[test]
+fn a_correction_that_is_withdrawn_before_its_reply_runs_nothing_again() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = slow(store, &script);
+    thread::scope(|scope| {
+        let (_, opener) = send(scope, &host, "pay the bill");
+        send(scope, &host, "and the rent");
+        let (last, _) = send(scope, &host, "on Friday");
+        opener.join().unwrap();
+        let fixed = id();
+        let client = host.client.clone();
+        scope.spawn(move || {
+            let (fixed, last) = (fixed.to_string(), message_id(last));
+            client.talk("lina", &fixed, "on Monday", Some(&last), |_, _| {})
+        });
+        eventually(|| of(&host, fixed).is_some());
+        host.server.withdraw(fixed).unwrap();
+    });
+    sleep(QUIET * 2);
+    script.with(|state| assert_eq!(state.runs.len(), 1, "{:?}", state.runs));
+}
+
+#[test]
+fn each_message_is_judged_by_itself_also_when_it_came_right_after_another() {
+    // The correction comes while the one before it is still judged, or only through an edit.
+    for edited in [false, true] {
+        let (store, script) = (MemoryStore::default(), Script::default());
+        let host = slow(store, &script);
+        thread::scope(|scope| {
+            let (first, _opener) = send(scope, &host, "hold a table");
+            script.until(|state| state.running == 1);
+            script.with(|state| state.sort_shut = true);
+            let (weather, _) = send(scope, &host, "what is the weather");
+            let text = if edited { "in Seoul" } else { "also for two" };
+            let (added, _) = send(scope, &host, text);
+            script.with(|state| state.sort_shut = false);
+            if edited {
+                script.until(|state| state.sorted.len() == 2);
+                edit(&host, added, "hold", r#"{"edit_id":"e1"}"#);
+                edit(&host, added, "save", &save("e1", "also for two"));
+            }
+            script.until(|state| state.runs.len() == 2);
+            script.with(|state| assert_eq!(state.runs[1], "hold a table\nalso for two"));
+            assert_eq!(field(&host, weather, "steered_into"), None);
+            host.client.stop("lina", &message_id(first)).unwrap();
+        });
+    }
+}
+
+#[test]
+fn an_edit_that_ends_late_does_not_change_a_reply_to_a_later_message() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = slow(store, &script);
+    thread::scope(|scope| {
+        let (first, talk) = send(scope, &host, "also the first");
+        edit(&host, first, "hold", r#"{"edit_id":"e1"}"#);
+        let (second, _later) = send(scope, &host, "hold on");
+        script.until(|state| state.running == 1);
+        edit(&host, first, "cancel", r#"{"edit_id":"e1"}"#);
+        sleep(QUIET);
+        script.with(|state| assert!(state.sorted.is_empty(), "{:?}", state.sorted));
+        host.client.stop("lina", &message_id(second)).unwrap();
+        assert_eq!(
+            talk.join().unwrap().answer.as_deref(),
+            Some("re: also the first")
+        );
+    });
+}
+
+#[test]
+fn a_new_subject_does_not_join_one_whose_quiet_time_is_over() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    script.with(|state| state.hold_shut = true);
+    let host = slow(store, &script);
+    thread::scope(|scope| {
+        let (_, _opener) = send(scope, &host, "hold a table");
+        script.until(|state| state.running == 1);
+        let (_, weather) = send(scope, &host, "what is the weather");
+        sleep(QUIET * 2);
+        // The stopped reply has not let go yet.
+        let (_, added) = send(scope, &host, "also for two");
+        added.join().unwrap();
+        sleep(QUIET * 2);
+        let (other, _) = send(scope, &host, "play music");
+        assert_eq!(field(&host, other, "steered_into"), None);
+        host.client.call("POST", STOP, None).unwrap();
+        script.with(|state| state.hold_shut = false);
+        weather.join().unwrap();
+    });
+}
+
+const STOP: &str = "/api/lina/agents/lina/talk/stop";
+
+#[test]
+fn whatever_the_order_a_restart_shows_the_same_and_nothing_withdrawn() {
+    for seed in 1..=24u64 {
+        let (store, script) = (MemoryStore::default(), Script::default());
+        let config = || Config {
+            quiet: Duration::from_millis(8),
+            ..config()
+        };
+        let mut host = Host::open(store.clone(), &script, config());
+        let ready = |host: &Host| eventually(|| host.get("/health/ready").status == 200);
+        ready(&host);
+        let mut random = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut next = move |below: u64| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            (random >> 20) % below
+        };
+        let mut said: Vec<(Uuid, String)> = vec![];
+        let mut gone: Vec<String> = vec![];
+        for step in 0..14 {
+            let any = said.len().checked_sub(1).map(|last| {
+                let back = next(3).min(last as u64) as usize;
+                (last, last - back)
+            });
+            match (next(10), any) {
+                (6, Some((_, any))) => {
+                    edit(
+                        &host,
+                        said[any].0,
+                        "hold",
+                        &format!(r#"{{"edit_id":"e{step}"}}"#),
+                    );
+                    let word = format!("edited{step}x");
+                    if edit(
+                        &host,
+                        said[any].0,
+                        "save",
+                        &save(&format!("e{step}"), &word),
+                    )
+                    .status
+                        == 200
+                    {
+                        said[any].1 = word;
+                    }
+                }
+                (7, Some((_, any))) => {
+                    host.server.withdraw(said[any].0).unwrap();
+                    gone.push(said[any].1.clone());
+                }
+                (8, Some(_)) => {
+                    host.client.call("POST", STOP, None).unwrap();
+                }
+                (9, Some((_, any))) => {
+                    drop(host);
+                    if step % 2 == 0 {
+                        store.withdraw(said[any].0);
+                        gone.push(said[any].1.clone());
+                    }
+                    host = Host::open(store.clone(), &script, config());
+                    ready(&host);
+                }
+                (kind, any) => {
+                    let text = match kind {
+                        0 => format!("also word{step}x"),
+                        1 => format!("send word{step}x"),
+                        _ => format!("word{step}x"),
+                    };
+                    let corrects = any.filter(|_| kind >= 4).map(|(last, _)| said[last].0);
+                    let (client, id) = (host.client.clone(), id());
+                    let (words, old) = (text.clone(), corrects.map(message_id));
+                    thread::spawn(move || {
+                        let _ =
+                            client.talk("lina", &id.to_string(), &words, old.as_deref(), |_, _| {});
+                    });
+                    eventually(|| of(&host, id).is_some());
+                    said.push((id, text.rsplit(' ').next().unwrap().to_owned()));
+                }
+            }
+            sleep(Duration::from_millis(next(12)));
+        }
+        eventually(|| {
+            let history = host.history();
+            let open =
+                |(_, state, _): &(String, String, String)| state == "queued" || state == "running";
+            !history.iter().any(open)
+        });
+        let (history, runs) = (host.history(), script.with(|state| state.runs.len()));
+        let cards = host.open_cards();
+        drop(host);
+        let host = Host::open(store.clone(), &script, config());
+        ready(&host);
+        assert_eq!(host.history(), history, "seed {seed}");
+        assert_eq!(host.open_cards(), cards, "seed {seed}");
+        sleep(Duration::from_millis(20));
+        assert_eq!(script.with(|state| state.runs.len()), runs, "seed {seed}");
+        let shown = format!("{history:?}");
+        for word in gone {
+            assert!(!shown.contains(&word), "seed {seed}: {word} in {shown}");
+        }
+    }
 }

@@ -74,18 +74,16 @@ impl Core {
         gone.flat_map(|turn| self.repeated_by(turn)).collect()
     }
 
-    /// The messages that had joined `opener` before it was withdrawn still want a reply. What an
-    /// earlier reply had, or a stop has ended, cannot open it.
+    /// The messages that had joined `opener` go on without it. What a reply already had, or what
+    /// was ended by itself, cannot open their turn.
     pub(super) fn leave_behind(&mut self, opener: usize) {
-        let new = self.members(opener).find(|&turn| {
+        let heir = self.members(opener).find(|&turn| {
             let row = &self.turns[turn];
-            turn != opener && row.runs == 0 && !row.ended
+            turn != opener && !row.given && !row.ended
         });
-        let Some(new) = new else {
-            return;
-        };
-        self.thread.reopen(self.turns[new].id);
-        self.gathered(new);
+        if let Some(heir) = heir {
+            self.thread.reopen(self.turns[heir].id);
+        }
     }
 
     /// Whether its reply still has to begin, or to begin again.
@@ -139,60 +137,54 @@ impl Core {
     pub(super) fn gathers(&self, now: u64, telegram: Option<i64>) -> Option<usize> {
         let turns = 0..self.turns.len();
         let last = turns.rev().find(|turn| self.is_waiting(*turn))?;
-        if let Some(running) = self.busy() {
-            let row = &self.turns[last];
-            let sorted = row.sorted.is_some_and(|(to, _)| to == running);
-            // The new one can still be about the running request, unlike the one that waits.
-            if sorted || row.apart || now >= self.begins_at(last) {
-                return None;
-            }
-        }
-        (!self.is_held(last) && self.same_chat(last, telegram)).then_some(last)
+        let soon = now < self.begins_at(last);
+        (soon && !self.is_held(last) && self.same_chat(last, telegram)).then_some(last)
+    }
+
+    /// The Telegram bot that gets the reply to `opener`, if one of its messages came through one.
+    fn bot(&self, opener: usize) -> Option<i64> {
+        self.members(opener)
+            .find_map(|turn| self.turns[turn].telegram)
     }
 
     /// One reply goes to one bot.
-    fn same_chat(&self, turn: usize, telegram: Option<i64>) -> bool {
-        let bot = self.turns[turn].telegram;
+    fn same_chat(&self, opener: usize, telegram: Option<i64>) -> bool {
+        let bot = self.bot(opener);
         bot.is_none() || telegram.is_none() || bot == telegram
     }
 
-    /// The message right before `turn` that also waits for a reply of its own, if `turn` followed
-    /// it within the quiet time.
-    fn followed(&self, turn: usize) -> Option<usize> {
-        let before = (0..turn).rev().find(|before| self.is_waiting(*before))?;
-        let row = &self.turns[turn];
-        let soon = row.at < self.begins_at(before);
-        (soon && !self.is_held(before) && self.same_chat(before, row.telegram)).then_some(before)
-    }
-
-    /// The message of a running reply, and the one that waits without anybody knowing yet whether
-    /// it is about the same.
+    /// The message of a running reply, and a later one that waits without anybody knowing yet
+    /// whether it is about the same.
     fn unsorted(&self) -> Option<(usize, usize)> {
         if self.phase != Phase::Ready {
             return None;
         }
         let running = self.busy()?;
-        let waiting = (0..self.turns.len()).find(|&turn| {
+        let given = |request| self.turns[self.by_request[&request]].given;
+        let waiting = (running + 1..self.turns.len()).find(|&turn| {
             let row = &self.turns[turn];
-            self.is_waiting(turn)
-                // A correction has stopped the reply that it is about.
-                && row.corrects.is_none()
+            self.is_waiting(self.opener(turn))
+                && !row.given
                 && !row.apart
-                && !self.is_held(turn)
+                && !row.withdrawn
+                // The reply that it corrects is the one it is about.
+                && !row.corrects.is_some_and(given)
+                && !self.is_edited_now(turn)
                 && self.same_chat(running, row.telegram)
-                && row.sorted != Some((running, self.members(turn).count()))
+                && row.sorted != Some(running)
         });
         Some((running, waiting?))
     }
 
-    /// One reply answers `turn` with what `into` has. A reply that had begun starts over.
+    /// One reply answers `turn` with what `into` has. A reply that had begun starts over. What had
+    /// joined `turn` stays where it was.
     pub(super) fn join(&mut self, turn: usize, into: Uuid, at: u64) -> Result<(), &'static str> {
         let into = *self.by_request.get(&into).ok_or("no such turn to join")?;
         let into = self.opener(into);
+        self.leave_behind(turn);
         if !self.thread.join(self.turns[turn].id, self.turns[into].id) {
             return Err("the turn cannot join");
         }
-        self.gathered(into);
         if self.turns[into].begun {
             self.turns[into].begun = false;
             self.turns[into].since = at;
@@ -203,19 +195,6 @@ impl Core {
             }
         }
         Ok(())
-    }
-
-    /// The reply to `opener` goes to the bot that any of its messages came through.
-    pub(super) fn gathered(&mut self, opener: usize) {
-        let members: Vec<_> = self
-            .members(opener)
-            .filter(|turn| *turn != opener)
-            .collect();
-        for turn in members {
-            let bot = self.turns[turn].telegram;
-            let row = &mut self.turns[opener];
-            row.telegram = row.telegram.or(bot);
-        }
     }
 
     pub(super) fn apply_turn(
@@ -232,7 +211,15 @@ impl Core {
         };
         match step {
             TurnStep::Joined { opener } => self.join(turn, opener, at)?,
-            TurnStep::Begun { deadline } => {
+            TurnStep::Begun { deadline, without } => {
+                for request in without {
+                    let gone = *self
+                        .by_request
+                        .get(&request)
+                        .ok_or("no such turn to leave")?;
+                    self.thread.leave(self.turns[gone].id);
+                }
+                let bot = self.bot(turn);
                 if !self.thread.begin(self.turns[turn].id, deadline) {
                     return Err("the turn had ended");
                 }
@@ -240,6 +227,7 @@ impl Core {
                 row.begun = true;
                 row.runs += 1;
                 row.deltas.clear();
+                row.telegram = row.telegram.or(bot);
                 for member in self.members(turn).collect::<Vec<_>>() {
                     let row = &mut self.turns[member];
                     row.given = true;
@@ -260,8 +248,7 @@ impl Core {
                 let row = &mut self.turns[turn];
                 row.edit_version += 1;
                 row.text = text;
-                let opener = self.opener(turn);
-                self.turns[opener].sorted = None;
+                row.sorted = None;
             }
             TurnStep::EditCancelled { edit } => end(self, &edit, EditState::Cancelled)?,
         }
@@ -419,7 +406,7 @@ impl Engine {
                 continue;
             };
             let run = core.turns[running].runs;
-            let (ask, message) = (core.request(running), core.whole_request(waiting));
+            let (ask, message) = (core.request(running), core.turns[waiting].text.clone());
             let stop = Stop::new(SORTING);
             core.sorting = Some(stop.clone());
             drop(core);
@@ -430,7 +417,7 @@ impl Engine {
             if core.closing
                 || core.unsorted() != Some((running, waiting))
                 || core.turns[running].runs != run
-                || core.whole_request(waiting) != message
+                || core.turns[waiting].text != message
             {
                 continue;
             }
@@ -439,18 +426,7 @@ impl Engine {
                 // A failure is kept in the phase, which every reader sees.
                 let _ = core.record_turn(waiting, TurnStep::Joined { opener });
             } else {
-                let mut opener = waiting;
-                if let Some(before) = core.followed(waiting) {
-                    let step = TurnStep::Joined {
-                        opener: core.turns[before].request,
-                    };
-                    if core.record_turn(waiting, step).is_err() {
-                        continue;
-                    }
-                    opener = before;
-                }
-                let count = core.members(opener).count();
-                core.turns[opener].sorted = Some((running, count));
+                core.turns[waiting].sorted = Some(running);
             }
             self.changed.notify_all();
         }
