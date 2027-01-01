@@ -19,6 +19,7 @@ use crate::engine::{Config, Engine, Refusal};
 use crate::http::{self, Request};
 use crate::json::Json;
 
+mod actions;
 mod app;
 mod node;
 mod telegram;
@@ -158,6 +159,7 @@ impl Drop for Connection {
 /// What a route leaves to send. A stream has written everything itself.
 enum Answer {
     Json(Json),
+    Created(Json),
     /// An answer with its version. Without a body the client has it already.
     Tagged(String, Option<Json>),
     Empty,
@@ -176,6 +178,7 @@ fn serve(shared: &Shared, stream: TcpStream) {
     // The peer may be gone. What it asked for is recorded either way.
     let _ = match result {
         Ok(Answer::Json(body)) => http::respond(&mut out, 200, Some(&body)),
+        Ok(Answer::Created(body)) => http::respond(&mut out, 201, Some(&body)),
         Ok(Answer::Tagged(etag, body)) => {
             let status = if body.is_some() { 200 } else { 304 };
             http::respond_tagged(&mut out, status, body.as_ref(), Some(&etag))

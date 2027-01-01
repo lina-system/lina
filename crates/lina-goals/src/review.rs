@@ -34,7 +34,8 @@ pub struct RevisionRecord<'a> {
     pub approval: Option<&'a Approval>,
 }
 
-/// Skipped steps count nowhere. All three agree once the goal is done.
+/// Skipped steps count nowhere. All three agree once a goal has completed.
+/// One that the owner marked done keeps the count of its checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Progress {
     pub reported: usize,

@@ -8,6 +8,7 @@
 //! and add `--features postgres-tests`.
 #![cfg(unix)]
 
+mod actions;
 #[allow(dead_code)]
 #[path = "../../../lina-api/tests/server/alert_histories.rs"]
 mod alert_histories;
@@ -17,6 +18,9 @@ mod backend_props;
 #[allow(dead_code)]
 #[path = "../../../lina-api/tests/server/common.rs"]
 mod common;
+#[allow(dead_code)]
+#[path = "../../../lina-api/tests/server/actions.rs"]
+mod goal_actions;
 mod home;
 mod journal;
 mod local;

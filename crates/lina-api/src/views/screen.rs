@@ -247,6 +247,8 @@ impl Core {
                 let kind = if text(&["kind"]) == Some("goal") {
                     related.extend(self.job_texts(goal?));
                     "goal"
+                } else if text(&["todo", "opened_by"]) == Some("person") {
+                    "todo"
                 } else {
                     // The agent asks, so the app calls it a card.
                     "card"
@@ -262,14 +264,14 @@ impl Core {
             .collect();
         // The newest are first within a rank, as the items are.
         ranked.sort_by_key(|(rank, ..)| *rank);
-        let (mut goals, mut cards) = (0, 0);
+        let (mut goals, mut todos, mut cards) = (0, 0, 0);
         let matches: Vec<_> = ranked
             .into_iter()
             .filter(|(_, kind, _)| {
-                let count = if *kind == "goal" {
-                    &mut goals
-                } else {
-                    &mut cards
+                let count = match *kind {
+                    "goal" => &mut goals,
+                    "todo" => &mut todos,
+                    _ => &mut cards,
                 };
                 *count += 1;
                 *count <= WORK_MATCHES

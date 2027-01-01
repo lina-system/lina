@@ -49,9 +49,10 @@ pub(crate) struct Event {
     pub(crate) send: Option<Dispatch>,
 }
 
-const EVENTS: [&str; 9] = [
+const EVENTS: [&str; 10] = [
     "approved",
     "rejected",
+    "reconsidered",
     "sent",
     "not_sent",
     "unknown",
@@ -71,11 +72,14 @@ pub(crate) fn kind(entry: &Entry) -> &'static str {
         Entry::Decided { .. }
         | Entry::Sent { .. }
         | Entry::OutcomeAsked { .. }
-        | Entry::OutcomeAnswered { .. } => "send",
+        | Entry::OutcomeAnswered { .. }
+        | Entry::Reconsidered { .. } => "send",
         Entry::Alerted { .. } => "alerted",
         Entry::Job { .. } => "job",
         Entry::Checked { .. } => "checked",
         Entry::Judged { .. } => "judged",
+        Entry::Goal { .. } => "goal",
+        Entry::Todo { .. } => "todo",
         Entry::Commanded { .. } => "commanded",
         Entry::Dropped { .. } => "dropped",
     }
@@ -101,6 +105,7 @@ pub(crate) fn event(entry: &Entry) -> Option<Event> {
             };
             (name, at, None)
         }
+        Entry::Reconsidered { at } => ("reconsidered", at, None),
         Entry::OutcomeAsked { at } => ("asked", at, None),
         Entry::OutcomeAnswered { sent: true, at } => ("confirmed", at, None),
         Entry::OutcomeAnswered { sent: false, at } => ("unconfirmed", at, None),
@@ -126,6 +131,7 @@ pub(crate) fn from_event(event: Event, body: Option<&str>) -> Result<Entry, Unre
             at,
         },
         ("rejected", None) => Entry::Decided { send: None, at },
+        ("reconsidered", None) => Entry::Reconsidered { at },
         ("sent", None) => Entry::Sent {
             result: SendResult::Accepted(match body {
                 Some(body) => serde_json::from_str(body).map_err(|_| "receipt")?,
@@ -203,7 +209,8 @@ pub(crate) fn encode(entry: &Entry) -> Result<(String, Vec<MailDraft>), Fault> {
         Entry::Decided { .. }
         | Entry::Sent { .. }
         | Entry::OutcomeAsked { .. }
-        | Entry::OutcomeAnswered { .. } => Value::Null,
+        | Entry::OutcomeAnswered { .. }
+        | Entry::Reconsidered { .. } => Value::Null,
         Entry::Alerted { step, at } => {
             let (step, last) = match step {
                 AlertStep::Queued { last } => ("queued", Some(last)),
@@ -242,6 +249,35 @@ pub(crate) fn encode(entry: &Entry) -> Result<(String, Vec<MailDraft>), Fault> {
             json!({ "proof": proof, "reference": reference, "at": bigint(*at)? })
         }
         Entry::Judged { accepted, at } => json!({ "accepted": accepted, "at": bigint(*at)? }),
+        Entry::Goal { step, at } => {
+            let (step, text) = match step {
+                GoalStep::Renamed(title) => ("renamed", Some(title)),
+                GoalStep::Filed(area) => ("filed", Some(area)),
+                GoalStep::MarkedDone => ("marked_done", None),
+                GoalStep::Undone => ("undone", None),
+                GoalStep::Seen => ("seen", None),
+            };
+            json!({ "step": step, "text": text, "at": bigint(*at)? })
+        }
+        Entry::Todo { step, at } => {
+            let mut value = match step {
+                TodoStep::Written(content) => json!({
+                    "step": "written",
+                    "text": content.text,
+                    "due": content.due,
+                    "once_key": content.once_key,
+                    "revision": content.revision,
+                    "reference": content.reference,
+                    "closed": content.closed,
+                    "milestone": content.milestone,
+                    "labels": content.labels,
+                }),
+                TodoStep::Answered(text) => json!({ "step": "answered", "text": text }),
+                TodoStep::Reopened => json!({ "step": "reopened" }),
+            };
+            value["at"] = bigint(*at)?.into();
+            value
+        }
         Entry::Commanded { at } | Entry::Dropped { at } => json!({ "at": bigint(*at)? }),
     };
     Ok((value.to_string(), mails))
@@ -394,6 +430,10 @@ fn optional<T>(
     }
 }
 
+fn texts(value: &Value) -> Result<Vec<String>, Unreadable> {
+    list(value)?.iter().map(text).collect()
+}
+
 fn signed(value: &Value) -> Result<i64, Unreadable> {
     value.as_i64().ok_or("number")
 }
@@ -490,6 +530,35 @@ pub(crate) fn decode(
             accepted: flag(&value["accepted"])?,
             at: at()?,
         },
+        "goal" => Entry::Goal {
+            step: match value["step"].as_str().ok_or("step")? {
+                "renamed" => GoalStep::Renamed(text(&value["text"])?),
+                "filed" => GoalStep::Filed(text(&value["text"])?),
+                "marked_done" => GoalStep::MarkedDone,
+                "undone" => GoalStep::Undone,
+                "seen" => GoalStep::Seen,
+                _ => return Err("step of a goal"),
+            },
+            at: at()?,
+        },
+        "todo" => Entry::Todo {
+            step: match value["step"].as_str().ok_or("step")? {
+                "written" => TodoStep::Written(Box::new(TodoContent {
+                    text: text(&value["text"])?,
+                    due: optional(&value, "due", text)?,
+                    once_key: optional(&value, "once_key", text)?,
+                    revision: optional(&value, "revision", signed)?,
+                    reference: optional(&value, "reference", text)?,
+                    closed: optional(&value, "closed", flag)?,
+                    milestone: optional(&value, "milestone", text)?,
+                    labels: texts(&value["labels"])?,
+                })),
+                "answered" => TodoStep::Answered(text(&value["text"])?),
+                "reopened" => TodoStep::Reopened,
+                _ => return Err("step of a to-do"),
+            },
+            at: at()?,
+        },
         "commanded" => Entry::Commanded { at: at()? },
         "dropped" => Entry::Dropped { at: at()? },
         _ => return Err("an unknown kind of entry"),
@@ -539,9 +608,6 @@ fn decode_reply(value: &Value, mails: Option<Vec<MailDraft>>) -> Result<Reply, U
         }),
         "researched" => {
             let research = &value["research"];
-            let texts = |value: &Value| -> Result<Vec<String>, &'static str> {
-                list(value)?.iter().map(text).collect()
-            };
             Ok(Reply::Researched {
                 text: written,
                 revises,
@@ -832,6 +898,36 @@ mod tests {
             Entry::Commanded { at },
             Entry::Dropped { at },
         ]);
+        let steps = [
+            GoalStep::Renamed("salary\0".into()),
+            GoalStep::Filed("salary".into()),
+            GoalStep::MarkedDone,
+            GoalStep::Undone,
+            GoalStep::Seen,
+        ];
+        entries.extend(steps.map(|step| Entry::Goal { step, at }));
+        let imported = TodoContent {
+            text: "salary".into(),
+            due: Some("2027-01-02".into()),
+            once_key: Some("salary/1".into()),
+            revision: Some(i64::MIN),
+            reference: Some("https://salary.example/1".into()),
+            closed: Some(true),
+            milestone: Some("salary".into()),
+            labels: vec!["salary".into()],
+        };
+        let plain = TodoContent {
+            text: "salary".into(),
+            ..TodoContent::default()
+        };
+        let steps = [
+            TodoStep::Written(Box::new(imported)),
+            TodoStep::Written(Box::new(plain)),
+            TodoStep::Answered("salary".into()),
+            TodoStep::Answered(String::new()),
+            TodoStep::Reopened,
+        ];
+        entries.extend(steps.map(|step| Entry::Todo { step, at }));
         entries
     }
 
@@ -867,6 +963,7 @@ mod tests {
                 at,
             },
             Entry::Decided { send: None, at },
+            Entry::Reconsidered { at },
             Entry::OutcomeAsked { at },
         ];
         entries.extend([true, false].map(|sent| Entry::OutcomeAnswered { sent, at }));

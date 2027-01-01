@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! The answers of `contracts/openapi/`, made from the core's state.
 
-use lina_goals::sdk::{Evidence, GoalStatus, StepState};
+use lina_goals::sdk::{Evidence, GoalStatus, StepState, TodoEnd};
 use lina_talk::sdk::TurnState;
 
 use crate::digest::hex;
-use crate::engine::{Card, CardState, Core, GoalRow, Lookup, Turn, cause};
+use crate::engine::{Card, CardState, Core, GoalRow, Lookup, TodoRow, Turn, cause};
 use crate::ids::Uuid;
 use crate::json::Json;
 use crate::telegram::Origin;
@@ -188,9 +188,15 @@ impl Core {
             let item = self.question_item(card, card.asked_at?);
             Some((card.changed, "todo", state, state == "waiting", item))
         });
+        let todos = self.todos.iter().map(|row| {
+            let state = todo_state(row);
+            let open = row.todo.end().is_none();
+            (row.changed, "todo", state, open, self.todo_item(row))
+        });
         let mut items: Vec<_> = goals
             .chain(cards)
             .chain(questions)
+            .chain(todos)
             .filter(|(_, kind, state, on_person, _)| {
                 let ended = matches!(*state, "done" | "stopped" | "dropped");
                 filter.kind.as_deref().is_none_or(|wanted| wanted == *kind)
@@ -213,6 +219,9 @@ impl Core {
         if let Some(card) = self.question(wanted) {
             let card = &self.cards[card];
             return Some(self.question_item(card, card.asked_at?));
+        }
+        if let Some(todo) = self.todo(wanted) {
+            return Some(self.todo_item(todo));
         }
         let goal = self.goals.iter().position(|goal| goal.id == wanted)?;
         Some(self.goal_item(goal))
@@ -299,7 +308,7 @@ impl Core {
         };
         let detail = Json::object([
             ("purpose", Json::Null),
-            ("area", Json::Null),
+            ("area", row.area.as_deref().into()),
             ("direction", row.title.as_str().into()),
             ("expected", row.title.as_str().into()),
             ("decisions", vec![].into()),
@@ -318,7 +327,7 @@ impl Core {
             ("workers", vec![].into()),
             ("flag", flag),
         ]);
-        self.item_base(row.id, "goal", &row.title, state, on_person)
+        self.item_base(row.id, "goal", row.shown_title(), state, on_person)
             .with("since", seconds(row.changed))
             .with("detail", vec![])
             .with("line", "")
@@ -444,7 +453,19 @@ impl Core {
             .with("detail", vec![])
             .with("line", line)
             .with("goal_id", id(self.goals[card.goal].id))
-            .with("todo", todo(open, &card.body, answer, approval))
+            .with(
+                "todo",
+                TodoView {
+                    approval: true,
+                    open,
+                    reopenable: self.can_be_reopened(card),
+                    material: &card.body,
+                    answer,
+                    by: answer.map(|_| "person"),
+                }
+                .json()
+                .with("approval", approval),
+            )
     }
 
     /// Asks the owner whether a send went out that the core could not find.
@@ -480,7 +501,73 @@ impl Core {
             .with("detail", vec![])
             .with("line", if open { text.as_str() } else { "" })
             .with("goal_id", id(self.goals[card.goal].id))
-            .with("todo", todo(open, &card.body, answer, approval))
+            .with(
+                "todo",
+                TodoView {
+                    approval: true,
+                    open,
+                    reopenable: false,
+                    material: &card.body,
+                    answer,
+                    by: answer.map(|_| "person"),
+                }
+                .json()
+                .with("approval", approval),
+            )
+    }
+
+    /// A to-do of the owner's own. It belongs to no goal and no conversation.
+    fn todo_item(&self, row: &TodoRow) -> Json {
+        let open = row.todo.end().is_none();
+        let (answer, by) = match row.todo.end() {
+            None => (None, None),
+            Some(TodoEnd::Owner(words)) => (Some(words.as_str()), Some("person")),
+            Some(TodoEnd::Tracker) => (None, Some("core")),
+        };
+        let content = row.todo.content();
+        let mut view = TodoView {
+            approval: false,
+            open,
+            reopenable: row.todo.can_be_reopened(),
+            material: "",
+            answer,
+            by,
+        }
+        .json();
+        let text = |text: &Option<String>| text.as_deref().map(Json::from);
+        let state = |closed| Json::from(if closed { "closed" } else { "open" });
+        let labels = content.labels.iter().map(|label| label.as_str().into());
+        let labels: Vec<Json> = labels.collect();
+        let fields = [
+            ("once_key", text(&content.once_key)),
+            ("external_ref", text(&content.reference)),
+            ("external_state", content.closed.map(state)),
+            ("external_revision", content.revision.map(Json::Int)),
+            ("milestone", text(&content.milestone)),
+            ("labels", (!labels.is_empty()).then(|| labels.into())),
+        ];
+        for (name, value) in fields {
+            if let Some(value) = value {
+                view = view.with(name, value);
+            }
+        }
+        Json::object([
+            ("id", id(row.id)),
+            ("kind", "todo".into()),
+            ("title", content.text.as_str().into()),
+            ("state", todo_state(row).into()),
+            ("agent", self.config.agent.as_str().into()),
+            ("doer", Json::Null),
+            ("on_person", open.into()),
+            ("goal_id", Json::Null),
+            ("task_id", Json::Null),
+            ("conversation_id", Json::Null),
+            ("due", content.due.as_deref().into()),
+            ("since", seconds(row.since)),
+            ("detail", vec![].into()),
+            ("line", "".into()),
+        ])
+        .with("todo", view)
     }
 
     fn item_base(&self, of: Uuid, kind: &str, title: &str, state: &str, on_person: bool) -> Json {
@@ -496,6 +583,13 @@ impl Core {
             ("conversation_id", id(self.session)),
             ("due", Json::Null),
         ])
+    }
+}
+
+fn todo_state(row: &TodoRow) -> &'static str {
+    match row.todo.end() {
+        None => "not_started",
+        Some(_) => "done",
     }
 }
 
@@ -519,38 +613,60 @@ fn question_state(card: &Card) -> &'static str {
     }
 }
 
-/// What a to-do has that is answered with approve or reject.
-fn todo(open: bool, material: &str, answer: Option<&'static str>, approval: Json) -> Json {
-    let options = || Json::from(vec!["approve".into(), "reject".into()]);
-    Json::object([
-        ("options", options()),
-        ("reason", "".into()),
-        ("material", material.into()),
-        ("answer", answer.into()),
-        ("note", Json::Null),
-        ("answered_by", answer.map(|_| "person").into()),
-        ("answer_source", Json::Null),
-        ("opened_by", "agent".into()),
-        ("judgement", false.into()),
-        ("shown", true.into()),
-        ("went_ahead", false.into()),
-        ("endable", false.into()),
-        ("assignedAgent", Json::Null),
-        ("prepared", Json::Null),
-        (
-            "accepts",
-            Json::object([
-                ("options", if open { options() } else { vec![].into() }),
-                ("reason", (!open).then_some("not_open").into()),
-            ]),
-        ),
-        (
-            "reopen",
-            Json::object([
-                ("allowed", false.into()),
-                ("reason", "not_reopenable".into()),
-            ]),
-        ),
-        ("approval", approval),
-    ])
+/// What every to-do has.
+struct TodoView<'a> {
+    /// An agent asks for approve or reject. Otherwise it is the owner's own.
+    approval: bool,
+    open: bool,
+    reopenable: bool,
+    material: &'a str,
+    answer: Option<&'a str>,
+    by: Option<&'static str>,
+}
+
+impl TodoView<'_> {
+    fn json(self) -> Json {
+        let options = |wanted: bool| -> Json {
+            let options = if wanted {
+                vec!["approve".into(), "reject".into()]
+            } else {
+                vec![]
+            };
+            options.into()
+        };
+        let opened_by = if self.approval { "agent" } else { "person" };
+        Json::object([
+            ("options", options(self.approval)),
+            ("reason", "".into()),
+            ("material", self.material.into()),
+            ("answer", self.answer.into()),
+            ("note", Json::Null),
+            ("answered_by", self.by.into()),
+            ("answer_source", Json::Null),
+            ("opened_by", opened_by.into()),
+            ("judgement", false.into()),
+            ("shown", true.into()),
+            ("went_ahead", false.into()),
+            ("endable", (!self.approval).into()),
+            ("assignedAgent", Json::Null),
+            ("prepared", Json::Null),
+            (
+                "accepts",
+                Json::object([
+                    ("options", options(self.approval && self.open)),
+                    ("reason", (!self.open).then_some("not_open").into()),
+                ]),
+            ),
+            (
+                "reopen",
+                Json::object([
+                    ("allowed", self.reopenable.into()),
+                    (
+                        "reason",
+                        (!self.reopenable).then_some("not_reopenable").into(),
+                    ),
+                ]),
+            ),
+        ])
+    }
 }

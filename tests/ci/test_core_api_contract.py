@@ -293,6 +293,66 @@ def test_the_reads_of_the_first_screen_match_the_contract(core: Core) -> None:
     core.call("permissions", "GET", "/decisions/{id}", 404, id="999999")
 
 
+def test_the_acts_on_goals_and_to_dos_match_the_contract(core: Core) -> None:
+    item = "/goals/items/{id}"
+
+    def act(name: str, status: int, of: str, body: object = None) -> dict:
+        return core.call("goals", "POST", f"{item}/{name}", status, body, id=of)
+
+    # The demo cannot verify an empty report, so the goal waits for the person.
+    core.talk("work on the marks")
+    idle = {"build": "0.0.1", "tools": ["demo"], "room": 1, "claims": [], "facts": {}}
+    offer = core.call("platform-node", "POST", "/poll", 200, idle)["prepare"]
+    start = {"run": offer["run"], "claim": offer["claim"], "observed": {"node": "0.0.1", "setup": offer["setup"]}}
+    core.call("platform-node", "POST", "/poll", 200, {"start": start})
+    goal = core.items("?kind=goal")[0]["id"]
+    act("done", 409, goal)
+    end = {"claim": offer["claim"], "cause": "exit", "exit_code": 0, "result": " ", "head": None}
+    core.call("platform-node", "POST", "/runs/{run}/end", 204, end, run=offer["run"])
+    until = time.monotonic() + 20
+    while core.call("goals", "GET", item, 200, id=goal)["state"] != "stuck":
+        assert time.monotonic() < until, "the goal did not wait for the person"
+        time.sleep(0.02)
+
+    assert act("title", 200, goal, {"title": "Marks"})["title"] == "Marks"
+    act("title", 400, goal, {"title": ""})
+    assert act("area", 200, goal, {"area": "work"})["goal"]["area"] == "work"
+    act("area", 400, goal, {"area": "a/b"})
+    act("undo", 409, goal)
+    assert act("done", 200, goal)["state"] == "done"
+    act("area", 409, goal, {"area": "home"})
+    act("seen", 200, goal)
+    act("reopen", 409, goal)
+    assert act("undo", 200, goal)["state"] == "stuck"
+
+    def add(status: int, **fields: object) -> dict:
+        return core.call("goals", "POST", "/goals/items", status, {"text": "buy milk", "due": "2027-01-02", **fields})
+
+    plain = add(201)["id"]
+    source = {"once_key": "forge/7", "external_ref": "forge#7", "milestone": "first", "labels": ["bug"]}
+    imported = add(201, **source, external_revision=1, external_state="open")
+    assert add(200, **source, external_revision=1, external_state="closed") == imported
+    assert add(200, **source, external_revision=2, external_state="closed")["state"] == "done"
+    add(400, due="tomorrow")
+    add(404, agent="nobody")
+    act("hold", 409, plain, {"hold": True})
+    act("hold", 400, plain, {"hold": "yes"})
+    act("reopen", 409, plain)
+    core.call("goals", "POST", "/goals/items/check", 409, {"items": [plain]})
+    core.call("goals", "POST", "/goals/items/check", 400, {"items": []})
+    act("answer", 400, plain, {"rest": "as_recommended"})
+    assert act("answer", 200, plain, {"text": ""})["items"][0]["state"] == "done"
+    assert act("reopen", 200, plain)["state"] == "not_started"
+    act("answer", 200, plain, {"text": "two of them"})
+    assert core.call("goals", "POST", "/goals/search", 200, {"query": "buy milk"})["matches"][0]["kind"] == "todo"
+
+    nowhere = str(uuid.uuid4())
+    for name, body in (("title", {"title": "x"}), ("area", {"area": "x"}), ("hold", {"hold": True})):
+        act(name, 404, nowhere, body)
+    for name in ("done", "undo", "seen", "reopen"):
+        act(name, 404, nowhere)
+
+
 def test_changes_match_the_contract(core: Core) -> None:
     start = core.first_change()
     core.talk("news")

@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 pub use crate::channels::{ChannelMessage, ChannelStore, SearchQuery, SourceId};
 pub use crate::fault::{Fault, FaultKind};
 pub use crate::goals::{
-    Access, Condition, Evidence, Input, OutputType, Step, StepId, StepKind, TypedOutput,
+    Access, Condition, Evidence, Input, OutputType, Step, StepId, StepKind, TodoContent,
+    TypedOutput,
 };
 pub use crate::outward::id::{AccountId, RecipientId, TargetId};
 pub use crate::outward::{
@@ -74,6 +75,10 @@ pub enum Entry {
         sent: bool,
         at: u64,
     },
+    /// The owner took their rejection of an approval back, so it waits for an answer again.
+    Reconsidered {
+        at: u64,
+    },
     Alerted {
         step: AlertStep,
         at: u64,
@@ -91,6 +96,16 @@ pub enum Entry {
     /// Whether the responsible agent accepts the checked result.
     Judged {
         accepted: bool,
+        at: u64,
+    },
+    /// What the owner did to a goal by hand.
+    Goal {
+        step: GoalStep,
+        at: u64,
+    },
+    /// A to-do of the owner.
+    Todo {
+        step: TodoStep,
         at: u64,
     },
     /// A Telegram command that changes the exclusions was carried out. A repeat of its
@@ -157,7 +172,26 @@ impl Entry {
                 end.digest = [0; 32];
                 end.result = end.result.as_ref().map(|_| gone());
             }
+            Self::Goal {
+                step: GoalStep::Renamed(text) | GoalStep::Filed(text),
+                ..
+            } => *text = gone(),
+            Self::Todo { step, .. } => match step {
+                // The order of the deliveries and the state in the tracker decide how it replays.
+                TodoStep::Written(content) => {
+                    **content = TodoContent {
+                        text: gone(),
+                        revision: content.revision,
+                        closed: content.closed,
+                        ..TodoContent::default()
+                    }
+                }
+                TodoStep::Answered(text) if !text.is_empty() => *text = gone(),
+                TodoStep::Answered(_) | TodoStep::Reopened => {}
+            },
             Self::Sent { .. }
+            | Self::Goal { .. }
+            | Self::Reconsidered { .. }
             | Self::Checked { .. }
             | Self::Job { .. }
             | Self::Decided { .. }
@@ -246,6 +280,28 @@ pub enum JobStep {
     /// The node was silent for too long. Another claim may start the job again.
     Lost,
     Ended(JobEnd),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GoalStep {
+    Renamed(String),
+    /// The area it belongs to.
+    Filed(String),
+    /// The owner accepts the result as it is.
+    MarkedDone,
+    /// They took that back.
+    Undone,
+    /// They opened it after it had ended.
+    Seen,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TodoStep {
+    /// The first one opens the to-do, and a later one is a newer revision of it.
+    Written(Box<TodoContent>),
+    /// The owner ended it. Without words they only ticked it off.
+    Answered(String),
+    Reopened,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
