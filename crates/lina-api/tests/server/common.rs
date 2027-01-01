@@ -35,10 +35,13 @@ pub struct State {
     pub judgments: VecDeque<Result<bool, Fault>>,
     pub checked: Vec<Finished>,
     pub judged: usize,
+    /// What was asked whether it is about the running request.
+    pub sorted: Vec<String>,
     /// Closed: a start, a stopped `hold` or a send waits.
     pub start_shut: bool,
     pub starts: usize,
     pub hold_shut: bool,
+    pub sort_shut: bool,
     pub send_shut: bool,
     /// The reply that the runtime still has from before a restart.
     pub recovered: Option<String>,
@@ -93,6 +96,13 @@ impl RuntimeBackend for Script {
             text: words.into(),
             ..SearchQuery::default()
         }))
+    }
+
+    /// Only a message that begins with "also" is.
+    fn is_about(&self, _: &Ask, message: &str, _: &Stop) -> Result<bool, Fault> {
+        self.with(|state| state.sorted.push(message.into()));
+        self.until(|state| !state.sort_shut);
+        Ok(message.starts_with("also"))
     }
 
     fn reply(&self, ask: &Ask, log: &ReplyLog<'_>, stop: &Stop) -> Result<Reply, Fault> {
@@ -361,6 +371,14 @@ pub struct Host {
     pub client: Client,
 }
 
+/// Every message gets its reply at once, unless a test is about the wait.
+pub fn config() -> Config {
+    Config {
+        quiet: Duration::ZERO,
+        ..Config::default()
+    }
+}
+
 impl Host {
     /// Returns before the core is ready.
     pub fn open(store: impl StoreBackend + 'static, script: &Script, config: Config) -> Self {
@@ -387,7 +405,7 @@ impl Host {
     }
 
     pub fn start(store: &MemoryStore, script: &Script) -> Self {
-        let host = Self::open(store.clone(), script, Config::default());
+        let host = Self::open(store.clone(), script, config());
         eventually(|| host.get("/health/ready").status == 200);
         host
     }

@@ -4,7 +4,6 @@
 
 use std::time::Duration;
 
-use lina_api::Config;
 use lina_api::backend::*;
 use lina_api::json::Json;
 
@@ -92,7 +91,7 @@ fn a_messenger_message_is_stored_and_read_as_it_was_written() {
     batch.push(r#"{"type":"status","status":"ok"}"#.into());
     let channels = MemoryChannels::default();
     let (store, script) = (MemoryStore::default(), Script::default());
-    let host = Host::with_channels(store, &channels, &script, Config::default());
+    let host = Host::with_channels(store, &channels, &script, config());
     eventually(|| host.get("/health/ready").status == 200);
     let source = "channels/batches?source=example%2Fowner";
     let stored = post(&host, source, &batch.join("\n"));

@@ -15,7 +15,7 @@ fn open(store: &MemoryStore, script: &Script) -> Host {
     let config = Config {
         lookup_pause: Duration::from_millis(20),
         lookup_limit: Duration::ZERO,
-        ..Config::default()
+        ..config()
     };
     let host = Host::open(store.clone(), script, config);
     eventually(|| host.get("/health/ready").status == 200);

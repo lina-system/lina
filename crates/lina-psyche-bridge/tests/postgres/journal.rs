@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! The journal: what comes back after a restart, who may write, and what a lost answer means.
 
+use std::thread;
+use std::time::Duration;
+
 use lina_api::Config;
 use lina_api::backend::*;
 use lina_psyche_bridge::JournalStore;
 
-use crate::common::{Host, Script, eventually, fault};
+use crate::common::{Host, Script, config, eventually, fault, message_id};
 use crate::support::{Cut, TestDb};
 
 pub fn key(request_id: Uuid, log_seq: u64) -> LogKey {
@@ -19,6 +22,7 @@ pub fn asked(text: &str) -> Entry {
     Entry::Asked {
         text: text.into(),
         corrects: None,
+        arrival: Arrival::Replaced,
         at: 1,
         deadline: 2,
         telegram: None,
@@ -26,7 +30,7 @@ pub fn asked(text: &str) -> Entry {
 }
 
 pub fn host(store: JournalStore, script: &Script) -> Host {
-    let host = Host::open(store, script, Config::default());
+    let host = Host::open(store, script, config());
     eventually(|| host.get("/health/ready").status == 200);
     host
 }
@@ -99,6 +103,17 @@ fn entries_come_back_in_the_order_they_were_written_with_everything_in_them() {
         ),
         (key(card, 2), first, Entry::OutcomeAsked { at: 7 }),
         (key(second, 5), second, Entry::Dropped { at: 8 }),
+        (
+            key(second, 6),
+            second,
+            Entry::Turn {
+                step: TurnStep::Edited {
+                    edit: "e1".into(),
+                    text: "new words\0".into(),
+                },
+                at: 9,
+            },
+        ),
     ];
     let mut store = JournalStore::new(test.open());
     assert_eq!(store.open().unwrap(), []);
@@ -339,4 +354,44 @@ fn a_lost_commit_is_not_taken_for_what_another_writer_put_there() {
         write.join().unwrap()
     });
     assert_eq!(result, Ok(Appended::Exists));
+}
+
+#[test]
+fn a_waiting_message_and_its_edit_outlive_a_restart() {
+    let (test, script) = (TestDb::new(), Script::default());
+    let waiting = Config {
+        quiet: Duration::from_secs(60),
+        ..config()
+    };
+    let first = Host::open(JournalStore::new(test.open()), &script, waiting);
+    eventually(|| first.get("/health/ready").status == 200);
+    let (dinner, count) = (id(), id());
+    thread::scope(|scope| {
+        for (place, (id, text)) in [(dinner, "dinner"), (count, "for two")]
+            .into_iter()
+            .enumerate()
+        {
+            let client = first.client.clone();
+            scope.spawn(move || client.talk("lina", &id.to_string(), text, None, |_, _| {}));
+            eventually(|| first.history().len() == place + 1);
+        }
+        let edit = |act: &str, body: &str| {
+            let path = format!(
+                "/api/lina/agents/lina/talk/messages/{}/edit/{act}",
+                message_id(count)
+            );
+            let body = lina_api::json::Json::parse(body).unwrap();
+            let answer = first.client.call("POST", &path, Some(&body)).unwrap();
+            assert_eq!(answer.status, 200, "{}", answer.body);
+        };
+        edit("hold", r#"{"edit_id":"e1"}"#);
+        edit(
+            "save",
+            r#"{"edit_id":"e1","parts":[{"type":"text","text":"for three"}]}"#,
+        );
+        drop(first);
+    });
+    let next = host(JournalStore::new(test.open()), &script);
+    eventually(|| next.answers() == ["re: dinner\nfor three"]);
+    script.with(|state| assert_eq!(state.runs.len(), 1));
 }

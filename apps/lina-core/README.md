@@ -58,7 +58,9 @@ order, and `up` then exits with success. SIGHUP does so under `nohup` too. `up` 
 
 ### What stays
 
-- **The conversation** goes on after a restart. A reply that a crash cut off is ended and not run again. Ask again if you
+- **Messages in a row** get one reply, which begins after a short quiet time. A message that corrects or completes a
+  running request makes its reply start over. See [conversation turns](../../docs/core/talk.md).
+- **The conversation** goes on after a restart, and messages that still waited get their reply then. A reply that a crash cut off is ended and not run again. Ask again if you
   still need it. A finished answer that the core had not stored yet is taken over.
 - **A stopped reply** keeps the part that was written.
 - **Memory.** Atropos (`moirai` in the code) draws facts from finished exchanges with the same model, and offers those that share a word
@@ -103,6 +105,8 @@ are not expanded, and programs are not looked up in `PATH`. Only `arg`, `env` an
 | `data` | Required. The folder of the conversation, and of the database unless `[postgres]` says otherwise. The core creates it for you alone. PostgreSQL's socket lies in it, so its path has to stay below about 80 bytes. |
 | `token_file` | Clients connect with this token. A missing file is created with mode 0600 and kept for the next start. The default is `token` in the data folder. |
 | `listen` | An address on this machine. The default is `127.0.0.1:7430`. |
+| `quiet_seconds` | How long no further message may come before a reply begins. The default is 2. |
+| `quiet_limit_seconds` | A reply begins this long after the first message at the latest. The default is 10. |
 | `product` | The folder [`agents/product`](../../agents/README.md). The default is `agents/product` beside the running `lina-core`. |
 
 ### `[model]`

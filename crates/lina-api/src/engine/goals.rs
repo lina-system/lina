@@ -152,7 +152,7 @@ impl Core {
             work,
             turn,
             held: false,
-            title: self.turns[turn].text.clone(),
+            title: self.whole_request(turn),
             name: None,
             area: None,
             seen: false,
@@ -183,18 +183,18 @@ impl Core {
         withdrawn: bool,
     ) -> Result<(), &'static str> {
         const BROKEN: &str = "the goal cannot take the plan";
+        // Another message can bring the plan after a correction that got no reply of its own.
+        let request = self.whole_request(self.goals[goal].turn);
         let row = &mut self.goals[goal];
         renumber(&row.work.goal, &mut plan).ok_or(BROKEN)?;
-        // Another message can bring the plan after a correction that got no reply of its own.
-        let request = &self.turns[row.turn].text;
         row.work
             .goal
-            .correct_request(request, plan.steps)
+            .correct_request(&request, plan.steps)
             .map_err(|_| BROKEN)?;
         if !self.thread.answer(self.turns[turn].id, at, row.work.task()) {
             return Err("the turn had ended");
         }
-        row.title.clone_from(request);
+        row.title = request;
         row.turn = turn;
         row.held = false;
         row.origin = self.turns[turn].request;

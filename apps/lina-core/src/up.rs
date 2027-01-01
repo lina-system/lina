@@ -67,7 +67,11 @@ pub fn core(config: Config, core: Core) -> Result<(), String> {
     let server = Server::start(
         config.listen.as_str(),
         token.value.clone(),
-        lina_api::Config::default(),
+        lina_api::Config {
+            quiet: core.quiet,
+            quiet_limit: core.quiet_limit,
+            ..lina_api::Config::default()
+        },
         Box::new(journal),
         Box::new(messages.clone()),
         Box::new(agent),

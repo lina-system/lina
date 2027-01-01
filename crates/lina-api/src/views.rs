@@ -32,6 +32,7 @@ pub(crate) struct ItemFilter {
 
 impl Core {
     fn turn_state(&self, index: usize) -> &'static str {
+        let index = self.opener(index);
         // A stopped or replaced reply runs until everything under it has ended.
         if self
             .running
@@ -45,7 +46,9 @@ impl Core {
             TurnState::Answered(_) => "complete",
             TurnState::TimedOut => "failed",
             TurnState::Interrupted if self.turns[index].failure.is_some() => "failed",
-            TurnState::Interrupted | TurnState::Superseded { .. } => "interrupted",
+            TurnState::Interrupted | TurnState::Superseded { .. } | TurnState::Joined { .. } => {
+                "interrupted"
+            }
         }
     }
 
@@ -60,31 +63,46 @@ impl Core {
         for (index, turn) in self.turns.iter().enumerate() {
             let message = self.message_id(turn.request);
             let state = self.turn_state(index);
+            let opener = self.opener(index);
+            let replied = &self.turns[opener];
             let mut asked = Json::object([
                 ("id", message.as_str().into()),
                 ("role", "user".into()),
                 ("content", turn.text.as_str().into()),
                 ("text", turn.text.as_str().into()),
                 ("timestamp", seconds(turn.at)),
-                ("turn_id", id(turn.request)),
+                ("turn_id", id(replied.request)),
                 ("state", state.into()),
             ]);
+            if opener != index {
+                asked = asked.with("steered_into", self.message_id(replied.request));
+            }
+            let (held, version) = self.editing(index);
+            if held {
+                asked = asked.with("edit_held", true);
+            }
+            if version > 0 {
+                asked = asked.with("edit_version", Json::Int(version as i64));
+            }
             if state == "failed" {
-                let cause = turn
+                let cause = replied
                     .failure
                     .as_ref()
                     .map_or("ended_early", |f| cause(f.kind));
                 asked = asked.with("cause", cause);
             }
             messages.push((message, asked));
-            if let Some(answer) = self.shown_answer(index) {
-                let reply = self.reply_id(turn);
+            // The reply comes after everything that it answers.
+            if let Some(answer) = self.shown_answer(opener)
+                && self.members(opener).last() == Some(index)
+            {
+                let reply = self.reply_id(replied);
                 let answered = Json::object([
                     ("id", reply.as_str().into()),
                     ("role", "assistant".into()),
                     ("content", answer.into()),
-                    ("timestamp", seconds(turn.ended_at)),
-                    ("turn_id", id(turn.request)),
+                    ("timestamp", seconds(replied.ended_at)),
+                    ("turn_id", id(replied.request)),
                 ]);
                 messages.push((reply, answered));
             }
@@ -120,6 +138,7 @@ impl Core {
         }
         if let Some((running, _)) = &self.running
             && self.pending(*running)
+            && self.turns[*running].begun
         {
             let turn = &self.turns[*running];
             let partial = Json::object([

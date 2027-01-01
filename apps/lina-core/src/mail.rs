@@ -48,6 +48,10 @@ impl RuntimeBackend for Agent {
         self.psyche.search(ask, stop)
     }
 
+    fn is_about(&self, running: &Ask, message: &str, stop: &Stop) -> Result<bool, Fault> {
+        self.psyche.is_about(running, message, stop)
+    }
+
     fn reply(&self, ask: &Ask, log: &ReplyLog<'_>, stop: &Stop) -> Result<Reply, Fault> {
         self.psyche.reply(ask, log, stop)
     }

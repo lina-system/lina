@@ -17,4 +17,5 @@ mod results;
 mod startup;
 mod talk;
 mod telegram;
+mod waiting;
 mod withdrawal;

@@ -133,6 +133,10 @@ impl RuntimeBackend for Altered {
         self.0.search(ask, stop)
     }
 
+    fn is_about(&self, _: &Ask, _: &str, _: &Stop) -> Result<bool, Fault> {
+        unreachable!()
+    }
+
     fn reply(&self, ask: &Ask, log: &ReplyLog<'_>, stop: &Stop) -> Result<Reply, Fault> {
         self.0.reply(ask, log, stop)
     }

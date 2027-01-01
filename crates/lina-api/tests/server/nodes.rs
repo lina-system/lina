@@ -22,7 +22,7 @@ pub fn open(store: &MemoryStore, script: &Script, lease: Duration) -> Host {
     let config = Config {
         nodes: vec![node("a"), node("b")],
         node_lease: lease,
-        ..Config::default()
+        ..config()
     };
     let host = Host::open(store.clone(), script, config);
     eventually(|| host.get("/health/ready").status == 200);

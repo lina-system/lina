@@ -176,7 +176,7 @@ impl Engine {
             if let Some(answer) = self.messenger_command(bot, id, text)? {
                 return Ok(Some(answer));
             }
-            return self.ask(id, text, None, Some(bot)).map(|_| None);
+            return self.ask(id, text, None, Some(bot), false).map(|_| None);
         }
         let entry = Entry::Kept {
             text: text.to_owned(),

@@ -107,6 +107,12 @@ impl RuntimeBackend for DemoRuntime {
         }))
     }
 
+    /// Without a model only these words tell that a message belongs to the one before it.
+    fn is_about(&self, _: &Ask, message: &str, _: &Stop) -> Result<bool, Fault> {
+        let first = message.split_whitespace().next().unwrap_or_default();
+        Ok(["no,", "also", "instead"].contains(&first.to_lowercase().as_str()))
+    }
+
     fn reply(&self, ask: &Ask, log: &ReplyLog<'_>, stop: &Stop) -> Result<Reply, Fault> {
         let mut seq = 0;
         let mut say = |piece: &str| {
@@ -228,6 +234,8 @@ pub fn start(
         }],
         // The node is on this machine, so silence soon means that it is gone.
         node_lease: Duration::from_secs(6),
+        // Nobody waits for a demo that only repeats what was said.
+        quiet: Duration::from_millis(500),
         ..Config::default()
     };
     let server = Server::start(

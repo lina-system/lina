@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
 use lina_api::backend::*;
-use lina_api::{Collected, Collector, Collectors, Config};
+use lina_api::{Collected, Collector, Collectors};
 use lina_channels::sdk::*;
 
 use crate::common::*;
@@ -96,7 +96,7 @@ fn message(room: &str, id: i64, edited: &str, body: &str) -> String {
 
 fn host(channels: &MemoryChannels, script: &Script) -> Host {
     let store = MemoryStore::default();
-    let host = Host::with_channels(store, channels, script, Config::default());
+    let host = Host::with_channels(store, channels, script, config());
     eventually(|| host.get("/health/ready").status == 200);
     host
 }

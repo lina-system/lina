@@ -215,7 +215,9 @@ mod tests {
             )
             .unwrap();
             engine.start().unwrap();
-            engine.ask(Uuid::NIL, "sort them", None, None).unwrap();
+            engine
+                .ask(Uuid::NIL, "sort them", None, None, false)
+                .unwrap();
             let mut core = engine.core();
             let reply = Reply::Goal {
                 text: "I started on it.".into(),

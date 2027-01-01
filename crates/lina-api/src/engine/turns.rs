@@ -8,6 +8,7 @@ use std::time::Duration;
 use lina_talk::sdk::{TurnId, TurnState};
 
 use super::plan::{Plan, check};
+use super::waiting::Edit;
 use super::{Card, Core, Engine, Phase, Refusal, guarded, now};
 use crate::backend::*;
 use crate::jobs::Job;
@@ -16,10 +17,13 @@ use crate::telegram::{Note, Origin, Source, cut};
 /// How many reports of finished work the next reply sees.
 const REPORTS: usize = 10;
 
+/// One message of the owner. The reply to it can answer further ones, which joined it.
 pub(crate) struct Turn {
     pub(crate) request: Uuid,
     pub(crate) text: String,
-    corrects: Option<Uuid>,
+    /// The text as it came, for a client that sends it again after an edit.
+    sent: String,
+    pub(super) corrects: Option<Uuid>,
     pub(crate) at: u64,
     pub(crate) ended_at: u64,
     pub(crate) deltas: Vec<String>,
@@ -31,7 +35,21 @@ pub(crate) struct Turn {
     /// The owner withdrew the message, and the texts here only stand for what was there.
     pub(crate) withdrawn: bool,
     pub(super) id: TurnId,
-    started: bool,
+    /// Its reply is being made, or ended.
+    pub(crate) begun: bool,
+    /// How often its reply began.
+    pub(super) runs: usize,
+    /// Since when it waits for its reply to begin.
+    pub(super) since: u64,
+    /// The owner wants it done after everything before it.
+    pub(super) apart: bool,
+    /// The running reply that it is not about, and how many messages that was found out for.
+    pub(super) sorted: Option<(usize, usize)>,
+    /// The messages that it joined, one after another.
+    pub(super) answered_by: Vec<usize>,
+    pub(super) edits: Vec<Edit>,
+    pub(super) edit_version: u64,
+    next_seq: u64,
     /// Nothing runs for it any more.
     pub(crate) over: bool,
     /// It was stopped or replaced, but the runtime could not tell whether everything has ended.
@@ -40,13 +58,17 @@ pub(crate) struct Turn {
 
 /// What a stream of one reply still has to tell.
 pub(crate) struct Progress {
-    pub(crate) started: bool,
+    /// How often the reply began.
+    pub(crate) runs: usize,
+    /// What the latest run wrote after the pieces that the stream had.
     pub(crate) deltas: Vec<String>,
     pub(crate) end: Option<End>,
 }
 
 pub(crate) enum End {
     Answered(String),
+    /// The reply to another message answers it.
+    Joined,
     Cancelled,
     Failed(&'static str, Fault),
 }
@@ -55,6 +77,7 @@ pub(crate) struct Accepted {
     pub(crate) turn: usize,
     pub(crate) request: Uuid,
     pub(crate) duplicate: bool,
+    /// Other messages are answered first.
     pub(crate) queued: bool,
 }
 
@@ -71,7 +94,8 @@ impl Core {
     /// Whether a later message took the place of the message `turn`.
     pub(super) fn is_corrected(&self, turn: usize) -> bool {
         let request = Some(self.turns[turn].request);
-        self.turns.iter().any(|later| later.corrects == request)
+        // A message with an answer only joins another one when something of it was corrected.
+        self.opener(turn) != turn || self.turns.iter().any(|later| later.corrects == request)
     }
 
     pub(super) fn apply_asked(
@@ -79,31 +103,47 @@ impl Core {
         request: Uuid,
         text: String,
         corrects: Option<Uuid>,
+        arrival: Arrival,
         at: u64,
         deadline: u64,
     ) -> Result<(), &'static str> {
         let id = match corrects {
-            None => self.thread.start(&text, deadline),
+            None if arrival == Arrival::Replaced => {
+                if let Some(last) = self.turns.len().checked_sub(1) {
+                    self.turns[last].over = true;
+                }
+                self.thread.start(&text, deadline)
+            }
+            None => self.thread.queue(&text, deadline),
             Some(old) => {
                 let old = *self.by_request.get(&old).ok_or("no such turn to correct")?;
+                let opener = self.opener(old);
                 let id = self
                     .thread
                     .correct(self.turns[old].id, &text, deadline)
                     .ok_or("only the latest turn can be corrected")?;
-                self.turns[old].kept = None;
-                self.hold_goals(old, at);
+                self.turns[opener].kept = None;
+                self.hold_goals(opener, at);
+                self.end_edits(old);
+                self.turns[old].over = true;
+                if self.turns[opener].begun && !self.turns[opener].over {
+                    self.turns[opener].ended_at = at;
+                }
+                match &self.running {
+                    Some((running, stop)) if *running == opener => {
+                        self.turns[opener].over = false;
+                        stop.fire();
+                    }
+                    _ => self.turns[opener].over = true,
+                }
                 id
             }
         };
-        if let Some(last) = self.turns.len().checked_sub(1) {
-            match &self.running {
-                Some((running, stop)) if *running == last => stop.fire(),
-                _ => self.turns[last].over = true,
-            }
-        }
+        let begun = arrival == Arrival::Replaced;
         self.by_request.insert(request, self.turns.len());
         self.turns.push(Turn {
             request,
+            sent: text.clone(),
             text,
             corrects,
             at,
@@ -115,12 +155,37 @@ impl Core {
             telegram: None,
             withdrawn: false,
             id,
-            started: false,
+            begun,
+            runs: usize::from(begun),
+            since: at,
+            apart: arrival == Arrival::Apart,
+            sorted: None,
+            answered_by: vec![],
+            edits: vec![],
+            edit_version: 0,
+            next_seq: 1,
             unsure: None,
             over: false,
         });
+        if corrects.is_some() {
+            self.gathered(self.turns.len() - 1);
+        }
         self.talk_changed(at);
         Ok(())
+    }
+
+    /// Every entry of a message but the first and the last comes through here, also in a replay.
+    pub(super) fn took(&mut self, key: LogKey) -> Result<usize, &'static str> {
+        let turn = *self.by_request.get(&key.request_id).ok_or("no such turn")?;
+        self.turns[turn].next_seq = key.log_seq + 1;
+        Ok(turn)
+    }
+
+    pub(super) fn next_key(&self, turn: usize) -> LogKey {
+        LogKey {
+            request_id: self.turns[turn].request,
+            log_seq: self.turns[turn].next_seq,
+        }
     }
 
     pub(super) fn apply_ended(
@@ -157,12 +222,12 @@ impl Core {
                 self.turns[turn].answer = Some(text);
             }
             Outcome::TimedOut => {
-                if !self.pending(turn) || !self.thread.expire(at) {
+                if !self.pending(turn) || !self.thread.expire(id, at) {
                     return Err(LATE);
                 }
             }
             Outcome::Stopped | Outcome::Interrupted | Outcome::Failed(_) => {
-                if !self.pending(turn) || !self.thread.interrupt() {
+                if !self.pending(turn) || !self.thread.interrupt(id) {
                     return Err(LATE);
                 }
                 match outcome {
@@ -179,6 +244,9 @@ impl Core {
         // What a stopped reply has started can still run.
         self.turns[turn].over = !matches!(&self.running, Some((running, _)) if *running == turn);
         self.turns[turn].ended_at = at;
+        for member in self.members(turn).collect::<Vec<_>>() {
+            self.end_edits(member);
+        }
         self.talk_changed(at);
         Ok(())
     }
@@ -196,7 +264,7 @@ impl Core {
         format!("agent:{}:{}", self.config.agent, request.simple())
     }
 
-    fn request_of(&self, message: &str) -> Option<Uuid> {
+    pub(super) fn request_of(&self, message: &str) -> Option<Uuid> {
         let hex = message
             .strip_prefix("agent:")?
             .strip_prefix(self.config.agent.as_str())?
@@ -217,10 +285,17 @@ impl Core {
     }
 
     /// Everything the reply to `turn` can build on, apart from messenger messages.
-    fn request(&self, turn: usize) -> Ask {
-        let earlier = (0..turn).map(|i| Exchange {
+    pub(super) fn request(&self, turn: usize) -> Ask {
+        // A reply that never began left nothing to build on.
+        let mut before: Vec<_> = (0..self.turns.len())
+            .filter(|&i| i != turn && self.opener(i) == i && !self.pending(i))
+            .filter(|&i| self.turns[i].runs > 0)
+            .collect();
+        // A held message lets later ones go first.
+        before.sort_by_key(|&i| self.turns[i].ended_at);
+        let earlier = before.iter().map(|&i| Exchange {
             request_id: self.turns[i].request,
-            request: self.turns[i].text.clone(),
+            request: self.whole_request(i),
             answer: self.shown_answer(i).map(str::to_owned),
             stopped: self.turns[i].kept.is_some(),
         });
@@ -234,7 +309,7 @@ impl Core {
             .map(|note| WorkReport {
                 id: note.id,
                 origin: self.reported(note.id),
-                after: note.after.min(turn),
+                after: before.iter().filter(|&&i| i < note.after).count(),
                 text: cut(&note.text),
             })
             .collect();
@@ -243,7 +318,8 @@ impl Core {
         Ask {
             request_id: self.turns[turn].request,
             agent: self.config.agent.as_str().to_owned(),
-            text: self.turns[turn].text.clone(),
+            text: self.whole_request(turn),
+            again: self.turns[turn].runs > 1,
             earlier: earlier.collect(),
             reports,
             corrected: corrected
@@ -265,15 +341,6 @@ impl Core {
         card.or_else(|| self.jobs.iter().find(job).map(|job| job.origin))
     }
 
-    fn next_turn(&self) -> Option<usize> {
-        let last = self.turns.len().checked_sub(1)?;
-        (self.phase == Phase::Ready
-            && self.running.is_none()
-            && self.pending(last)
-            && !self.turns[last].over)
-            .then_some(last)
-    }
-
     /// `None` for a reply that was replaced, so an old answer never comes back.
     pub(crate) fn answer(&self, turn: usize) -> Option<&str> {
         matches!(self.thread.turns()[turn].state, TurnState::Answered(_))
@@ -293,6 +360,10 @@ impl Core {
         if self.closing {
             let fault = Fault::new(FaultKind::Transient, "the core is shutting down");
             return Some(End::Failed("ended_early", fault));
+        }
+        // Once its own reply had begun, its stream tells how that one ended.
+        if self.opener(turn) != turn && self.turns[turn].runs == 0 {
+            return Some(End::Joined);
         }
         if !self.turns[turn].over {
             return None;
@@ -323,20 +394,34 @@ impl Engine {
             if core.reread {
                 return true;
             }
-            let Some(turn) = core.next_turn() else {
-                core = self.changed.wait(core).expect("core state");
+            let time = now();
+            let turn = match core.next_turn(time) {
+                Ok(turn) => turn,
+                Err(Some(at)) => {
+                    core = self.wait(core, Duration::from_millis(at - time));
+                    continue;
+                }
+                Err(None) => {
+                    core = self.changed.wait(core).expect("core state");
+                    continue;
+                }
+            };
+            let limit = core.config.reply_limit;
+            let deadline = time.saturating_add(limit.as_millis() as u64);
+            if core
+                .record_turn(turn, TurnStep::Begun { deadline })
+                .is_err()
+            {
+                // The phase has the fault.
                 continue;
-            };
-            let TurnState::Pending { deadline } = core.thread.turns()[turn].state else {
-                unreachable!("the next turn is pending")
-            };
-            let stop = Stop::new(Duration::from_millis(deadline.saturating_sub(now())));
-            core.turns[turn].started = true;
+            }
+            let run = core.turns[turn].runs;
+            let stop = Stop::new(limit);
             core.running = Some((turn, stop.clone()));
             let mut ask = core.request(turn);
             drop(core);
             self.changed.notify_all();
-            let write = |seq, delta: &str| self.write(turn, &stop, seq, delta);
+            let write = |seq, delta: &str| self.write((turn, run), &stop, seq, delta);
             let result = guarded(|| {
                 if let Some(query) = self.runtime.search(&ask, &stop)? {
                     ask.found = Some(self.messengers.find(query));
@@ -345,11 +430,19 @@ impl Engine {
             });
             core = self.core();
             core.running = None;
-            core.turns[turn].over = true;
-            // Written nowhere on shutdown: the next start closes the turn as interrupted.
-            if !core.closing && core.phase == Phase::Ready && core.pending(turn) {
+            if let Some(stop) = &core.sorting {
+                stop.fire();
+            }
+            let unsure = |fault: &Fault| fault.kind == FaultKind::OutcomeUnknown;
+            let live = !core.closing && core.phase == Phase::Ready && core.pending(turn);
+            core.turns[turn].over = !live;
+            if live && core.is_waiting(turn) && !result.as_ref().is_err_and(unsure) {
+                // A message joined it, and the reply begins again with that one. While something
+                // may still run it must not, and the turn fails below.
+                core.talk_changed(now());
+            } else if live {
+                // Written nowhere on shutdown: the next start closes the turn as interrupted.
                 let at = now();
-                let unsure = |fault: &Fault| fault.kind == FaultKind::OutcomeUnknown;
                 // Being out of time says nothing about what may still run.
                 let outcome = if at >= deadline && !result.as_ref().is_err_and(unsure) {
                     Outcome::TimedOut
@@ -376,9 +469,16 @@ impl Engine {
         false
     }
 
-    fn write(&self, turn: usize, stop: &Stop, seq: u64, delta: &str) -> Result<(), Fault> {
+    fn write(
+        &self,
+        (turn, run): (usize, usize),
+        stop: &Stop,
+        seq: u64,
+        delta: &str,
+    ) -> Result<(), Fault> {
         let mut core = self.core();
-        if core.phase != Phase::Ready || stop.fired() || !core.pending(turn) {
+        let goes_on = core.pending(turn) && core.turns[turn].runs == run;
+        if core.phase != Phase::Ready || stop.fired() || !goes_on {
             return Err(Fault::new(FaultKind::Refused, "the reply was stopped"));
         }
         let written = core.turns[turn].deltas.len() as u64;
@@ -391,24 +491,22 @@ impl Engine {
                 "a piece of the reply is missing",
             ));
         }
-        let key = LogKey {
-            request_id: core.turns[turn].request,
-            log_seq: seq,
-        };
+        let key = core.next_key(turn);
         let result = core.record(key, Entry::Delta(delta.to_owned()));
         drop(core);
         self.changed.notify_all();
         result
     }
 
-    /// Takes a message once. `corrects` names the message it replaces, and `telegram`
-    /// the bot it came through.
+    /// Takes a message once. `corrects` names the message it replaces, `telegram` the bot it came
+    /// through, and `after_this` keeps it apart from everything before it.
     pub(crate) fn ask(
         &self,
         id: Uuid,
         text: &str,
         corrects: Option<&str>,
         telegram: Option<i64>,
+        after_this: bool,
     ) -> Result<Accepted, Refusal> {
         let mut core = self.core();
         core.ready()?;
@@ -422,7 +520,7 @@ impl Engine {
         };
         if let Some(&turn) = core.by_request.get(&id) {
             let known = &core.turns[turn];
-            if known.text != text || known.corrects != corrects {
+            if (known.sent != text && known.text != text) || known.corrects != corrects {
                 return Err(Refusal::new(
                     409,
                     "id_in_use",
@@ -448,57 +546,74 @@ impl Engine {
             request_id: id,
             log_seq: 0,
         };
+        let arrival = match core.gathers(at) {
+            _ if after_this => Arrival::Apart,
+            Some(opener) if corrects.is_none() => Arrival::Joined(core.turns[opener].request),
+            _ => Arrival::Queued,
+        };
         let entry = Entry::Asked {
             text: text.to_owned(),
             corrects,
+            arrival,
             at,
             deadline: at.saturating_add(core.config.reply_limit.as_millis() as u64),
             telegram,
         };
         core.record(key, entry)?;
+        let turn = core.turns.len() - 1;
         let accepted = Accepted {
-            turn: core.turns.len() - 1,
+            turn,
             request: id,
             duplicate: false,
-            queued: core.running.is_some(),
+            queued: core.running.is_some() || (0..turn).any(|before| core.pending(before)),
         };
         drop(core);
         self.changed.notify_all();
         Ok(accepted)
     }
 
-    /// Ends the pending reply where it is and keeps what it has written. Its run shows as
-    /// running until everything under it has ended. An unknown or finished message changes nothing.
+    /// Ends the reply to a message where it is, keeps what it has written, and lets nothing begin
+    /// that waits behind it. Its run shows as running until everything under it has ended. Without
+    /// a message everything pending ends. An unknown or finished one changes nothing.
     pub(crate) fn stop(&self, message: Option<&str>) -> Result<(), Refusal> {
         let mut core = self.core();
         core.ready()?;
-        let Some(last) = core.turns.len().checked_sub(1) else {
-            return Ok(());
+        let first = match message {
+            None => 0,
+            Some(message) => {
+                let request = core.request_of(message);
+                let turn = request.and_then(|request| core.by_request.get(&request));
+                match turn.map(|turn| core.opener(*turn)) {
+                    Some(opener) if core.pending(opener) => opener,
+                    _ => return Ok(()),
+                }
+            }
         };
-        let named = message.is_none_or(|id| core.request_of(id) == Some(core.turns[last].request));
-        if !named || !core.pending(last) {
-            return Ok(());
-        }
+        let pending: Vec<_> = (first..core.turns.len())
+            .filter(|turn| core.pending(*turn))
+            .collect();
         if let Some((running, stop)) = &core.running
-            && *running == last
+            && pending.contains(running)
         {
             stop.fire();
         }
-        let ended = core.end_turn(last, Outcome::Stopped, now());
+        let mut ended = pending.into_iter();
+        let ended = ended.try_for_each(|turn| core.end_turn(turn, Outcome::Stopped, now()));
         drop(core);
         self.changed.notify_all();
         Ok(ended?)
     }
 
-    /// Waits until the reply has something new after `seen` pieces.
-    pub(crate) fn progress(&self, turn: usize, started: bool, seen: usize) -> Progress {
+    /// Waits until the reply has something new after `seen` pieces of its run number `runs`.
+    pub(crate) fn progress(&self, turn: usize, runs: usize, seen: usize) -> Progress {
         let mut core = self.core();
         loop {
             let row = &core.turns[turn];
             let end = core.end(turn);
-            if row.started != started || row.deltas.len() > seen || end.is_some() {
+            let seen = if row.runs == runs { seen } else { 0 };
+            if row.runs != runs || row.deltas.len() > seen || end.is_some() {
                 return Progress {
-                    started: row.started,
+                    runs: row.runs,
                     deltas: row.deltas[seen..].to_vec(),
                     end,
                 };
@@ -507,27 +622,32 @@ impl Engine {
         }
     }
 
-    /// Ends the reply that the last run left open, with what the runtime still has of it.
-    pub(super) fn recover_turn<'a>(
+    /// Ends the reply that the last run left open, with what the runtime still has of it. What had
+    /// not begun waits on.
+    pub(super) fn recover_turns<'a>(
         &'a self,
         mut core: MutexGuard<'a, Core>,
     ) -> Result<MutexGuard<'a, Core>, Fault> {
-        if let Some(last) = core.turns.len().checked_sub(1)
-            && core.pending(last)
-        {
-            let TurnState::Pending { deadline } = core.thread.turns()[last].state else {
-                unreachable!("the last turn is pending")
+        for turn in 0..core.turns.len() {
+            let TurnState::Pending { deadline } = core.thread.turns()[turn].state else {
+                continue;
             };
-            let (request, withdrawn) = (core.turns[last].request, core.turns[last].withdrawn);
+            let row = &core.turns[turn];
+            let (request, withdrawn) = (row.request, row.withdrawn);
+            if !row.begun && !withdrawn {
+                continue;
+            }
+            // The runtime could still have the answer to only a part of the request.
+            let whole = row.begun && row.runs == 1;
             drop(core);
-            let recovered = match withdrawn {
+            let recovered = match withdrawn || !whole {
                 true => Ok(None),
                 false => guarded(|| self.runtime.recover(request)),
             };
             core = self.core();
             let outcome = match recovered {
                 Ok(Some(reply)) => {
-                    check(&core, last, reply).map_or(Outcome::Interrupted, Outcome::Reply)
+                    check(&core, turn, reply).map_or(Outcome::Interrupted, Outcome::Reply)
                 }
                 _ => Outcome::Interrupted,
             };
@@ -536,7 +656,7 @@ impl Engine {
                 Outcome::Reply(_) => now().min(deadline.saturating_sub(1)),
                 _ => now(),
             };
-            core.end_turn(last, outcome, at)?;
+            core.end_turn(turn, outcome, at)?;
         }
         Ok(core)
     }

@@ -48,6 +48,10 @@ pub struct Core {
     pub postgres: Postgres,
     pub model: Model,
     pub worker: PathBuf,
+    /// How long no further message may come before a reply begins.
+    pub quiet: Duration,
+    /// How long after the first message it begins at the latest.
+    pub quiet_limit: Duration,
 }
 
 pub enum Postgres {
@@ -127,7 +131,14 @@ impl Config {
     /// For `lina-core up --config FILE`.
     pub fn core(file: &Path) -> Result<(Self, Core), String> {
         read(file, |top, sections| {
-            top.expect(&["listen", "token_file", "data", "product"])?;
+            top.expect(&[
+                "listen",
+                "token_file",
+                "data",
+                "product",
+                "quiet_seconds",
+                "quiet_limit_seconds",
+            ])?;
             if top.get("data").is_none() {
                 let wrong = "missing data, the folder that LINA keeps everything in. The demo without a model is `lina-core --local-demo --config FILE`";
                 return Err(top.error(top.line, wrong));
@@ -143,7 +154,10 @@ impl Config {
                     "there is no [model] section, and LINA cannot answer without a model",
                 )
             })?;
+            let usual = lina_api::Config::default();
             let core = Core {
+                quiet: top.seconds("quiet_seconds", usual.quiet.as_secs())?,
+                quiet_limit: top.seconds("quiet_limit_seconds", usual.quiet_limit.as_secs())?,
                 product: match top.get("product") {
                     Some(product) => top.folder.join(product.value),
                     None => beside_core("agents/product")?,

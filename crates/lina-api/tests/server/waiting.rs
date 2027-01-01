@@ -1,0 +1,451 @@
+// SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
+//! Messages before their reply begins: what one reply answers, and editing them meanwhile.
+
+use std::thread::{self, ScopedJoinHandle, sleep};
+use std::time::{Duration, Instant};
+
+use lina_api::Config;
+use lina_api::backend::*;
+use lina_api::client::Response;
+use lina_api::json::Json;
+
+use crate::common::*;
+
+const QUIET: Duration = Duration::from_millis(400);
+
+fn slow(store: impl StoreBackend + 'static, script: &Script) -> Host {
+    let config = Config {
+        quiet: QUIET,
+        ..config()
+    };
+    let host = Host::open(store, script, config);
+    eventually(|| host.get("/health/ready").status == 200);
+    host
+}
+
+fn id() -> Uuid {
+    Uuid::random().unwrap()
+}
+
+/// Sends a message and returns once the core has it.
+fn send<'scope>(
+    scope: &'scope thread::Scope<'scope, '_>,
+    host: &'scope Host,
+    text: &'static str,
+) -> (Uuid, ScopedJoinHandle<'scope, Talk>) {
+    let id = id();
+    let talk = scope.spawn(move || host.talk(id, text, None));
+    eventually(|| of(host, id).is_some());
+    (id, talk)
+}
+
+/// The message in the history.
+fn of(host: &Host, id: Uuid) -> Option<Json> {
+    let history = host.client.history("lina").unwrap().body;
+    let messages = history.get("messages").unwrap().list().iter();
+    let message = message_id(id);
+    let mut messages = messages.filter(|m| m.text_at(&["id"]) == Some(&*message));
+    messages.next().cloned()
+}
+
+fn field(host: &Host, id: Uuid, name: &str) -> Option<String> {
+    of(host, id)?.get(name).map(Json::to_string)
+}
+
+fn edit(host: &Host, id: Uuid, act: &str, body: &str) -> Response {
+    let path = format!(
+        "/api/lina/agents/lina/talk/messages/{}/edit/{act}",
+        message_id(id)
+    );
+    let body = Json::parse(body).unwrap();
+    host.client.call("POST", &path, Some(&body)).unwrap()
+}
+
+fn save(edit: &str, text: &str) -> String {
+    format!(r#"{{"edit_id":"{edit}","parts":[{{"type":"text","text":"{text}"}}]}}"#)
+}
+
+fn code(response: &Response) -> (u16, Option<&str>) {
+    (response.status, response.code())
+}
+
+#[test]
+fn three_messages_in_a_row_get_one_reply_that_has_them_in_order() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = slow(store.clone(), &script);
+    thread::scope(|scope| {
+        let (first, opener) = send(scope, &host, "book dinner");
+        // It is there at once, although its reply waits.
+        assert_eq!(host.state("book dinner"), "queued");
+        sleep(QUIET / 2);
+        let (_, second) = send(scope, &host, "on Friday");
+        sleep(QUIET / 2);
+        let (third, last) = send(scope, &host, "for two");
+        script.with(|state| assert!(state.runs.is_empty()));
+
+        let opener = opener.join().unwrap();
+        let answer = "re: book dinner\non Friday\nfor two";
+        assert_eq!(opener.answer.as_deref(), Some(answer));
+        for joined in [second.join().unwrap(), last.join().unwrap()] {
+            assert_eq!(joined.events, ["talk.started", "done"]);
+            assert_eq!(joined.delivery.as_deref(), Some("steered"));
+        }
+        let opened = format!("{:?}", message_id(first));
+        assert_eq!(field(&host, third, "steered_into"), Some(opened));
+        assert_eq!(field(&host, first, "steered_into"), None);
+        assert_eq!(field(&host, third, "turn_id"), Some(format!("\"{first}\"")));
+        assert_eq!(host.state("for two"), "complete");
+        assert_eq!(host.answers(), [answer]);
+    });
+    script.with(|state| assert_eq!(state.runs, ["book dinner\non Friday\nfor two"]));
+    // What comes after the reply is a new request, and the whole replays as it was.
+    host.say("thanks");
+    script.with(|state| assert_eq!(state.asks[1].earlier.len(), 1));
+    let history = host.history();
+    drop(host);
+    assert_eq!(slow(store, &script).history(), history);
+}
+
+#[test]
+fn a_reply_begins_at_the_limit_while_messages_still_come() {
+    let script = Script::default();
+    let config = Config {
+        quiet: Duration::from_secs(60),
+        quiet_limit: QUIET,
+        ..config()
+    };
+    let host = Host::open(MemoryStore::default(), &script, config);
+    eventually(|| host.get("/health/ready").status == 200);
+    let begun = Instant::now();
+    assert_eq!(host.say("hello").1.answer.as_deref(), Some("re: hello"));
+    assert!(begun.elapsed() >= QUIET);
+}
+
+#[test]
+fn a_message_about_the_running_request_stops_the_reply_and_one_answer_covers_both() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = Host::start(&store, &script);
+    thread::scope(|scope| {
+        let (first, opener) = send(scope, &host, "hold a table");
+        script.until(|state| state.running == 1);
+        script.with(|state| state.sort_shut = true);
+        let (added, talk) = send(scope, &host, "also for three");
+        // Kept and shown before anybody knows what it is about.
+        assert_eq!(host.state("also for three"), "queued");
+        assert_eq!(field(&host, added, "steered_into"), None);
+        script.with(|state| state.sort_shut = false);
+
+        let talk = talk.join().unwrap();
+        assert_eq!(talk.events, ["talk.started", "talk.started", "done"]);
+        assert_eq!(talk.delivery.as_deref(), Some("steered"));
+        eventually(|| script.with(|state| state.runs.len() == 2));
+        // The second run holds too, and has both messages.
+        script.with(|state| {
+            assert_eq!(state.runs[1], "hold a table\nalso for three");
+            assert_eq!(
+                state.asks.iter().map(|ask| ask.again).collect::<Vec<_>>(),
+                [false, true]
+            );
+            assert!(state.asks[1].earlier.is_empty());
+            assert_eq!(state.most_running, 1);
+        });
+        // The edit of a message in work is refused, and a stop that names either ends both.
+        let refused = edit(&host, added, "hold", "{}");
+        assert_eq!(code(&refused), (409, Some("turn_not_queued")));
+        host.client.stop("lina", &message_id(added)).unwrap();
+        let opener = opener.join().unwrap();
+        assert_eq!(opener.events.last().map(String::as_str), Some("done"));
+        // The pieces of the reply that began again are not added to the old ones.
+        assert_eq!(opener.deltas, ["a part"]);
+        assert_eq!(field(&host, first, "state"), field(&host, added, "state"));
+    });
+    assert_eq!(host.state("also for three"), "interrupted");
+    assert_eq!(host.answers(), ["a part"]);
+}
+
+#[test]
+fn an_unrelated_message_and_one_for_afterwards_do_not_stop_the_reply() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = Host::start(&store, &script);
+    thread::scope(|scope| {
+        let (first, opener) = send(scope, &host, "hold");
+        script.until(|state| state.running == 1);
+        let (_, other) = send(scope, &host, "what is the time");
+        script.until(|state| state.sorted == ["what is the time"]);
+        // It would be about the running request, but the owner wants it done afterwards.
+        let body = r#"{"after_this":true,"parts":[{"type":"text","text":"also tidy up"}]}"#;
+        let host = &host;
+        let after = scope.spawn(move || {
+            host.raw(&format!(
+                "POST /api/lina/agents/lina/talk HTTP/1.1\r\nHost: {}\r\nX-Lina-Token: {TOKEN}\r\nX-Lina-Client: web\r\nContent-Length: {}\r\n\r\n{body}",
+                host.server.addr(),
+                body.len()
+            ))
+        });
+        eventually(|| host.history().len() == 3);
+        sleep(Duration::from_millis(50));
+        script.with(|state| {
+            assert_eq!((state.runs.len(), state.running), (1, 1));
+            assert_eq!(state.sorted, ["what is the time"]);
+        });
+        host.client
+            .talk(
+                "lina",
+                &id().to_string(),
+                "go",
+                Some(&message_id(first)),
+                |_, _| {},
+            )
+            .map(drop)
+            .unwrap();
+        // Only the latest message takes a correction, so the reply still runs.
+        script.with(|state| assert_eq!(state.running, 1));
+        assert_eq!(host.history().len(), 3);
+
+        // A stop ends what waits behind the message too. Here nothing does any more.
+        let stopped = message_id(first);
+        host.client.stop("lina", &stopped).unwrap();
+        assert_eq!(opener.join().unwrap().answer, None);
+        assert_eq!(other.join().unwrap().delivery.as_deref(), Some("queued"));
+        assert!(after.join().unwrap().contains("event: run.cancelled"));
+    });
+    script.with(|state| assert_eq!(state.runs, ["hold"]));
+    assert_eq!(host.state("what is the time"), "interrupted");
+}
+
+#[test]
+fn waiting_requests_are_answered_one_after_another_when_the_running_one_ends() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let config = Config {
+        reply_limit: Duration::from_millis(500),
+        ..config()
+    };
+    let host = Host::open(store.clone(), &script, config);
+    eventually(|| host.get("/health/ready").status == 200);
+    thread::scope(|scope| {
+        let (_, opener) = send(scope, &host, "hold");
+        script.until(|state| state.running == 1);
+        let (_, second) = send(scope, &host, "says two");
+        script.until(|state| state.sorted.len() == 1);
+        let (_, third) = send(scope, &host, "says three");
+        assert_eq!(opener.join().unwrap().fault.as_deref(), Some("transient"));
+        assert_eq!(second.join().unwrap().answer.as_deref(), Some("two"));
+        assert_eq!(third.join().unwrap().answer.as_deref(), Some("three"));
+    });
+    script.with(|state| {
+        assert_eq!(state.runs, ["hold", "says two", "says three"]);
+        assert_eq!(state.most_running, 1);
+        assert_eq!(state.asks[2].earlier.len(), 2);
+    });
+    assert_eq!(host.answers(), ["two", "three"]);
+}
+
+#[test]
+fn a_held_message_waits_until_its_edit_is_saved_and_the_reply_gets_the_new_text() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = slow(store.clone(), &script);
+    thread::scope(|scope| {
+        let (first, opener) = send(scope, &host, "dinner for two");
+        let held = edit(&host, first, "hold", r#"{"edit_id":"e1"}"#);
+        assert_eq!(held.status, 200, "{}", held.body);
+        assert_eq!(held.body.text_at(&["state"]), Some("held"));
+        // The same hold again changes nothing, and another one is refused.
+        assert_eq!(
+            edit(&host, first, "hold", r#"{"edit_id":"e1"}"#).body,
+            held.body
+        );
+        let other = edit(&host, first, "hold", "{}");
+        assert_eq!(code(&other), (409, Some("edit_held")));
+        assert_eq!(field(&host, first, "edit_held").as_deref(), Some("true"));
+
+        // A message that is not held gets its reply meanwhile, and the hold stays.
+        assert_eq!(host.say("hello").1.answer.as_deref(), Some("re: hello"));
+        script.with(|state| assert_eq!(state.runs, ["hello"]));
+
+        let saved = edit(&host, first, "save", &save("e1", "dinner for three"));
+        assert_eq!(saved.status, 200, "{}", saved.body);
+        assert_eq!(saved.body.text_at(&["content"]), Some("dinner for three"));
+        let answer = opener.join().unwrap().answer;
+        assert_eq!(answer.as_deref(), Some("re: dinner for three"));
+        assert_eq!(field(&host, first, "edit_held"), None);
+        assert_eq!(field(&host, first, "edit_version").as_deref(), Some("1"));
+
+        // A client that lost the answer repeats the save, also after the reply.
+        let again = edit(&host, first, "save", &save("e1", "other words"));
+        assert_eq!(again.body.text_at(&["content"]), Some("dinner for three"));
+        assert_eq!(again.body.get("replayed"), Some(&Json::Bool(true)));
+        for (act, body, wanted) in [
+            ("cancel", r#"{"edit_id":"e1"}"#, (409, Some("edit_saved"))),
+            ("hold", r#"{"edit_id":"e1"}"#, (409, Some("edit_saved"))),
+            (
+                "hold",
+                r#"{"edit_id":"e2"}"#,
+                (409, Some("turn_not_queued")),
+            ),
+            (
+                "cancel",
+                r#"{"edit_id":"e2"}"#,
+                (409, Some("edit_conflict")),
+            ),
+            ("cancel", "{}", (400, Some("invalid_edit_body"))),
+            (
+                "hold",
+                r#"{"edit_id":"a b"}"#,
+                (400, Some("invalid_edit_body")),
+            ),
+            ("hold", r#"{"text":"x"}"#, (400, Some("invalid_edit_body"))),
+        ] {
+            let answer = edit(&host, first, act, body);
+            assert_eq!(code(&answer), wanted, "{act} {body}");
+        }
+        let nowhere = edit(&host, id(), "hold", "{}");
+        assert_eq!(code(&nowhere), (404, Some("unknown_message")));
+        // The repeat of the message itself is still the same message.
+        let repeat = host.talk(first, "dinner for two", None);
+        assert_eq!(repeat.delivery.as_deref(), Some("duplicate"));
+    });
+}
+
+#[test]
+fn a_cancelled_edit_releases_the_message_as_it_was() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = slow(store.clone(), &script);
+    thread::scope(|scope| {
+        let (first, opener) = send(scope, &host, "dinner");
+        let (second, _) = send(scope, &host, "for two");
+        edit(&host, second, "hold", r#"{"edit_id":"e1"}"#);
+        let taken = edit(&host, first, "hold", r#"{"edit_id":"e1"}"#);
+        assert_eq!(code(&taken), (409, Some("edit_id_in_use")));
+        sleep(QUIET * 2);
+        script.with(|state| assert!(state.runs.is_empty(), "one held message holds the reply"));
+        for replayed in [false, true] {
+            let cancelled = edit(&host, second, "cancel", r#"{"edit_id":"e1"}"#);
+            assert_eq!(cancelled.body.text_at(&["state"]), Some("cancelled"));
+            assert_eq!(cancelled.body.get("replayed"), Some(&Json::Bool(replayed)));
+        }
+        let late = edit(&host, second, "save", &save("e1", "for three"));
+        assert_eq!(code(&late), (409, Some("edit_cancelled")));
+        let answer = opener.join().unwrap().answer;
+        assert_eq!(answer.as_deref(), Some("re: dinner\nfor two"));
+    });
+}
+
+#[test]
+fn a_restart_keeps_what_waits_with_its_edits() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let config = Config {
+        quiet: Duration::from_secs(60),
+        ..config()
+    };
+    let host = Host::open(store.clone(), &script, config);
+    eventually(|| host.get("/health/ready").status == 200);
+    let (first, second) = (id(), id());
+    thread::scope(|scope| {
+        for (id, text) in [(first, "dinner"), (second, "for two")] {
+            let client = host.client.clone();
+            scope.spawn(move || client.talk("lina", &id.to_string(), text, None, |_, _| {}));
+            eventually(|| of(&host, id).is_some());
+        }
+        edit(&host, second, "hold", r#"{"edit_id":"e1"}"#);
+        edit(&host, second, "save", &save("e1", "for three"));
+        edit(&host, first, "hold", r#"{"edit_id":"e2"}"#);
+        drop(host);
+    });
+
+    let host = Host::start(&store, &script);
+    sleep(Duration::from_millis(50));
+    script.with(|state| assert!(state.runs.is_empty(), "the hold outlives the restart"));
+    edit(&host, first, "cancel", r#"{"edit_id":"e2"}"#);
+    eventually(|| host.answers() == ["re: dinner\nfor three"]);
+}
+
+#[test]
+fn a_correction_of_one_message_keeps_the_others_of_the_same_reply() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = slow(store.clone(), &script);
+    let second = thread::scope(|scope| {
+        let (_, opener) = send(scope, &host, "send dinner");
+        let (second, _) = send(scope, &host, "for two");
+        opener.join().unwrap();
+        second
+    });
+    assert_eq!(host.open_cards().len(), 1);
+    let fixed = id();
+    host.talk(fixed, "for three", Some(second));
+    script.with(|state| assert_eq!(state.runs[1], "send dinner\nfor three"));
+    // The goal goes on under the corrected request, with a new card.
+    assert_eq!(host.open_cards().len(), 1);
+    let goals = host.client.items("kind=goal").unwrap().body;
+    let goals = goals.get("items").unwrap().list();
+    assert_eq!(goals.len(), 1);
+    assert_eq!(goals[0].text_at(&["title"]), Some("send dinner\nfor three"));
+    assert_eq!(host.answers().len(), 1);
+    let history = host.history();
+    drop(host);
+
+    // The first reply had the corrected message, so a withdrawal of that takes its reply too.
+    let host = slow(store.clone(), &script);
+    assert_eq!(host.history(), history);
+    host.server.withdraw(second).unwrap();
+    assert!(!format!("{:?}", host.history()).contains("for two"));
+}
+
+#[test]
+fn a_withdrawal_takes_the_reply_that_covered_the_message() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = slow(store.clone(), &script);
+    let secret = thread::scope(|scope| {
+        let (_, opener) = send(scope, &host, "remember this");
+        let (secret, _) = send(scope, &host, "the code is 7");
+        opener.join().unwrap();
+        secret
+    });
+    assert!(host.answers()[0].contains("the code is 7"));
+    host.server.withdraw(secret).unwrap();
+    let history = format!("{:?}", host.history());
+    assert!(!history.contains("the code"), "{history}");
+}
+
+#[test]
+fn a_reply_that_may_still_run_is_not_begun_again() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = Host::start(&store, &script);
+    thread::scope(|scope| {
+        let (_, opener) = send(scope, &host, "survives");
+        script.until(|state| state.running == 1);
+        let (added, _) = send(scope, &host, "also for three");
+        assert_eq!(
+            opener.join().unwrap().fault.as_deref(),
+            Some("outcome_unknown")
+        );
+        assert_eq!(field(&host, added, "state").as_deref(), Some("\"failed\""));
+    });
+    script.with(|state| assert_eq!(state.runs.len(), 1));
+}
+
+#[test]
+fn a_journal_from_before_messages_were_collected_replays_as_it_happened() {
+    let (mut store, script) = (MemoryStore::default(), Script::default());
+    let requests = [id(), id()];
+    store.open().unwrap();
+    for (request, text) in requests.into_iter().zip(["replaced", "cut off"]) {
+        let key = LogKey {
+            request_id: request,
+            log_seq: 0,
+        };
+        let asked = Entry::Asked {
+            text: text.into(),
+            corrects: None,
+            arrival: Arrival::Replaced,
+            at: 1,
+            deadline: 2,
+            telegram: None,
+        };
+        store.append(key, request, &asked).unwrap();
+    }
+    let host = Host::start(&store, &script);
+    assert_eq!(host.state("replaced"), "interrupted");
+    assert_eq!(host.state("cut off"), "interrupted");
+    assert_eq!(host.say("hello").1.answer.as_deref(), Some("re: hello"));
+    script.with(|state| assert_eq!(state.runs, ["hello"]));
+}

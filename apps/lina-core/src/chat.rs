@@ -169,7 +169,11 @@ fn converse(client: &Client, id: &str, text: &str, corrects: Option<&str>, taken
         let mut written = String::new();
         let sent = client.talk(AGENT, id, text, corrects, |event, data| match event {
             "talk.started" => {
-                duplicate = data.text_at(&["delivery"]) == Some("duplicate");
+                let delivery = data.text_at(&["delivery"]);
+                duplicate = delivery == Some("duplicate");
+                if delivery == Some("steered") {
+                    say("(One reply answers this together with your message before it.)");
+                }
                 // A repeat tells it again, when nobody waits any more.
                 let _ = taken.send(());
             }
@@ -227,16 +231,19 @@ fn settled(client: &Client, id: &str) -> Result<(), String> {
             .get("messages")
             .map(Json::list)
             .unwrap_or_default();
-        let find = |role| {
-            messages.iter().find(|message| {
-                message.text_at(&["turn_id"]) == Some(id)
-                    && message.text_at(&["role"]) == Some(role)
-            })
-        };
-        match find("user").and_then(|message| message.text_at(&["state"])) {
+        let own = Uuid::parse(id).map(|id| format!("agent:{AGENT}:{}", id.simple()));
+        let own = messages
+            .iter()
+            .find(|message| message.text_at(&["id"]) == own.as_deref());
+        // The reply can be the one to another message, which this one joined.
+        let turn = own.and_then(|message| message.text_at(&["turn_id"]));
+        let answer = messages.iter().find(|message| {
+            message.text_at(&["turn_id"]) == turn && message.text_at(&["role"]) == Some("assistant")
+        });
+        match own.and_then(|message| message.text_at(&["state"])) {
             Some("queued" | "running") => thread::sleep(PAUSE),
             Some("complete") => {
-                let answer = find("assistant").and_then(|message| message.text_at(&["content"]));
+                let answer = answer.and_then(|message| message.text_at(&["content"]));
                 say(&format!("lina> {}", answer.unwrap_or_default()));
                 return Ok(());
             }

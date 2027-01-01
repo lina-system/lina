@@ -73,7 +73,12 @@ pub(super) fn utc(seconds: i64) -> String {
 /// only source is the request, so that it stays when anything else is withdrawn.
 pub(super) fn arrival(ask: &Ask, now: i64) -> Note {
     let mut text = format!("[LINA] The message above arrived at {}.", utc(now));
-    match ask.earlier.last() {
+    if ask.again {
+        text.push_str(
+            " It is the whole request: the person added to it while you worked on it, so your reply was broken off and does not count. Follow the newest words, and look at what you had already done before you do it again.",
+        );
+    }
+    match ask.earlier.last().filter(|_| !ask.again) {
         Some(last) if last.stopped => {
             text.push_str(" The person stopped your previous reply and saw at most a part of it.");
         }
@@ -265,6 +270,7 @@ mod tests {
             request_id: Uuid::random().unwrap(),
             agent: "lina".into(),
             text: "write to Kim".into(),
+            again: false,
             earlier: vec![],
             corrected: vec![],
             reports: vec![],

@@ -50,7 +50,7 @@ impl StoreBackend for Broken {
 fn a_starting_core_is_alive_but_takes_no_request() {
     let script = Script::default();
     script.with(|state| state.start_shut = true);
-    let host = Host::open(MemoryStore::default(), &script, Config::default());
+    let host = Host::open(MemoryStore::default(), &script, config());
     assert_eq!(host.get("/health/live").status, 200);
     let ready = host.get("/health/ready");
     assert_eq!((ready.status, ready.code()), (503, Some("not_ready")));
@@ -70,7 +70,7 @@ fn a_journal_that_cannot_be_trusted_stops_requests_but_not_the_process() {
                 at,
                 fault: kind,
             };
-            let host = Host::open(store, &script, Config::default());
+            let host = Host::open(store, &script, config());
             if at > 0 {
                 eventually(|| host.get("/health/ready").status == 200);
                 assert_eq!(host.say("replay").1.answer, None);
@@ -93,7 +93,7 @@ fn a_write_that_did_not_happen_can_be_sent_again() {
         at: 1,
         fault: FaultKind::Transient,
     };
-    let host = Host::open(store, &script, Config::default());
+    let host = Host::open(store, &script, config());
     eventually(|| host.get("/health/ready").status == 200);
     assert_eq!(host.say("hello").1.refused, Some((503, "transient".into())));
     assert_eq!(host.get("/health/ready").status, 200);
@@ -134,7 +134,7 @@ fn plain_http_is_served_on_loopback_only() {
         Server::start(
             listen,
             token.into(),
-            Config::default(),
+            config(),
             Box::new(store),
             Box::new(MemoryChannels::default()),
             Box::new(script),
@@ -191,9 +191,13 @@ fn broken_and_unsupported_requests_are_refused_without_a_message() {
             send(r#"{"id":"7","parts":[{"type":"text","text":"x"}]}"#),
             "400",
         ),
+        (
+            send(r#"{"after_this":"yes","parts":[{"type":"text","text":"x"}]}"#),
+            "400",
+        ),
         // Dropping a field that is not supported would change what was asked.
         (
-            send(r#"{"after_this":true,"parts":[{"type":"text","text":"x"}]}"#),
+            send(r#"{"reply_to":"x","parts":[{"type":"text","text":"x"}]}"#),
             "400",
         ),
         (send(r#"{"parts":[{"type":"image","url":"data:"}]}"#), "400"),
@@ -216,13 +220,13 @@ fn broken_and_unsupported_requests_are_refused_without_a_message() {
 #[test]
 fn a_journal_that_fails_ends_the_reply_that_is_still_open() {
     let script = Script::default();
-    // The message and its first piece are written. The next message is not.
+    // The message, the begin of its reply and the first piece are written. The next message is not.
     let store = Broken {
         inner: MemoryStore::default(),
-        at: 3,
+        at: 4,
         fault: FaultKind::DependencyDown,
     };
-    let host = Host::open(store, &script, Config::default());
+    let host = Host::open(store, &script, config());
     eventually(|| host.get("/health/ready").status == 200);
     let (client, (sender, faults)) = (host.client.clone(), channel());
     thread::spawn(move || {
@@ -297,7 +301,7 @@ fn cut_off(store: &MemoryStore, script: &Script, between: impl FnOnce(Uuid)) -> 
     let limit = Duration::from_millis(400);
     let config = Config {
         reply_limit: limit,
-        ..Config::default()
+        ..config()
     };
     let host = Host::open(store.clone(), script, config);
     eventually(|| host.get("/health/ready").status == 200);

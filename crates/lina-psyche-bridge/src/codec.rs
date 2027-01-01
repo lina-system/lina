@@ -68,6 +68,7 @@ pub(crate) fn kind(entry: &Entry) -> &'static str {
         Entry::Asked { .. } => "asked",
         Entry::Kept { .. } => "kept",
         Entry::Delta(_) => "delta",
+        Entry::Turn { .. } => "turn",
         Entry::Ended { .. } => "ended",
         Entry::Decided { .. }
         | Entry::Sent { .. }
@@ -160,12 +161,19 @@ pub(crate) fn encode(entry: &Entry) -> Result<(String, Vec<MailDraft>), Fault> {
         Entry::Asked {
             text,
             corrects,
+            arrival,
             at,
             deadline,
             telegram,
         } => json!({
             "text": text,
             "corrects": corrects.map(|id| id.to_string()),
+            "arrival": match arrival {
+                Arrival::Replaced => "replaced".into(),
+                Arrival::Queued => "queued".into(),
+                Arrival::Apart => "apart".into(),
+                Arrival::Joined(opener) => opener.to_string(),
+            },
             "at": bigint(*at)?,
             "deadline": bigint(*deadline)?,
             "telegram": telegram,
@@ -182,6 +190,25 @@ pub(crate) fn encode(entry: &Entry) -> Result<(String, Vec<MailDraft>), Fault> {
             "at": bigint(*at)?,
         }),
         Entry::Delta(text) => json!({ "text": text }),
+        Entry::Turn { step, at } => {
+            let mut value = match step {
+                TurnStep::Joined { opener } => {
+                    json!({ "step": "joined", "opener": opener.to_string() })
+                }
+                TurnStep::Begun { deadline } => {
+                    json!({ "step": "begun", "deadline": bigint(*deadline)? })
+                }
+                TurnStep::Held { edit } => json!({ "step": "held", "edit": edit }),
+                TurnStep::Edited { edit, text } => {
+                    json!({ "step": "edited", "edit": edit, "text": text })
+                }
+                TurnStep::EditCancelled { edit } => {
+                    json!({ "step": "edit_cancelled", "edit": edit })
+                }
+            };
+            value["at"] = bigint(*at)?.into();
+            value
+        }
         Entry::Ended { outcome, at } => {
             let mut value = match outcome {
                 Outcome::Reply(reply) => {
@@ -451,6 +478,16 @@ pub(crate) fn decode(
         "asked" => Entry::Asked {
             text: text(&value["text"])?,
             corrects: optional(&value, "corrects", id)?,
+            arrival: match value.get("arrival") {
+                // Written before messages were collected.
+                None => Arrival::Replaced,
+                Some(arrival) => match arrival.as_str().ok_or("arrival")? {
+                    "replaced" => Arrival::Replaced,
+                    "queued" => Arrival::Queued,
+                    "apart" => Arrival::Apart,
+                    _ => Arrival::Joined(id(arrival)?),
+                },
+            },
             at: at()?,
             deadline: number(&value["deadline"])?,
             telegram: optional(&value, "telegram", signed)?,
@@ -462,6 +499,28 @@ pub(crate) fn decode(
             at: at()?,
         },
         "delta" => Entry::Delta(text(&value["text"])?),
+        "turn" => Entry::Turn {
+            step: match value["step"].as_str().ok_or("step")? {
+                "joined" => TurnStep::Joined {
+                    opener: id(&value["opener"])?,
+                },
+                "begun" => TurnStep::Begun {
+                    deadline: number(&value["deadline"])?,
+                },
+                "held" => TurnStep::Held {
+                    edit: text(&value["edit"])?,
+                },
+                "edited" => TurnStep::Edited {
+                    edit: text(&value["edit"])?,
+                    text: text(&value["text"])?,
+                },
+                "edit_cancelled" => TurnStep::EditCancelled {
+                    edit: text(&value["edit"])?,
+                },
+                _ => return Err("step of a message"),
+            },
+            at: at()?,
+        },
         "ended" => Entry::Ended {
             outcome: match value["end"].as_str().ok_or("end")? {
                 "stopped" => Outcome::Stopped,
@@ -879,10 +938,34 @@ mod tests {
             Evidence::Unreadable,
         ];
         entries.extend(proofs.map(|proof| Entry::Checked { proof, at }));
+        let opener = Uuid::random().unwrap();
+        let edit = || "edit".to_owned();
+        let steps = [
+            TurnStep::Joined { opener },
+            TurnStep::Begun { deadline: at },
+            TurnStep::Held { edit: edit() },
+            TurnStep::Edited {
+                edit: edit(),
+                text: "salary".into(),
+            },
+            TurnStep::EditCancelled { edit: edit() },
+        ];
+        entries.extend(steps.map(|step| Entry::Turn { step, at }));
+        let asked = |arrival| Entry::Asked {
+            text: "salary".into(),
+            corrects: None,
+            arrival,
+            at,
+            deadline: at,
+            telegram: None,
+        };
+        let arrivals = [Arrival::Queued, Arrival::Apart, Arrival::Joined(opener)];
+        entries.extend(arrivals.map(asked));
         entries.extend([
             Entry::Asked {
                 text: "salary\0\u{1}".into(),
                 corrects: Some(Uuid::random().unwrap()),
+                arrival: Arrival::Replaced,
                 at,
                 deadline: at,
                 telegram: Some(-5),
@@ -1000,6 +1083,7 @@ mod tests {
         let late = Entry::Asked {
             text: String::new(),
             corrects: None,
+            arrival: Arrival::Queued,
             at: 0,
             deadline: most + 1,
             telegram: None,
