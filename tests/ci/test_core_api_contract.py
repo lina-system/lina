@@ -266,7 +266,14 @@ def test_the_reads_of_the_first_screen_match_the_contract(core: Core) -> None:
     (agent,) = core.call("world", "GET", "/agents", 200)["agents"]
     assert agent["id"] == "lina" and agent["last_message_at"] > 0
 
-    # The work of the node test ended with a report.
+    # Work that ends leaves a report.
+    core.talk("work on the report")
+    idle = {"build": "0.0.1", "tools": ["demo"], "room": 1, "claims": [], "facts": {}}
+    offer = core.call("platform-node", "POST", "/poll", 200, idle)["prepare"]
+    start = {"run": offer["run"], "claim": offer["claim"], "observed": {"node": "0.0.1", "setup": offer["setup"]}}
+    core.call("platform-node", "POST", "/poll", 200, {"start": start})
+    end = {"claim": offer["claim"], "cause": "exit", "exit_code": 0, "result": "done", "head": None}
+    core.call("platform-node", "POST", "/runs/{run}/end", 204, end, run=offer["run"])
     notices = core.call("talk", "GET", "/notices", 200)
     assert notices["unread"] == len(notices["notices"]) > 0
     last = notices["notices"][-1]["id"]
