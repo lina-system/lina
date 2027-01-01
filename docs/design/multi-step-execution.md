@@ -25,7 +25,7 @@ The owner decided these three rules on 2026-12-28. The [design map](../DESIGN-MA
 | What stops after a failed sign-in, a missing permission or a missing program? | Only the steps that need the lost access wait, and the others go on. After a failed sign-in that includes every step on the same tool. The wait is never silent: [the person is asked](#asking-for-lost-access). | The rule of lina#2000: a goal linked to an owner request stops as a whole, and any other goal holds nothing. | `core/src/goals/access.rs` holds the steps. The request to the person is not confirmed. |
 | What may a part handed to another agent do? | It returns typed outputs, and a later step can start on a condition over them with no checking step between. | It only makes later steps wait, and a step that uses its result needs a checking step with a typed verdict. This was the earlier default. | **Not built.** `core/src/goals/steps.rs` still follows the earlier default. |
 
-The core checks the fields and types of what another agent returns, as it does for any step. A well-formed value is still no proof that the goal's result is right, so [completion](../decisions/0014-core-proves-completion.md) keeps its own evidence.
+The core checks the fields and types of what another agent returns, as it does for any step. A well-formed value is still no proof that the goal's result is right, so [completion](../decisions/0003-conversation-opens-goals.md) keeps its own evidence.
 
 ### Asking for lost access
 

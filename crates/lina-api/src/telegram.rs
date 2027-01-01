@@ -3,7 +3,7 @@
 //! became of each send. The conversation always has the content. A send is only the alert about it.
 //!
 //! [`queue`] hands out alerts without knowing what they say. Psyche's delivery ledger keeps what became of
-//! them (decision 0038), behind [`AlertLedger`].
+//! them (LINA 0001), behind [`AlertLedger`].
 //! [`words`] says what an alert is about without knowing whether it was sent, and stays in LINA with the
 //! routing of what the owner writes, below.
 

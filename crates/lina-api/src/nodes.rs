@@ -2,7 +2,7 @@
 //! Work that a node runs, over the routes of `contracts/openapi/platform-node.yaml` that `apps/lina-node`
 //! uses. The core keeps only the hash of a claim. Whoever shows another one is out of date.
 //!
-//! This is the part that Psyche's shared workers replace (decision 0038). An [`Assignment`] says
+//! This is the part that Psyche's shared workers replace (LINA 0001). An [`Assignment`] says
 //! who holds a run and knows no goal. What its [`JobOutcome`] means for one is in `jobs.rs`.
 
 use std::sync::MutexGuard;

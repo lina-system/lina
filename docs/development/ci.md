@@ -73,6 +73,7 @@ The two browser jobs run independently. The service imports task fixtures and th
 `Lint` runs independently of detection on every CI run. It checks the following even on a prose-only change.
 
 - Web design tokens and prototype canon, documentation viewer tests and build check, `check_agent_text.sh` and `check_arch_doc_links.py`.
+- `check_adr_refs.py`: LINA and Psyche both number their [decision records](../decisions/README.md#naming-a-record) from 1, so documents and the design map write `LINA` or `Psyche` before the number. In code it reads only "decision", "record" and "ADR" followed by a number. A named or linked LINA record must exist.
 - The pinned [design map check](../../.design-map/POLICY.md#regenerate-and-check) validates cards, release milestones, live paths, Cargo members, proof fields and the generated [summary](../DESIGN-MAP.md). Map-only changes need no product jobs.
 - [Domain boundaries](#domain-boundaries), `check_module_graph.py`, `check_role_baselines.py` ([machine baselines](../core/machines.md#baseline-per-role)), `check_core_loop_stays_deleted.sh` and `check_core_calls.py`.
 - `check_ported_notices.py`, `check_old_names.py` (including [the word `channel`](#the-word-channel)), [anti-slop rules](#anti-slop-lint-rules) and `check_changelog.py`. Edits to `CHANGELOG.md` require a workspace version change in `Cargo.toml`. Fragments must follow the [release format](../../changelog.d/README.md).

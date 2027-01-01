@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! Everything between an approval card and the receipt of its send. The delivery ledger moves to
-//! Psyche (decision 0038), and this module is where its contract joins:
+//! Psyche (LINA 0001), and this module is where its contract joins:
 //!
 //! - [`Engine::decide`] approves a card once. The attempt is in the journal before the host sends.
 //! - [`Core::apply_decided`] opens the attempt. From then on the run of the goal is unknown until

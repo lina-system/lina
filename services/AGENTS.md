@@ -4,7 +4,7 @@ Programs that run beside the core: the worker node, the Telegram bridge, the bro
 
 Read the guide of the program you change: [node](node/AGENTS.md), [browser](browser/AGENTS.md), [helper/macos](helper/macos/AGENTS.md). `services/telegram/` has no guide of its own, so its rules are below.
 
-Psyche takes over the worker node and the shared messenger and mail contract ([0038](../docs/decisions/0038-multi-server-psyche-and-shared-backend.md)). Until its part is connected here, repair this code but add no new shared backend features.
+Psyche takes over the worker node and the shared messenger and mail contract ([LINA 0001](../docs/decisions/0001-lina-is-a-product-on-psyche.md)). Until its part is connected here, repair this code but add no new shared backend features.
 
 ## Where to look
 

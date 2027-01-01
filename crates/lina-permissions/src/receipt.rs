@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
-//! The record of an outward act and its attempts (#165, decision 0015). An act whose outcome is
+//! The record of an outward act and its attempts (#165, Psyche 0004). An act whose outcome is
 //! unknown is checked at the receiver. It is never repeated to find out.
 
 use std::collections::BTreeSet;

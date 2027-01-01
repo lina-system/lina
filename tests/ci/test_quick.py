@@ -59,6 +59,7 @@ def test_quick_checks_the_merge_and_app_types():
         (".", "bash scripts/ci/check_core_loop_stays_deleted.sh"),
         (".", "python3 scripts/ci/check_core_calls.py"),
         (".", "python3 scripts/ci/check_arch_doc_links.py"),
+        (".", "python3 scripts/ci/check_adr_refs.py"),
         (".", "python3 scripts/ci/check_old_names.py"),
         (".", "python3 scripts/ci/check_anti_slop.py"),
         (".", "bash scripts/ci/check_action_pins.sh"),

@@ -36,21 +36,31 @@ Personal agents that carry conversation, experience, and work through to verifie
 
 LINA is a product built on [Psyche](https://github.com/thisisjun786/psyche), a shared base for running agents. Psyche's engines think and act. LINA's core decides who the agents are and what they may use, checks what comes back and makes it a record. When an engine stops, identity, permissions and records are still there.
 
-| Engine | What it does |
+| Module | What it does |
 | --- | --- |
-| **Icarus** | Runs agents, model calls and tools |
-| **Clotho** (was Cradle) | Hosts the spaces where agents live and work together |
-| **Lachesis** (was Pieria) | Decides how an agent judges, feels and speaks |
-| **Atropos** (was Moirai) | Remembers facts and experience, and where they came from |
-| **Mnemosyne** | Keeps and recovers what the core commits |
-| **Larnax** | Finds the right method for a job and pins its version |
-| **RIYA** (planned) | Will carry each model call to the model and account the core chose |
+| **`PIERIA · KERNEL`** | |
+| **Core Slot** | The place LINA's core fills, and the floor every core stands on |
+| **Icarus** | Runs one session: the loop, model calls and tools |
+| **Daedalus** | Runs work of several steps and holds their state and evidence |
+| **`MOIRAI · AGENT ENGINES`** | |
+| **Clotho** | Hosts the spaces where agents live and work together |
+| **Lachesis** | Decides how an agent judges, feels and speaks |
+| **Atropos** | Remembers facts and experience, where they came from, and who is who |
+| **`GAIA · FOUNDATION ENGINES`** | |
+| **Mnemosyne** | Keeps originals, Git repositories and large files, and restores them together |
+| **Themis** (was Larnax) | Holds skills, work kits and scenarios |
+| **Rhea** (was RIYA) | Carries each model call to the model and account the core chose |
+| **Theia** | Sees and operates screens, and takes in what a device captures |
+| **Phoebe** | Joins computers and places work on them |
+| **Tethys** | Carries messages in and out |
 
-In Psyche System v1.1, **Pieria** is the host layer with the core slot and Icarus, **Moirai** is the group of Clotho, Lachesis and Atropos, and **Gaia** is the group of Mnemosyne, Larnax and RIYA. Psyche's code and README still use the earlier names.
+That is one kernel, two engines and twelve modules. Parts of Psyche's code still use earlier names, and [not every module is built](https://github.com/thisisjun786/psyche#what-exists-today).
 
-Conversations, goals and apps belong to LINA. Joining several servers and running workers on them [is moving to Psyche](docs/decisions/README.md). The new core that will connect them to Psyche is being built in `crates/` and cannot serve requests yet.
+Conversations, goals and apps belong to LINA. Joining several servers and running workers on them [is moving to Psyche](docs/decisions/0001-lina-is-a-product-on-psyche.md). The new core that will connect them to Psyche is being built in `crates/` and cannot serve requests yet.
 
-Psyche's README introduces the engines and says [what exists today](https://github.com/thisisjun786/psyche#what-exists-today). Two decisions explain the design: [what each engine owns and the core commits](docs/decisions/0034-psyche-proposes-core-commits.md) and [where LINA begins](docs/decisions/0035-lina-is-built-on-psyche.md).
+Psyche's README introduces the engines and says [what exists today](https://github.com/thisisjun786/psyche#what-exists-today). Two decisions explain the design: [what each module owns](https://github.com/thisisjun786/psyche/blob/9a9537acedf8cb73c9b0be42298fa302fb427395/docs/decisions/0013-twelve-modules-three-axes-four-layers.md) (Psyche 0013) and [where LINA begins](docs/decisions/0001-lina-is-a-product-on-psyche.md) (LINA 0001).
+
+LINA is [open by default](docs/decisions/0004-personal-and-team-authority.md#the-constitution). Originals are kept as long as possible, "forget this" deletes with plain tools, and nobody adds a restriction that the owner did not ask for.
 
 ## Install
 

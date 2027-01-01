@@ -2,7 +2,9 @@
 
 > Documentation map: [Core](../README.md#core)
 
-`capture` is the core domain for what the owner's devices collect outside a conversation. This page is its source contract ([#1965](https://github.com/lina-system/lina/issues/1965)). It says which domain keeps an original, how an original is named, who may call whom, and when an original goes.
+> **Changing.** [LINA 0005](../decisions/0005-person-starts-capture.md) keeps originals as long as possible and gives their storage to Psyche: Theia brings a capture in and Mnemosyne keeps it in `psyche_capture`. LINA owns the consent, the list of what is left out and the switches. This page describes the older domain in `core/`. Its masking before storage and its rules for what follows a deletion are not extended.
+
+`capture` is the core domain for what the owner's devices collect outside a conversation. This page is its source contract ([#1965](https://github.com/lina-system/lina/issues/1965)). It says which domain keeps an original, how an original is named, who may call whom, and how long it stays.
 
 **The base is built and no device source uses it yet.** Three parts describe running code: [Registry, writers and coverage](#registry-writers-and-coverage) ([#1966](https://github.com/lina-system/lina/issues/1966)), [What exists today](#what-exists-today), and the check under [Calls between domains](#calls-between-domains). Every other rule is a requirement on code that will be written, unless it says it is built.
 
@@ -14,7 +16,7 @@
 | Listening and reading sessions | Conversations and their attachments (`talk`) |
 | Coverage and state of each source | Summaries, lines, pages, typed records and day pages (`memory`) |
 | Never-capture rules and pause | Policy, approval and the masking rules (`permissions`) |
-| The originals its sources collect, the text its extraction steps take from them (provisional, [#1972](https://github.com/lina-system/lina/issues/1972)), and the expiry of both | Cards and questions (`goals`) |
+| The originals its sources collect, and the text its extraction steps take from them (provisional, [#1972](https://github.com/lina-system/lina/issues/1972)) | Cards and questions (`goals`) |
 
 The sources are speech heard in a listening session, the text of a screen, finished typed text, the computer's sound as text, explicit imports such as "save to LINA" on the phone (photos and files are one source, text and links another), and the records of another capture tool.
 
@@ -26,9 +28,9 @@ The owner chose a new domain on 2026-12-18 (D1 in #1965).
 
 | Alternative | Why it loses |
 | --- | --- |
-| Widen `channels` and change the naming rule of [#1916](https://github.com/lina-system/lina/issues/1916) | A messenger has accounts, rooms, senders and delivery. A screen or a microphone has none of them, and needs sessions, never-capture rules and an expiry. The word `channel` would stop naming one thing. |
+| Widen `channels` and change the naming rule of [#1916](https://github.com/lina-system/lina/issues/1916) | A messenger has accounts, rooms, senders and delivery. A screen or a microphone has none of them, and needs sessions and never-capture rules. The word `channel` would stop naming one thing. |
 | Keep the originals in `memory` | `memory` would own both the source and what is refined from it. Its role is refined data only, and a withdrawal has to start with the owner of the original. |
-| Make everything a `talk` turn | A turn is something said to an agent. A screen read or overheard speech is addressed to nobody, would fill the conversation, and must expire while the conversation stays. |
+| Make everything a `talk` turn | A turn is something said to an agent. A screen read or overheard speech is addressed to nobody, and would fill the conversation. |
 
 ## Registry, writers and coverage
 
@@ -45,7 +47,7 @@ A source is one row of `capture.sources`. A new source of an existing kind needs
 | `observes` | What it observes, such as `screen`, `speech` or `typed_text` |
 | `device`, `description` | Where it runs, and what the owner should know about it |
 | `grade` | Always `external`. The store sets it, and a client cannot name one. |
-| `raw_retention_days` | How long an original stays. Null keeps it until the owner deletes it. The expiry itself belongs to [#1967](https://github.com/lina-system/lina/issues/1967). |
+| `raw_retention_days` | How long an original stays. Null keeps it until the owner deletes it, which is now the rule for every source. The import from another tool still declares 30 days, and nothing in `core/` acts on it. |
 | `never_capture` | The name of the never-capture rule set that applies. [#1969](https://github.com/lina-system/lina/issues/1969) adds the rules under that name. Until then it has no effect. |
 | `stall_after_seconds` | How long a live source may go without a good read |
 | `enabled` | The switch. A source that is off keeps nothing. |
@@ -121,7 +123,7 @@ While it is on, every ten minutes the core runs `<program> <from> <until>` with 
 - The program gets `HOME` and `PATH` and no other variable of the core.
 - Each pass asks again for the hour before the last good read, because a summary is written after the time it covers. It never asks for time before the owner last switched the source on, and it leaves out a summary that began before that. A pass that finds the source switched off, or switched while the program ran, keeps nothing. It is recorded as `blocked` with the reason `switched_off`, and the switch history shows the part that was off as `off`. When the source is on but was switched on since the last pass, the time between that pass and the switch is `not_recorded`.
 - **No screen counts twice.** Once a source that observes `screen` has read, a summary that ends after that first read is `cut`. One that was kept before LINA's read arrived leaves `capture.counted_originals`. So does an earlier version of a summary the tool changed.
-- **The import ends when LINA reads the screen.** The next pass switches the source off and no longer runs the program. The time since the pass before reads `blocked` with the reason `switched_off` if the source was on, and from then on the source reads `off`. Expiry of the screen originals does not bring it back.
+- **The import ends when LINA reads the screen.** The next pass switches the source off and no longer runs the program. The time since the pass before reads `blocked` with the reason `switched_off` if the source was on, and from then on the source reads `off`.
 - Forgetting these records in LINA does not delete that tool's own copy. The source's description says so.
 
 ## Which domain keeps an original
@@ -149,7 +151,7 @@ Only the path into LINA and the destination count. The kind of content, the numb
 | A messenger export loaded with `lina-core keep channels` | yes | not asked | `channels` |
 
 - **A changed path is a different case.** An album sent through a messenger is a `channels` original. A share sheet that sends to an agent's conversation is question 2. A messenger photo that the owner saves and then attaches in a LINA client is question 2 as well.
-- **"This" screen.** The owner's words are the `talk` original. The device collects the read, so the read is a `capture` original. The turn keeps a reference to it and no copy of its text, so expiry and forgetting reach the read.
+- **"This" screen.** The owner's words are the `talk` original. The device collects the read, so the read is a `capture` original. The turn keeps a reference to it and no copy of its text, so forgetting reaches the read.
 - **Speech addressed to an agent.** Once it is sent into a conversation as a message, it is a `talk` original, and an open listening session does not keep the same words again. Its words were heard, so they stay `external`, and by voice alone nothing lasting changes (#90).
 - **`screen_capture` parts.** The [input part](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/talk.md#owner-input) of that name is a picture the owner attaches. It is not a capture source.
 
@@ -229,54 +231,28 @@ The default applies to capture steps only. It does not change the model calls of
 
 - **Never-capture rules and pause come first.** They are checked on the device before content is requested, and again before anything is sent to the core or a model. When it is unknown whether an item may be read, its content is not requested ([#1969](https://github.com/lina-system/lina/issues/1969)). A pause covers capture sources only, provisionally, so the messenger readers go on.
 - **Typed text is finished text only (D2).** The source keeps what was entered into a field, including a draft that was never sent. It never collects single keystrokes, password fields or payment fields.
-- **Listening needs a session the owner opened.** Speaker labels sort the words of a session and never authorize one ([#1970](https://github.com/lina-system/lina/issues/1970)). The listening source is off by default, provisionally, and a legal review comes before that changes. The glasses listen only while the person has the app open, and only inside such a session ([0023](../decisions/0023-listening-starts-with-the-person.md)). Wearing them starts nothing, and closing the app stops listening at once. Inside those limits the person turns listening and meeting recording on and off, and LINA sets no further product rule in advance. A meeting transcript follows the [retention](#retention) of other captured text, and its summaries stay.
+- **Listening needs a session the owner opened.** Speaker labels sort the words of a session and never authorize one ([#1970](https://github.com/lina-system/lina/issues/1970)). The listening source is off by default, provisionally, and a legal review comes before that changes. The glasses listen only while the person has the app open, and only inside such a session ([LINA 0005](../decisions/0005-person-starts-capture.md)). Wearing them starts nothing, and closing the app stops listening at once. Inside those limits the person turns listening and meeting recording on and off, and LINA sets no further product rule in advance. A meeting transcript [stays](#retention) like other captured text.
 - **The computer's sound is its own source.** The owner approves it once at setup, and it then runs without a session. Calls stay out unless the owner changes that, and a call then needs its own session. Before it ships on by default, its cost is measured and reported to the owner (D5, [#1975](https://github.com/lina-system/lina/issues/1975)).
 - **Another capture tool** is one source, imported only until LINA reads the screen itself (D7). It is [off by default](#another-tools-screen-summaries), provisionally, because app and site exclusions, password managers and banking included, cannot be enforced on a summary that names no app. The same screen is never counted twice. Forgetting in LINA does not delete that tool's own copy, and the source's description says so ([#1966](https://github.com/lina-system/lina/issues/1966)).
 
 ## Retention
 
-The owner decided on 2026-12-18 (D3) that captured originals are deleted after 30 days and refined data stays. On 2026-12-28 the owner confirmed the 30 days for the five kinds of captured text in the first row, and that text and links imported on purpose stay until the owner deletes them.
+**Every original stays until the person deletes it.** No transcript, screen text, typed text, photo, file, link or record of another tool has an expiry date. The owner replaced the earlier 30-day rule (D3) on 2027-01-01 ([LINA 0005](../decisions/0005-person-starts-capture.md)).
 
-| What | Kept |
-| --- | --- |
-| Captured text: transcripts, screen text, typed text, sound as text, another tool's records | 30 days from the received time (the start is provisional) |
-| A captured original that a typed record points to | While the record exists. When no record points to it and its 30 days are over, the next expiry pass deletes it. |
-| Photos and files the owner sends on purpose, by import or in a conversation | Until the owner deletes them |
-| Text an extraction step takes from an original (provisional) | As long as that original |
-| Text and links the owner imports on purpose, with no conversation | Until the owner deletes them |
-| Summaries, lines, typed records and day pages | Expiry never removes them |
+How much is kept is a question of disk space only. PostgreSQL compresses large values by itself, and large files are stored apart. Old originals move to a compressed archive only when a disk is really filling up.
 
-Another tool's summaries are originals here, not refined data, because LINA did not make them. They expire with the other captured text.
-
-Among originals that expire, only one a typed record points to is kept past 30 days. A summary, a line, a day page or a turn that cites one does not.
-
-`capture` expires its own originals only. Conversations and messenger messages follow the rules of `talk` and `channels`.
-
-**Expiry and forgetting are different operations.**
-
-| | Expiry | Forgetting |
-| --- | --- | --- |
-| Starts | By age | By the owner |
-| Original | Deleted | Deleted, whatever its age and even when a record points to it |
-| Refined data | Stays | Everything built from the original goes. A record or line with another original stays on that one. |
-| Citation | Stays, marked expired, and is never offered as openable | Goes with what cited it |
-| Decisions that rest on it | Stay | Withdrawn by `permissions` |
-
-Expiry must therefore not run through the delete path of forgetting, because deleting a source row there removes the lines built on it.
-
-Forgetting still works after expiry. The reference outlives the original's content, so what was derived from it can be found. After forgetting, a marker with the source, the holder, the event id and no content remains (provisional), so a retry is recognized. An upload or extraction that arrives late for a forgotten item or time range keeps nothing ([#1973](https://github.com/lina-system/lina/issues/1973)).
+**Forgetting is practical.** When the person says "Forget this", the model finds what they mean, deletes it with plain tools and says what it deleted. Summaries, lines and records go with it when they belong to the request. No machinery follows every copy, and a restore does not delete again.
 
 ## Calls between domains
 
 | Caller | May call | For |
 | --- | --- | --- |
-| `memory` | `capture` | Reading originals to refine, search and open them. Holding an original while a typed record cites it, and releasing it. `memory` never reads a `capture` table. |
+| `memory` | `capture` | Reading originals to refine, search and open them. `memory` never reads a `capture` table. |
 | `capture` | `memory` | Starting a withdrawal of what was refined from an original |
 | `capture` | `permissions` | Policy, approval and masking, and starting the withdrawal of decisions that cite an original |
 
 No other domain call to or from `capture` is allowed.
 
-- **Holds.** `memory` takes a hold in the transaction that writes the record, and releases it in the one that removes the record's last citation of that original. Expiry skips a held original. Both lock the original's row, so a hold on one that has already expired fails and the record is not written as if it could be opened.
 - **Withdrawal.** `capture` starts it and names the originals. Each affected domain removes its own rows through its own interface, in the same transaction. `capture` deletes nothing in another schema. Bytes in the large-file store, Forge history and backups cannot be erased in that transaction. They are recorded as pending work and retried.
 - **Several domains at once.** The application layer (`core/src/application`) composes them. A turn that needs "this" screen gets the read there, so `talk` does not call `capture`. A withdrawal that also reaches rows of `talk` or `goals` is composed there too.
 - **Cards and questions.** `goals` owns them. `capture` reports its state, and the application layer opens a card through `goals` when the owner has to act.
@@ -304,11 +280,9 @@ No other domain call to or from `capture` is allowed.
 ## Undecided
 
 - **Where masking runs.** This page masks once, before recording, as a provisional default ([#2035](https://github.com/lina-system/lina/issues/2035)). What it covers is decided.
-- **How forgetting by app or site reaches what was derived from an expired original.** The reference that outlives the content keeps neither name. [#1973](https://github.com/lina-system/lina/issues/1973) has to settle this before a device source ships.
 - **Which steps run locally and which use the gateway** ([#1971](https://github.com/lina-system/lina/issues/1971)). The table above is the working default.
 - **Whether another tool's summaries may be imported by default**, although app and site exclusions cannot be enforced on them. The import is off until the owner turns it on.
 - **Who owns extracted text, and what remains after forgetting.** `capture` owns the text, it goes with its original, and a marker without content remains.
 - **Whether a pause also stops the messenger readers.** It does not.
 - **Which outside steps may be on by default**, and under which retention terms ([#1971](https://github.com/lina-system/lina/issues/1971)). They are off until then, the transcription fallback of D6 included.
-- **Whether the 30 days start when an original is received or when it was observed.** The table counts from the received time, so a late upload stays longer.
 - **Whether typed text and imports are always `external`.** This page grades them so.

@@ -24,7 +24,7 @@ One agent remains accountable for work it accepts, including registered routines
 
 Each agent has a voice, tastes, and a relationship with the user. An agent has a life of its own, with experiences and interests that carry on, and the time it shares with the user is an important part of that life. Its work still centres on helping the user. An agent can pick up a shared joke or disagree with the user. A conversation matters even when it creates no work.
 
-An agent can talk with the user while it carries several goals, each in its own session. Each session keeps its own work and context, and none waits for another. They are still one agent. It recalls what matters from its other sessions and knows of important changes there, within what it may use. Work [stays the same when the world is off](decisions/0007-world-and-work-independent.md). A [separate decision](decisions/0034-psyche-proposes-core-commits.md#psyche-system-v11) sets what the world and memory each own.
+An agent can talk with the user while it carries several goals, each in its own session. Each session keeps its own work and context, and none waits for another. They are still one agent. It recalls what matters from its other sessions and knows of important changes there, within what it may use. Work [stays the same when the world is off](decisions/0002-lasting-agents-led-by-one.md). A [separate decision](https://github.com/thisisjun786/psyche/blob/9a9537acedf8cb73c9b0be42298fa302fb427395/docs/decisions/0012-pieria-moirai-cradle-and-mnemosyne-boundaries.md) sets what the world and memory each own.
 
 Experience shapes what an agent notices first. Someone who often reads contracts checks which version the parties signed. Once both versions of a song have clearance, that same agent can say whether the ending sounds better as a solo or a chorus.
 
@@ -68,7 +68,7 @@ Every handoff record includes the following items. The user should never have to
 
 A goal session reaches the user through [cards](design/cards.md), reports, and notifications. Consultations and handoffs between agents appear in the goal's details when the user asks to see them.
 
-For consultations, conversation changes, handoffs, and worker runs, share only what the recipient needs and may see. A summary of a private conversation stays private. A worker is a persona-free execution role that a goal opens for a task, receiving only the material and completion criteria for that run. The rule that conversations cannot dispatch workers follows the [decision on conversations, goals, and tasks](decisions/0010-conversation-goal-task.md). An observer who spots a delay gains no authority to approve the result or change the original.
+For consultations, conversation changes, handoffs, and worker runs, share only what the recipient needs and may see. A summary of a private conversation stays private. A worker is a persona-free execution role that a goal opens for a task, receiving only the material and completion criteria for that run. The rule that conversations cannot dispatch workers follows the [decision on conversations, goals, and tasks](decisions/0003-conversation-opens-goals.md). An observer who spots a delay gains no authority to approve the result or change the original.
 
 ## Resolve the source of disagreement
 

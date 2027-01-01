@@ -21,9 +21,10 @@ details on cards instead of adding long specifications.
    alone cannot prove a working server, node or Telegram bridge.
 
 Automatic masking of content is off until the owner names a rule for it
-([0037](../docs/decisions/0037-protect-actions-not-tools.md)). A criterion that adds a block, a mask or an approval, or
+([LINA 0004](../docs/decisions/0004-personal-and-team-authority.md#the-constitution)). A criterion that adds a block, a mask or an approval, or
 switches one on again, needs [paired tests](../docs/development/delivery.md#blocks-masks-and-approvals):
-the harm it must stop and the normal use it must let through. Stopping normal use is a P1 defect.
+the harm it must stop and the normal use it must let through. Stopping normal use is a P1 defect. A criterion adds no
+constraint on security, ethics, terms of use, expiry or cascading deletion that the owner did not ask for.
 
 ## Updating a card
 
@@ -35,7 +36,12 @@ Every card names one of the `milestones` in the map, each tied to the open GitHu
 the same title. Choose the one in which the last `done_when` criterion can pass. Single issues
 on the card may belong to an earlier or later one.
 
-Close the issue with `Closes #<n>` in the pull request. Keep the card. Set `verified` only
+A card's `adrs` are LINA record numbers. In text, write `LINA 0004` or `Psyche 0004`.
+
+Close the issue with `Closes #<n>` in the pull request. Keep the card. The one exception is a card whose owner changes:
+when Psyche takes the work over, or two cards merge, remove it in the same change that records where it went in
+[decisions](decisions.json), and move its remaining LINA criteria, questions and issues to the card that keeps them.
+Open LINA issues about a moved part stay open until Psyche's part is connected or an issue there replaces them. Set `verified` only
 when `proof` names the tested `commit`, the date in `checked_at` and passing results in `evidence`.
 Until then, describe the remaining work in `current_gap`.
 

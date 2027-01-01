@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
-//! The owner's approval of one exact act (decision 0013).
+//! The owner's approval of one exact act (LINA 0004, Psyche 0002).
 
 use crate::act::OutwardAct;
 

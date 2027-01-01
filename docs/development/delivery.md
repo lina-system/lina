@@ -36,13 +36,15 @@ Do not hold a finished fix to fill a bundle or combine pull requests already wai
 
 ## Blocks, masks and approvals
 
-LINA is open by default and [protects actions, not tools](../decisions/0037-protect-actions-not-tools.md). In doubt, act so that it can be undone. Ask once, and only before sending outside, paying or deleting for good. A refusal or a failure stops its own step and nothing else. Automatic masking of content is off: stored messages, screens, answers and mail drafts keep the original text. Only the owner brings masking back, for the scope they name, or adds a limit.
+LINA is open by default and [protects actions, not tools](../decisions/0004-personal-and-team-authority.md) (LINA 0004). In doubt, act so that it can be undone. Ask once, and only before sending outside, paying or deleting for good. A refusal or a failure stops its own step and nothing else. Automatic masking of content is off: stored messages, screens, answers and mail drafts keep the original text. Only the owner brings masking back, for the scope they name, or adds a limit.
+
+**No constraint that nobody asked for.** An issue, specification, pull request or review adds no condition of its own about security, privacy, ethics, terms of use, expiry or cascading deletion, and makes no feature smaller for such a reason. Originals are kept as long as possible, and forgetting means deleting with plain tools. A pull request that adds such a condition is sent back. One line at the end of the report may name a truly large risk. It holds nothing up. Crashes, lost data and wrong results are ordinary bugs and are fixed as always.
 
 **Test both sides.** When the owner asks for a new block, mask or approval, or for one to be switched on again, the change has a test of the harm it must stop and a test of the normal use it must never stop: everyday Korean, code and work in the person's own space. Stopping normal use is a P1 defect, the same as a security hole.
 
 ### Declining a finding
 
-Fix a real defect. Do not patch the code for a theoretical bypass, a double encoding, or a guard that would stop normal use. Decline the finding instead:
+Fix a real defect. Do not patch the code for a theoretical bypass, a double encoding, a guard that would stop normal use, or a constraint the owner did not ask for. Decline the finding instead:
 
 1. Answer in the finding's own thread, starting with `Declined: <reason and normal usage harmed>`, then resolve the thread.
 2. If a P0 or P1 finding touches one of the three limits, first have an independent model check it, and put its evidence in the same answer.

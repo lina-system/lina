@@ -29,7 +29,7 @@ agents/
 
 ## Base texts
 
-- `prompts/base/` holds `how-lina-works.md`, `talking-to-the-person.md` and `cards-and-questions.md`. They come before a persona and take precedence over conflicting playbooks, work kits, skills, scenarios or plugins. [Larnax](../docs/README.md#library) owns reusable methods.
+- `prompts/base/` holds `how-lina-works.md`, `talking-to-the-person.md` and `cards-and-questions.md`. They come before a persona and take precedence over conflicting playbooks, work kits, skills, scenarios or plugins. [Themis](../docs/README.md#library) owns reusable methods.
 - They are separate files because a goal session leaves out some rules of one of them (`core/src/application/sessions/prompt.rs`).
 - `product/texts/every-agent.md` is the same three texts in that order. `{{shared}}` stands where Psyche puts [the rules every product shares](https://github.com/thisisjun786/psyche/blob/f20d8625fff3bbd0b4aafc1063ed62bb7ec46d47/crates/behavior/shared.md). `lina-core up` leaves them out for now. After the text it lists the tools connected to the conversation and the ones the text names that are missing. Make every change in both places. The test below fails when they differ.
 - The texts rely on no screen, because `0.0.1` reaches the person only through Telegram and the terminal ([decision](../.design-map/decisions.json)). A card is one item in whatever form the person sees it.

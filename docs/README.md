@@ -1,6 +1,6 @@
 # LINA documentation map
 
-The manifesto sets the purpose, and only the owner approves a change to it. Agent roles describe how several agents work together and who answers for a result. They follow the regular review process. The [decision records](decisions/README.md) hold the lasting boundaries, and each module's documents hold its rules.
+The manifesto sets the purpose, and only the owner approves a change to it. Agent roles describe how several agents work together and who answers for a result. They follow the regular review process. The [decision records](decisions/README.md) hold the lasting boundaries, among them [five rules against over-engineering](decisions/0004-personal-and-team-authority.md#the-constitution), and each module's documents hold its rules.
 
 | Question | English | 한국어 |
 | --- | --- | --- |
@@ -16,16 +16,16 @@ If an example conflicts with the manifesto or a decision record, follow the mani
 | Meet the engines behind the agents | [Psyche System](../README.md#psyche-system) · [What exists today](https://github.com/thisisjun786/psyche#what-exists-today) |
 | Find the responsible module | [Product modules](#product-modules) · [Module names](development/modules.md) · [Shared contracts](#shared-contracts) |
 | Follow a request | [Agents](#agents) · [Agent runtime](#agent-runtime-icarus) · [Verification](#from-request-to-verification) |
-| Trace a memory or simulated event | [Cognition](#cognition-engine-moirai) · [World simulation](#world-engine-cradle) · [Access](#authority-and-recovery) |
+| Trace a memory or simulated event | [Cognition](#cognition-engine-atropos) · [World simulation](#world-engine-clotho) · [Access](#authority-and-recovery) |
 | Identify a program or store | [Apps](#apps) · [Services](#services) · [Storage](#storage-mnemosyne) |
 | Give an agent a specific assignment | [Assignment examples](design/agent-roles-guide.md) ([한국어](design/agent-roles-guide.ko.md)) |
-| Add a reusable method to Larnax | [Larnax guide][guide] ([한국어][guide-ko]) |
-| Design a screen or workflow | [Design guide](../DESIGN.md) · [UX laws](design/ux-laws.md) · [Design](design/README.md) · [Apps](#apps) · [Larnax](#library) |
+| Add a reusable method to Themis | [Themis guide][guide] ([한국어][guide-ko]) |
+| Design a screen or workflow | [Design guide](../DESIGN.md) · [UX laws](design/ux-laws.md) · [Design](design/README.md) · [Apps](#apps) · [Themis](#library) |
 | Submit or operate a change | [Development](development/README.md) · [Server operations](operations/README.md) · [Releases](releases/README.md) |
 
 ## Product modules
 
-The [module map](development/modules.md) distinguishes LINA source from shared code in Psyche. Links to Psyche point to the revision that holds the moved code and documentation. The headings below keep the earlier engine names. [Psyche System v1.1](decisions/0034-psyche-proposes-core-commits.md#psyche-system-v11) calls the cognition engine Atropos and the world engine Clotho.
+The [module map](development/modules.md) distinguishes LINA source from shared code in Psyche. Links to Psyche point to the revision that holds the moved code and documentation. Psyche is `PIERIA · KERNEL`, `MOIRAI · AGENT ENGINES` and `GAIA · FOUNDATION ENGINES`: one kernel, two engines and twelve modules ([LINA 0001](decisions/0001-lina-is-a-product-on-psyche.md)). The linked revision still uses earlier names, such as Moirai for Atropos, Cradle for Clotho and Larnax for Themis.
 
 - **Primary:** [Core server](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/README.md)
 - [Module names](development/modules.md) · [Module boundaries](#shared-contracts) · [API index](api/README.md)
@@ -44,12 +44,12 @@ The [module map](development/modules.md) distinguishes LINA source from shared c
 - **Primary:** [Execution protocol](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md) · [Model selection](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/model-uses.md) · [Runtime workspace in Psyche](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/agent-runtime/README.md)
 - [Subagents](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md#subagents) · [Process isolation](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md#process-isolation-and-lina-entry) · [Test gateway](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/mock.md)
 
-### Cognition engine (Moirai)
+### Cognition engine (Atropos)
 
 - **Primary:** [Cognition engine in Psyche](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/cognition-engine/README.md) · [Memory and Brain](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/pages.md) · [Information feed](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/feed.md) · [Learning](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/learn.md) · [Ontology](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/ontology.md)
 - [Briefings](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/pages.md#frozen-session-briefing) · [Source records](core/channels.md)
 
-### World engine (Cradle)
+### World engine (Clotho)
 
 - **Primary:** [Identity and world simulation](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/world.md)
 - [World API](../contracts/openapi/world.yaml) · [Memory](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/pages.md)
@@ -76,10 +76,10 @@ The [module map](development/modules.md) distinguishes LINA source from shared c
 
 ### Library
 
-Psyche maintains Larnax, the library of reusable methods.
+Psyche maintains Themis (earlier Larnax), the library of reusable methods.
 
 - **Primary:** [Built-in assets](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/README.md) · [External connectors](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/mcp.md)
-- [Larnax guide][guide] · [라르낙스 작성 기준][guide-ko] · [Scenarios](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/README.md#scenario-review) · [Routing](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/talk.md#two-axis-request-routing-and-kind-labels)
+- [Themis guide][guide] · [테미스 작성 기준][guide-ko] · [Scenarios](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/README.md#scenario-review) · [Routing](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/talk.md#two-axis-request-routing-and-kind-labels)
 
 [guide]: https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/LIBRARY-GUIDE.md
 [guide-ko]: https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/toolbox/LIBRARY-GUIDE.ko.md

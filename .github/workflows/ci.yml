@@ -113,6 +113,9 @@ jobs:
       - name: Documentation map and detailed docs stay linked
         run: python3 scripts/ci/check_arch_doc_links.py
 
+      - name: Decision records are named with their owner and exist
+        run: python3 scripts/ci/check_adr_refs.py
+
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.5"
