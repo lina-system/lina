@@ -94,19 +94,18 @@ impl ApprovedSend {
         // Mail servers fold long headers, change line ends and add a last one.
         let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
         let lines = |text: &str| text.replace("\r\n", "\n").trim_end_matches('\n').to_owned();
-        // Without parameters, which a provider adds or leaves out.
-        let kind = |mime: &str| {
-            let kind = mime.split(';').next().unwrap_or_default();
-            kind.trim().to_ascii_lowercase()
-        };
-        let files = |files: &[MailFile]| {
-            let mut files: Vec<_> = files
-                .iter()
-                .map(|file| (file.name.clone(), kind(&file.mime), file.digest()))
+        fn files(files: &[MailFile]) -> Vec<(&str, String, &[u8])> {
+            let kind = |file: &MailFile| {
+                // Without parameters, which a provider adds or leaves out.
+                let mime = file.mime.split(';').next().unwrap_or_default();
+                mime.trim().to_ascii_lowercase()
+            };
+            let mut files: Vec<_> = (files.iter())
+                .map(|file| (file.name.as_str(), kind(file), &file.bytes[..]))
                 .collect();
             files.sort();
             files
-        };
+        }
         let same = record.recipients == self.act.recipients
             && words(&record.subject) == words(&self.subject)
             && lines(&record.body) == lines(&self.body)

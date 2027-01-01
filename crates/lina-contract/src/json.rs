@@ -77,29 +77,19 @@ impl From<&str> for Json {
         Self::Text(text.to_owned())
     }
 }
-impl From<String> for Json {
-    fn from(text: String) -> Self {
-        Self::Text(text)
-    }
+macro_rules! from {
+    ($($kind:ty => $variant:ident),+) => {$(
+        impl From<$kind> for Json {
+            fn from(value: $kind) -> Self {
+                Self::$variant(value)
+            }
+        }
+    )+};
 }
-impl From<bool> for Json {
-    fn from(value: bool) -> Self {
-        Self::Bool(value)
-    }
-}
-impl From<i64> for Json {
-    fn from(value: i64) -> Self {
-        Self::Int(value)
-    }
-}
+from!(String => Text, bool => Bool, i64 => Int, Vec<Json> => List);
 impl From<usize> for Json {
     fn from(value: usize) -> Self {
         Self::Int(value as i64)
-    }
-}
-impl From<Vec<Json>> for Json {
-    fn from(items: Vec<Json>) -> Self {
-        Self::List(items)
     }
 }
 impl<T: Into<Json>> From<Option<T>> for Json {
@@ -120,19 +110,14 @@ impl fmt::Display for Json {
             Self::List(items) => {
                 f.write_char('[')?;
                 for (i, item) in items.iter().enumerate() {
-                    if i > 0 {
-                        f.write_char(',')?;
-                    }
-                    write!(f, "{item}")?;
+                    write!(f, "{}{item}", if i > 0 { "," } else { "" })?;
                 }
                 f.write_char(']')
             }
             Self::Object(fields) => {
                 f.write_char('{')?;
                 for (i, (name, value)) in fields.iter().enumerate() {
-                    if i > 0 {
-                        f.write_char(',')?;
-                    }
+                    f.write_str(if i > 0 { "," } else { "" })?;
                     quote(f, name)?;
                     write!(f, ":{value}")?;
                 }
@@ -144,15 +129,25 @@ impl fmt::Display for Json {
 
 fn quote(f: &mut fmt::Formatter<'_>, text: &str) -> fmt::Result {
     f.write_char('"')?;
-    for c in text.chars() {
-        match c {
-            '"' => f.write_str("\\\"")?,
-            '\\' => f.write_str("\\\\")?,
-            c if c < ' ' => write!(f, "\\u{:04x}", c as u32)?,
-            c => f.write_char(c)?,
+    let mut rest = text;
+    while let Some((at, byte)) = special(rest) {
+        f.write_str(&rest[..at])?;
+        match byte {
+            b'"' => f.write_str("\\\"")?,
+            b'\\' => f.write_str("\\\\")?,
+            _ => write!(f, "\\u{byte:04x}")?,
         }
+        rest = &rest[at + 1..];
     }
+    f.write_str(rest)?;
     f.write_char('"')
+}
+
+/// The first byte that does not stand for itself in a string. All of them are ASCII, so the text
+/// can be cut on both sides of it.
+fn special(text: &str) -> Option<(usize, u8)> {
+    let mut bytes = text.bytes().enumerate();
+    bytes.find(|(_, byte)| matches!(byte, b'"' | b'\\' | 0..b' '))
 }
 
 struct Parser<'a> {
@@ -199,14 +194,14 @@ impl Parser<'_> {
                     parser.space();
                     parser.take(":")?;
                     let value = parser.value(depth.checked_sub(1)?)?;
-                    // Two readers could each pick another one of a repeated field.
-                    if fields.iter().any(|(other, _)| *other == name) {
-                        return None;
-                    }
                     fields.push((name, value));
                     Some(())
                 })?;
-                Some(Json::Object(fields))
+                // Two readers could each pick another one of a repeated field.
+                let mut names: Vec<_> = fields.iter().map(|(name, _)| name).collect();
+                names.sort_unstable();
+                let repeated = names.windows(2).any(|pair| pair[0] == pair[1]);
+                (!repeated).then_some(Json::Object(fields))
             }
             _ => self.number(),
         }
@@ -242,7 +237,12 @@ impl Parser<'_> {
         let number = &rest[..end];
         let digits = number.strip_prefix('-').unwrap_or(number);
         let whole = digits.bytes().take_while(u8::is_ascii_digit).count();
-        if whole == 0 || (whole > 1 && digits.starts_with('0')) || digits.ends_with('.') {
+        // Rust also reads `1.` and `1.e5`.
+        let fraction = digits[whole..].strip_prefix('.');
+        if whole == 0
+            || (whole > 1 && digits.starts_with('0'))
+            || fraction.is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_digit()))
+        {
             return None;
         }
         self.at += end;
@@ -260,11 +260,13 @@ impl Parser<'_> {
         self.take("\"")?;
         let mut out = String::new();
         loop {
-            let c = self.text[self.at..].chars().next()?;
-            self.at += c.len_utf8();
-            match c {
-                '"' => return Some(out),
-                '\\' => {
+            let rest = &self.text[self.at..];
+            let (at, byte) = special(rest)?;
+            out.push_str(&rest[..at]);
+            self.at += at + 1;
+            match byte {
+                b'"' => return Some(out),
+                b'\\' => {
                     let escape = self.peek()?;
                     self.at += 1;
                     out.push(match escape {
@@ -280,8 +282,7 @@ impl Parser<'_> {
                         _ => return None,
                     });
                 }
-                c if c < ' ' => return None,
-                c => out.push(c),
+                _ => return None,
             }
         }
     }

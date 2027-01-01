@@ -31,19 +31,18 @@ impl Uuid {
     }
 
     pub fn parse(text: &str) -> Option<Self> {
-        let hyphens = [8, 13, 18, 23];
-        let valid = text.len() == 36
-            && text.bytes().enumerate().all(|(i, byte)| {
-                if hyphens.contains(&i) {
-                    byte == b'-'
-                } else {
-                    byte.is_ascii_hexdigit()
-                }
-            });
-        valid
-            .then(|| u128::from_str_radix(&text.replace('-', ""), 16).ok())
-            .flatten()
-            .map(Self)
+        if text.len() != 36 {
+            return None;
+        }
+        let mut bits = 0;
+        for (i, byte) in text.bytes().enumerate() {
+            match i {
+                8 | 13 | 18 | 23 if byte == b'-' => {}
+                8 | 13 | 18 | 23 => return None,
+                _ => bits = bits << 4 | u128::from((byte as char).to_digit(16)?),
+            }
+        }
+        Some(Self(bits))
     }
 
     /// In network order, as a claim is hashed.
@@ -58,28 +57,23 @@ impl Uuid {
 
     /// The reverse of [`Uuid::simple`].
     pub fn from_simple(text: &str) -> Option<Self> {
-        let valid = text.len() == 32
-            && text
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
-        valid
-            .then(|| u128::from_str_radix(text, 16).ok())
-            .flatten()
-            .map(Self)
+        let id = Self(u128::from_str_radix(text, 16).ok()?);
+        // A sign, a capital or a missing zero would give one id a second name.
+        (id.simple() == text).then_some(id)
     }
 }
 
 impl fmt::Display for Uuid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let hex = self.simple();
+        let part = |from: u32, digits: u32| self.0 >> from & ((1 << (digits * 4)) - 1);
         write!(
             f,
-            "{}-{}-{}-{}-{}",
-            &hex[..8],
-            &hex[8..12],
-            &hex[12..16],
-            &hex[16..20],
-            &hex[20..]
+            "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+            part(96, 8),
+            part(80, 4),
+            part(64, 4),
+            part(48, 4),
+            part(0, 12)
         )
     }
 }
