@@ -6,7 +6,7 @@ use std::thread;
 use lina_api::backend::*;
 use lina_psyche_bridge::{Database, JournalStore};
 
-use crate::common::{Script, eventually, fault};
+use crate::common::{RECEIPTS, Script, eventually, fault, withdraw_after_receipt};
 use crate::journal::{asked, host, key};
 use crate::support::{Cut, Sql, TestDb};
 
@@ -246,4 +246,58 @@ fn a_reply_leaves_no_name_of_an_agent_or_a_tool_behind() {
     database.withdraw_request(request).unwrap();
     assert_eq!(rows_with(&test.owner(), "salary"), Vec::<String>::new());
     assert_eq!(store.open().unwrap()[0].entry, end.redacted());
+}
+
+#[test]
+fn a_blank_receipt_still_proves_nothing_once_its_request_is_withdrawn() {
+    for case in RECEIPTS {
+        let (test, script) = (TestDb::new(), Script::default());
+        let database = test.open();
+        let start = || host(JournalStore::new(database.clone()), &script);
+        withdraw_after_receipt(case, &script, start, |request| {
+            database.withdraw_request(request).unwrap()
+        });
+        assert_eq!(rows_with(&test.owner(), "1@mail"), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn a_receipt_reads_back_as_it_was_or_as_the_withdrawal_left_it() {
+    let test = TestDb::new();
+    let database = test.open();
+    let mut store = JournalStore::new(database.clone());
+    store.open().unwrap();
+    let (early, late) = (Uuid::random().unwrap(), Uuid::random().unwrap());
+    // The last one is a receipt like any other, although it looks withdrawn.
+    let receipts = ["", " \n", "<1@mail>", WITHDRAWN];
+    let sent = |receipt: &str| Entry::Sent {
+        result: SendResult::Accepted(receipt.into()),
+        at: 1,
+    };
+    let append = |store: &mut JournalStore, request| {
+        for receipt in receipts {
+            let card = Uuid::random().unwrap();
+            let appended = store.append(key(card, 0), request, &sent(receipt));
+            assert_eq!(appended, Ok(Appended::New));
+        }
+    };
+    let read = |store: &mut JournalStore| -> Vec<_> {
+        let entries = store.open().unwrap().into_iter();
+        entries
+            .map(|logged| (logged.entry, logged.withdrawn))
+            .collect()
+    };
+    append(&mut store, early);
+    assert_eq!(read(&mut store), receipts.map(|text| (sent(text), false)));
+
+    database.withdraw_request(early).unwrap();
+    database.withdraw_request(late).unwrap();
+    append(&mut store, late);
+    let left = [
+        (sent(""), false),
+        (sent(" \n"), false),
+        (sent(WITHDRAWN), true),
+        (sent(WITHDRAWN), false),
+    ];
+    assert_eq!(read(&mut store), [left.clone(), left].concat());
 }

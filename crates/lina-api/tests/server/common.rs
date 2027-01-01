@@ -595,3 +595,40 @@ pub fn eventually(wanted: impl Fn() -> bool) {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+
+/// A receipt, whether the owner marks the goal as done, and the state of the goal before and after
+/// the withdrawal of its request. A withdrawal stops a goal that is still open.
+pub type ReceiptCase = (&'static str, bool, [&'static str; 2]);
+
+pub const RECEIPTS: [ReceiptCase; 4] = [
+    ("", false, ["waiting", "stopped"]),
+    ("", true, ["done", "done"]),
+    (" \n", false, ["waiting", "stopped"]),
+    ("<1@mail>", false, ["done", "done"]),
+];
+
+/// Sends with the receipt, withdraws the request and starts the core again on the same journal.
+pub fn withdraw_after_receipt(
+    (receipt, marked, [before, after]): ReceiptCase,
+    script: &Script,
+    start: impl Fn() -> Host,
+    withdraw: impl FnOnce(Uuid),
+) {
+    script.with(|state| state.send_results = [Ok(receipt.into())].into());
+    let host = start();
+    let (request, _) = host.say("send the salary");
+    host.answer(&host.open_cards()[0], "approve");
+    if marked {
+        let goals = host.client.items("kind=goal").unwrap().body;
+        let goal = goals.get("items").unwrap().list()[0].text_at(&["id"]);
+        let path = format!("/api/lina/goals/items/{}/done", goal.unwrap());
+        assert_eq!(host.client.call("POST", &path, None).unwrap().status, 200);
+    }
+    assert_eq!(host.goal().0, before, "{receipt:?}");
+    drop(host);
+    assert_eq!(start().goal().0, before, "{receipt:?} after a restart");
+    withdraw(request);
+    for _ in 0..2 {
+        assert_eq!(start().goal().0, after, "{receipt:?} withdrawn");
+    }
+}

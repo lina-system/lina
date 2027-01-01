@@ -226,3 +226,12 @@ fn a_running_core_stops_looking_for_a_send_once_its_request_is_withdrawn() {
     assert_eq!(host.history().last(), history.last());
     script.with(|state| assert_eq!((state.finds, state.sends.len()), (0, 1)));
 }
+
+#[test]
+fn a_blank_receipt_still_proves_nothing_once_its_request_is_withdrawn() {
+    for case in RECEIPTS {
+        let (store, script) = (MemoryStore::default(), Script::default());
+        let start = || Host::start(&store, &script);
+        withdraw_after_receipt(case, &script, start, |request| store.withdraw(request));
+    }
+}
