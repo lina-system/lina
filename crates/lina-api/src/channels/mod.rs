@@ -3,7 +3,7 @@
 //! batch, under one lock, so an exclusion holds for whatever comes after its answer.
 //!
 //! [`collect`] and [`ingest`] bring messages in and keep the exclusions. Psyche's messenger
-//! contract replaces them (decision 0038). [`search`] is how LINA reads the messages, and it
+//! contract replaces them (LINA 0001). [`search`] is how LINA reads the messages, and it
 //! stays. Neither side calls the other.
 
 use std::sync::{Mutex, MutexGuard};

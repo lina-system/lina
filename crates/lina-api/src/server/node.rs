@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
-//! The routes of a worker node. Psyche's workers replace them (decision 0038), so nothing
+//! The routes of a worker node. Psyche's workers replace them (LINA 0001), so nothing
 //! else in the server uses this file.
 
 use std::io::BufReader;

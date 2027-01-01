@@ -2,7 +2,7 @@
 
 > Documentation map: [Services](../README.md#services)
 
-> **Changing.** [Decision 0038](../decisions/0038-multi-server-psyche-and-shared-backend.md) moves worker nodes to Psyche and lets any device the person names as a worker take work. The user computer rules below describe the current code until that part is connected.
+> **Changing.** [LINA 0001](../decisions/0001-lina-is-a-product-on-psyche.md) moves worker nodes to Phoebe in Psyche and lets any device the person names as a worker take work. The user computer rules below describe the current code until that part is connected.
 
 A person who runs LINA may own one laptop or a rack of machines. LINA gives every machine one or more of five **roles**. A role says what the machine is for. **Live capacity** says how much more work the machine can take right now, and its node measures it on every poll. A **baseline** says what must be installed, what must not be there, and how to check both. LINA keeps each machine at its baseline. The person does not check machines by hand, and no agent has to remember why a program is there.
 

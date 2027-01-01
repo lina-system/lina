@@ -3,7 +3,7 @@
 //! source for every route and field here.
 //!
 //! This file has the listener, who gets in and which file answers. [`app`] has the routes of
-//! LINA's clients. [`node`] and [`telegram`] have those that Psyche replaces (decision 0038):
+//! LINA's clients. [`node`] and [`telegram`] have those that Psyche replaces (LINA 0001):
 //! each leaves with its file, its `mod` line and its arm in [`route`].
 
 use std::collections::HashMap;

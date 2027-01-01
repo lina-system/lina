@@ -1,8 +1,8 @@
 # LINA development guide
 
 LINA owns goals, conversations and the nine agents, the record of the day and to-dos, the vault, apps and their API, the macOS helper, LINA Remote, teams and its settings history.
-[Psyche](https://github.com/thisisjun786/psyche) is a multi-server agent system. It owns the host layer (Pieria: core slot and Icarus runtime), the agent engines Clotho, Lachesis and Atropos (Moirai), the foundation engines Mnemosyne, Larnax and RIYA (Gaia) ([0034](docs/decisions/0034-psyche-proposes-core-commits.md#psyche-system-v11)), masking, shared agent instructions, tool library and mock gateway,
-and the worker nodes, device list, RIYA model proxy, schedule clock, messenger and mail contract with its delivery ledger, and remote approval path ([0038](docs/decisions/0038-multi-server-psyche-and-shared-backend.md)).
+[Psyche](https://github.com/thisisjun786/psyche) is one kernel, two engines and twelve modules ([LINA 0001](docs/decisions/0001-lina-is-a-product-on-psyche.md)): `PIERIA · KERNEL` (Core Slot, Icarus, Daedalus), `MOIRAI · AGENT ENGINES` (Clotho, Lachesis, Atropos)
+and `GAIA · FOUNDATION ENGINES` (Mnemosyne, Themis, Rhea, Theia, Phoebe, Tethys). It owns the shared backend: stores of originals, directory, Git server, large files, workers, model gateway, clock, messenger and mail contract with its delivery ledger, and remote approvals.
 LINA's existing copy in `core/`, `services/`, `crates/`, `apps/lina-node` and `apps/lina-telegram` stays until a pull request connects Psyche's part and removes it. Add no new shared backend features to it.
 
 The replacement Rust workspace builds in `crates/`. `lina-core up` runs one conversation on Psyche's runtime.
@@ -79,9 +79,9 @@ The [module map](docs/development/modules.md) links each moved component to its 
 - **Before you call it a bug,** verify the claim and its intent (`git log -p -S "<symbol>"`).
   Isolation between agent scopes and domains is often the design, an absence can be load-bearing,
   and a fix must name the line where the bug manifests.
-- **Open first:** [protect actions, not tools](docs/decisions/0037-protect-actions-not-tools.md). In doubt, act so that it can
-  be undone. Only sending outside, paying and deleting for good ask, once. A refusal or failure stops its own step
-  only. Automatic masking of content is off. Only the owner brings it back or adds a limit.
+- **Open first** ([LINA 0004](docs/decisions/0004-personal-and-team-authority.md#the-constitution)): only sending outside, paying and deleting for good ask, once. A refusal or failure stops its own step
+  only. Automatic masking is off. Keep originals as long as possible, and delete with plain tools, without cascades or expiry. Never add a constraint about
+  security, ethics, terms or expiry that the owner did not ask for: send such a change back, and answer such a finding with `Declined: <reason>`.
 - **Paired tests:** a new block, mask or approval needs a test of the harm it stops and a test of the normal use it must
   let through (everyday Korean, code, the person's own space). Over-blocking is a P1 defect, like a security hole.
 - **Tests:** add one or two invariant tests per fix, proven red on the base. Assert observable
@@ -91,6 +91,7 @@ The [module map](docs/development/modules.md) links each moved component to its 
 - **Security:** `SECURITY.md` defines scope. Report in-scope vulnerabilities privately via GitHub
   Security Advisories, never in public issues, PRs, commits, or comments. Public hardening must
   name the boundary that fails with a repro on `main`.
+- **Records:** write `LINA 0004` or `Psyche 0004`, never a number alone (`scripts/ci/check_adr_refs.py`).
 - **Manifesto:** follow `docs/MANIFESTO.md` and the [decision records](docs/decisions/README.md), and track gaps
   as issues. Only the owner approves the manifesto's exact text. A designated delegate may
   [record that decision](docs/development/ci.md#protected-document-review) and handle the PR, even
@@ -138,7 +139,6 @@ bash scripts/ci/check_agent_text.sh
 
 - The root, `crates/` and `apps/native/` have separate Cargo lockfiles. Only the native workspace has its own toolchain.
 - Run browser host tests in `services/browser/` with sandboxed Chromium.
-- Skills for work on this repository are in `.agents/skills/`.
 
 ## Code Review Rules
 
@@ -147,4 +147,4 @@ bash scripts/ci/check_agent_text.sh
 - Behaviour changed outside the linked issues (formatting and renames there: P2).
 - A test disabled, skipped, or weakened.
 - A new block, mask or approval without [paired tests](docs/development/delivery.md#blocks-masks-and-approvals), or one that stops normal use.
-- Ask for a stricter guard only with a realistic case that breaks one of the three limits, never for a theoretical bypass or double encoding.
+- Ask for a stricter guard only with a realistic case that breaks one of the three limits, never for a theoretical bypass, double encoding or a rule the owner did not ask for.

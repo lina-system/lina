@@ -2,7 +2,17 @@
 
 [Documentation map](../README.md) · [Development](README.md)
 
-LINA has ten product modules. Local paths belong to LINA. Links to [Psyche](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/README.md) show where shared code moved. Package and archive names describe the LINA distribution before the split (#2184). Aliases appear only in documentation and follow [Psyche System v1.1](../decisions/0034-psyche-proposes-core-commits.md#psyche-system-v11). The documentation map and Psyche's code still use the earlier ones: Pieria for Lachesis, Moirai for Atropos and Cradle for Clotho.
+LINA has ten product modules. Local paths belong to LINA. Links to [Psyche](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/README.md) show where shared code moved. Package and archive names describe the LINA distribution before the split (#2184). Aliases appear only in documentation and follow [Psyche 0013](https://github.com/thisisjun786/psyche/blob/9a9537acedf8cb73c9b0be42298fa302fb427395/docs/decisions/0013-twelve-modules-three-axes-four-layers.md#the-names).
+
+Psyche has one kernel, two engines and twelve modules:
+
+| Group | Modules |
+| --- | --- |
+| `PIERIA · KERNEL` | Core Slot, Icarus, Daedalus |
+| `MOIRAI · AGENT ENGINES` | Clotho, Lachesis, Atropos |
+| `GAIA · FOUNDATION ENGINES` | Mnemosyne, Themis, Rhea, Theia, Phoebe, Tethys |
+
+`core` fills the Core Slot. Much of `services` is replaced by Phoebe (nodes), Tethys (messengers) and Theia (browser and screen) once they are connected ([LINA 0001](../decisions/0001-lina-is-a-product-on-psyche.md)). Psyche's code still uses earlier names: Pieria for Lachesis, Moirai for Atropos, Cradle for Clotho, Larnax for Themis and RIYA for Rhea.
 
 | Module | Alias | Responsibility | Source today | Packages | Binaries | Shipped in |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -15,7 +25,7 @@ LINA has ten product modules. Local paths belong to LINA. Links to [Psyche](http
 | `apps` | | The owner's clients | `apps/client/` (shared API/model/data client), `apps/web/` (web app), `apps/glasses/` (Even Realities G2 client), `apps/native/` (native skeleton) | npm `lina-app`; Cargo `lina-native-app`, `lina-native-client` | `lina-proto`, `lina-proto-ios` | `app/` of the `lina-server` archive |
 | `services` | | Nodes, the device helper and the messenger bridges, and the hosts they use | `services/node/` (`lina-node`), `services/telegram/` (`lina-telegram`), `services/helper/macos/` (LINA Helper), `services/browser/`. Deployment recipes live in `deploy/server/` and `deploy/slot/`; Psyche hosts the [development gateway](https://github.com/thisisjun786/psyche/tree/995242520892a07d3242651888b3018eab69d300/tests/mock-gateway) | Cargo `lina-node`, `lina-telegram`; npm `lina-browser-host`, Cargo `lina-mock-magpie` | `lina-node`, `lina-telegram`, `lina-helper`, `lina-mock-magpie` | `lina-node`, `lina-telegram`, `install.sh`, `install-node.sh` and `lina-server.service` of the `lina-server` archive |
 | `contracts` | | The shared contracts | `contracts/openapi/*.yaml` (`talk`, `goals`, `world`, `memory`, `permissions`, `channels`, `capture`, `platform`, `platform-node`), `contracts/module-graph.json` (DAG checked by `scripts/ci/check_module_graph.py`), [runtime frames in Psyche](../../contracts/README.md#ownership-and-boundaries), the generated app types (`apps/client/src/api/*.generated.ts`) | None | None | None |
-| `toolbox` | Larnax | Workflows, work kits, skills and official scenarios | [Psyche library](https://github.com/thisisjun786/psyche/tree/995242520892a07d3242651888b3018eab69d300/toolbox) | npm `@lina-skill/*` (private helper tools: `@lina-skill/statechart`, `@lina-skill/follow-playbook-tools`) | None | `skills/` of the `lina-server` archive |
+| `toolbox` | Themis | Workflows, work kits, skills and official scenarios | [Psyche library](https://github.com/thisisjun786/psyche/tree/995242520892a07d3242651888b3018eab69d300/toolbox) | npm `@lina-skill/*` (private helper tools: `@lina-skill/statechart`, `@lina-skill/follow-playbook-tools`) | None | `skills/` of the `lina-server` archive |
 
 ## Record ownership
 
@@ -23,7 +33,7 @@ In the current server, [conversation code](https://github.com/thisisjun786/psych
 
 [Standing duties](../core/goals.md#standing-duties) keep their records in the core, in the `goals` schema (#2115). The scheduler supplies only their due times.
 
-A shared event belongs to the world engine (Clotho). The cognition engine (Atropos) keeps what an agent was allowed to observe, facts, what other people like and the history of a relationship. The behavior engine (Lachesis) owns the agent’s own tastes, mood and closeness ([record 0034](../decisions/0034-psyche-proposes-core-commits.md#psyche-system-v11)). The core checks access and provenance, commits each record and passes events on. Storage preserves the resulting data. Stopping simulation leaves identity and work available.
+A shared event belongs to the world engine (Clotho). The cognition engine (Atropos) keeps what an agent was allowed to observe, facts, what other people like and the history of a relationship. The behavior engine (Lachesis) owns the agent’s own tastes, mood and closeness ([Psyche 0012](https://github.com/thisisjun786/psyche/blob/9a9537acedf8cb73c9b0be42298fa302fb427395/docs/decisions/0012-pieria-moirai-cradle-and-mnemosyne-boundaries.md)). The core checks access and provenance, commits each record and passes events on. Storage preserves the resulting data. Stopping simulation leaves identity and work available.
 
 ## Compatibility and history
 

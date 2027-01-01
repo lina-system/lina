@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
-//! The routes of the Telegram bridge. Psyche's messenger replaces them (decision 0038), so
+//! The routes of the Telegram bridge. Psyche's messenger replaces them (LINA 0001), so
 //! nothing else in the server uses this file.
 
 use std::io::BufReader;

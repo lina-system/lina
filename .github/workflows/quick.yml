@@ -67,6 +67,7 @@ jobs:
         run: |
           bash scripts/ci/check_agent_text.sh
           python3 scripts/ci/check_arch_doc_links.py
+          python3 scripts/ci/check_adr_refs.py
           python3 scripts/ci/check_ported_notices.py
           python3 scripts/ci/check_old_names.py
           python3 scripts/ci/check_anti_slop.py

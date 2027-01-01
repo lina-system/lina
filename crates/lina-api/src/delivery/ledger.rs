@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
-//! One attempt in the record of sends. It knows nothing of goals and moves to Psyche (decision 0038).
+//! One attempt in the record of sends. It knows nothing of goals and moves to Psyche (LINA 0001).
 
 use lina_permissions::sdk::*;
 

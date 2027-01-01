@@ -2,6 +2,82 @@
   "version": 1,
   "entries": [
     {
+      "id": "lina-records-eight",
+      "kind": "changed",
+      "date": "2027-01-01",
+      "title": "결정 기록을 8개로 줄이고 번호를 새로 시작",
+      "now": "LINA 0001부터 LINA 0008까지만 쓴다. 번호 앞에 LINA나 Psyche를 반드시 붙이고 CI가 검사한다. 옛 번호 38건은 결정 기록 목록의 표에서 찾는다.",
+      "was": "활성 기록 35개 가운데 엔진 내부를 다룬 기록이 프시케와 겹쳤고, 번호만 쓰면 어느 저장소인지 알 수 없었다.",
+      "item_ids": [
+        "pillar/design-map"
+      ]
+    },
+    {
+      "id": "cards-moved-to-psyche",
+      "kind": "changed",
+      "date": "2027-01-01",
+      "title": "설계 카드를 39장에서 30장으로 정리",
+      "now": "노드 배정·실행 공간·기기 돌보기는 포이베, Git 병합은 므네모시네, 건너뛴 단계·결과값·막힌 권한은 테미스로 옮겼다. 텔레그램 보고와 휴대폰 설정 카드는 리나 카드에 합쳤다.",
+      "was": "프시케가 맡은 일을 리나 카드 9장이 함께 적고 있었다.",
+      "item_ids": [
+        "pillar/design-map",
+        "core/psyche-connection",
+        "core/conversation-goal",
+        "core/messenger-channels",
+        "apps/workspace-journeys",
+        "pillar/release-gates"
+      ]
+    },
+    {
+      "id": "five-rules-against-over-engineering",
+      "kind": "decided",
+      "date": "2027-01-01",
+      "title": "과잉 설계를 막는 다섯 규칙",
+      "now": "망각은 단순 삭제 도구로 한다. 원문은 최대한 보관한다. 바닥선은 셋뿐이다. 오너가 말하지 않은 제약은 붙이지 않는다. 프시케는 열린 기본값, 리나는 필요한 것만 정한다. (LINA 0004)",
+      "item_ids": [
+        "pillar/design-map",
+        "core/correction-and-forget",
+        "core/capture-retention",
+        "core/approval-recovery"
+      ]
+    },
+    {
+      "id": "originals-and-directory-in-psyche",
+      "kind": "decided",
+      "date": "2027-01-01",
+      "title": "원문과 인물 연결은 프시케 표준을 쓴다",
+      "now": "메시지는 ingest, 화면과 소리는 capture에 원문으로 둔다. 계정은 directory가 사람·팀·조직으로 잇되 자동으로 합치지 않는다. 화면마다 읽은 범위(completeness)를 남긴다.",
+      "item_ids": [
+        "core/messenger-channels",
+        "core/channels-to-todos",
+        "core/capture-retention"
+      ]
+    },
+    {
+      "id": "mnemosyne-three-axes",
+      "kind": "decided",
+      "date": "2027-01-01",
+      "title": "므네모시네 3축을 0.0.1에 쓴다",
+      "now": "PostgreSQL 하나, Rust로 만든 내장 Git 서버, 하나의 첨부 창고를 쓴다. 긴 문서는 Git에 두고 아트로포스는 배운 것만 한 방향으로 뽑는다. 리나는 같은 것을 만들지 않는다.",
+      "item_ids": [
+        "core/psyche-connection",
+        "pillar/install-recovery"
+      ]
+    },
+    {
+      "id": "explicit-feedback-required",
+      "kind": "decided",
+      "date": "2027-01-01",
+      "title": "리나 앱에는 평가 버튼을 반드시 둔다",
+      "now": "답과 결과에 좋음·별로와 선택형 짧은 이유를 둔다. 목표 수락·반려, 승인하며 고친 전후, 피드 노출도 psyche_corpus에 신호로 남긴다. (LINA 0007)",
+      "item_ids": [
+        "apps/workspace-journeys",
+        "apps/personal-feed",
+        "core/approval-recovery",
+        "core/conversation-goal"
+      ]
+    },
+    {
       "id": "top-level-docs-manifesto-center",
       "kind": "changed",
       "date": "2027-01-01",
@@ -13,12 +89,12 @@
       ]
     },
     {
-      "id": "psyche-v11-three-engines-and-brand",
+      "id": "psyche-v12-kernel-and-twelve-modules",
       "kind": "changed",
       "date": "2027-01-01",
-      "title": "Psyche System v1.1 이름과 세 엔진의 경계",
-      "now": "호스트는 피에리아다. 클로토는 공간과 사건, 라케시스는 규칙·취향·기분·말투, 아트로포스는 사실과 기억을 맡고 셋을 모이라이로 묶는다. 므네모시네·라르낙스·RIYA는 가이아다. (0034)",
-      "was": "피에리아가 말투와 행동, 모이라이가 기억과 기분·친밀도·취향, 크래들이 월드를 맡았다. 월드의 사건은 모두 허구로 보았다.",
+      "title": "프시케는 1 커널 · 2 엔진 · 12 모듈",
+      "now": "피에리아는 호스트가 아니라 커널(코어 슬롯·이카로스·다이달로스)이다. 모이라이는 클로토·라케시스·아트로포스, 가이아는 므네모시네·테미스·레아·테이아·포이베·테티스다. (Psyche 0013)",
+      "was": "v1.1은 피에리아를 호스트로 부르고 가이아를 므네모시네·라르낙스·RIYA 셋으로 두었다. 기기 연결과 메신저는 코어 슬롯에 있었다.",
       "item_ids": [
         "core/psyche-connection",
         "agents/team-and-voice",
@@ -41,10 +117,10 @@
       "kind": "decided",
       "date": "2027-01-01",
       "title": "시간이 분명한 말 약속은 자동으로 예약한다",
-      "now": "에이전트가 시각을 정해 말로 약속하면 공용 스케줄러에 바로 예약하고 취소할 수 있게 표시한다. 직접 예약과 약속한 보고는 어떤 엔진도 막지 않는다. (0024)",
+      "now": "에이전트가 시각을 정해 말로 약속하면 공용 스케줄러에 바로 예약하고 취소할 수 있게 표시한다. 직접 예약과 약속한 보고는 어떤 엔진도 막지 않는다. (LINA 0007)",
       "item_ids": [
         "core/routine-stop",
-        "services/telegram-report"
+        "core/messenger-channels"
       ]
     },
     {
@@ -52,17 +128,14 @@
       "kind": "changed",
       "date": "2027-01-01",
       "title": "멀티서버 프시케와 공용 백엔드 16건 이관",
-      "now": "프시케는 중심 서버 1대에 워커를 붙여 넓히는 멀티서버 시스템이다. 공용 백엔드 16건을 맡고, 리나는 그 규격을 호출하며 중복 백엔드와 노드를 없앤다. 0.0.1에 포함한다. (0038)",
-      "was": "프시케는 컴퓨터 한 대에서만 일하고, 노드·기기 연결·예약·메신저는 리나가 맡았다. 원격 노드와 컨테이너 격리는 0.1.0이었다. (0035)",
+      "now": "프시케는 중심 서버 1대에 워커를 붙여 넓히는 멀티서버 시스템이다. 공용 백엔드 16건을 맡고, 리나는 그 규격을 호출하며 중복 백엔드와 노드를 없앤다. 0.0.1에 포함한다. (LINA 0001)",
+      "was": "프시케는 컴퓨터 한 대에서만 일하고, 노드·기기 연결·예약·메신저는 리나가 맡았다. 원격 노드와 컨테이너 격리는 0.1.0이었다.",
       "item_ids": [
         "core/psyche-connection",
-        "services/node-claim",
-        "services/node-runs",
         "core/messenger-channels",
-        "services/telegram-report",
         "core/approval-recovery",
         "core/routine-stop",
-        "core/github-delivery"
+        "pillar/release-gates"
       ]
     },
     {
@@ -73,8 +146,7 @@
       "now": "리나는 목표, 대화 배분, 하루 기록, 금고, 앱, 맥 도우미, 데스크, LINA Remote, 팀, 설정 이력을 맡는다. 앱 페어링, 자동 수리, 유료 도구 예산, 브라우저 대여, 화면 미리보기는 보류한다.",
       "item_ids": [
         "core/psyche-connection",
-        "services/device-browser-control",
-        "services/machine-upkeep"
+        "services/device-browser-control"
       ]
     },
     {
@@ -85,9 +157,7 @@
       "now": "개인 컴퓨터와 서버를 나누지 않는다. 사용자가 워커로 지정한 기기만 일을 받고, 지정하지 않은 기기는 쉬고 있어도 받지 않는다.",
       "was": "사람이 매일 쓰는 컴퓨터는 노드가 될 수 없었고, 코어를 함께 돌리는 유일한 컴퓨터만 예외였다.",
       "item_ids": [
-        "services/node-claim",
-        "services/node-runs",
-        "services/machine-upkeep"
+        "core/psyche-connection"
       ]
     },
     {
@@ -97,8 +167,7 @@
       "title": "원격 워커가 쓰는 RIYA 모델 프록시",
       "now": "본인 사설망에서만 연다. 유료 API 키와 본인 구독 계정을 모두 중계한다. 워커마다 짧게 쓰는 토큰을 주고 교체와 예산은 중심 서버가 관리한다. 0.0.1에 포함한다.",
       "item_ids": [
-        "core/psyche-connection",
-        "services/node-runs"
+        "core/psyche-connection"
       ]
     },
     {
@@ -109,7 +178,7 @@
       "now": "자동 가림은 전부 끄고 원문을 그대로 둔다. 외부 발송·결제·영구 삭제만 직전에 한 번 묻고, 중단 보장·재전송 금지, 타인 데이터·제외한 방 경계를 지킨다. 가림을 다시 켜거나 바닥선을 늘리려면 오너가 승인한다. 거절과 실패는 그 단계만 멈춘다.",
       "item_ids": [
         "core/approval-recovery",
-        "core/lost-access",
+        "core/conversation-goal",
         "core/conversation-turns",
         "core/messenger-channels",
         "agents/worker-brief",
@@ -122,9 +191,9 @@
       "date": "2026-12-30",
       "title": "0.0.1 텔레그램 보고 범위: 답장·승인·완료 보고(시각 예약은 0.1.0)",
       "now": "0.0.1 텔레그램 보고는 질문 답장, 승인 버튼, 작업 완료 보고까지다. 시각 예약 보고와 정기 작업 기능은 0.1.0(core/routine-stop)에 둔다. 예약 시계 자체는 2027-01-01에 0.0.1로 옮겼다.",
-      "was": "0.0.1의 services/telegram-report 장면에 '오전 열 시 예약 보고'가 포함되어 있었다.",
+      "was": "0.0.1의 텔레그램 보고 카드 장면에 '오전 열 시 예약 보고'가 포함되어 있었다.",
       "item_ids": [
-        "services/telegram-report",
+        "core/messenger-channels",
         "core/routine-stop"
       ]
     },
@@ -136,7 +205,7 @@
       "now": "리나 자체에 전체·종류별·에이전트별 '알림 끄기' 설정과 발송 차단 개념을 두지 않는다. 텔레그램·앱에서 답장, 승인 버튼, 작업 보고를 항상 정상 전달하고, 무음·방해 금지는 메신저나 기기 OS 설정에 맡긴다.",
       "was": "리나 안에서 전체·종류별·에이전트별로 알림을 끄면 대화 기록만 남기고 텔레그램 발송을 막도록 설계했다.",
       "item_ids": [
-        "services/telegram-report"
+        "core/messenger-channels"
       ]
     },
     {
@@ -145,11 +214,10 @@
       "date": "2026-12-30",
       "title": "0.0.1 워커 범위(로컬 조사 보고)와 노드 0.1.0 이동",
       "now": "0.0.1 워커는 맥 한 대에서 조사 1건을 맡아 출처와 함께 보고한다. 외부 코딩 도구 연결(#2077, #3004)은 0.1.0으로 미룬다. 함께 미뤘던 원격 노드는 2027-01-01에 0.0.1로 돌아왔다.",
-      "was": "0.0.1에 별도 실행 노드 배정·복구(services/node-claim)와 외부 코딩 도구 연결(#2077, #3004)이 함께 묶여 있었다.",
+      "was": "0.0.1에 별도 실행 노드 배정·복구와 외부 코딩 도구 연결(#2077, #3004)이 함께 묶여 있었다.",
       "item_ids": [
         "agents/worker-brief",
-        "services/node-claim",
-        "services/node-runs"
+        "core/psyche-connection"
       ]
     },
     {
@@ -186,10 +254,11 @@
     },
     {
       "id": "v001-acceptance-criteria",
-      "kind": "decided",
-      "date": "2026-12-30",
-      "title": "0.0.1 합격선: 실사용 5장면 + 기존 카드 11장·이슈 전부 마감",
-      "now": "0.0.1은 실사용 5장면(재시작 대화 유지, 어제 말 기억, 메신저 찾아 답함, 조사 보고, 승인한 것만 1번 실행)을 통과하고 기존 카드 11장과 첫 출시 이슈도 마감한다. 외부 코딩 도구는 0.1.0으로 옮겼고, 노드 카드는 옮겼다가 되돌려 11장이다.",
+      "kind": "changed",
+      "date": "2027-01-01",
+      "title": "0.0.1 합격선: 실사용 5장면 + 카드 9장·이슈 전부 마감",
+      "now": "0.0.1은 실사용 5장면(재시작 대화 유지, 어제 말 기억, 메신저 찾아 답함, 조사 보고, 승인한 것만 1번 실행)을 통과하고 0.0.1 카드 9장과 첫 출시 이슈도 마감한다.",
+      "was": "카드가 11장이었다. 노드 카드는 프시케로 옮기고 텔레그램 보고 카드는 메신저 채널 카드에 합쳤다. 합격 장면은 그대로다.",
       "item_ids": [
         "core/psyche-connection",
         "core/conversation-goal",
@@ -198,8 +267,6 @@
         "core/conversation-turns",
         "core/messenger-channels",
         "agents/worker-brief",
-        "services/node-claim",
-        "services/telegram-report",
         "contracts/app-api",
         "pillar/install-recovery"
       ]
@@ -232,7 +299,7 @@
       "now": "사이트 화면이나 외부 환경 변화로 기존 작업 절차(스킬)가 실패하면 멈춰 묻지 않고 다른 수단으로 즉시 우회해 당장 맡긴 일을 끝낸다. 망가진 절차 자체는 사후에 수정안을 제안하고 확인을 거쳐 갱신한다.",
       "item_ids": [
         "services/device-browser-control",
-        "core/lost-access"
+        "core/conversation-goal"
       ]
     },
     {
@@ -363,10 +430,9 @@
       "now": "0.0.1은 웹 앱과 웹 푸시 없이 텔레그램(전용 승인 버튼 포함)과 터미널로만 리나 1명을 쓰고 알린다. 기존 웹 앱과 화면 여정은 0.1.0으로 넘긴다.",
       "was": "0.0.1부터 웹 앱과 웹 푸시(또는 텔레그램 병행)로 대화·승인·알림을 제공하려 했다.",
       "item_ids": [
-        "services/telegram-report",
+        "core/messenger-channels",
         "core/approval-recovery",
         "apps/draft-return",
-        "apps/phone-me-settings",
         "apps/workspace-journeys"
       ]
     },
@@ -391,10 +457,8 @@
       "was": "0.0.1 첫 출시를 0.1.0 정식 출시 관문 네 단계(#3028~#3031, 131개 검사) 전체와 한 묶음으로 잡았다.",
       "item_ids": [
         "core/psyche-connection",
-        "core/github-delivery",
-        "services/node-runs",
-        "apps/desk-tools",
-        "pillar/release-gates"
+        "pillar/release-gates",
+        "apps/desk-tools"
       ]
     },
     {
@@ -413,7 +477,7 @@
       "kind": "decided",
       "date": "2026-12-29",
       "title": "리나 표의 등록 경로와 접근 검사",
-      "now": "7도메인 표 10개를 product.yaml의 schemas로만 등록하고 백업·복원·철회는 프시케에 맡긴다. 프시케는 제품·좌석까지만 격리하므로 소유자 권한과 도메인 경계는 리나가 검사한다. 옛 core/와 저장 기록을 섞지 않는다.",
+      "now": "7도메인 표 10개를 product.yaml의 schemas로만 등록하고 백업·복원은 프시케에 맡긴다. 프시케는 제품·좌석까지만 격리하므로 소유자 권한과 도메인 경계는 리나가 검사한다. 옛 core/와 저장 기록을 섞지 않는다.",
       "item_ids": [
         "core/psyche-connection",
         "pillar/install-recovery"
@@ -427,8 +491,8 @@
       "now": "제품 표에는 UNIQUE를 걸 수 없어 단일 쓰기 잠금과 OnceKey별 트랜잭션 잠금으로 중복을 막는다. 발송 장부는 원문과 다른 출처로 등록하고 키 있는 해시, 상태와 시도 번호만 남긴다.",
       "item_ids": [
         "core/approval-recovery",
-        "services/node-claim",
-        "services/telegram-report",
+        "core/psyche-connection",
+        "core/messenger-channels",
         "core/correction-and-forget"
       ]
     },
@@ -459,8 +523,8 @@
       "title": "노드와 텔레그램의 경계",
       "now": "프시케 공용 규격으로 바꿀 때까지 둘 다 lina-contract에만 의존한다. 노드는 밖으로만 연결하고 run·node·claim_hash가 맞는 결과만 낸다. 발송은 코어가 판단하고 텔레그램은 코어가 저장한 뒤에만 offset을 올린다.",
       "item_ids": [
-        "services/node-claim",
-        "services/telegram-report"
+        "core/psyche-connection",
+        "core/messenger-channels"
       ]
     },
     {
@@ -483,7 +547,7 @@
       "now": "닫힌 psyche#73을 기다리지 않고 lina-vault를 금고 연결 기준으로 쓴다. 비밀값의 서버 복제와 무인 자동 인출은 오너 승인 없이 금지한다. GitHub 병합은 승인한 SHA로만 요청하고 다시 조회해 확인한다.",
       "item_ids": [
         "pillar/vault-security",
-        "core/github-delivery"
+        "pillar/release-gates"
       ]
     },
     {
@@ -494,7 +558,7 @@
       "now": "프시케 연결, agents/ 제품 정의, 코어 7도메인, 기기 서비스, 앱·계약·설치로 나눈다. crates/와 apps/에 새로 지은 뒤 옛 core/를 철거한다. forge는 프시케로 옮긴다.",
       "item_ids": [
         "core/psyche-connection",
-        "core/github-delivery",
+        "pillar/release-gates",
         "pillar/vault-security",
         "contracts/app-api"
       ]
@@ -504,7 +568,7 @@
       "kind": "decided",
       "date": "2026-12-28",
       "title": "리나 전용 저장 표",
-      "now": "프시케가 제품 전용 스키마의 백업, 복원, 권한 격리와 철회 연동을 제공한다. 리나는 옛 이력 332개를 쪼개지 않고 자기 저장소에서 도메인별 새 표로 시작한다.",
+      "now": "프시케가 제품 전용 스키마의 백업, 복원과 권한 격리를 제공한다. 리나는 옛 이력 332개를 쪼개지 않고 자기 저장소에서 도메인별 새 표로 시작한다.",
       "item_ids": [
         "core/psyche-connection",
         "pillar/install-recovery"
@@ -553,10 +617,11 @@
     },
     {
       "id": "glasses-recording",
-      "kind": "decided",
-      "date": "2026-12-28",
+      "kind": "changed",
+      "date": "2027-01-01",
       "title": "회의 녹음과 기록 보관",
-      "now": "안경 듣기와 회의 기록은 사용자가 판단해 켜고 끈다. 제품 제약을 미리 더 정하지 않는다. 받아쓰기 원문은 30일 보관하고 정리한 요약과 기억은 계속 남긴다.",
+      "now": "안경 듣기와 회의 기록은 사용자가 판단해 켜고 끈다. 제품 제약을 미리 더 정하지 않는다. 받아쓰기 원문과 정리한 요약, 기억을 만료 없이 남긴다.",
+      "was": "받아쓰기 원문은 30일만 보관하고 요약과 기억만 계속 남겼다.",
       "item_ids": [
         "apps/glasses-listening"
       ]
@@ -568,7 +633,7 @@
       "title": "휴대폰의 ‘나’와 ‘설정’ 위치",
       "now": "왼쪽 메뉴 페이지에 그대로 두는 쪽을 선호하지만 아직 정하지 않았다. 휴대폰 화면을 만들 때 최종 확정한다.",
       "item_ids": [
-        "apps/phone-me-settings"
+        "apps/workspace-journeys"
       ]
     },
     {
@@ -600,7 +665,7 @@
       "title": "유료 GPU 대여와 받아쓰기 모델 약관",
       "now": "유료 GPU 대여를 허용한다. 제품 한도를 미리 두지 않고 사용자의 지시와 예산 설정에 따라 쓴다. 받아쓰기 모델 약관은 설치하거나 도입할 때 사용자가 동의한다. (#598, #2724)",
       "item_ids": [
-        "services/node-runs"
+        "core/psyche-connection"
       ]
     },
     {
@@ -620,7 +685,7 @@
       "title": "워커 커밋의 작성자 표시",
       "now": "워커는 조직 GitHub App 봇으로 커밋하고 에이전트 이름을 남긴다. 오너는 PR 승인자이며 필요하면 공동 작성자다. 저장소별로 켜고, 시험 전에는 끈다. 푸시 전에 작성자를 검사한다. (#1841)",
       "item_ids": [
-        "core/github-delivery"
+        "pillar/release-gates"
       ]
     },
     {
@@ -645,12 +710,13 @@
     },
     {
       "id": "skipped-step",
-      "kind": "decided",
-      "date": "2026-12-28",
+      "kind": "changed",
+      "date": "2027-01-01",
       "title": "조건이 맞지 않아 건너뛴 단계",
-      "now": "앞 단계를 건너뛰면 그 단계에 의존하는 뒤 단계도 건너뛰고 목표는 정상 완료로 닫는다. 기존 코드의 기본 동작을 확정했다.",
+      "now": "앞 단계를 건너뛰면 그 단계에 의존하는 뒤 단계도 건너뛴다. 단계 규칙은 프시케 카드 larnax/skipped-step으로 옮겼고 리나는 이유를 목표에 보여 준다.",
+      "was": "리나의 core/skipped-step 카드가 단계 규칙까지 맡았다.",
       "item_ids": [
-        "core/skipped-step"
+        "core/conversation-goal"
       ]
     },
     {
@@ -658,9 +724,9 @@
       "kind": "decided",
       "date": "2026-12-28",
       "title": "로그인, 권한이나 프로그램이 막혔을 때",
-      "now": "막힌 것이 필요한 단계만 기다리고 나머지는 계속한다. 로그인이나 권한이 없으면 반드시 사용자에게 해결을 요청하고 알린다. 해결하면 이어서 실행한다. 실제 알림 발송은 확인이 필요하다.",
+      "now": "막힌 것이 필요한 단계만 기다리고 나머지는 계속한다. 로그인이나 권한이 없으면 반드시 사용자에게 해결을 요청하고 알린다. 해결하면 이어서 실행한다. 0.1.0에서 완성한다.",
       "item_ids": [
-        "core/lost-access"
+        "core/conversation-goal"
       ]
     },
     {
@@ -668,18 +734,19 @@
       "kind": "changed",
       "date": "2026-12-28",
       "title": "다른 에이전트에게 맡긴 작업의 결과",
-      "now": "맡긴 단계도 정해진 형식의 결과값을 직접 돌려준다. 중간 확인 단계 없이 다음 단계의 조건에 쓴다. 새 lina-goals에 규칙을 구현했고 실제 서버 연결은 남았다.",
+      "now": "맡긴 단계도 정해진 형식의 결과값을 직접 돌려준다. 중간 확인 단계 없이 다음 단계의 조건에 쓴다. 단계 규칙은 프시케 카드 larnax/handed-output으로 옮겼다.",
       "was": "맡긴 단계는 순서만 기다리게 했다. 결과를 쓰려면 중간에 확인 단계가 필요했다. 옛 core/ 코드는 아직 이렇게 동작한다.",
       "item_ids": [
-        "core/handed-output"
+        "core/conversation-goal"
       ]
     },
     {
       "id": "capture-retention",
-      "kind": "decided",
-      "date": "2026-12-28",
-      "title": "직접 넣은 글과 링크의 보관",
-      "now": "사용자가 직접 넣은 글과 링크는 직접 삭제할 때까지 보관한다. 자동 수집한 다섯 가지 원문은 30일 뒤 지우는 규칙을 유지한다.",
+      "kind": "changed",
+      "date": "2027-01-01",
+      "title": "수집 원문은 만료 없이 보관",
+      "now": "자동 수집한 원문도 직접 넣은 글처럼 사용자가 지울 때까지 보관한다. 디스크가 실제로 찰 때만 오래된 원문을 압축 보관소로 옮긴다. (LINA 0005)",
+      "was": "직접 넣은 글과 링크만 계속 두고, 자동 수집한 다섯 가지 원문은 30일 뒤 지웠다.",
       "item_ids": [
         "core/capture-retention"
       ]
@@ -702,7 +769,6 @@
       "now": "프시케는 공통 실행과 저장을 맡는다. 리나가 자체 코어로 대화와 목표를 관리한다. 작업 배정과 기기 연결은 2027-01-01에 프시케로 옮겼다. 두 시스템을 연결하기 전에는 서버 배포를 보류한다.",
       "item_ids": [
         "core/psyche-connection",
-        "services/node-claim",
         "pillar/install-recovery"
       ]
     },
@@ -737,7 +803,7 @@
       "now": "승인한 대상이나 내용이 바뀌면 다시 묻는다. 전송 결과가 불분명하면 중단이나 인계 뒤에도 접수 여부부터 확인한다.",
       "item_ids": [
         "core/approval-recovery",
-        "services/node-claim"
+        "core/psyche-connection"
       ]
     },
     {
@@ -757,7 +823,7 @@
       "title": "알림을 꺼도 약속은 남는다",
       "now": "알림 설정은 기기에 울리는 알림만 제어한다. 약속한 시각에 보고를 대화에 남긴다.",
       "item_ids": [
-        "services/telegram-report"
+        "core/messenger-channels"
       ]
     },
     {

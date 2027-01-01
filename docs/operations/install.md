@@ -66,7 +66,7 @@ Everything is in `~/lina-server`, which is also `LINA_HOME`:
 | `lina-core`, `lina-node`, `lina-telegram`, `lina-agent-runtime` | The binaries of the archive. |
 | `apps/` | The web app's build, which `lina-core` serves. |
 | `backups/` | One folder per [upgrade](#upgrade): the backup taken before it, the programs it replaced and the script that goes back. |
-| `skills/`, `store/`, `licenses/` | The skills shipped with Larnax, the store's Compose file and first-start script, and the licence files. |
+| `skills/`, `store/`, `licenses/` | The skills shipped with Themis, the store's Compose file and first-start script, and the licence files. |
 | `repos/` | The bare Git repositories of Forge. The core makes `inbox` as it starts and a Desk area's repository on the first write into it. The Brain's `brain` repository is optional: the core makes it for the first correction of an area page, or run `git init --bare ~/lina-server/repos/brain.git` to turn the Brain on before that. One that is lost [is not made again](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/storage.md#current-storage-layout). |
 
 The store's data is in the Docker volume `lina-server-pgdata`.
