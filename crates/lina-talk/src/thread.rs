@@ -146,6 +146,27 @@ impl Thread {
         true
     }
 
+    /// A joined turn gets an answer of its own again. What had joined with it comes along.
+    pub fn reopen(&mut self, id: TurnId) -> bool {
+        let opener = self.opener(id);
+        if opener == id {
+            return false;
+        }
+        // Work on it has not begun, so no time runs yet.
+        self.turns[id.index].state = TurnState::Pending { deadline: u64::MAX };
+        self.hand_over(opener, id);
+        true
+    }
+
+    /// A joined turn is not asked any more, and the others go on without it.
+    pub fn leave(&mut self, id: TurnId) -> bool {
+        if self.opener(id) == id {
+            return false;
+        }
+        self.turns[id.index].state = TurnState::Interrupted;
+        true
+    }
+
     fn hand_over(&mut self, opener: TurnId, into: TurnId) {
         let joined = TurnState::Joined { into: opener };
         for turn in self.turns.iter_mut().filter(|turn| turn.state == joined) {

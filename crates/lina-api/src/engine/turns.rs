@@ -37,6 +37,10 @@ pub(crate) struct Turn {
     pub(super) id: TurnId,
     /// Its reply is being made, or ended.
     pub(crate) begun: bool,
+    /// The model had it in a reply, whichever message opened that one.
+    pub(super) given: bool,
+    /// Its own reply ended, also when a correction took it up again later.
+    pub(super) ended: bool,
     /// How often its reply began.
     pub(super) runs: usize,
     /// Since when it waits for its reply to begin.
@@ -45,7 +49,7 @@ pub(crate) struct Turn {
     pub(super) apart: bool,
     /// The running reply that it is not about, and how many messages that was found out for.
     pub(super) sorted: Option<(usize, usize)>,
-    /// The messages that it joined, one after another.
+    /// The messages whose replies the model made with this one.
     pub(super) answered_by: Vec<usize>,
     pub(super) edits: Vec<Edit>,
     pub(super) edit_version: u64,
@@ -156,6 +160,8 @@ impl Core {
             withdrawn: false,
             id,
             begun,
+            given: begun,
+            ended: false,
             runs: usize::from(begun),
             since: at,
             apart: arrival == Arrival::Apart,
@@ -226,21 +232,30 @@ impl Core {
                     return Err(LATE);
                 }
             }
+            // A message that was withdrawn before the model had it leaves the others.
+            Outcome::Interrupted if self.opener(turn) != turn => {
+                if !self.thread.leave(id) {
+                    return Err(LATE);
+                }
+            }
             Outcome::Stopped | Outcome::Interrupted | Outcome::Failed(_) => {
                 if !self.pending(turn) || !self.thread.interrupt(id) {
                     return Err(LATE);
                 }
                 match outcome {
                     Outcome::Failed(fault) => self.turns[turn].failure = Some(fault),
-                    Outcome::Stopped => {
+                    // What a reply had that was to begin again does not count any more.
+                    Outcome::Stopped if self.turns[turn].begun => {
                         let written = self.turns[turn].deltas.concat();
                         self.turns[turn].kept =
                             Some(written).filter(|text| !text.trim().is_empty());
                     }
+                    Outcome::Interrupted if self.turns[turn].runs == 0 => self.leave_behind(turn),
                     _ => {}
                 }
             }
         }
+        self.turns[turn].ended = true;
         // What a stopped reply has started can still run.
         self.turns[turn].over = !matches!(&self.running, Some((running, _)) if *running == turn);
         self.turns[turn].ended_at = at;
@@ -546,7 +561,7 @@ impl Engine {
             request_id: id,
             log_seq: 0,
         };
-        let arrival = match core.gathers(at) {
+        let arrival = match core.gathers(at, telegram) {
             _ if after_this => Arrival::Apart,
             Some(opener) if corrects.is_none() => Arrival::Joined(core.turns[opener].request),
             _ => Arrival::Queued,
@@ -623,20 +638,27 @@ impl Engine {
     }
 
     /// Ends the reply that the last run left open, with what the runtime still has of it. What had
-    /// not begun waits on.
+    /// not begun waits on. A reply that was to begin again does not, because nobody knows whether
+    /// its first run had ended.
     pub(super) fn recover_turns<'a>(
         &'a self,
         mut core: MutexGuard<'a, Core>,
     ) -> Result<MutexGuard<'a, Core>, Fault> {
-        for turn in 0..core.turns.len() {
-            let TurnState::Pending { deadline } = core.thread.turns()[turn].state else {
-                continue;
-            };
+        let open = |core: &Core| {
+            let mut turns = core.thread.turns().iter().zip(&core.turns).enumerate();
+            turns.find_map(|(turn, (state, row))| match state.state {
+                TurnState::Pending { deadline } if row.runs > 0 || row.withdrawn => {
+                    Some((turn, deadline))
+                }
+                TurnState::Joined { into } if row.withdrawn && !row.given && !row.ended => {
+                    core.pending(into.index()).then_some((turn, 0))
+                }
+                _ => None,
+            })
+        };
+        while let Some((turn, deadline)) = open(&core) {
             let row = &core.turns[turn];
             let (request, withdrawn) = (row.request, row.withdrawn);
-            if !row.begun && !withdrawn {
-                continue;
-            }
             // The runtime could still have the answer to only a part of the request.
             let whole = row.begun && row.runs == 1;
             drop(core);

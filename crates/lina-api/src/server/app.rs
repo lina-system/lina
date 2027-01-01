@@ -556,7 +556,6 @@ fn follow(engine: &Engine, accepted: &Accepted, out: &mut TcpStream) -> io::Resu
     let message = core.message_id(accepted.request);
     let agent = core.config.agent.as_str().to_owned();
     let session = core.session.to_string();
-    let text = core.turns[accepted.turn].text.clone();
     let joined = core.opener(accepted.turn) != accepted.turn;
     drop(core);
     let mut started = Json::object([
@@ -595,7 +594,9 @@ fn follow(engine: &Engine, accepted: &Accepted, out: &mut TcpStream) -> io::Resu
             seen = 0;
         }
         if progress.runs > 0 && runs == 0 {
-            let user = Json::object([("role", "user".into()), ("content", text.as_str().into())]);
+            // It can have been edited while it waited.
+            let text = engine.core().turns[accepted.turn].text.clone();
+            let user = Json::object([("role", "user".into()), ("content", text.into())]);
             frames.run_event("run.started", &[("user_message", user)])?;
             let assistant =
                 Json::object([("id", reply.as_str().into()), ("role", "assistant".into())]);

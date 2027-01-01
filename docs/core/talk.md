@@ -19,7 +19,8 @@ delivery `steered`.
 | `quiet_seconds` | `quiet` | 2 | How long no further message may come. Each new one starts the time again. |
 | `quiet_limit_seconds` | `quiet_limit` | 10 | The reply begins this long after the first message at the latest. |
 
-A message with `after_this: true` always opens a turn of its own.
+A message with `after_this: true` always opens a turn of its own. Messages that came through two Telegram bots are not
+put together, because a reply goes to one bot.
 
 ## A message during a reply
 
@@ -29,6 +30,8 @@ The model is asked beside the reply whether the message is about the same reques
   written does not count. The model is told to look at what it had already done before it does it again. If something
   of the stopped reply may still run, nothing begins again and the turn fails with `outcome_unknown`.
 - **It is not,** or the question got no answer. The message waits for a reply of its own, and the running one goes on.
+  A further message is asked about by itself. If it is not about the running request either and came within the quiet
+  time, it shares the reply of the one that waits. An edit asks the question again.
 
 The stream of a reply that began again sends no more pieces. Its `assistant.completed` has the whole answer.
 
@@ -36,16 +39,19 @@ A correction through `/correct` replaces the latest message only. The other mess
 
 ## Editing a message that waits
 
-`edit/hold` keeps the reply back until `edit/save` or `edit/cancel` with the same `edit_id`. Only a message whose reply
-has not begun can be held. Later messages do not wait for a held one, because a client that is gone may never release it. Each of the three can
+`edit/hold` keeps the reply back until `edit/save` or `edit/cancel` with the same `edit_id`. Only a message that no
+reply has had yet can be held. Later messages do not wait for a held one, because a client that is gone may never release it. Each of the three can
 be repeated without another effect.
 
 ## Stop, restart and withdrawal
 
 - A stop that names a message ends the reply that answers it and everything that waits behind it. Without a message it ends everything.
 - After a restart, messages whose reply had not begun get it then, with their edits and holds. A reply that had begun is
-  taken over if it was complete, and otherwise ended and not run again.
-- Withdrawing a message also withdraws the replies that answered it, because they can repeat it. The message that opened such a turn goes with its reply.
+  taken over if it was complete, and otherwise ended and not run again. One that had begun again, or was about to, is
+  always ended, because nobody can tell its runs apart.
+- Withdrawing a message also withdraws the replies that answered it, because they can repeat it, also when the core was
+  off. The message that opened such a turn goes with its reply. If no reply has had the message yet, the others that
+  wait with it still get theirs.
 
 ## What is missing
 

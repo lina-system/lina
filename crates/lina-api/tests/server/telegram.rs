@@ -125,6 +125,26 @@ fn messages_in_a_row_get_one_reply_in_the_chat_also_when_the_first_came_from_the
 }
 
 #[test]
+fn messages_through_two_bots_are_each_answered_by_their_own() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let config = Config {
+        quiet: Duration::from_millis(300),
+        ..config()
+    };
+    let host = Host::open(store, &script, config);
+    eventually(|| host.get("/health/ready").status == 200);
+    host.receives(1, false, r#"{"text":"hello"}"#);
+    let key = "telegram:8:message:1";
+    let body = format!(
+        r#"{{"key":"{key}","kind":"message","text":"there","forwarded":false,"message":{{"text":"there"}}}}"#
+    );
+    assert_eq!(host.telegram("inbound", &body).0, 200);
+    eventually(|| host.answers().len() == 2);
+    assert_eq!(text(&host.due(), &["text"]), "re: hello");
+    assert_eq!(text(&host.claim(8).unwrap(), &["text"]), "re: there");
+}
+
+#[test]
 fn a_send_is_repeated_only_after_telegram_certainly_did_not_take_it() {
     let (store, script) = (MemoryStore::default(), Script::default());
     let host = Host::start(&store, &script);

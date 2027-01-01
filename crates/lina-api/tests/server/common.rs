@@ -163,7 +163,8 @@ impl Script {
                 Ok(Reply::Text("too late".into()))
             }
             "survives" => {
-                log.write(1, "a part")?;
+                // A stop can come first. What survives does not notice.
+                let _ = log.write(1, "a part");
                 while !stop.wait(Duration::from_secs(1)) {}
                 Err(fault(FaultKind::OutcomeUnknown))
             }
@@ -430,6 +431,10 @@ impl Host {
                     let text = |name| data.text_at(&[name]).map(str::to_owned);
                     match event {
                         "talk.started" => talk.delivery = text("delivery"),
+                        "run.started" => {
+                            let shown = data.text_at(&["user_message", "content"]);
+                            talk.shown = shown.map(str::to_owned);
+                        }
                         "assistant.delta" => talk.deltas.push(text("delta").unwrap()),
                         "assistant.completed" => talk.answer = text("content"),
                         "error" => talk.fault = text("fault"),
@@ -514,6 +519,8 @@ impl Host {
 pub struct Talk {
     pub events: Vec<String>,
     pub delivery: Option<String>,
+    /// The words that the start of the reply shows as the owner's.
+    pub shown: Option<String>,
     pub deltas: Vec<String>,
     pub answer: Option<String>,
     pub fault: Option<String>,

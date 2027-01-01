@@ -506,12 +506,8 @@ impl Engine {
         }
         // The replies that covered the message can repeat it. They go with the message that each
         // is the reply to.
-        let replies = core.by_request.get(&request).map(|turn| {
-            let openers = core.turns[*turn].answered_by.iter();
-            let openers = openers.map(|opener| &core.turns[*opener]);
-            let begun = openers.filter(|opener| opener.runs > 0);
-            begun.map(|opener| opener.request).collect::<Vec<_>>()
-        });
+        let replies = core.by_request.get(&request);
+        let replies = replies.map(|turn| core.repeated_by(*turn));
         let replies = replies.unwrap_or_default();
         // The message itself comes last, so a repeat after a fault finds the same replies.
         let mut gone = replies.into_iter().chain([request]);
@@ -574,6 +570,14 @@ impl Engine {
         core.closing = closing;
         for logged in entries {
             core.replay(logged.key, logged.entry, logged.withdrawn)?;
+        }
+        let left = core.left_behind();
+        if !left.is_empty() {
+            for request in left {
+                core.store.withdraw(request)?;
+            }
+            drop(core);
+            return self.start();
         }
         core.restore_alerts(alerts);
         core = self.recover_turns(core)?;

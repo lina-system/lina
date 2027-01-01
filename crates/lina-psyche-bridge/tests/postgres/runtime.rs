@@ -993,10 +993,10 @@ fn three_messages_and_a_correction_during_the_reply_get_one_answer() {
     model.answers(Answer::Text("A table for three on Friday.".into()));
     let same = lina_api::json::Json::object([("same", true.into())]);
     model.state().forms.push(("about", same));
-    thread::scope(|scope| {
+    let two = thread::scope(|scope| {
         let said = ["Book dinner.", "On Friday.", "For two."].map(|text| {
             let before = first.history().len();
-            let talk = scope.spawn(|| first.say(text).1);
+            let talk = scope.spawn(|| first.say(text));
             eventually(|| first.history().len() == before + 1);
             talk
         });
@@ -1006,9 +1006,11 @@ fn three_messages_and_a_correction_during_the_reply_get_one_answer() {
         });
         let fixed = first.say("No, for three.").1;
         assert_eq!(fixed.delivery.as_deref(), Some("steered"));
-        let answers = said.map(|talk| talk.join().unwrap().answer);
+        let said = said.map(|talk| talk.join().unwrap());
         let answer = Some("A table for three on Friday.".to_owned());
+        let answers = said.each_ref().map(|(_, talk)| talk.answer.clone());
         assert_eq!(answers, [answer, None, None]);
+        said[2].0
     });
     assert_eq!(first.answers(), ["A table for three on Friday."]);
     // The broken request to the model ended, and the next one has every message and the reason.
@@ -1023,7 +1025,19 @@ fn three_messages_and_a_correction_during_the_reply_get_one_answer() {
     let history = first.history();
     drop(first);
     let runtime = open(database.clone(), folder.path(), &model);
-    let next = host_that_waits(database, runtime);
+    let next = host_that_waits(database.clone(), runtime);
     assert_eq!(next.history(), history);
     assert_eq!(model.talk().len(), 2, "nothing is asked again");
+
+    // The reply had the message, so it goes too, also when the core did not run.
+    drop(next);
+    test.open().withdraw_request(two).unwrap();
+    let runtime = open(database.clone(), folder.path(), &model);
+    let last = host_that_waits(database, runtime);
+    let shown = format!("{:?}", last.history());
+    assert!(
+        !shown.contains("For two") && !shown.contains("for three on"),
+        "{shown}"
+    );
+    assert!(shown.contains("On Friday."), "{shown}");
 }
