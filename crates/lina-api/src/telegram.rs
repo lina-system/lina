@@ -35,6 +35,16 @@ pub(crate) struct Note {
     pub(crate) origin: Origin,
 }
 
+impl Note {
+    /// The text without the result that a report of work quotes.
+    pub(crate) fn headline(&self) -> &str {
+        let result = self.own.as_ref().and_then(Own::detail);
+        result
+            .and_then(|result| self.text.strip_suffix(result))
+            .unwrap_or(&self.text)
+    }
+}
+
 pub(crate) enum Origin {
     /// The core reports the end of work.
     Report,
@@ -77,6 +87,10 @@ impl Core {
     }
 
     pub(crate) fn push_note(&mut self, id: Uuid, text: String, origin: Origin, at: u64) {
+        // The app lists the reports as notices too.
+        if matches!(origin, Origin::Report) {
+            self.feed.push("goals", "notice", id.to_string(), at);
+        }
         self.notes.push(Note {
             id,
             after: self.turns.len(),

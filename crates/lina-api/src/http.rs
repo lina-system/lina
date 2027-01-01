@@ -147,6 +147,15 @@ impl Request {
             .map(|(_, value)| value.as_str())
     }
 
+    /// Whether the client has the version `etag` already.
+    pub(crate) fn holds(&self, etag: &str) -> bool {
+        self.header("if-none-match").is_some_and(|held| {
+            held.split(',')
+                .map(str::trim)
+                .any(|held| held == "*" || held.strip_prefix("W/").unwrap_or(held) == etag)
+        })
+    }
+
     pub(crate) fn query(&self, name: &str) -> Option<&str> {
         self.query
             .iter()
@@ -208,6 +217,7 @@ fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
         204 => "No Content",
+        304 => "Not Modified",
         400 => "Bad Request",
         401 => "Unauthorized",
         404 => "Not Found",
@@ -223,6 +233,17 @@ fn reason(status: u16) -> &'static str {
 }
 
 pub(crate) fn respond(stream: &mut TcpStream, status: u16, body: Option<&Json>) -> io::Result<()> {
+    respond_tagged(stream, status, body, None)
+}
+
+/// `etag` names this version of the answer.
+pub(crate) fn respond_tagged(
+    stream: &mut TcpStream,
+    status: u16,
+    body: Option<&Json>,
+    etag: Option<&str>,
+) -> io::Result<()> {
+    let etag = etag.map_or(String::new(), |etag| format!("ETag: {etag}\r\n"));
     let body = body.map(Json::to_string).unwrap_or_default();
     let kind = if body.is_empty() {
         ""
@@ -234,14 +255,14 @@ pub(crate) fn respond(stream: &mut TcpStream, status: u16, body: Option<&Json>) 
     } else {
         ""
     };
-    let length = if status == 204 {
+    let length = if matches!(status, 204 | 304) {
         String::new()
     } else {
         format!("Content-Length: {}\r\n", body.len())
     };
     write!(
         stream,
-        "HTTP/1.1 {status} {}\r\n{kind}{length}{retry}Cache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status} {}\r\n{kind}{length}{etag}{retry}Cache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
         reason(status)
     )
 }

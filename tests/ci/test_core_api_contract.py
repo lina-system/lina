@@ -20,7 +20,7 @@ from ruamel.yaml import YAML
 
 ROOT = Path(__file__).resolve().parents[2]
 SPECS = {
-    name: YAML(typ="safe").load(ROOT / "contracts/openapi" / f"{name}.yaml") for name in ("channels", "talk", "goals", "platform", "platform-node")
+    name: YAML(typ="safe").load(ROOT / "contracts/openapi" / f"{name}.yaml") for name in ("channels", "talk", "goals", "permissions", "platform", "platform-node", "world")
 }
 TYPES = {"object": dict, "array": list, "string": str, "boolean": bool, "integer": int, "number": (int, float)}
 IGNORED = {"description", "discriminator", "default", "maxLength", "minLength"}
@@ -256,6 +256,41 @@ def test_messenger_answers_match_the_contract(core: Core) -> None:
     core.call("channels", "GET", "/channels/context", 404, query=f"?message={quote(plan['id'])}")
     core.call("channels", "POST", "/channels/exclude", 400, {"source": ""})
     core.call("channels", "POST", "/channels/allow", 200, room)
+
+
+def test_the_reads_of_the_first_screen_match_the_contract(core: Core) -> None:
+    core.talk("send the contract reads")
+    (card,) = [item for item in core.items("?kind=todo&on_person=true") if "contract reads" in item["todo"]["material"]]
+    core.call("goals", "POST", "/goals/items/{id}/answer", 200, {"option": "reject"}, id=card["id"])
+
+    (agent,) = core.call("world", "GET", "/agents", 200)["agents"]
+    assert agent["id"] == "lina" and agent["last_message_at"] > 0
+
+    # Work that ends leaves a report.
+    core.talk("work on the report")
+    idle = {"build": "0.0.1", "tools": ["demo"], "room": 1, "claims": [], "facts": {}}
+    offer = core.call("platform-node", "POST", "/poll", 200, idle)["prepare"]
+    start = {"run": offer["run"], "claim": offer["claim"], "observed": {"node": "0.0.1", "setup": offer["setup"]}}
+    core.call("platform-node", "POST", "/poll", 200, {"start": start})
+    end = {"claim": offer["claim"], "cause": "exit", "exit_code": 0, "result": "done", "head": None}
+    core.call("platform-node", "POST", "/runs/{run}/end", 204, end, run=offer["run"])
+    notices = core.call("talk", "GET", "/notices", 200)
+    assert notices["unread"] == len(notices["notices"]) > 0
+    last = notices["notices"][-1]["id"]
+    assert core.call("talk", "GET", "/notices", 200, query=f"?before={last}")["notices"] == []
+    core.call("talk", "GET", "/notices", 404, query=f"?before={uuid.uuid4()}")
+
+    for spec, route in (("talk", "/talk/search"), ("goals", "/goals/search")):
+        assert core.call(spec, "POST", route, 200, {"query": "CONTRACT reads"})["matches"]
+        assert core.call(spec, "POST", route, 200, {"query": "is nowhere"})["matches"] == []
+        core.call(spec, "POST", route, 400, {"query": " "})
+
+    newest = core.call("permissions", "GET", "/decisions", 200, query="?kind=approval_answer&limit=1")["decisions"][0]
+    assert (newest["choice"], newest["evidence"]) == ("reject", {"card": card["id"]})
+    one = core.call("permissions", "GET", "/decisions/{id}", 200, id=str(newest["id"]))
+    assert one == {**newest, "label": card["title"]}
+    core.call("permissions", "GET", "/decisions", 400, query="?kind=unknown")
+    core.call("permissions", "GET", "/decisions/{id}", 404, id="999999")
 
 
 def test_changes_match_the_contract(core: Core) -> None:

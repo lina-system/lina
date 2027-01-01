@@ -58,6 +58,10 @@ impl Own {
         }
     }
 
+    pub(crate) fn detail(&self) -> Option<&str> {
+        self.detail.as_deref()
+    }
+
     fn map(self, change: impl Fn(&str) -> String) -> Self {
         Self {
             title: self.title.as_deref().map(&change),

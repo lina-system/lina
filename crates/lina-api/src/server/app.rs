@@ -13,11 +13,12 @@ use lina_talk::sdk::STARTED_EVENT;
 
 use super::{Answer, Shared, not_found};
 use crate::backend::Uuid;
+use crate::digest::{hex, sha256};
 use crate::engine::{Accepted, Core, End, Engine, Phase, Refusal, now};
 use crate::http::{BODY, Request};
 use crate::ids::random_token;
 use crate::json::Json;
-use crate::views::ItemFilter;
+use crate::views::{ItemFilter, Needle};
 use crate::ws::{self, Frame};
 
 const TICKET_LIFE: Duration = Duration::from_secs(60);
@@ -43,6 +44,40 @@ pub(super) fn route(
         ["events"] => {
             request.expect("GET")?;
             events(shared, request, reader, out)
+        }
+        ["agents"] => {
+            request.expect("GET")?;
+            let agents = shared.engine.core().agents();
+            Ok(tagged(request, agents))
+        }
+        ["notices"] => {
+            request.expect("GET")?;
+            let notices = shared.engine.core().notices(request.query("before"));
+            notices
+                .map(Answer::Json)
+                .ok_or_else(|| Refusal::new(404, "unknown_notice", "no notice has this id"))
+        }
+        ["talk", "search"] => {
+            request.expect("POST")?;
+            let needle = needle(&request.body(reader, BODY)?)?;
+            Ok(Answer::Json(shared.engine.core().search_talk(&needle)))
+        }
+        ["goals", "search"] => {
+            request.expect("POST")?;
+            let needle = needle(&request.body(reader, BODY)?)?;
+            Ok(Answer::Json(shared.engine.core().search_work(&needle)))
+        }
+        ["decisions"] => {
+            request.expect("GET")?;
+            decisions(&shared.engine.core(), request).map(Answer::Json)
+        }
+        ["decisions", decision] => {
+            request.expect("GET")?;
+            let id = decision.parse().ok();
+            let decision = id.and_then(|id| shared.engine.core().decision(id));
+            decision
+                .map(Answer::Json)
+                .ok_or_else(|| Refusal::new(404, "unknown_decision", "there is no such decision"))
         }
         ["agents", agent, "talk", rest @ ..] => {
             if *agent != shared.engine.core().config.agent.as_str() {
@@ -73,6 +108,55 @@ pub(super) fn route(
         }
         _ => Err(not_found()),
     }
+}
+
+/// The client keeps the answer and asks whether it still holds.
+fn tagged(request: &Request, body: Json) -> Answer {
+    let etag = format!("\"{}\"", hex(&sha256(body.to_string().as_bytes())));
+    let body = (!request.holds(&etag)).then_some(body);
+    Answer::Tagged(etag, body)
+}
+
+fn needle(body: &Json) -> Result<Needle, Refusal> {
+    body.text_at(&["query"])
+        .and_then(Needle::new)
+        .ok_or_else(|| Refusal::new(400, "invalid_search", "Enter 1 to 256 characters."))
+}
+
+fn decisions(core: &Core, request: &Request) -> Result<Json, Refusal> {
+    const KINDS: [&str; 11] = [
+        "kept",
+        "undone",
+        "removed",
+        "refused",
+        "act",
+        "routine",
+        "withdrawn",
+        "approval_answer",
+        "allowed",
+        "blocked",
+        "guarded",
+    ];
+    let invalid = |message| Refusal::new(400, "invalid_filter", message);
+    let conversation = request
+        .query("conversation")
+        .map(|id| Uuid::parse(id).ok_or_else(|| invalid("conversation is a UUID")));
+    let conversation = conversation.transpose()?;
+    let kind = request.query("kind");
+    if kind.is_some_and(|kind| !KINDS.contains(&kind)) {
+        return Err(invalid("kind is a kind of decision"));
+    }
+    let limit = match request.query("limit") {
+        None => 50,
+        Some(text) => number(text, 200).map_err(|_| invalid("limit is 1 to 200"))?,
+    };
+    let agent = request.query("agent");
+    // So far the core records no other kind.
+    let has = agent.is_none_or(|agent| agent == core.config.agent.as_str())
+        && conversation.is_none_or(|id| id == core.session)
+        && kind.is_none_or(|kind| kind == "approval_answer");
+    let decisions = if has { core.decisions(limit) } else { vec![] };
+    Ok(Json::object([("decisions", decisions.into())]))
 }
 
 fn unknown_item() -> Refusal {

@@ -26,7 +26,7 @@ mod plan;
 mod turns;
 
 pub(crate) use goals::GoalRow;
-pub(crate) use outbox::{Card, CardState, Lookup};
+pub(crate) use outbox::{Card, CardState, Decision, Lookup};
 pub(crate) use turns::{Accepted, End, Turn, cause};
 
 const RETRY: Duration = Duration::from_secs(1);
@@ -127,6 +127,8 @@ pub(crate) struct Core {
     by_request: HashMap<Uuid, usize>,
     pub(crate) goals: Vec<GoalRow>,
     pub(crate) cards: Vec<Card>,
+    /// Every answer of the owner to a card, in the order of the journal.
+    pub(crate) decisions: Vec<Decision>,
     pub(crate) jobs: Vec<Job>,
     /// The last poll of each node that found no work, with the tools it offered.
     pub(crate) empty_polls: HashMap<String, (Uuid, Vec<String>)>,
@@ -176,6 +178,7 @@ impl Core {
             by_request: HashMap::new(),
             goals: vec![],
             cards: vec![],
+            decisions: vec![],
             jobs: vec![],
             empty_polls: HashMap::new(),
             notes: vec![],
