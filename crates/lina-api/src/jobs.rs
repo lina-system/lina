@@ -140,6 +140,16 @@ impl Core {
             .any(|job| job.goal == goal && job.assignment.running())
     }
 
+    /// What the jobs of a goal were asked and what they answered.
+    pub(crate) fn job_texts(&self, goal: usize) -> impl Iterator<Item = &str> {
+        let jobs = self.jobs.iter().filter(move |job| job.goal == goal);
+        jobs.flat_map(|job| {
+            let result = job.end.as_ref().and_then(|end| end.result.as_deref());
+            [Some(job.draft.brief.as_str()), result]
+        })
+        .flatten()
+    }
+
     /// The job of a step that has ended, with its end.
     fn ended_job(&self, goal: usize, step: StepId) -> Option<(&Job, &JobEnd)> {
         let of_step = |job: &&Job| job.goal == goal && job.draft.step == step;

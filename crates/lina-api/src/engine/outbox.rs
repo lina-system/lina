@@ -77,6 +77,14 @@ pub(crate) struct Card {
     next_seq: u64,
 }
 
+/// The owner answered an approval, or the question whether a send went out.
+pub(crate) struct Decision {
+    /// The approval or the question.
+    pub(crate) item: Uuid,
+    pub(crate) approved: bool,
+    pub(crate) at: u64,
+}
+
 /// The account of a card was checked before its approval was written.
 struct Checked<'a>(&'a permit::AccountId);
 
@@ -253,6 +261,7 @@ impl Core {
         if row.state != CardState::Open {
             return Err("the card was closed");
         }
+        let (item, approved) = (row.id, send.is_some());
         if let Some(send) = send {
             let goal = self.goals[row.goal].id;
             if !row.withdrawn && dispatch_of(goal, &row.act, send.attempt) != send {
@@ -285,6 +294,7 @@ impl Core {
         } else {
             row.state = CardState::Rejected;
         }
+        self.decisions.push(Decision { item, approved, at });
         self.card_changed(card, at);
         Ok(())
     }
@@ -404,6 +414,7 @@ impl Core {
         if (&row.state, row.lookup) != (&CardState::Unknown, Lookup::Asked) {
             return Err("the outcome was not asked for");
         }
+        let item = row.question();
         let goal = row.goal;
         if sent {
             let delivery = row.delivery.as_ref().ok_or("nothing was sent")?;
@@ -421,6 +432,11 @@ impl Core {
         } else {
             row.lookup = Lookup::Unconfirmed;
         }
+        self.decisions.push(Decision {
+            item,
+            approved: sent,
+            at,
+        });
         self.card_changed(card, at);
         self.offer_cards(goal, at);
         Ok(())

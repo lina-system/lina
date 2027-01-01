@@ -10,6 +10,9 @@ use crate::ids::Uuid;
 use crate::json::Json;
 use crate::telegram::Origin;
 
+mod screen;
+pub(crate) use screen::Needle;
+
 fn seconds(at: u64) -> Json {
     Json::Int((at / 1000) as i64)
 }
@@ -48,8 +51,8 @@ impl Core {
         format!("{}:reply", self.message_id(turn.request))
     }
 
-    /// The newest `limit` messages before the message `before`.
-    pub(crate) fn history(&self, limit: Option<usize>, before: Option<&str>) -> Option<Json> {
+    /// Every message that the conversation shows, with its id.
+    fn messages(&self) -> Vec<(String, Json)> {
         let mut messages = vec![];
         self.push_notes(0, &mut messages);
         for (index, turn) in self.turns.iter().enumerate() {
@@ -85,6 +88,12 @@ impl Core {
             }
             self.push_notes(index + 1, &mut messages);
         }
+        messages
+    }
+
+    /// The newest `limit` messages before the message `before`.
+    pub(crate) fn history(&self, limit: Option<usize>, before: Option<&str>) -> Option<Json> {
+        let mut messages = self.messages();
         if let Some(before) = before {
             let end = messages.iter().position(|(id, _)| id == before)?;
             messages.truncate(end);
