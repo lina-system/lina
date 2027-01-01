@@ -7,9 +7,9 @@ import pytest
 from ruamel.yaml import YAML
 
 _WORKFLOWS = Path(__file__).resolve().parents[2] / ".github/workflows"
-_KIT = "thisisjun786/daedalus"
-# Daedalus v0.2.0
-_PIN = "a53b482198151862e3d1a85e49e1d1366e2e7b6a"
+_KIT = "thisisjun786/t3-daedalus"
+# Daedalus for T3 v0.2.1
+_PIN = "451ad2206a3f13f2605eb626dee8149ba0630326"
 
 
 def test_ci_fetches_the_same_toolkit_as_verify_card(tmp_path):

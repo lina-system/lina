@@ -89,7 +89,7 @@ jobs:
       - name: Design map integrity and generated doc sync
         run: |
           git init "$RUNNER_TEMP/daedalus"
-          git -C "$RUNNER_TEMP/daedalus" fetch --depth 1 https://github.com/thisisjun786/daedalus.git a53b482198151862e3d1a85e49e1d1366e2e7b6a
+          git -C "$RUNNER_TEMP/daedalus" fetch --depth 1 https://github.com/thisisjun786/t3-daedalus.git 451ad2206a3f13f2605eb626dee8149ba0630326
           git -C "$RUNNER_TEMP/daedalus" checkout --detach FETCH_HEAD
           node "$RUNNER_TEMP/daedalus/bin/daedalus.mjs" check --dir . --check-doc
 
