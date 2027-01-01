@@ -556,7 +556,6 @@ fn follow(engine: &Engine, accepted: &Accepted, out: &mut TcpStream) -> io::Resu
     let message = core.message_id(accepted.request);
     let agent = core.config.agent.as_str().to_owned();
     let session = core.session.to_string();
-    let joined = core.opener(accepted.turn) != accepted.turn;
     drop(core);
     let mut started = Json::object([
         ("agent", agent.into()),
@@ -566,8 +565,6 @@ fn follow(engine: &Engine, accepted: &Accepted, out: &mut TcpStream) -> io::Resu
     let as_joined = started.clone().with("delivery", "steered");
     if accepted.duplicate {
         started = started.with("delivery", "duplicate");
-    } else if joined {
-        started = as_joined.clone();
     } else if accepted.queued {
         started = started.with("delivery", "queued");
     }
@@ -578,7 +575,7 @@ fn follow(engine: &Engine, accepted: &Accepted, out: &mut TcpStream) -> io::Resu
         seq: 0,
     };
     frames.send(STARTED_EVENT, started)?;
-    if accepted.duplicate || joined {
+    if accepted.duplicate {
         return frames.run_event("done", &[]);
     }
     let reply = format!("{message}:reply");

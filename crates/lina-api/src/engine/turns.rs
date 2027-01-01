@@ -47,6 +47,8 @@ pub(crate) struct Turn {
     pub(super) since: u64,
     /// The owner wants it done after everything before it.
     pub(super) apart: bool,
+    /// It joined a reply that had begun, because of what it says.
+    pub(super) steered: bool,
     /// The running reply that it is not about.
     pub(super) sorted: Option<usize>,
     /// The messages whose replies the model made with this one.
@@ -144,6 +146,7 @@ impl Core {
             }
         };
         let begun = arrival == Arrival::Replaced;
+        let apart = corrects.is_some_and(|old| self.turns[self.by_request[&old]].apart);
         self.by_request.insert(request, self.turns.len());
         self.turns.push(Turn {
             request,
@@ -164,7 +167,8 @@ impl Core {
             ended: false,
             runs: usize::from(begun),
             since: at,
-            apart: arrival == Arrival::Apart,
+            apart: arrival == Arrival::Apart || apart,
+            steered: false,
             sorted: None,
             answered_by: vec![],
             edits: vec![],
@@ -241,7 +245,7 @@ impl Core {
                         self.turns[turn].kept =
                             Some(written).filter(|text| !text.trim().is_empty());
                     }
-                    Outcome::Interrupted if self.turns[turn].runs == 0 => self.leave_behind(turn),
+                    Outcome::Interrupted => self.leave_behind(turn),
                     _ => {}
                 }
             }
@@ -367,9 +371,12 @@ impl Core {
             let fault = Fault::new(FaultKind::Transient, "the core is shutting down");
             return Some(End::Failed("ended_early", fault));
         }
-        // Once its own reply had begun, its stream tells how that one ended.
-        if self.opener(turn) != turn && self.turns[turn].runs == 0 {
-            return Some(End::Joined);
+        // Once its own reply had begun, its stream tells how that one ended. Until the other reply
+        // has it, the message can still get one of its own.
+        let opener = self.opener(turn);
+        if opener != turn && self.turns[turn].runs == 0 {
+            let settled = self.turns[turn].given || !self.pending(opener);
+            return settled.then_some(End::Joined);
         }
         if !self.turns[turn].over {
             return None;
@@ -466,9 +473,18 @@ impl Engine {
             } else {
                 // Stopped or replaced before. Only now has everything under it ended, if the
                 // runtime can tell.
-                core.turns[turn].unsure = result
-                    .err()
-                    .filter(|fault| fault.kind == FaultKind::OutcomeUnknown);
+                let fault = result.err().filter(unsure);
+                let opener = core.opener(turn);
+                if let Some(fault) = &fault
+                    && opener != turn
+                    && core.phase == Phase::Ready
+                    && !core.closing
+                    && core.is_waiting(opener)
+                {
+                    // A correction kept this request, and it must not run beside itself.
+                    let _ = core.end_turn(opener, Outcome::Failed(fault.clone()), now());
+                }
+                core.turns[turn].unsure = fault;
                 core.talk_changed(now());
             }
             self.changed.notify_all();
@@ -631,7 +647,7 @@ impl Engine {
 
     /// Ends the reply that the last run left open, with what the runtime still has of it. What had
     /// not begun waits on. A reply that was to begin again does not, because nobody knows whether
-    /// its first run had ended.
+    /// its first run had ended. What had joined it since then gets a reply of its own.
     pub(super) fn recover_turns<'a>(
         &'a self,
         mut core: MutexGuard<'a, Core>,

@@ -87,7 +87,7 @@ fn three_messages_in_a_row_get_one_reply_that_has_them_in_order() {
         let answer = "re: book dinner\non Friday\nfor two";
         assert_eq!(opener.answer.as_deref(), Some(answer));
         for joined in [second.join().unwrap(), last.join().unwrap()] {
-            assert_eq!(joined.events, ["talk.started", "done"]);
+            assert_eq!(joined.events, ["talk.started", "talk.started", "done"]);
             assert_eq!(joined.delivery.as_deref(), Some("steered"));
         }
         let opened = format!("{:?}", message_id(first));
@@ -535,10 +535,10 @@ fn a_reply_that_was_to_begin_again_when_the_core_died_is_not_run_a_second_time()
     let step = TurnStep::Joined { opener: first };
     append(second, 1, Entry::Turn { step, at: 2 });
     let host = Host::start(&store, &script);
-    sleep(Duration::from_millis(50));
+    // What nobody had seen yet is still answered.
+    eventually(|| host.answers() == ["re: also the other"]);
     assert_eq!(host.state("pay the bill"), "interrupted");
-    assert_eq!(host.state("also the other"), "interrupted");
-    script.with(|state| assert!(state.runs.is_empty()));
+    script.with(|state| assert_eq!(state.runs, ["also the other"]));
 }
 
 #[test]
@@ -592,8 +592,8 @@ fn a_stop_before_the_reply_begins_again_keeps_nothing_of_the_first_one() {
     thread::scope(|scope| {
         let (first, _opener) = send(scope, &host, "hold a table");
         script.until(|state| state.running == 1);
-        let (added, talk) = send(scope, &host, "also for two");
-        assert_eq!(talk.join().unwrap().delivery.as_deref(), Some("steered"));
+        let (added, _) = send(scope, &host, "also for two");
+        eventually(|| field(&host, added, "steered_into").is_some());
         // The model has had the first message, and not the second.
         let refused = edit(&host, first, "hold", "{}");
         assert_eq!(code(&refused), (409, Some("turn_not_queued")));
@@ -639,10 +639,11 @@ fn a_correction_that_is_withdrawn_before_its_reply_runs_nothing_again() {
             client.talk("lina", &fixed, "on Monday", Some(&last), |_, _| {})
         });
         eventually(|| of(&host, fixed).is_some());
+        send(scope, &host, "play music");
         host.server.withdraw(fixed).unwrap();
     });
-    sleep(QUIET * 2);
-    script.with(|state| assert_eq!(state.runs.len(), 1, "{:?}", state.runs));
+    eventually(|| script.with(|state| state.runs.len() == 2));
+    script.with(|state| assert_eq!(state.runs[1], "play music"));
 }
 
 #[test]
@@ -703,8 +704,8 @@ fn a_new_subject_does_not_join_one_whose_quiet_time_is_over() {
         let (_, weather) = send(scope, &host, "what is the weather");
         sleep(QUIET * 2);
         // The stopped reply has not let go yet.
-        let (_, added) = send(scope, &host, "also for two");
-        added.join().unwrap();
+        let (added, _) = send(scope, &host, "also for two");
+        eventually(|| field(&host, added, "steered_into").is_some());
         sleep(QUIET * 2);
         let (other, _) = send(scope, &host, "play music");
         assert_eq!(field(&host, other, "steered_into"), None);
@@ -817,4 +818,95 @@ fn whatever_the_order_a_restart_shows_the_same_and_nothing_withdrawn() {
             assert!(!shown.contains(&word), "seed {seed}: {word} in {shown}");
         }
     }
+}
+
+#[test]
+fn a_correction_does_not_run_the_rest_again_while_it_may_still_run() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = slow(store, &script);
+    thread::scope(|scope| {
+        send(scope, &host, "survives this");
+        let (last, _) = send(scope, &host, "for two");
+        script.until(|state| state.running == 1);
+        let fixed = host.talk(id(), "for three", Some(last));
+        assert_eq!(fixed.fault.as_deref(), Some("outcome_unknown"));
+    });
+    script.with(|state| assert_eq!(state.runs.len(), 1, "{:?}", state.runs));
+}
+
+#[test]
+fn an_edit_takes_an_addition_out_again_when_it_is_about_something_else() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    script.with(|state| state.hold_shut = true);
+    let host = Host::start(&store, &script);
+    thread::scope(|scope| {
+        let (first, _opener) = send(scope, &host, "hold a table");
+        script.until(|state| state.running == 1);
+        let (added, talk) = send(scope, &host, "also for two");
+        eventually(|| field(&host, added, "steered_into").is_some());
+        edit(&host, added, "hold", r#"{"edit_id":"e1"}"#);
+        edit(&host, added, "save", &save("e1", "what is the weather"));
+        script.with(|state| state.hold_shut = false);
+        script.until(|state| state.sorted.len() == 2);
+        script.with(|state| assert_eq!(state.runs[1], "hold a table"));
+        assert_eq!(field(&host, added, "steered_into"), None);
+        host.client.stop("lina", &message_id(first)).unwrap();
+        talk.join().unwrap();
+    });
+}
+
+#[test]
+fn the_correction_of_a_message_for_afterwards_stays_for_afterwards() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = Host::start(&store, &script);
+    thread::scope(|scope| {
+        let (first, _opener) = send(scope, &host, "hold a table");
+        script.until(|state| state.running == 1);
+        let later = id();
+        let body = format!(
+            r#"{{"id":"{later}","after_this":true,"parts":[{{"type":"text","text":"tidy up"}}]}}"#
+        );
+        let client = host.client.clone();
+        scope.spawn(move || {
+            let body = Json::parse(&body).unwrap();
+            let _ = client.call("POST", "/api/lina/agents/lina/talk", Some(&body));
+        });
+        eventually(|| of(&host, later).is_some());
+        let host = &host;
+        scope.spawn(move || host.talk(id(), "also tidy the desk", Some(later)));
+        eventually(|| {
+            host.history()
+                .iter()
+                .any(|(_, _, text)| text == "also tidy the desk")
+        });
+        sleep(Duration::from_millis(50));
+        script.with(|state| {
+            assert!(state.sorted.is_empty(), "{:?}", state.sorted);
+            assert_eq!(state.runs.len(), 1);
+        });
+        host.client.stop("lina", &message_id(first)).unwrap();
+    });
+}
+
+#[test]
+fn a_message_whose_opener_moves_on_gets_its_answer_in_its_own_stream() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let config = Config {
+        quiet: QUIET,
+        reply_limit: Duration::from_millis(1500),
+        ..config()
+    };
+    let host = Host::open(store, &script, config);
+    eventually(|| host.get("/health/ready").status == 200);
+    thread::scope(|scope| {
+        send(scope, &host, "hold a table");
+        script.until(|state| state.running == 1);
+        script.with(|state| state.sort_shut = true);
+        send(scope, &host, "also for two");
+        let (other, talk) = send(scope, &host, "play music");
+        assert!(field(&host, other, "steered_into").is_some());
+        script.with(|state| state.sort_shut = false);
+        let answer = talk.join().unwrap().answer;
+        assert_eq!(answer.as_deref(), Some("re: play music"));
+    });
 }

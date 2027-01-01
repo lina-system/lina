@@ -75,14 +75,20 @@ impl Core {
     }
 
     /// The messages that had joined `opener` go on without it. What a reply already had, or what
-    /// was ended by itself, cannot open their turn.
+    /// was ended by itself, stays with it, so nothing runs a second time.
     pub(super) fn leave_behind(&mut self, opener: usize) {
-        let heir = self.members(opener).find(|&turn| {
+        let members = self.members(opener).filter(|&turn| {
             let row = &self.turns[turn];
             turn != opener && !row.given && !row.ended
         });
-        if let Some(heir) = heir {
-            self.thread.reopen(self.turns[heir].id);
+        let mut left = members.collect::<Vec<_>>().into_iter();
+        let Some(heir) = left.next() else {
+            return;
+        };
+        let heir = self.turns[heir].id;
+        self.thread.reopen(heir);
+        for turn in left {
+            self.thread.join(self.turns[turn].id, heir);
         }
     }
 
@@ -186,6 +192,7 @@ impl Core {
             return Err("the turn cannot join");
         }
         if self.turns[into].begun {
+            self.turns[turn].steered = true;
             self.turns[into].begun = false;
             self.turns[into].since = at;
             if let Some((running, stop)) = &self.running
@@ -218,6 +225,7 @@ impl Core {
                         .get(&request)
                         .ok_or("no such turn to leave")?;
                     self.thread.leave(self.turns[gone].id);
+                    self.turns[gone].over = true;
                 }
                 let bot = self.bot(turn);
                 if !self.thread.begin(self.turns[turn].id, deadline) {
@@ -249,6 +257,10 @@ impl Core {
                 row.edit_version += 1;
                 row.text = text;
                 row.sorted = None;
+                // It joined for its old words. The reply that begins again asks about the new ones.
+                if std::mem::take(&mut row.steered) {
+                    self.thread.reopen(row.id);
+                }
             }
             TurnStep::EditCancelled { edit } => end(self, &edit, EditState::Cancelled)?,
         }

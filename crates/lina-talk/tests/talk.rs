@@ -67,7 +67,8 @@ fn one_answer_covers_every_request_that_joined_and_a_correction_keeps_the_others
     // Each can go elsewhere or open a turn by itself, and the others stay together.
     assert!(thread.join(day, music) && thread.join(day, dinner));
     assert!(thread.reopen(day) && !thread.reopen(day));
-    assert_eq!(thread.request(day), "On Friday\nFor two");
+    assert_eq!(thread.request(day), "On Friday");
+    assert_eq!(thread.request(dinner), "Book dinner\nFor two");
     assert!(thread.join(day, dinner));
     assert_eq!(thread.request(dinner), "Book dinner\nOn Friday\nFor two");
     assert_eq!(thread.opener(count), dinner);

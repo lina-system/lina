@@ -12,7 +12,7 @@ One conversation makes one reply at a time. Each message is stored and shown as 
 
 A reply begins once no further message has come for the quiet time. It answers every message that came until then, in
 their order. The first of them opens the turn. The others show its id in `steered_into`, and their streams end with the
-delivery `steered`.
+delivery `steered` once that reply begins.
 
 | Setting of `lina-core up` | `lina_api::Config` | Default | |
 | --- | --- | --- | --- |
@@ -49,7 +49,8 @@ be repeated without another effect.
 - A stop that names a message ends the reply that answers it and everything that waits behind it. Without a message it ends everything.
 - After a restart, messages whose reply had not begun get it then, with their edits and holds. A reply that had begun is
   taken over if it was complete, and otherwise ended and not run again. One that had begun again, or was about to, is
-  always ended, because nobody can tell its runs apart.
+  always ended, because nobody can tell its runs apart. A message that had joined it and that no reply has had yet gets
+  a reply of its own.
 - Withdrawing a message also withdraws the replies that answered it, because they can repeat it, also when the core was
   off. The message that opened such a turn goes with its reply. If no reply has had the message yet, the others that
   wait with it still get theirs.

@@ -138,7 +138,8 @@ impl Thread {
 
     /// The answer to `into` covers `id` from here on. What had joined `id` comes along.
     pub fn join(&mut self, id: TurnId, into: TurnId) -> bool {
-        if id == into || !self.is_pending(self.opener(id)) || !self.is_pending(into) {
+        let open = self.is_pending(id) || self.opener(id) != id;
+        if id == into || !open || !self.is_pending(into) {
             return false;
         }
         self.turns[id.index].state = TurnState::Joined { into };
@@ -146,15 +147,13 @@ impl Thread {
         true
     }
 
-    /// A joined turn gets an answer of its own again. What had joined with it comes along.
+    /// A joined turn gets an answer of its own again.
     pub fn reopen(&mut self, id: TurnId) -> bool {
-        let opener = self.opener(id);
-        if opener == id {
+        if self.opener(id) == id {
             return false;
         }
         // Work on it has not begun, so no time runs yet.
         self.turns[id.index].state = TurnState::Pending { deadline: u64::MAX };
-        self.hand_over(opener, id);
         true
     }
 
