@@ -41,10 +41,11 @@ impl Goals {
     /// Wrong values behind a finished result that no finished copy has corrected yet.
     pub fn needs_recheck(&self, id: u64) -> impl Iterator<Item = &WrongValue> {
         let goal = self.goals.get(&id);
-        goal.filter(|goal| goal.status() == GoalStatus::Done)
-            .into_iter()
-            .flat_map(|goal| &goal.wrong)
-            .filter(move |wrong| goal.is_some_and(|goal| self.is_uncorrected(goal, wrong)))
+        let done = goal.filter(|goal| goal.status() == GoalStatus::Done);
+        done.into_iter().flat_map(|goal| {
+            let wrong = goal.wrong.iter();
+            wrong.filter(|wrong| self.is_uncorrected(goal, wrong))
+        })
     }
 
     /// The result still uses the value. A rerun in the goal itself or a finished copy ends that.
@@ -159,26 +160,12 @@ impl Goal {
             value.copy = None;
         }
         let mut copy = Self {
-            id,
-            owner: self.owner.clone(),
-            agent: self.agent.clone(),
-            expected: self.expected.clone(),
-            ending: None,
-            offer: None,
-            sequence: 0,
             plans: self.plans.clone(),
             runs,
             reports: self.reports.iter().copied().map(own).collect(),
-            states: BTreeMap::new(),
-            incidents: BTreeMap::new(),
-            evidence: vec![],
-            judgments: vec![],
-            review_start: 0,
-            deliveries: vec![],
-            approvals: vec![],
             wrong,
-            absorbed: vec![],
             corrects: Some(self.id),
+            ..Self::blank(id, &self.owner, &self.agent, &self.expected)
         };
         copy.next_revision();
         copy

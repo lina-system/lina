@@ -81,13 +81,7 @@ impl Goal {
     }
 
     fn reviewable(&self, version: usize) -> Result<(), Error> {
-        if self.plans.len() != version
-            || self.states.is_empty()
-            || !self
-                .states
-                .values()
-                .all(|s| matches!(s, StepState::Reported(_) | StepState::Skipped(_)))
-        {
+        if self.plans.len() != version || self.states.is_empty() || !self.nothing_left() {
             return Err(Error::NotReviewable);
         }
         Ok(())
@@ -184,7 +178,7 @@ impl Goal {
                 .is_some_and(|j| j.version == version && j.accepted)
             && self.record(version).approval.is_none_or(|a| a.accepted)
         {
-            self.ending = Some(Ending::Completed);
+            self.close(Ending::Completed);
         }
     }
 

@@ -101,7 +101,13 @@ impl Goal {
         if [owner, agent, expected].iter().any(|s| s.trim().is_empty()) {
             return Err(Error::InvalidPlan);
         }
-        let mut goal = Self {
+        let mut goal = Self::blank(id, owner, agent, expected);
+        goal.revise(steps)?;
+        Ok(goal)
+    }
+
+    fn blank(id: u64, owner: &str, agent: &str, expected: &str) -> Self {
+        Self {
             id,
             owner: owner.into(),
             agent: agent.into(),
@@ -122,9 +128,7 @@ impl Goal {
             wrong: vec![],
             absorbed: vec![],
             corrects: None,
-        };
-        goal.revise(steps)?;
-        Ok(goal)
+        }
     }
 
     pub fn id(&self) -> u64 {

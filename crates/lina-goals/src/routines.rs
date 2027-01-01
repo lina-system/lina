@@ -112,6 +112,8 @@ impl Routine {
         }
         if let Some((last, fire)) = self.last_slot
             && slot.saturating_sub(last) < self.interval_seconds
+            // A pause took that fire back, so it cannot stand for a slot after it.
+            && self.history[fire].state != FireState::Cancelled
         {
             return Ok(fire);
         }
