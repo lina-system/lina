@@ -8,8 +8,7 @@ use std::time::Duration;
 
 use lina_api::backend::Uuid;
 use lina_psyche_bridge::{BackendStore, JoinedStore};
-use psys_backend::Error;
-use psys_backend::store::{Change, FileStore, Row, Store};
+use psyche_system::backend::store::{Change, FileStore, Row, RowError, Store};
 use tokio::runtime::Runtime;
 use tokio::time::timeout;
 
@@ -80,13 +79,13 @@ fn keys() -> Vec<String> {
 struct Model(BTreeMap<String, Row>);
 
 impl Model {
-    fn commit(&mut self, changes: &[Change]) -> Result<(), Error> {
+    fn commit(&mut self, changes: &[Change]) -> Result<(), RowError> {
         let mut next = self.0.clone();
         for (place, change) in changes.iter().enumerate() {
             let version = self.0.get(&change.key).map_or(0, |row| row.version);
             let again = changes[..place].iter().any(|other| other.key == change.key);
             if again || version != change.expect {
-                return Err(Error::Conflict);
+                return Err(RowError::Conflict);
             }
             match change.body.clone() {
                 Some(body) => {
@@ -174,7 +173,7 @@ async fn give_up(
 /// The order in which the commits, one after another, have these results and leave these rows.
 fn order(
     model: &Model,
-    left: &[(Vec<Change>, Result<(), Error>)],
+    left: &[(Vec<Change>, Result<(), RowError>)],
     found: &[(String, Row)],
 ) -> Option<Log> {
     if left.is_empty() {
@@ -284,7 +283,7 @@ fn history(seed: u64, steps: usize) {
                     let mut nul = model.changes(random, &keys);
                     nul.push(change("a\0", 0, Some("x")));
                     let refused = store.commit(nul).await;
-                    assert!(matches!(refused, Err(Error::Invalid(_))), "{at}");
+                    assert!(matches!(refused, Err(RowError::Invalid(_))), "{at}");
                     let tx = client.transaction().await.unwrap();
                     let unknown = Some(Uuid::random().unwrap());
                     let joined = JoinedStore::join(&database, &tx, None).await.unwrap();
@@ -299,7 +298,7 @@ fn history(seed: u64, steps: usize) {
                         .collect();
                     changes.push(change("without a source", 0, Some("x")));
                     let refused = joined.commit(changes).await;
-                    assert!(matches!(refused, Err(Error::Invalid(_))), "{at}");
+                    assert!(matches!(refused, Err(RowError::Invalid(_))), "{at}");
                     tx.commit().await.unwrap();
                 }
             }

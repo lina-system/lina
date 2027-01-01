@@ -10,16 +10,16 @@ use std::io::ErrorKind;
 use std::sync::Arc;
 
 use lina_contract::backend::{Evidence, Fault, Finished, Research, StepId, StepResult, WebPage};
-use psys_kit::{children, hands};
-use psys_permission::{Gate, Rules};
-use psys_record::{Entries, WITHDRAWN};
-use psys_runtime::children::worker::Worker;
-use psys_runtime::{
+use psyche_system::icarus::children::worker::Worker;
+use psyche_system::icarus::{
     ChildHands, Decision, Error, WorkerMode, WorkerReceipt, WorkerSpec, delegate_tool,
 };
-use psys_tools::Access;
-use psys_tools::catalog::{self, Action};
-use psys_types::{
+use psyche_system::kit::{children, hands};
+use psyche_system::permission::{Gate, Rules};
+use psyche_system::session_journal::{Entries, WITHDRAWN};
+use psyche_system::tools::Access;
+use psyche_system::tools::catalog::{self, Action};
+use psyche_system::types::{
     Block, Call, ChildGrant, ChildHow, ChildStarted, Entry, How, Item, Kind, Opening, RunId,
     SessionKey, Tool,
 };
@@ -56,7 +56,7 @@ fn is_only_web(tools: &[String]) -> bool {
 
 /// The tools that a conversation begins with. The two for the web are only there to be handed on.
 pub(super) fn tools() -> Vec<Tool> {
-    let web = psys_tools::tools_for(Access::Confined);
+    let web = psyche_system::tools::tools_for(Access::Confined);
     let mut tools: Vec<_> = web
         .into_iter()
         .filter(|tool| catalog::is_web(&tool.name))
@@ -467,7 +467,7 @@ pub(super) fn started(item: &Item) -> Option<&ChildStarted> {
 
 #[cfg(test)]
 mod tests {
-    use psys_types::{Act, Json, Limits, Owner};
+    use psyche_system::types::{Act, Json, Limits, Owner};
 
     use super::*;
 
@@ -517,7 +517,7 @@ mod tests {
     fn a_worker_gets_neither_files_nor_a_shell_also_if_the_conversation_had_them() {
         let folder = tempfile::tempdir().unwrap();
         let folder = folder.path().canonicalize().unwrap();
-        let mut all = psys_tools::tools_for(Access::Confined);
+        let mut all = psyche_system::tools::tools_for(Access::Confined);
         all.push(delegate_tool());
         assert!(all.iter().any(|tool| tool.name == "read"));
         for tools in [tools(), all.clone()] {
@@ -580,7 +580,7 @@ mod tests {
             items.push(Item {
                 seq,
                 run,
-                at: psys_types::At(seq * 86_400_000 / 4),
+                at: psyche_system::types::At(seq * 86_400_000 / 4),
                 revision: 0,
                 event,
             });
@@ -608,7 +608,7 @@ mod tests {
             add(Entry::Answer {
                 request: 1,
                 attempt: 1,
-                answer: psys_types::Answer {
+                answer: psyche_system::types::Answer {
                     blocks: vec![call],
                     end: None,
                     native_stop: None,

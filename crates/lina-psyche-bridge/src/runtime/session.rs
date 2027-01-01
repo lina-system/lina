@@ -8,17 +8,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use lina_contract::backend::{Fault, FaultKind, Uuid};
-use psys_cognition::moirai::{self, Moirai, Recall};
-use psys_kit::background::Background;
-use psys_kit::engines::{Engine, Engines, Kinds};
-use psys_kit::{assembly, forget, hands};
-use psys_outlets::outlets::{Plugs, Required};
-use psys_outlets::store::StoreError;
-use psys_record::{Entries, Sessions, WITHDRAWN};
-use psys_runtime::host::dispatch::Dispatcher;
-use psys_runtime::{Error, Events, How, Icarus, Live, Module, Parts, Stopped, SummaryModel};
-use psys_tools::catalog;
-use psys_types::{ChildGrant, Entry, Instructions, Lane, Limits, Opening, RunId};
+use psyche_system::atropos::moirai::{self, Moirai, Recall};
+use psyche_system::icarus::host::dispatch::Dispatcher;
+use psyche_system::icarus::{
+    Error, Events, How, Icarus, Live, Module, Parts, Stopped, SummaryModel,
+};
+use psyche_system::kit::background::Background;
+use psyche_system::kit::engines::{Engine, Engines, Kinds};
+use psyche_system::kit::{assembly, forget, hands};
+use psyche_system::outlets::outlets::{Plugs, Required};
+use psyche_system::outlets::store::StoreError;
+use psyche_system::session_journal::{Entries, Sessions, WITHDRAWN};
+use psyche_system::tools::catalog;
+use psyche_system::types::{ChildGrant, Entry, Instructions, Lane, Limits, Opening, RunId};
 use tokio::time::timeout;
 
 use super::Inner;

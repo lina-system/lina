@@ -118,7 +118,6 @@ CHANNEL_HOMES = re.compile(r"(?i)channel|^core/src/memory/readers\b")
 CHANNEL_EXCEPTIONS = {
     "agent-runtime/": "a forked tree with terms of its own: stream, IPC, event-bus, colour and model-output channels",
     "apps/web/tests/chat-layout.spec.ts": "the channels of a CSS colour",
-    "toolbox/skills/recall/SKILL.md": "the chat and issue channels of whichever team the skill is used in",
 }
 # The last migration written before this rule. An applied migration never changes; a later one is checked.
 LAST_MIGRATION_BEFORE_CHANNEL = 379

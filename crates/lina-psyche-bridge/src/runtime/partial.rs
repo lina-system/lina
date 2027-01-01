@@ -9,11 +9,11 @@ use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::sync::{Arc, Mutex};
 
-use psys_outlets::BoxFuture;
-use psys_outlets::model::{
+use psyche_system::outlets::BoxFuture;
+use psyche_system::outlets::model::{
     Answering, Diagnostic, Model, ModelError, Piece, Receipt, Request, Wire,
 };
-use psys_types::{Affinity, Cancel, SessionKey};
+use psyche_system::types::{Affinity, Cancel, SessionKey};
 
 #[derive(Default)]
 struct Text {

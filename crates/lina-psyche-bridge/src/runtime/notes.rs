@@ -5,8 +5,8 @@
 use std::sync::{Arc, Mutex};
 
 use lina_contract::backend::{Ask, ChannelMessage, Found, Uuid};
-use psys_outlets::BoxFuture;
-use psys_outlets::outlets::{Cx, Heard, HeardIn, Note, Plug, PlugError, Seen, SourceRef};
+use psyche_system::outlets::BoxFuture;
+use psyche_system::outlets::outlets::{Cx, Heard, HeardIn, Note, Plug, PlugError, Seen, SourceRef};
 
 use super::calls::PREPARED;
 use crate::database::{MESSAGE, message_source, report_source, request_source, shown_source};

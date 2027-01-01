@@ -12,7 +12,7 @@ Psyche has one kernel, two engines and twelve modules:
 | `MOIRAI · AGENT ENGINES` | Clotho, Lachesis, Atropos |
 | `GAIA · FOUNDATION ENGINES` | Mnemosyne, Themis, Rhea, Theia, Phoebe, Tethys |
 
-`core` fills the Core Slot. Much of `services` is replaced by Phoebe (nodes), Tethys (messengers) and Theia (browser and screen) once they are connected ([LINA 0001](../decisions/0001-lina-is-a-product-on-psyche.md)). Psyche's code still uses earlier names: Pieria for Lachesis, Moirai for Atropos, Cradle for Clotho, Larnax for Themis and RIYA for Rhea.
+`core` fills the Core Slot. Much of `services` is replaced by Phoebe (nodes), Tethys (messengers) and Theia (browser and screen) once they are connected ([LINA 0001](../decisions/0001-lina-is-a-product-on-psyche.md)). `psyche-system` has each module under its own name, such as `atropos` and `rhea`. The packages behind it are named after their role, such as `psys-cognition` and `psys-model`.
 
 | Module | Alias | Responsibility | Source today | Packages | Binaries | Shipped in |
 | --- | --- | --- | --- | --- | --- | --- |

@@ -10,15 +10,17 @@ use std::time::Duration;
 
 use lina_api::json::Json;
 use lina_psyche_bridge::PSYCHE_VERSION;
-use psys_kit::hands;
-use psys_model::{Connection, Gateway};
-use psys_outlets::store::StoreError;
-use psys_outlets::thinking::Protocol;
-use psys_permission::{Gate, Rules};
-use psys_record::Sessions;
-use psys_runtime::{EventKind, How, Icarus, Parts};
-use psys_tools::Access;
-use psys_types::{At, Call, ChildGrant, Delivery, Lane, Limits, Opening, Owner, SessionKey};
+use psyche_system::icarus::{EventKind, How, Icarus, Parts};
+use psyche_system::kit::hands;
+use psyche_system::outlets::store::StoreError;
+use psyche_system::outlets::thinking::Protocol;
+use psyche_system::permission::{Gate, Rules};
+use psyche_system::rhea::{Connection, Gateway};
+use psyche_system::session_journal::Sessions;
+use psyche_system::tools::Access;
+use psyche_system::types::{
+    At, Call, ChildGrant, Delivery, Lane, Limits, Opening, Owner, SessionKey,
+};
 
 use crate::model::{self, Answer, KEY, Model};
 use crate::runtime::{conversation, host, open};
@@ -48,7 +50,7 @@ impl Rules for Allow {
 
 struct Now;
 
-impl psys_model::Clock for Now {
+impl psyche_system::rhea::Clock for Now {
     fn now(&self) -> At {
         At(1_800_000_000_000)
     }

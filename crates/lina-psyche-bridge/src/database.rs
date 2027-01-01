@@ -9,10 +9,10 @@ use std::time::Duration;
 use lina_channels::sdk::{MessageUid, RoomKey, SourceId};
 use lina_contract::backend::{Fault, FaultKind, Uuid};
 use lina_contract::hex::hex;
-use psys_seat_pg::{PostgresSeat, local_config};
-use psys_storage::products;
-use psys_storage::server::{self, Lease, Server};
-use psys_types::{Owner, SourceRef};
+use psyche_system::ledger_pg::{PostgresSeat, local_config};
+use psyche_system::mnemosyne::products;
+use psyche_system::mnemosyne::server::{self, Lease, Server};
+use psyche_system::types::{Owner, SourceRef};
 use tokio::runtime::{Builder, Runtime};
 use tokio::task::JoinHandle;
 use tokio_postgres::{Client, Config, NoTls};
@@ -126,7 +126,7 @@ impl Database {
             let seat = PostgresSeat::open(owner.clone(), SEAT)
                 .await
                 .map_err(|error| down(error.0))?;
-            let setup = |error: psys_storage::recovery::Error| down(error.to_string());
+            let setup = |error: psyche_system::mnemosyne::recovery::Error| down(error.to_string());
             products::migrate(&mut client, PRODUCT_ID, &contract.schemas)
                 .await
                 .map_err(setup)?;

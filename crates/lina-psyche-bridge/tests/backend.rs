@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! Psyche's shared backend at the pinned commit, before LINA keeps its records in PostgreSQL.
 
-use psys_backend::clock::{Clock, Misfire, Plan, When};
-use psys_backend::store::FileStore;
-use psys_types::At;
+use psyche_system::backend::clock::{Clock, Misfire, Plan, When};
+use psyche_system::backend::store::FileStore;
+use psyche_system::types::At;
 
 const HOUR: u64 = 3_600_000;
 

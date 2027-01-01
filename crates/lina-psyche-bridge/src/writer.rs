@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lina_contract::backend::Fault;
-use psys_storage::products;
+use psyche_system::mnemosyne::products;
 use tokio::time::{sleep, timeout};
 use tokio_postgres::error::Severity;
 use tokio_postgres::{Client, Error, IsolationLevel, Transaction};
@@ -153,7 +153,9 @@ impl Writer {
                 // Its only error is one of the database.
                 if let Err(error) = products::scope(&tx, database.seat()).await {
                     return match error {
-                        psys_storage::recovery::Error::Database(error) => Err(error.into()),
+                        psyche_system::mnemosyne::recovery::Error::Database(error) => {
+                            Err(error.into())
+                        }
                         error => unreachable!("scope: {error}"),
                     };
                 }

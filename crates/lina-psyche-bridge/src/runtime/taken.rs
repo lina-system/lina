@@ -4,9 +4,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use psys_kit::evidence;
-use psys_record::Entries;
-use psys_types::{Block, Entry, Item, Note, RunId, SessionKey, SourceRef};
+use psyche_system::kit::evidence;
+use psyche_system::session_journal::Entries;
+use psyche_system::types::{Block, Entry, Item, Note, RunId, SessionKey, SourceRef};
 
 use lina_contract::backend::{Fault, Uuid};
 
@@ -437,13 +437,13 @@ mod tests {
         let source = |id: &str| notes::source(id.into());
         let note = |text: String, from: &[&str]| {
             let from = from.iter().map(|id| source(id)).collect();
-            let seen = psys_types::Seen::ModelOnly;
+            let seen = psyche_system::types::Seen::ModelOnly;
             Entry::Note(notes::NAME.into(), Note { text, from, seen })
         };
         let says = |text: &str| Entry::Answer {
             request: 1,
             attempt: 1,
-            answer: psys_types::Answer {
+            answer: psyche_system::types::Answer {
                 blocks: vec![Block::Text(text.into())],
                 end: None,
                 native_stop: None,
@@ -472,7 +472,7 @@ mod tests {
             let items = events.into_iter().zip(1..).map(|((run, event), seq)| Item {
                 seq,
                 run: RunId(run),
-                at: psys_types::At(0),
+                at: psyche_system::types::At(0),
                 revision: 0,
                 event,
             });
@@ -484,7 +484,7 @@ mod tests {
                 launches: vec![],
             };
             let key = SessionKey {
-                owner: psys_types::Owner::new("p", "u", "a").unwrap(),
+                owner: psyche_system::types::Owner::new("p", "u", "a").unwrap(),
                 name: "talk".into(),
             };
             let taken = find(&key, &entries, |_| false, |id| id == gone, |_| Ok(None)).unwrap();

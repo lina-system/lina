@@ -19,7 +19,7 @@ agents/
 
 ## Product definition
 
-- `product/` follows the form of [Psyche's `crates/contract`](https://github.com/thisisjun786/psyche/blob/d0cd0b6735bf1e452baef4d4d0482e6925b53361/crates/contract/README.md). Its reader refuses the whole folder when it finds a file or field it does not know, so keep notes, prompts and drafts outside.
+- `product/` follows the form of [Psyche's `crates/contract`](https://github.com/thisisjun786/psyche/blob/c2360f0934649bce776d733fa9e3d306e0773100/crates/contract/README.md). Its reader refuses the whole folder when it finds a file or field it does not know, so keep notes, prompts and drafts outside.
 - `made_for` is the Psyche version that [`lina-psyche-bridge`](../crates/lina-psyche-bridge/Cargo.toml) pins. Change both in one pull request.
 - `lina_psyche_bridge::read_product` reads the folder with Psyche's own reader and adds the schemas of the seven domains, so `product.yaml` declares none. `lina-core up` reads it at each start.
 - `features` leaves `world` out until World is ready in Psyche ([decision](../.design-map/decisions.json)). `world.yaml` stays for that day.

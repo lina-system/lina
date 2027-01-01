@@ -6,13 +6,13 @@ use std::thread;
 
 use lina_api::backend::{StoreBackend, Uuid};
 use lina_psyche_bridge::{BackendStore, Database, JoinedStore, JournalStore};
-use psys_backend::Error;
-use psys_backend::channel::{Outbound, Place};
-use psys_backend::clock::{Clock, Misfire, Plan, When};
-use psys_backend::delivery::{Deliveries, Receipt, Sent, State};
-use psys_backend::store::{Change, FileStore, Row, Store};
-use psys_seat_pg::PostgresSeat;
-use psys_types::{At, SourceRef};
+use psyche_system::backend::Error;
+use psyche_system::backend::channel::{Outbound, Place};
+use psyche_system::backend::clock::{Clock, Misfire, Plan, When};
+use psyche_system::backend::delivery::{Deliveries, Receipt, Sent, State};
+use psyche_system::backend::store::{Change, FileStore, Row, RowError, Store};
+use psyche_system::ledger_pg::PostgresSeat;
+use psyche_system::types::{At, SourceRef};
 use tokio::runtime::Runtime;
 use tokio_postgres::{Client, NoTls};
 
@@ -120,7 +120,7 @@ async fn compare(store: &dyn Store) {
     assert_eq!(store.get("a/2").await.unwrap(), row(1, "zwei"));
     // The one difference: PostgreSQL's text has no NUL. It is refused before anything is changed.
     let nul = vec![change("ok", 0, Some("x")), change("n", 0, Some("\0"))];
-    assert!(matches!(store.commit(nul).await, Err(Error::Invalid(_))));
+    assert!(matches!(store.commit(nul).await, Err(RowError::Invalid(_))));
     assert_eq!(store.get("ok").await.unwrap(), None);
 }
 
@@ -161,7 +161,7 @@ fn writers_at_the_same_time_lose_no_change() {
                     let next = change("count", version, Some(&(body + 1).to_string()));
                     match store.commit(vec![next]).await {
                         Ok(()) => break,
-                        Err(error) => assert_eq!(error, Error::Conflict),
+                        Err(error) => assert_eq!(error, RowError::Conflict),
                     }
                 }
             }
@@ -196,7 +196,7 @@ fn two_that_create_the_same_record_take_turns() {
     let runtime = Runtime::new().unwrap();
     let mut client = runtime.block_on(app(&test));
     for (key, commit, wanted) in [
-        ("saved", true, Err(Error::Conflict)),
+        ("saved", true, Err(RowError::Conflict)),
         ("undone", false, Ok(())),
     ] {
         let tx = runtime.block_on(client.transaction()).unwrap();
@@ -245,7 +245,7 @@ fn commits_in_the_same_transaction_take_turns() {
             let winner = if first.is_ok() { "one" } else { "two" };
             let mut results = [first, second];
             results.sort_by_key(Result::is_err);
-            assert_eq!(results, [Ok(()), Err(Error::Conflict)]);
+            assert_eq!(results, [Ok(()), Err(RowError::Conflict)]);
             let found = one.scan("").await.unwrap();
             assert_eq!(found, [("a".into(), row(version + 1, winner).unwrap())]);
         }
@@ -298,7 +298,7 @@ fn a_joined_delivery_shares_the_fate_of_the_journal() {
             tx.execute(journal, &[]).await.unwrap();
             let deliveries = Deliveries::new(&joined);
             let done = deliveries.settle("m1", 1, sent(), At(3)).await.unwrap();
-            assert_eq!(done.state, State::Confirmed(receipt()));
+            assert_eq!(done.state, State::Delivered(receipt()));
             if commit {
                 tx.commit().await.unwrap();
             } else {
@@ -306,7 +306,7 @@ fn a_joined_delivery_shares_the_fate_of_the_journal() {
                 drop(tx);
             }
             let saved = Deliveries::new(&store).get("m1").await.unwrap().unwrap();
-            assert_eq!(saved.state == State::InFlight, !commit);
+            assert_eq!(saved.state == State::Dispatching, !commit);
         });
         assert_eq!(
             owner.count("product_lina_talk.journal"),
@@ -372,7 +372,7 @@ fn deliveries_and_schedules_survive_a_cut_connection_and_a_restart() {
                 assert!(matches!(error, Error::Unsure(_)), "{error:?}");
             }
             let sent = deliveries.get("sent").await.unwrap().unwrap();
-            assert_eq!(sent.state, State::Confirmed(receipt()));
+            assert_eq!(sent.state, State::Delivered(receipt()));
             assert_eq!(
                 deliveries.claim("lost", At(4)).await,
                 Err(Error::InFlight),
@@ -420,7 +420,7 @@ fn a_commit_without_an_answer_is_unsure_and_can_be_read_after_that() {
         ] {
             cutter.arm(TABLE, cut);
             let result = store.commit(vec![change(key, 0, Some("x"))]).await;
-            assert!(matches!(result, Err(Error::Unsure(_))), "{result:?}");
+            assert!(matches!(result, Err(RowError::Unsure(_))), "{result:?}");
             assert!(!cutter.is_armed());
             assert_eq!(store.get(key).await.unwrap(), saved, "{key}");
         }
@@ -456,7 +456,7 @@ fn records_of_another_seat_are_out_of_reach() {
     Runtime::new().unwrap().block_on(async {
         assert_eq!(store.get("a").await.unwrap(), None);
         assert!(store.scan("").await.unwrap().is_empty());
-        let conflict = Err(Error::Conflict);
+        let conflict = Err(RowError::Conflict);
         assert_eq!(store.commit(vec![change("a", 1, None)]).await, conflict);
         // The same key is free here, and every kind of change leaves the other row alone.
         for step in [(0, Some("mine")), (1, Some("still mine")), (2, None)] {

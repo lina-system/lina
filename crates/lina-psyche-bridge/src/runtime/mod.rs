@@ -27,17 +27,17 @@ use lina_channels::sdk::{
     RoomContext, RoomSummary,
 };
 use lina_contract::backend::*;
-use psys_model::{Connection, Gateway};
-use psys_outlets::commit::RecordReader;
-use psys_outlets::model::Model;
-use psys_outlets::past::{By, Past, What};
-use psys_outlets::run::Host;
-use psys_outlets::thinking::{EFFORTS, Protocol};
-use psys_record::{Entries, WITHDRAWN};
-use psys_runtime::host::private::PrivateHost;
-use psys_runtime::{EventKind, Stopped};
-use psys_seat_pg::PostgresSeat;
-use psys_types::{At, Cancel, Delivery, Entry, Owner, RunId, SessionKey};
+use psyche_system::icarus::host::private::PrivateHost;
+use psyche_system::icarus::{EventKind, Stopped};
+use psyche_system::ledger_pg::PostgresSeat;
+use psyche_system::outlets::commit::RecordReader;
+use psyche_system::outlets::model::Model;
+use psyche_system::outlets::past::{By, Past, What};
+use psyche_system::outlets::run::Host;
+use psyche_system::outlets::thinking::{EFFORTS, Protocol};
+use psyche_system::rhea::{Connection, Gateway};
+use psyche_system::session_journal::{Entries, WITHDRAWN};
+use psyche_system::types::{At, Cancel, Delivery, Entry, Owner, RunId, SessionKey};
 use serde_json::Value;
 use tokio::runtime::{Builder, Runtime};
 
@@ -115,7 +115,7 @@ struct Inner {
     private: Arc<PrivateHost>,
     /// Locked for a whole reply.
     session: Mutex<Option<Session>>,
-    live: Mutex<Option<psys_runtime::Live>>,
+    live: Mutex<Option<psyche_system::icarus::Live>>,
     shown: Mutex<Shown>,
     /// Held during a withdrawal. No reply begins or is given messages before it is complete.
     /// Whoever takes it holds no other lock but `session`, which a withdrawal never takes.
@@ -135,7 +135,7 @@ pub struct PsycheRuntime(Arc<Inner>);
 
 struct Wall;
 
-impl psys_model::Clock for Wall {
+impl psyche_system::rhea::Clock for Wall {
     fn now(&self) -> At {
         At(millis())
     }
@@ -426,7 +426,7 @@ impl Inner {
         for source in taken.lines {
             match self.runtime.block_on(live.forget(source)) {
                 Ok(()) => {}
-                Err(psys_runtime::Error::Closed) => return Ok(()),
+                Err(psyche_system::icarus::Error::Closed) => return Ok(()),
                 Err(error) => return Err(session::fault(&live, &error)),
             }
         }
@@ -455,7 +455,7 @@ impl Inner {
             .block_on(live.forget(notes::source(source.to_owned())))
         {
             // The next opening takes it out of the files.
-            Ok(()) | Err(psys_runtime::Error::Closed) => Ok(()),
+            Ok(()) | Err(psyche_system::icarus::Error::Closed) => Ok(()),
             Err(error) => Err(session::fault(&live, &error)),
         }
     }
@@ -701,7 +701,7 @@ impl Inner {
         };
         let said = match speak() {
             // An earlier stop did not end everything.
-            Err(psys_runtime::Error::Busy) => {
+            Err(psyche_system::icarus::Error::Busy) => {
                 self.halt(session)?;
                 speak()
             }
