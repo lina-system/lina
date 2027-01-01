@@ -208,7 +208,7 @@ def test_every_rule_has_positive_and_negative_fixtures():
         assert fixture.negatives, f"{rule_id} must have at least one negative fixture"
 
 
-@pytest.mark.parametrize("file", ["crates/lina-talk/src/lib.rs", "apps/lina-node/src/main.rs"])
+@pytest.mark.parametrize("file", ["crates/lina-talk/src/lib.rs", "apps/lina-telegram/src/main.rs"])
 def test_new_workspace_checks_production_and_tests(tmp_path: Path, file: str):
     _write_files(tmp_path, {file: "fn run() { todo!() }\n#[ignore]\n#[test]\nfn skipped() {}\n"})
     result = _run_cli(tmp_path)

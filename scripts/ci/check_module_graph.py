@@ -16,7 +16,6 @@ import tomllib
 from pathlib import Path
 
 GRAPH_PATH = "contracts/module-graph.json"
-NODE_PATH = "apps/lina-node"
 EXTERNAL_MODULES = frozenset({"agent-runtime", "cognition-engine", "storage", "toolbox", "world-engine"})
 EXPECTED_MODULES = frozenset({
     "core",
@@ -123,8 +122,6 @@ def _check_external_rules(crates: dict, external: object) -> list[str]:
             errors.append(f"{GRAPH_PATH}: rust_external for {path} must list package names")
         elif any(n.startswith("lina-") for n in names):
             errors.append(f"{GRAPH_PATH}: rust_external for {path} lists a local crate; use rust_crates")
-    if external.get(NODE_PATH) != []:
-        errors.append(f"{GRAPH_PATH}: rust_external must keep {NODE_PATH} as an empty list")
     return errors
 
 

@@ -197,7 +197,6 @@ jobs:
           cargo test --manifest-path crates/Cargo.toml --workspace --locked
           cargo clippy --manifest-path crates/Cargo.toml --workspace --locked --all-targets -- -D warnings
           cargo run --manifest-path crates/Cargo.toml --locked -p lina-core -- --self-check
-          cargo run --manifest-path crates/Cargo.toml --locked -p lina-node -- --self-check
           cargo run --manifest-path crates/Cargo.toml --locked -p lina-telegram -- --self-check
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

@@ -15,7 +15,7 @@ from scripts.ci import check_module_graph as mod
 ROOT = Path(__file__).resolve().parents[2]
 
 LIBRARIES = ("contract", "psyche-bridge", "identity", "talk", "goals", "channels", "capture", "permissions", "vault", "api", "mail")
-BINARIES = ("core", "node", "telegram")
+BINARIES = ("core", "telegram")
 
 
 def _make_valid_repo(tmp: Path) -> dict:
@@ -43,7 +43,7 @@ def test_real_repository_checkout_passes() -> None:
     assert mod.check_repo(ROOT) == []
 
 
-def test_service_builds_share_the_product_version_and_link_only_the_local_contract() -> None:
+def test_builds_share_the_product_version_and_telegram_links_only_the_local_contract() -> None:
     metadata = subprocess.check_output(
         ["cargo", "metadata", "--no-deps", "--format-version=1", "--manifest-path", "crates/Cargo.toml"],
         cwd=ROOT,
@@ -51,10 +51,9 @@ def test_service_builds_share_the_product_version_and_link_only_the_local_contra
     packages = {p["name"]: p for p in json.loads(metadata)["packages"]}
     version = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
     assert {p["version"] for p in packages.values()} == {version}
-    for name in ("lina-node", "lina-telegram"):
-        dependency, = [d for d in packages[name]["dependencies"] if "path" in d]
-        assert dependency["kind"] is None and not dependency["optional"]
-        assert dependency["path"] == str(ROOT / "crates/lina-contract")
+    dependency, = [d for d in packages["lina-telegram"]["dependencies"] if "path" in d]
+    assert dependency["kind"] is None and not dependency["optional"]
+    assert dependency["path"] == str(ROOT / "crates/lina-contract")
 
 
 def test_missing_local_directories_fail(tmp_path: Path) -> None:
@@ -134,17 +133,16 @@ def test_undeclared_cross_module_cargo_and_import_edges_fail(tmp_path: Path) -> 
 
 def test_service_contract_and_api_sdk_edges_are_allowed(tmp_path: Path) -> None:
     _make_valid_repo(tmp_path)
-    for service in ("node", "telegram"):
-        with (tmp_path / f"apps/lina-{service}/Cargo.toml").open("a") as manifest:
-            manifest.write('[dependencies]\nlina-contract = { path = "../../crates/lina-contract" }\n')
+    with (tmp_path / "apps/lina-telegram/Cargo.toml").open("a") as manifest:
+        manifest.write('[dependencies]\nlina-contract = { path = "../../crates/lina-contract" }\n')
     with (tmp_path / "crates/lina-api/Cargo.toml").open("a") as manifest:
         manifest.write('[dependencies]\nwork.workspace = true\n')
     assert mod.check_repo(tmp_path) == []
 
 
 @pytest.mark.parametrize(("folder", "owner", "section", "dependency", "target"), [
-    ("apps", "node", "dependencies", 'lina-goals = { path = "../../crates/lina-goals" }', "goals"),
-    ("apps", "node", "build-dependencies", 'server = { package = "lina-core", path = "../lina-core" }', "core"),
+    ("apps", "telegram", "dependencies", 'lina-goals = { path = "../../crates/lina-goals" }', "goals"),
+    ("apps", "telegram", "build-dependencies", 'server = { package = "lina-core", path = "../lina-core" }', "core"),
     ("apps", "telegram", "dev-dependencies", 'lina-vault = { path = "../../crates/lina-vault" }', "vault"),
     ("crates", "talk", "target.'cfg(windows)'.dependencies", "work.workspace = true", "goals"),
     ("crates", "talk", "dependencies", 'lina-vault = { path = "../lina-vault", optional = true }', "vault"),
@@ -196,8 +194,8 @@ def test_telegram_may_use_its_declared_external_packages(tmp_path: Path) -> None
 
 
 @pytest.mark.parametrize(("member", "section", "dependency", "target"), [
-    ("apps/lina-node", "dependencies", 'rustls = "0.23"', "rustls"),
-    ("apps/lina-node", "dev-dependencies", 'lina-contract = { package = "serde", version = "1" }', "serde"),
+    ("crates/lina-contract", "dependencies", 'rustls = "0.23"', "rustls"),
+    ("apps/lina-telegram", "dev-dependencies", 'lina-contract = { package = "serde", version = "1" }', "serde"),
     ("apps/lina-telegram", "dependencies", 'serde = "1"', "serde"),
     ("apps/lina-telegram", "dependencies", 'rustls = { package = "openssl", version = "0.10" }', "openssl"),
     ("apps/lina-telegram", "dependencies", 'rustls = { path = "../../vendor/rustls" }', "rustls"),
@@ -221,13 +219,11 @@ def test_undeclared_external_packages_fail(tmp_path: Path, member, section, depe
 @pytest.mark.parametrize("rules", [
     None,
     [],
-    {},
-    {"apps/lina-node": ["rustls"]},
-    {"apps/lina-node": [], "apps/lina-ghost": []},
-    {"apps/lina-node": [], "lina-telegram": ["rustls"]},
-    {"apps/lina-node": [], "apps/lina-telegram": "rustls"},
-    {"apps/lina-node": [], "apps/lina-telegram": [1]},
-    {"apps/lina-node": [], "apps/lina-telegram": ["lina-goals"]},
+    {"apps/lina-ghost": []},
+    {"lina-telegram": ["rustls"]},
+    {"apps/lina-telegram": "rustls"},
+    {"apps/lina-telegram": [1]},
+    {"apps/lina-telegram": ["lina-goals"]},
 ])
 def test_invalid_external_package_rules_fail(tmp_path: Path, rules) -> None:
     graph = _make_valid_repo(tmp_path)

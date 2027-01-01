@@ -7,9 +7,9 @@ which does not build. A green app check says nothing about a conversation with a
 
 The [replacement workspace](../../crates/Cargo.toml) builds separately from the root workspace.
 From `crates/`, run `cargo check --locked` and `cargo test --locked`. These cover the eleven libraries
-and the three entry points under `apps/lina-*`. [`lina-telegram`](../../apps/lina-telegram/README.md) works with
+and the two entry points under `apps/lina-*`. [`lina-telegram`](../../apps/lina-telegram/README.md) works with
 `lina-core up`. A [worker](../../apps/lina-core/README.md#workers) on this or another computer takes work from both `up` and the demo below, but
-`up` opens no goal that needs one yet. [`lina-node`](../../apps/lina-node/README.md) builds, but no core here answers it any more. The new core also
+`up` opens no goal that needs one yet. The new core also
 has no tools for files or commands and no recall by meaning yet ([#3110](https://github.com/lina-system/lina/issues/3110)).
 The table below describes the original sources and tests.
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
-//! Random histories of deliveries, node claims and exclusions against flat models, and the names
+//! Random histories of deliveries and exclusions against flat models, and the names
 //! and codes that a store reads back.
 
 use std::collections::BTreeSet;
@@ -7,8 +7,7 @@ use std::time::SystemTime;
 
 use lina_contract::channels::*;
 use lina_contract::delivery::{self, DeliveryLedger, NotificationSettings, Report, Status};
-use lina_contract::node::*;
-use lina_contract::{AgentId, ConversationId, NodeId, OnceKey, RunId};
+use lina_contract::{AgentId, ConversationId, OnceKey};
 
 use crate::Random;
 
@@ -79,165 +78,6 @@ fn a_report_is_out_once_at_a_time_and_ends_for_good() {
             for (report, status, _) in &model {
                 assert_eq!(ledger.report(&report.key), Some(report), "{seed}");
                 assert_eq!(ledger.status(&report.key), Some(*status), "{seed}");
-            }
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-enum Now {
-    Running,
-    Pending(Vec<u8>),
-    Recorded(Vec<u8>),
-    Revoked {
-        working: bool,
-        late: Option<Vec<u8>>,
-    },
-}
-
-struct Row {
-    claim: Claim,
-    slot: u32,
-    now: Now,
-    /// Its run was given up for another claim.
-    lost: bool,
-}
-
-impl Row {
-    fn holds(&self, node: &NodeId, slot: u32) -> bool {
-        let working = match self.now {
-            Now::Running | Now::Pending(_) => true,
-            Now::Recorded(_) => false,
-            Now::Revoked { working, .. } => working,
-        };
-        working && self.claim.node == *node && self.slot == slot
-    }
-}
-
-#[test]
-fn a_slot_has_one_worker_and_a_run_one_result() {
-    let small = ExecutionSlot::new(SlotKind::General, 1, 1).unwrap();
-    let large = ExecutionSlot::new(SlotKind::General, 2, 2).unwrap();
-    for seed in 0..CASES {
-        let random = &mut Random(seed);
-        let mut runs = NodeRuns::default();
-        let mut model: Vec<Row> = vec![];
-        for _ in 0..STEPS {
-            let claim = Claim {
-                run: RunId::new(random.pick(&["x", "y", "z"])).unwrap(),
-                node: NodeId::new(random.pick(&["a", "b"])).unwrap(),
-                claim_hash: [random.below(3) as u8; 32],
-            };
-            let body = random.pick(&[b"one", b"two"]).to_vec();
-            let at = model.iter().position(|row| row.claim == claim);
-            match random.below(6) {
-                0 | 1 => {
-                    let slot = random.below(2) as u32;
-                    let (offer, request) =
-                        (random.pick(&[small, large]), random.pick(&[small, large]));
-                    let owned = |row: &Row| row.claim.run == claim.run && !row.lost;
-                    let wanted = if at.is_some() || model.iter().any(owned) {
-                        Err(ClaimError::AlreadyClaimed)
-                    } else if offer == small && request == large {
-                        Err(ClaimError::Incompatible)
-                    } else if model.iter().any(|row| row.holds(&claim.node, slot)) {
-                        Err(ClaimError::Busy)
-                    } else {
-                        Ok(())
-                    };
-                    assert_eq!(
-                        runs.claim(claim.clone(), slot, offer, request),
-                        wanted,
-                        "{seed}"
-                    );
-                    if wanted.is_ok() {
-                        let now = Now::Running;
-                        model.push(Row {
-                            claim,
-                            slot,
-                            now,
-                            lost: false,
-                        });
-                    }
-                }
-                2 => {
-                    let only_running = random.below(2) == 0;
-                    let done = match only_running {
-                        true => runs.lose(&claim),
-                        false => runs.cancel(&claim),
-                    };
-                    let can = at.is_some_and(|at| match model[at].now {
-                        Now::Running => true,
-                        Now::Pending(_) => !only_running,
-                        _ => false,
-                    });
-                    assert_eq!(done, can, "{seed}");
-                    if let Some(at) = at.filter(|_| can) {
-                        model[at].now = Now::Revoked {
-                            working: true,
-                            late: None,
-                        };
-                        model[at].lost = only_running;
-                    }
-                }
-                3 => {
-                    let mut ended = false;
-                    if let Some(at) = at
-                        && let Now::Revoked { working, .. } = &mut model[at].now
-                    {
-                        ended = std::mem::replace(working, false);
-                    }
-                    assert_eq!(runs.exited(&claim), ended, "{seed}");
-                }
-                how => {
-                    let last = how == 4;
-                    let got = match last {
-                        true => runs.report(&claim, &body),
-                        false => runs.register(&claim, &body),
-                    };
-                    let wanted = match at.map(|at| &mut model[at].now) {
-                        None => Err(ReportError::StaleClaim),
-                        Some(Now::Revoked { late, .. }) => {
-                            late.get_or_insert(body);
-                            Err(ReportError::StaleClaim)
-                        }
-                        Some(Now::Pending(kept) | Now::Recorded(kept)) if *kept != body => {
-                            Err(ReportError::ChangedBody)
-                        }
-                        Some(Now::Recorded(_)) => Ok(Receipt::Recorded),
-                        Some(now) if last => {
-                            *now = Now::Recorded(body);
-                            Ok(Receipt::Recorded)
-                        }
-                        Some(now) => {
-                            *now = Now::Pending(body);
-                            Ok(Receipt::Pending)
-                        }
-                    };
-                    assert_eq!(got, wanted, "{seed}");
-                }
-            }
-            for Row {
-                claim, now, lost, ..
-            } in &model
-            {
-                let pending = match now {
-                    Now::Pending(body) => Some(&body[..]),
-                    _ => None,
-                };
-                let late = match now {
-                    Now::Revoked { late, .. } => late.as_deref(),
-                    _ => None,
-                };
-                assert_eq!(runs.pending_report(claim), pending, "{seed}");
-                assert_eq!(runs.late_report(claim), late, "{seed}");
-                if !lost {
-                    let result = match now {
-                        Now::Recorded(body) => Some(&body[..]),
-                        _ => None,
-                    };
-                    assert_eq!(runs.result(&claim.run), result, "{seed}");
-                }
             }
         }
     }

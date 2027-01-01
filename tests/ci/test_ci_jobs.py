@@ -50,7 +50,6 @@ def test_replacement_workspace_checks_block_ci_on_failure(tmp_path: Path) -> Non
         f"test {workspace}",
         f"clippy {workspace} --all-targets -- -D warnings",
         "run --manifest-path crates/Cargo.toml --locked -p lina-core -- --self-check",
-        "run --manifest-path crates/Cargo.toml --locked -p lina-node -- --self-check",
         "run --manifest-path crates/Cargo.toml --locked -p lina-telegram -- --self-check",
     }
     for fail in ("", *expected):

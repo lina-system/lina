@@ -6,9 +6,7 @@ use lina_contract::*;
 fn ids_reject_blank_input_and_keep_opaque_spelling() {
     assert_eq!(GoalId::new(""), Err(EmptyId));
     assert_eq!(StepId::new(" \t"), Err(EmptyId));
-    assert_eq!(RunId::new("\u{2003}"), Err(EmptyId));
-    assert_eq!(NodeId::new(" "), Err(EmptyId));
-    assert_eq!(AgentId::new(""), Err(EmptyId));
+    assert_eq!(AgentId::new("\u{2003}"), Err(EmptyId));
     assert_eq!(ConversationId::new(""), Err(EmptyId));
     assert_eq!(ApprovalId::new(""), Err(EmptyId));
     assert_eq!(OnceKey::new(""), Err(EmptyId));
