@@ -32,6 +32,8 @@ Each new message has to be sorted: it may correct a goal, open another or ask so
 
 When a step is blocked by a sign-in or a missing permission, only that step waits. The agent asks you to solve it and tells you once.
 
+When a step that the method calls optional is skipped, its reason stays and the next step goes on. Skipping a required step keeps the steps after it waiting, and the goal cannot be accepted. Psyche holds this rule ([skipped steps](https://github.com/thisisjun786/psyche/blob/f459d0bf72ad1ef65852f3ecb6b1a9727642fb27/crates/harness/README.md#what-always-holds)), and LINA shows the reason on the goal.
+
 An unknown outcome is checked before anything is repeated ([Psyche 0004](https://github.com/thisisjun786/psyche/blob/9a9537acedf8cb73c9b0be42298fa302fb427395/docs/decisions/0004-check-before-retry.md)).
 
 The new goal code does this with a scripted model. Checking real deliveries, and naming tools other than `omo`, are not built.
