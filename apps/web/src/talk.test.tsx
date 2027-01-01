@@ -240,10 +240,9 @@ afterEach(async () => {
   localStorage.clear();
 });
 
-const noon = (daysBack = 0) => {
+const noon = () => {
   const at = new Date();
   at.setHours(12, 0, 0, 0);
-  at.setDate(at.getDate() - daysBack);
   return Math.floor(at.getTime() / 1000);
 };
 
@@ -345,17 +344,20 @@ describe("talk merge, ordering, hold and grouping", () => {
     expect(qa9e.map((g) => g.lines.map((l) => l.text))).toEqual([["첫 질문"], ["다음 질문"]]);
   });
 
-  test("threadOf groups messages by sender & 5-minute gap and stamps days", () => {
-    const today = noon();
-    const parts = threadOf([line("a", true, "a", undefined, noon(9)), line("b", false, "b", undefined, noon(1)), line("c", true, "c", undefined, today), line("d", true, "d", undefined, today + 30), line("e", false, "e", undefined, today + 60), line("f", false, "f", undefined, today + 90), line("g", false, "g", undefined, today + 391)], today + 400);
-    const dayOf = (s: number) => `${new Date(s * 1000).getMonth() + 1}월 ${new Date(s * 1000).getDate()}일`;
-    expect(parts.map((p) => (p.kind === "day" ? `[${p.label}]` : p.kind === "group" ? `${p.mine ? "me" : "agent"}:${p.lines.map((l) => l.key).join("")}` : p.key))).toEqual([`[${dayOf(noon(9))}]`, "me:a", "[어제]", "agent:b", "[오늘]", "me:cd", "agent:ef", "agent:g"]);
-    expect(parts.filter((p) => p.kind === "group").map((g) => g.at)).toEqual([noon(9), noon(1), today + 30, today + 90, today + 391]);
+  // Fixed days: "nine days ago" is in last year from January 1 to 9 (#3369).
+  test.each([
+    { now: "within a year", today: [2026, 5, 15], nineDaysAgo: "6월 6일", aYearAgo: "2025년 6월 15일" },
+    { now: "on New Year's Day", today: [2027, 0, 1], nineDaysAgo: "2026년 12월 23일", aYearAgo: "2026년 1월 1일" },
+    { now: "on the first day with nine days ago in the same year", today: [2027, 0, 10], nineDaysAgo: "1월 1일", aYearAgo: "2026년 1월 10일" },
+  ])("threadOf groups messages by sender & 5-minute gap and stamps days $now", ({ today: [year, month, day], nineDaysAgo, aYearAgo }) => {
+    const at = (y: number, d: number) => new Date(y, month, d, 12).getTime() / 1000;
+    const today = at(year, day), yesterday = at(year, day - 1), nine = at(year, day - 9);
+    const parts = threadOf([line("a", true, "a", undefined, nine), line("b", false, "b", undefined, yesterday), line("c", true, "c", undefined, today), line("d", true, "d", undefined, today + 30), line("e", false, "e", undefined, today + 60), line("f", false, "f", undefined, today + 90), line("g", false, "g", undefined, today + 391)], today + 400);
+    expect(parts.map((p) => (p.kind === "day" ? `[${p.label}]` : p.kind === "group" ? `${p.mine ? "me" : "agent"}:${p.lines.map((l) => l.key).join("")}` : p.key))).toEqual([`[${nineDaysAgo}]`, "me:a", "[어제]", "agent:b", "[오늘]", "me:cd", "agent:ef", "agent:g"]);
+    expect(parts.filter((p) => p.kind === "group").map((g) => g.at)).toEqual([nine, yesterday, today + 30, today + 90, today + 391]);
 
-    const lastYear = new Date(noon() * 1000);
-    lastYear.setFullYear(lastYear.getFullYear() - 1);
-    const oldParts = threadOf([line("a", false, "a", undefined, Math.floor(lastYear.getTime() / 1000)), line("b", false, "b", undefined, null)], noon());
-    expect(oldParts.map((p) => (p.kind === "day" ? p.label : p.kind === "group" ? p.lines.length : p.key))).toEqual([`${lastYear.getFullYear()}년 ${lastYear.getMonth() + 1}월 ${lastYear.getDate()}일`, 2]);
+    const oldParts = threadOf([line("a", false, "a", undefined, at(year - 1, day)), line("b", false, "b", undefined, null)], today);
+    expect(oldParts.map((p) => (p.kind === "day" ? p.label : p.kind === "group" ? p.lines.length : p.key))).toEqual([aYearAgo, 2]);
   });
 });
 
