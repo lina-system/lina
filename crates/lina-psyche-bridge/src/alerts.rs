@@ -48,7 +48,9 @@ fn state_of(delivery: &Delivery) -> AlertState {
         } => AlertState::Due,
         State::InFlight | State::Unknown { .. } => AlertState::Out,
         State::Confirmed(_) => AlertState::Received,
-        State::Failed { retry_ms: None, .. } => AlertState::Refused,
+        State::Failed { retry_ms: None, .. } | State::Cancelled | State::Altered { .. } => {
+            AlertState::Refused
+        }
     }
 }
 

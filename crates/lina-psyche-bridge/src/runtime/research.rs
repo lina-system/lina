@@ -599,6 +599,8 @@ mod tests {
                 how,
                 view: 0..text.len(),
                 from: vec![],
+                files: vec![],
+                gaps: vec![],
             });
         }
         let reached = Reached::of(&Entries {
