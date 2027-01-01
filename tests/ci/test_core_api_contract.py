@@ -185,6 +185,9 @@ def test_talk_answers_match_the_contract(core: Core) -> None:
     core.call("talk", "POST", correct, 200, body, agent="lina", message=first)
     late = {**body, "id": str(uuid.uuid4())}
     core.call("talk", "POST", correct, 409, late, agent="lina", message=first)
+    core.call("talk", "POST", correct, 400, {**late, "parts": []}, agent="lina", message=first)
+    core.call("talk", "POST", correct, 404, late, agent="lina", message=first.replace("lina", "other"))
+    core.call("talk", "POST", correct, 404, late, agent="other", message=first)
     core.call("talk", "POST", "/agents/{agent}/talk", 400, {"parts": []}, agent="lina")
     core.call("talk", "POST", "/agents/{agent}/talk/stop", 204, agent="lina")
     history = core.call("talk", "GET", "/agents/{agent}/talk", 200, agent="lina")
@@ -268,6 +271,31 @@ def test_goals_and_approvals_match_the_contract_in_every_state(core: Core) -> No
     for item in items:
         assert core.call("goals", "GET", "/goals/items/{id}", 200, id=item["id"]) == item
     core.call("goals", "GET", "/goals/items/{id}", 404, id=str(uuid.uuid4()))
+
+
+def test_the_reports_and_their_sources_match_the_contract(core: Core) -> None:
+    core.talk("research the opening hours")
+    (report,) = core.call("goals", "GET", "/reports", 200)["reports"]
+    goal = report["item_id"]
+    assert core.call("goals", "GET", "/reports", 200, query=f"?item={goal}")["reports"] == [report]
+    assert core.call("goals", "GET", "/reports", 200, query="?item=none")["reports"] == []
+    whole = core.call("goals", "GET", "/reports/{id}", 200, id=report["id"])
+    assert {name: whole[name] for name in report} == report
+    (version,) = whole["versions"]
+    assert version["version"] == whole["shownVersion"]
+    assert core.call("goals", "GET", "/reports/{id}", 200, query="?version=1", id=report["id"]) == whole
+    core.call("goals", "GET", "/reports/{id}", 400, query="?version=0", id=report["id"])
+    core.call("goals", "GET", "/reports/{id}", 404, query="?version=9", id=report["id"])
+    core.call("goals", "GET", "/reports/{id}", 404, id="none")
+
+    (page,) = core.call("talk", "GET", "/agents/{agent}/talk/sources", 200, agent="lina")
+    assert page["origin"] in whole["body"]
+    core.call("talk", "GET", "/agents/{agent}/talk/sources", 404, agent="nobody")
+    core.call("talk", "GET", "/agents/{agent}/talk/references", 200, agent="lina", query="?q=a")
+    core.call("talk", "GET", "/agents/{agent}/talk/references", 404, agent="nobody")
+    sources = core.call("goals", "GET", "/goals/items/{id}/sources", 200, id=goal)
+    assert sources == {"goal": goal, "sources": []}
+    core.call("goals", "GET", "/goals/items/{id}/sources", 404, id=str(uuid.uuid4()))
 
 
 def test_node_answers_match_the_contract(core: Core) -> None:

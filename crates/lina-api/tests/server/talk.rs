@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use lina_api::Config;
 use lina_api::backend::*;
+use lina_api::json::Json;
 
 use crate::common::*;
 
@@ -217,4 +218,53 @@ fn a_correction_without_a_plan_that_fits_does_not_stop_its_goal() {
     assert_eq!(talk.fault.as_deref(), Some("refused"));
     assert_ne!(host.goal().0, "stopped");
     assert!(host.open_cards().is_empty());
+}
+
+#[test]
+fn a_correction_needs_a_message_of_this_agent_and_words_and_holds_after_a_restart() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let host = Host::start(&store, &script);
+    let (first, _) = host.say("dinner at six");
+    let before = host.history();
+    let correct = |agent: &str, message: &str, parts: &str| {
+        let id = Uuid::random().unwrap();
+        let body = Json::parse(&format!(r#"{{"id":"{id}","parts":{parts}}}"#)).unwrap();
+        let path = format!("/api/lina/agents/{agent}/talk/messages/{message}/correct");
+        let answer = host.client.call("POST", &path, Some(&body)).unwrap();
+        (answer.status, answer.code().unwrap().to_owned())
+    };
+    let (mine, words) = (message_id(first), r#"[{"type":"text","text":"at seven"}]"#);
+    let hex = first.simple();
+    for other in [
+        format!("agent:other:{hex}"),
+        format!("agent:lina2:{hex}"),
+        hex.clone(),
+        message_id(Uuid::NIL),
+    ] {
+        let unknown = (404, "unknown_message".to_owned());
+        assert_eq!(correct("lina", &other, words), unknown, "{other}");
+    }
+    let unknown = (404, "unknown_agent".to_owned());
+    assert_eq!(correct("other", &mine, words), unknown);
+    for empty in [
+        "[]",
+        r#"[{"type":"text","text":""}]"#,
+        r#"[{"type":"text","text":" \n\t"}]"#,
+    ] {
+        let refused = correct("lina", &mine, empty);
+        assert_eq!(refused, (400, "invalid_talk_body".into()), "{empty}");
+    }
+    assert_eq!(host.history(), before, "nothing of it was taken");
+    script.with(|state| assert_eq!(state.runs.len(), 1));
+
+    let fixed = Uuid::random().unwrap();
+    let words = "저녁은 7시, `let t = 19;` 그대로";
+    host.talk(fixed, words, Some(first));
+    let after = host.history();
+    assert_eq!(host.answers(), [format!("re: {words}")]);
+    drop(host);
+    let again = Host::start(&store, &script);
+    assert_eq!(again.history(), after);
+    let repeat = again.talk(fixed, words, Some(first));
+    assert_eq!(repeat.delivery.as_deref(), Some("duplicate"));
 }

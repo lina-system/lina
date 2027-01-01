@@ -9,7 +9,7 @@ use std::time::Duration;
 use lina_api::backend::{
     AccountId, Accounts, ApprovedSend, Ask, Controller, Evidence, Fault, FaultKind, Finding,
     Finished, JobDraft, MailDraft, MemoryChannels, MemoryStore, RecipientId, Reply, ReplyLog,
-    RuntimeBackend, SearchQuery, SendDraft, Step, StepResult, Stop, TargetId,
+    Research, RuntimeBackend, SearchQuery, SendDraft, Step, StepResult, Stop, TargetId, WebPage,
 };
 use lina_api::{Config, NodeAccess, Server};
 use lina_mail::MailAccount;
@@ -22,6 +22,8 @@ use crate::up;
 const ACCOUNT: &str = "local-demo-account";
 const NODE: &str = "local-demo-node";
 const TOOL: &str = "demo";
+/// Nobody reads it. The address is reserved for examples.
+const PAGE: &str = "https://example.com/local-demo";
 const PACE: Duration = Duration::from_millis(20);
 
 struct DemoRuntime {
@@ -126,6 +128,7 @@ impl RuntimeBackend for DemoRuntime {
         }
         let body = ask.text.strip_prefix("send ").map(str::trim);
         let brief = ask.text.strip_prefix("work ").map(str::trim);
+        let looked_up = ask.text.strip_prefix("research ").map(str::trim);
         let mail = ask.text.strip_prefix("mail ").map(str::trim);
         let mail = mail.map(|line| self.draft(line));
         let text = match (&mail, body, brief) {
@@ -134,6 +137,7 @@ impl RuntimeBackend for DemoRuntime {
                 "[local demo] I need your approval to send this.".to_owned()
             }
             (.., Some(_)) => "[local demo] I give this to a node.".to_owned(),
+            _ if looked_up.is_some() => "[local demo] I pretend to look this up.".to_owned(),
             _ => answer(ask),
         };
         for word in text.split_inclusive(' ') {
@@ -141,6 +145,23 @@ impl RuntimeBackend for DemoRuntime {
             if stop.wait(PACE) {
                 return Err(Fault::new(FaultKind::Refused, "the reply was stopped"));
             }
+        }
+        if let Some(words) = looked_up {
+            return Ok(Reply::Researched {
+                text,
+                revises: None,
+                steps: vec![Step::new(1)],
+                sends: vec![],
+                research: Research {
+                    step: 1,
+                    workers: vec!["local-demo".into()],
+                    brief: words.to_owned(),
+                    report: format!(
+                        "[local demo] This stands for what a worker says about: {words}"
+                    ),
+                    sources: vec![PAGE.into()],
+                },
+            });
         }
         if let Some(Ok(mail)) = mail {
             return Ok(Reply::Mail {
@@ -196,6 +217,16 @@ impl RuntimeBackend for DemoRuntime {
 
     fn judge(&self, _: &Finished, _: &Stop) -> Result<bool, Fault> {
         Ok(true)
+    }
+
+    fn pages(&self, research: &Research) -> Result<Vec<WebPage>, Fault> {
+        Ok(vec![WebPage {
+            url: PAGE.into(),
+            text: format!(
+                "[local demo] Nothing was read.\nThis stands for a page about: {}",
+                research.brief
+            ),
+        }])
     }
 }
 

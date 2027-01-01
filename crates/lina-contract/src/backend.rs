@@ -3,6 +3,7 @@
 //! means implementing [`RuntimeBackend`], [`StoreBackend`] and the store behind
 //! [`Channels`]; nothing above these traits changes.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -606,6 +607,13 @@ pub struct Research {
     pub sources: Vec<String>,
 }
 
+/// A web page that a worker read, as the record of its call has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebPage {
+    pub url: String,
+    pub text: String,
+}
+
 impl Reply {
     pub fn text(&self) -> &str {
         match self {
@@ -804,6 +812,17 @@ pub trait RuntimeBackend: Accounts + Send + Sync {
 
     /// Ask the responsible agent whether a verified result is what the owner asked for.
     fn judge(&self, work: &Finished, stop: &Stop) -> Result<bool, Fault>;
+
+    /// The pages among [`Research::sources`] that the records of its workers still have, in the
+    /// order they were read. It reads the records and not the web.
+    fn pages(&self, _research: &Research) -> Result<Vec<WebPage>, Fault> {
+        Ok(vec![])
+    }
+
+    /// The folder that the agent works in, if it has one.
+    fn work_folder(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// Where a running reply writes its text. The numbers start at 1 without gaps.

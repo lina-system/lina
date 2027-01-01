@@ -66,6 +66,11 @@ order, and `up` then exits with success. SIGHUP does so under `nohup` too. `up` 
 - **Settings of the app** and every earlier version of them. You can go back to the version before the last change. The
   core keeps them and does not act on them yet, and `GET /settings` says so in `warnings`.
 - **Which reports you have read.** They stay read on every device.
+- **Reports.** A goal has one report with what its finished steps brought and the pages that were read (`GET /reports`). A
+  correction adds a version, and the earlier one stays readable. When you withdraw a message, the version that came from it goes too.
+- **Pages to quote and files to name.** `GET /agents/lina/talk/sources` shows the last twelve pages that workers read, with text from
+  the record of the calls. `GET /agents/lina/talk/references` lists the files in `data/psyche/work`. A message takes only text so far, so
+  neither can be attached yet, and `GET /goals/items/{id}/sources` has no file to show.
 - **Memory.** Atropos (`moirai` in the code) draws facts from finished exchanges with the same model, and offers those that share a word
   with a later message. It does not search by meaning yet.
 - **Messenger messages** reach the agent only when your message needs them. They are marked as somebody else's words and
