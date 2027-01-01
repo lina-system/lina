@@ -83,7 +83,7 @@ fn the_demo_requires_an_explicit_valid_config_and_private_token_files() {
     let rejected = || {
         let output = run_lina_core(&args);
         assert!(!output.status.success() && output.stdout.is_empty());
-        assert!(!dir.join("token.node").exists());
+        assert!(!dir.join("token.worker").exists());
     };
     fs::write(&token, "a".repeat(64)).unwrap();
     fs::set_permissions(&token, fs::Permissions::from_mode(0o644)).unwrap();

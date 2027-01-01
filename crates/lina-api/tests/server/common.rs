@@ -13,6 +13,8 @@ use lina_api::client::{Client, Response, Sent};
 use lina_api::json::Json;
 use lina_api::{Config, Server};
 
+use crate::machines::Machines;
+
 pub const TOKEN: &str = "test-token";
 const LIMIT: Duration = Duration::from_secs(10);
 
@@ -53,9 +55,9 @@ pub struct State {
     pub work_folder: Option<PathBuf>,
 }
 
-/// Clones share the state, so it outlives a server.
+/// Clones share the state and the machines, so both outlive a server.
 #[derive(Clone, Default)]
-pub struct Script(Arc<(Mutex<State>, Condvar)>);
+pub struct Script(Arc<(Mutex<State>, Condvar)>, pub Machines);
 
 impl Script {
     pub fn with<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
@@ -427,6 +429,7 @@ impl Script {
 pub struct Host {
     pub server: Server,
     pub client: Client,
+    pub machines: Machines,
 }
 
 /// Every message gets its reply at once, unless a test is about the wait.
@@ -456,10 +459,15 @@ impl Host {
             Box::new(store),
             Box::new(channels.clone()),
             Box::new(script.clone()),
+            Box::new(script.1.way()),
         )
         .unwrap();
         let client = Client::new(&format!("http://{}", server.addr()), TOKEN).unwrap();
-        Self { server, client }
+        Self {
+            server,
+            client,
+            machines: script.1.clone(),
+        }
     }
 
     pub fn start(store: &MemoryStore, script: &Script) -> Self {

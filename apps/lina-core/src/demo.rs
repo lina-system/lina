@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! The local demo: the real transport and domains over a scripted runtime.
-//! No model answers. Only the access tokens persist.
+//! No model answers. Only the access token and the list of workers persist.
 
 use std::env;
+use std::net::ToSocketAddrs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -11,20 +12,22 @@ use lina_api::backend::{
     Finished, JobDraft, MailDraft, MemoryChannels, MemoryStore, RecipientId, Reply, ReplyLog,
     Research, RuntimeBackend, SearchQuery, SendDraft, Step, StepResult, Stop, TargetId, WebPage,
 };
-use lina_api::{Config, NodeAccess, Server};
+use lina_api::{Config, Server};
 use lina_mail::MailAccount;
+use lina_psyche_bridge::Workers;
 
 use crate::config::FORGETS;
 use crate::mail::Mailbox;
-use crate::token::Token;
+use crate::token::{self, Token};
 use crate::up;
 
 const ACCOUNT: &str = "local-demo-account";
-const NODE: &str = "local-demo-node";
 const TOOL: &str = "demo";
 /// Nobody reads it. The address is reserved for examples.
 const PAGE: &str = "https://example.com/local-demo";
 const PACE: Duration = Duration::from_millis(20);
+/// The worker is on this machine, so silence soon means that it is gone.
+const SILENCE: Duration = Duration::from_secs(6);
 
 struct DemoRuntime {
     /// Sends for real, but only what names this account.
@@ -136,7 +139,7 @@ impl RuntimeBackend for DemoRuntime {
             (Some(Ok(_)), ..) | (_, Some(_), _) => {
                 "[local demo] I need your approval to send this.".to_owned()
             }
-            (.., Some(_)) => "[local demo] I give this to a node.".to_owned(),
+            (.., Some(_)) => "[local demo] I give this to a worker.".to_owned(),
             _ if looked_up.is_some() => "[local demo] I pretend to look this up.".to_owned(),
             _ => answer(ask),
         };
@@ -205,7 +208,7 @@ impl RuntimeBackend for DemoRuntime {
         self.mail.find(send)
     }
 
-    /// The demo's node returns only text, so an empty one is all it can find wrong.
+    /// The demo's worker returns only text, so an empty one is all it can find wrong.
     fn verify(&self, work: &Finished, _: &Stop) -> Result<Evidence, Fault> {
         let empty = |result: &StepResult| matches!(result, StepResult::Job { report, .. } if report.trim().is_empty());
         Ok(if work.results.iter().any(empty) {
@@ -251,20 +254,28 @@ pub fn start(
     mail: Option<MailAccount>,
 ) -> Result<Server, String> {
     let sender = mail.as_ref().map(|mail| mail.id().clone());
-    let mut node_file = token_file.as_os_str().to_owned();
-    node_file.push(".node");
     let token = Token::prepare(token_file)?;
-    let node_token = Token::prepare(Path::new(&node_file))?;
-    if token.value == node_token.value {
-        return Err("the demo and node need distinct tokens".into());
-    }
+    let beside = |ending: &str| {
+        let mut file = token_file.as_os_str().to_owned();
+        file.push(ending);
+        PathBuf::from(file)
+    };
+    let problem = |fault: Fault| fault.message;
+    let refused = |error| format!("cannot serve on {listen}: {error}");
+    let port = listen.to_socket_addrs().map_err(refused)?.next();
+    // The next port, or any free one as for the demo itself.
+    let port = port
+        .map_or(0, |address| address.port())
+        .checked_add(1)
+        .filter(|next| *next > 1)
+        .unwrap_or(0);
+    token::make_folder(token_file).map_err(|error| error.to_string())?;
+    let mut workers = Workers::in_file(&beside(".workers.db"), SILENCE).map_err(problem)?;
+    let address = workers
+        .listen(&format!("127.0.0.1:{port}"), &beside(".workers.cert"))
+        .map_err(problem)?;
+    let invitation = workers.invite(&[TOOL.to_owned()]).map_err(problem)?;
     let config = Config {
-        nodes: vec![NodeAccess {
-            id: NODE.into(),
-            token: node_token.value.clone(),
-        }],
-        // The node is on this machine, so silence soon means that it is gone.
-        node_lease: Duration::from_secs(6),
         // Nobody waits for a demo that only repeats what was said.
         quiet: Duration::from_millis(500),
         ..Config::default()
@@ -278,27 +289,32 @@ pub fn start(
         Box::new(DemoRuntime {
             mail: Mailbox(mail),
         }),
+        Box::new(workers),
     )
-    .map_err(|error| format!("cannot serve on {listen}: {error}"))?;
+    .map_err(refused)?;
     up::wait_until_ready(&server, &token.value, Duration::from_secs(5))?;
     token.publish()?;
-    node_token.publish()?;
+    let invited = beside(".worker");
+    token::write_invitation(&invited, &invitation)?;
     println!("lina-core LOCAL DEMO on http://{}", server.addr());
     let sends = if sender.is_none() {
         " or real sends"
     } else {
         ""
     };
-    println!("Psyche is not connected. Only tokens persist. No model answers{sends}.");
+    println!(
+        "Psyche is not connected. Only the token and the list of workers persist. No model answers{sends}."
+    );
     println!(
         "Connect with: lina-core chat --server http://{} --token-file {}",
         server.addr(),
         token_file.display()
     );
     println!(
-        "A lina-node joins as {NODE} with the tool {TOOL} and the token in {}",
-        Path::new(&node_file).display()
+        "A worker joins with: lina-core worker join https://{address} --invitation-file {}",
+        invited.display()
     );
+    println!("It then works with: lina-core worker run {TOOL} PROGRAM");
     if let Some(sender) = sender {
         println!("WARNING: an approved mail really goes out from {sender}. {FORGETS}.");
     }

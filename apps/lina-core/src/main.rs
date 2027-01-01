@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! `up --config FILE` runs the core on Psyche's runtime and PostgreSQL. `--local-demo` shows the same
-//! app API over a scripted runtime, and `chat` is a terminal client for both.
+//! app API over a scripted runtime, and `chat` is a terminal client for both. `worker` makes this
+//! machine work for a core.
 
 mod background;
 mod bridge;
@@ -11,12 +12,13 @@ mod helper;
 mod mail;
 mod token;
 mod up;
+mod worker;
 
 use config::Config;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-const USAGE: &str = "usage: lina-core up --config FILE | --local-demo | chat --server URL | --self-check. apps/lina-core/README.md explains each";
+const USAGE: &str = "usage: lina-core up --config FILE | --local-demo | chat --server URL | worker join|run | --self-check. apps/lina-core/README.md explains each";
 const DEMO_USAGE: &str =
     "usage: lina-core --local-demo [--config FILE | [--listen ADDRESS] [--token-file PATH]]";
 const UP_USAGE: &str =
@@ -84,6 +86,7 @@ fn main() -> Result<(), String> {
             let server = options.address.as_deref().ok_or(CHAT_USAGE)?;
             chat::run(server, &options.token_file()?)
         }
+        Some("worker") => worker::command(&args[1..]),
         _ => Err(USAGE.into()),
     }
 }

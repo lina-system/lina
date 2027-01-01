@@ -8,6 +8,8 @@ LINA's server for one person. It holds one conversation with one agent on
 | `lina-core up --config FILE` | Runs the core, with the Telegram bridge, the mail account and the collectors that the file names. |
 | `lina-core --local-demo` | Shows the app API without a model, a database or Psyche. It takes `--listen` and `--token-file`, or `--config FILE` for a [demo with the other parts](#the-local-demo). |
 | `lina-core chat --server URL --token-file FILE` | Talks to a running core in the terminal. |
+| `lina-core worker join URL --invitation-file FILE` | Lets this machine [work for a core](#workers). Once per machine. |
+| `lina-core worker run TOOL PROGRAM` | Takes work for one tool and runs the program for it. |
 | `lina-core --self-check` | Tests the assembly without a connection. |
 
 ## Run it
@@ -54,7 +56,7 @@ The core starts first, then the bridge, then the collectors. A mistake in the fi
 before anything starts. If PostgreSQL, the model settings or the worker is missing, `up` says which one and ends with an
 error. It never falls back to the demo. `up` asks the model nothing at the start, so a wrong key shows with the first message.
 SIGTERM, SIGINT (Ctrl-C) and SIGHUP end the collectors, the bridge and the core, in this
-order, and `up` then exits with success. SIGHUP does so under `nohup` too. `up` starts no [node](../lina-node/README.md).
+order, and `up` then exits with success. SIGHUP does so under `nohup` too. `up` starts no [worker](#workers) for a tool of yours.
 
 ### What stays
 
@@ -152,6 +154,15 @@ Without this section LINA finds PostgreSQL 18 in the usual folders and runs a se
 | --- | --- |
 | `program` | The default is `psyche-worker` beside the running `lina-core`. |
 
+### `[workers]`
+
+Lets other machines [work for this core](#workers). Without this section none can reach it.
+
+| Setting | |
+| --- | --- |
+| `listen` | Required. The address and port for the workers, such as `192.168.0.4:7431`. It is not the address of the app. |
+| `tool` | Required. What the next machine that joins gets work for. Repeat the line for several tools. |
+
 ### `[telegram]`
 
 Starts [`lina-telegram`](../lina-telegram/README.md).
@@ -208,14 +219,42 @@ answers. If it does not, `up` prints a warning and keeps running. It never start
 
 A plugin that runs when the core is killed with SIGKILL is not ended with it.
 
+## Workers
+
+A worker is a machine, this one or another, that runs one program of yours for the core. The list of workers and their work is kept by
+[Phoebe](https://github.com/thisisjun786/psyche/tree/c2360f0934649bce776d733fa9e3d306e0773100/crates/fleet) of Psyche, in the database of the core.
+
+Each start with `[workers]` writes an invitation for one machine to `worker.invitation` in the data folder. Bring that file to the
+machine and run there:
+
+```sh
+lina-core worker join https://192.168.0.4:7431 --invitation-file worker.invitation --name desk
+lina-core worker run research /usr/local/bin/my-tool
+```
+
+The connection is encrypted, and the invitation names the certificate of the core, so that the worker talks to no other one.
+The membership stays in `~/.lina/worker` or in the `--folder` of both commands.
+
+- **The program** gets the brief on standard input and writes its report to standard output: UTF-8 text of up to 128 KiB. The
+  core never says which program runs. Of the environment it sees only `PSYCHE_FLEET_RUN`, with which the worker finds it again. It runs as
+  your user and without a sandbox.
+- **One piece of work at a time.** A worker only gets work for a tool that it was invited for and that is free.
+- **A worker that is silent** for 90 seconds loses its work, and another one gets it. What the first one still reports counts no more.
+- **A worker that was killed** in the middle of the work reports that it was cut off. The work is not repeated, because nobody knows what it
+  already did. The goal then waits for you. So it does when the program fails or when five tries did not finish it.
+- **When you withdraw or correct a message,** its work ends, and its text leaves the list of work.
+
+The agent on Psyche's runtime opens no such work yet, only the [demo](#the-local-demo) does. There is also no command yet that removes a machine.
+
 ## The local demo
 
 `lina-core --local-demo --config FILE` runs the demo with the same `[telegram]`, `[mail]` and `[collector]` sections. No
-model answers, and only the tokens and the bridge's own files stay after an exit. The collectors read everything again at the next start.
+model answers, and only the token, the list of workers and the bridge's own files stay after an exit. The collectors read everything again at the next start.
 It has its own address, `127.0.0.1:7420`, and its own token, so that nobody takes it for the core. The file differs in this:
 
-- `token_file` is required, and `data`, `product`, `[model]`, `[postgres]` and `[worker]` are refused.
-- The token for a node is beside `token_file`, with the ending `.node`.
+- `token_file` is required, and `data`, `product`, `[model]`, `[postgres]`, `[worker]` and `[workers]` are refused.
+- The invitation for a [worker](#workers) is beside `token_file`, with the ending `.worker`, and is for the tool `demo`. Workers reach the demo on
+  the port after its own, and it takes one for silent after 6 seconds.
 - `[mail]` needs `trial = allow`. The demo forgets at exit what it sent, so if you ask for the same mail again after a
   restart, it goes out twice. Look into your folder of sent mail first. The start prints this warning too.
 - Write `mail ADDRESS SUBJECT / BODY` for a real mail, for example `mail team@example The guide / Here it is.`

@@ -44,19 +44,6 @@ const RETRY: Duration = Duration::from_secs(1);
 /// A check that keeps failing is asked for this often in the end.
 const SELDOM: Duration = Duration::from_secs(300);
 
-/// A joined node. Its token opens the node routes and nothing else.
-#[derive(Clone)]
-pub struct NodeAccess {
-    pub id: String,
-    pub token: String,
-}
-
-impl std::fmt::Debug for NodeAccess {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "NodeAccess({})", self.id)
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct Config {
     pub agent: AgentId,
@@ -69,9 +56,6 @@ pub struct Config {
     pub quiet: Duration,
     /// It begins this long after the first of them at the latest.
     pub quiet_limit: Duration,
-    pub nodes: Vec<NodeAccess>,
-    /// How long a node may be silent before its work is given out again.
-    pub node_lease: Duration,
     /// How long after a send with an unknown outcome the core first looks for it. Each pause
     /// after that is twice as long, up to five minutes.
     pub lookup_pause: Duration,
@@ -88,8 +72,6 @@ impl Default for Config {
             reply_limit: Duration::from_secs(600),
             quiet: Duration::from_secs(2),
             quiet_limit: Duration::from_secs(10),
-            nodes: vec![],
-            node_lease: Duration::from_secs(15),
             lookup_pause: Duration::from_secs(5),
             lookup_limit: Duration::from_secs(600),
         }
@@ -148,8 +130,6 @@ pub(crate) struct Core {
     /// Every answer of the owner to a card, in the order of the journal.
     pub(crate) decisions: Vec<Decision>,
     pub(crate) jobs: Vec<Job>,
-    /// The last poll of each node that found no work, with the tools it offered.
-    pub(crate) empty_polls: HashMap<String, (Uuid, Vec<String>)>,
     pub(crate) notes: Vec<Note>,
     pub(crate) alerts: Vec<Alert>,
     /// The reports that the owner has read.
@@ -177,6 +157,7 @@ pub(crate) struct Engine {
     core: Mutex<Core>,
     changed: Arc<Condvar>,
     runtime: Box<dyn RuntimeBackend>,
+    pub(crate) workers: Box<dyn WorkerBackend>,
     pub(crate) messengers: Messengers,
     /// What each Telegram bot listed last.
     pub(crate) commands: Mutex<HashMap<i64, Commands>>,
@@ -207,7 +188,6 @@ impl Core {
             todos: vec![],
             decisions: vec![],
             jobs: vec![],
-            empty_polls: HashMap::new(),
             notes: vec![],
             alerts: vec![],
             read_notices: HashSet::new(),
@@ -371,7 +351,7 @@ impl Core {
                 at,
             } => self.apply_settings(&document, device, rolled_back, at),
             Entry::Alerted { step, .. } => self.apply_alerted(key.request_id, step),
-            Entry::Job { step, at } => self.apply_job(key.request_id, step, at),
+            Entry::Job { step, at } => self.apply_job(key, step, at),
             Entry::Delta(text) => {
                 let turn = self.took(key)?;
                 self.turns[turn].deltas.push(text);
@@ -449,12 +429,14 @@ impl Engine {
         store: Box<dyn StoreBackend>,
         channels: Channels,
         runtime: Box<dyn RuntimeBackend>,
+        workers: Box<dyn WorkerBackend>,
     ) -> io::Result<Self> {
         let changed = Arc::new(Condvar::new());
         Ok(Self {
             core: Mutex::new(Core::new(config, store, changed.clone())?),
             changed,
             runtime,
+            workers,
             messengers: Messengers::new(channels),
             commands: Mutex::default(),
         })
@@ -567,6 +549,8 @@ impl Engine {
         std::thread::scope(|scope| {
             scope.spawn(|| self.look_up_sends());
             scope.spawn(|| self.sort_messages());
+            scope.spawn(|| self.give_work());
+            scope.spawn(|| self.workers.run(self));
             self.review_goals();
         });
     }

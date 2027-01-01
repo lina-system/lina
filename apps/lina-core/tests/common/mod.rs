@@ -23,7 +23,7 @@ pub fn program(name: &str) -> PathBuf {
         let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates");
         let target = crates.join("target/core-apps-integration");
         // Cargo builds a program of a dependency only by itself.
-        let packages: [&[&str]; 2] = [&["lina-telegram", "lina-node"], &["psys-tools"]];
+        let packages: [&[&str]; 2] = [&["lina-telegram"], &["psys-tools"]];
         for packages in packages {
             let status = Command::new(env!("CARGO"))
                 .args(["build", "--frozen"])

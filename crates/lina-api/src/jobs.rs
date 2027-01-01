@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
-//! The work that a goal gives to a node, and what its outcome means for the goal: the step, the
-//! report to the person and the next cards. Which node holds the run is in `nodes.rs`.
+//! The work that a goal gives to one of the owner's machines, and what its outcome means for the
+//! goal: the step, the report to the person and the next cards. Which machine gets it is for the
+//! [`WorkerBackend`] to decide.
+
+use std::time::Duration;
 
 use lina_goals::sdk::{Goal, GoalStatus, Outputs, StepState};
 
 use crate::backend::*;
-use crate::digest::{hex, sha256};
-use crate::engine::Core;
-use crate::json::Json;
-use crate::nodes::{Assignment, JobOutcome};
+use crate::engine::{Core, Engine, Phase, now};
 use crate::telegram::{Origin, Own};
+
+/// How long a change that woke nobody can go unseen.
+const LOOK: Duration = Duration::from_secs(1);
 
 pub(crate) struct Job {
     pub(crate) id: Uuid,
@@ -17,7 +20,12 @@ pub(crate) struct Job {
     /// The message whose reply asked for the work.
     pub(crate) origin: Uuid,
     pub(crate) draft: JobDraft,
-    pub(crate) assignment: Assignment,
+    /// The number of the last news that counted.
+    taken: u64,
+    /// Whether a machine has it right now.
+    running: bool,
+    /// Nobody gets it any more.
+    stopped: bool,
     /// What came of it, once the goal has it.
     end: Option<JobEnd>,
 }
@@ -33,18 +41,6 @@ impl Job {
         let steps = &goal.plan().steps;
         self.goal == index && steps.iter().any(|step| step.id == self.draft.step)
     }
-
-    /// The hash of the runtime inputs, as the node computes it for a tool without a checkout or kit.
-    pub(crate) fn setup(&self) -> String {
-        let inputs = Json::List(vec![
-            self.draft.tool.as_str().into(),
-            Json::Null,
-            Json::Null,
-            Json::Null,
-            Json::Null,
-        ]);
-        hex(&sha256(inputs.to_string().as_bytes()))
-    }
 }
 
 impl Core {
@@ -54,7 +50,9 @@ impl Core {
             goal,
             origin: self.goals[goal].origin,
             draft,
-            assignment: Assignment::new(),
+            taken: 0,
+            running: false,
+            stopped: false,
             end: None,
         });
     }
@@ -62,54 +60,70 @@ impl Core {
     /// Nothing more is run for the goal.
     pub(crate) fn stop_jobs(&mut self, goal: usize) {
         for job in self.jobs.iter_mut().filter(|job| job.goal == goal) {
-            job.assignment.stop();
+            job.stopped = true;
+            job.running = false;
         }
     }
 
     /// Whether the goal still waits for the job to be done.
-    pub(crate) fn wants_job(&self, job: &Job) -> bool {
+    fn wants_job(&self, job: &Job) -> bool {
         let goal = &self.goals[job.goal].work.goal;
-        goal.status() == GoalStatus::Open
+        !job.stopped
+            && goal.status() == GoalStatus::Open
             && matches!(
                 goal.state(job.draft.step),
                 StepState::Queued(_) | StepState::Running(_)
             )
     }
 
-    pub(crate) fn apply_job(
-        &mut self,
-        id: Uuid,
-        step: JobStep,
-        at: u64,
-    ) -> Result<(), &'static str> {
-        let job = self.jobs.iter().position(|job| job.id == id);
-        let job = job.ok_or("no such job")?;
-        let lease = self.config.node_lease;
-        let outcome = self.jobs[job].assignment.apply(step, lease)?;
-        self.reflect_job(job, outcome, at)
+    fn wanted_work(&self) -> Vec<WorkOrder> {
+        let wanted = self.jobs.iter().filter(|job| self.wants_job(job));
+        let order = |job: &Job| WorkOrder {
+            id: job.id,
+            tool: job.draft.tool.clone(),
+            brief: job.draft.brief.clone(),
+        };
+        wanted.map(order).collect()
     }
 
-    /// Takes an outcome into the goal. The goal itself refuses a result before the start and a
-    /// second one, whoever assigns the work.
-    fn reflect_job(
+    /// Whether news about a job changes anything. What comes again, or about work that nobody
+    /// waits for, does not.
+    fn is_news(&self, job: &Job, number: u64, step: &JobStep) -> bool {
+        let goal = &self.goals[job.goal].work.goal;
+        let started = matches!(goal.state(job.draft.step), StepState::Running(_));
+        number > job.taken
+            && self.wants_job(job)
+            && match step {
+                JobStep::Started { .. } => !job.running,
+                JobStep::Lost => job.running,
+                JobStep::Ended(_) => started,
+            }
+    }
+
+    /// Takes a step into the goal. The goal itself refuses a result before the start and a
+    /// second one.
+    pub(crate) fn apply_job(
         &mut self,
-        index: usize,
-        outcome: JobOutcome,
+        key: LogKey,
+        news: JobStep,
         at: u64,
     ) -> Result<(), &'static str> {
-        let job = &mut self.jobs[index];
+        let job = self.jobs.iter_mut().find(|job| job.id == key.request_id);
+        let job = job.ok_or("no such job")?;
+        job.taken = key.log_seq;
+        job.running = matches!(news, JobStep::Started { .. });
         let (goal, step) = (job.goal, job.draft.step);
         let row = &mut self.goals[goal];
         let work = &mut row.work.goal;
-        match outcome {
-            JobOutcome::Moved => {}
-            JobOutcome::Started => {
-                // A lost claim leaves its run to the next one.
+        match news {
+            JobStep::Lost => {}
+            JobStep::Started { .. } => {
+                // Lost work goes on as the same run.
                 if !matches!(work.state(step), StepState::Running(_)) {
                     work.start(step).map_err(|_| "the step was not ready")?;
                 }
             }
-            JobOutcome::Ended(end) => {
+            JobStep::Ended(end) => {
                 let StepState::Running(run) = work.state(step) else {
                     return Err("the step was not running");
                 };
@@ -139,9 +153,7 @@ impl Core {
     }
 
     pub(crate) fn job_running(&self, goal: usize) -> bool {
-        self.jobs
-            .iter()
-            .any(|job| job.goal == goal && job.assignment.running())
+        self.jobs.iter().any(|job| job.goal == goal && job.running)
     }
 
     /// What the jobs of a goal were asked and what they answered.
@@ -179,6 +191,48 @@ impl Core {
     }
 }
 
+impl Engine {
+    /// Tells the machines what is wanted whenever that changes, until the core closes.
+    pub(crate) fn give_work(&self) {
+        let mut given = None;
+        let mut core = self.core();
+        while !core.closing {
+            // A core that reads its journal again wants nothing yet, which must not stop the work.
+            if core.phase == Phase::Ready {
+                let wanted = core.wanted_work();
+                if given.as_ref() != Some(&wanted) {
+                    self.workers.keep(wanted.clone());
+                    given = Some(wanted);
+                }
+            }
+            core = self.wait(core, LOOK);
+        }
+        drop(core);
+        self.workers.close();
+    }
+}
+
+impl WorkInbox for Engine {
+    fn accept(&self, order: Uuid, number: u64, step: JobStep) -> Result<(), Fault> {
+        let mut core = self.core();
+        if core.phase != Phase::Ready {
+            return Err(Fault::new(FaultKind::Transient, "the core is not ready"));
+        }
+        let job = core.jobs.iter().find(|job| job.id == order);
+        if !job.is_some_and(|job| core.is_news(job, number, &step)) {
+            return Ok(());
+        }
+        let key = LogKey {
+            request_id: order,
+            log_seq: number,
+        };
+        core.record(key, Entry::Job { step, at: now() })?;
+        drop(core);
+        self.notify();
+        Ok(())
+    }
+}
+
 fn failure(end: &JobEnd) -> String {
     match end.exit_code {
         Some(code) => format!("the work ended with exit code {code}"),
@@ -207,7 +261,7 @@ mod tests {
     use crate::engine::{Config, Engine};
     use lina_goals::sdk::Step;
 
-    /// An assigner that delivers twice or out of order must not make a goal count work twice.
+    /// Workers that deliver twice or out of order must not make a goal count work twice.
     #[test]
     fn a_goal_takes_a_result_once_and_only_after_the_start() {
         for finished in [true, false] {
@@ -216,6 +270,7 @@ mod tests {
                 Box::new(MemoryStore::default()),
                 Box::new(MemoryChannels::default()),
                 Box::new(Sends::default()),
+                Box::new(NoWorkers),
             )
             .unwrap();
             engine.start().unwrap();
@@ -240,29 +295,41 @@ mod tests {
             };
             let outcome = Outcome::Reply(reply);
             core.record(key, Entry::Ended { outcome, at: 1 }).unwrap();
+            let job = core.jobs[0].id;
+            drop(core);
+            let started = || JobStep::Started { node: "a".into() };
             let ended = |result: &str| {
-                JobOutcome::Ended(JobEnd {
+                JobStep::Ended(JobEnd {
                     digest: [7; 32],
                     finished,
                     exit_code: Some(0),
                     result: Some(result.into()),
                 })
             };
-
-            assert!(core.reflect_job(0, ended("early"), 2).is_err());
-            assert!(core.notes.is_empty());
-            // The first claim was lost after its start.
-            for outcome in [JobOutcome::Started, JobOutcome::Moved, JobOutcome::Started] {
-                core.reflect_job(0, outcome, 3).unwrap();
+            let news = [
+                (1, ended("early")),
+                (2, started()),
+                (2, started()),
+                (3, JobStep::Lost),
+                (2, started()),
+                (4, started()),
+                (3, ended("old")),
+                (5, ended("first")),
+                (5, ended("first")),
+                (6, ended("second")),
+                (7, started()),
+            ];
+            for (number, step) in news {
+                engine.accept(job, number, step).unwrap();
             }
-            core.reflect_job(0, ended("first"), 4).unwrap();
-            assert!(core.reflect_job(0, ended("second"), 5).is_err());
+            engine.accept(Uuid::NIL, 1, ended("other")).unwrap();
 
+            let core = engine.core();
+            assert!(core.wanted_work().is_empty());
             let [note] = &core.notes[..] else {
                 panic!("one report");
             };
             assert!(note.text.ends_with("first"));
-            assert_eq!(core.goals[0].changed, 4);
             assert_eq!(core.job_result(0, 1).is_some(), finished);
             assert_eq!(core.job_failure(0, 1).is_some(), !finished);
         }

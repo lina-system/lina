@@ -201,22 +201,32 @@ fn the_demo_and_the_client_refuse_what_they_cannot_do() {
 }
 
 #[test]
-fn restarting_the_demo_preserves_both_private_tokens() {
+fn restarting_the_demo_preserves_its_token_and_what_its_workers_know_it_by() {
     let (first, _, token) = demo("restart");
-    let node = token.with_file_name("token.node");
+    let beside = |name| token.with_file_name(name);
+    let (certificate, invitation) = (beside("token.workers.cert"), beside("token.worker"));
     let app_key = fs::read(&token).unwrap();
-    let node_key = fs::read(&node).unwrap();
-    assert!(!app_key.is_empty() && !node_key.is_empty() && app_key != node_key);
+    let hub_key = fs::read(&certificate).unwrap();
+    let invited = fs::read(&invitation).unwrap();
+    assert!(!app_key.is_empty() && !invited.is_empty() && app_key != invited);
     drop(first);
 
     let (_second, url, _) = demo("restart");
-    for (path, original) in [(&token, app_key), (&node, node_key)] {
-        assert_eq!(
-            fs::metadata(path).unwrap().permissions().mode() & 0o7777,
-            0o600
-        );
-        assert!(fs::read(path).unwrap() == original);
+    for path in [
+        &token,
+        &certificate,
+        &invitation,
+        &beside("token.workers.db"),
+    ] {
+        let mode = fs::metadata(path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o7777, 0o600, "{}", path.display());
     }
+    assert!(fs::read(&token).unwrap() == app_key);
+    assert!(fs::read(&certificate).unwrap() == hub_key);
+    assert!(
+        fs::read(&invitation).unwrap() != invited,
+        "each start has a new one"
+    );
     let _client = chat(&url, &token);
 }
 
@@ -236,9 +246,9 @@ fn a_config_restarts_the_demo_with_paths_relative_to_its_config() {
     first.read("LOCAL DEMO on ");
     first.read("Psyche is not connected");
     let token = folder.join("state/token");
-    let node = folder.join("state/token.node");
+    let certificate = folder.join("state/token.workers.cert");
     let saved = fs::read(&token).unwrap();
-    let saved_node = fs::read(&node).unwrap();
+    let saved_certificate = fs::read(&certificate).unwrap();
     drop(first);
 
     let second = Process::start(&args);
@@ -251,6 +261,6 @@ fn a_config_restarts_the_demo_with_paths_relative_to_its_config() {
         200
     );
     assert!(fs::read(&token).unwrap() == saved);
-    assert!(fs::read(&node).unwrap() == saved_node);
+    assert!(fs::read(&certificate).unwrap() == saved_certificate);
     let _client = chat(url, &token);
 }

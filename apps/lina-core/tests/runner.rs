@@ -102,7 +102,7 @@ impl Home {
         );
         let line = process.read("LOCAL DEMO on ");
         let url = line.split_once(" on ").unwrap().1.to_owned();
-        process.read("A lina-node joins");
+        process.read("A worker joins");
         Core { process, url }
     }
 

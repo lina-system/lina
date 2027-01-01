@@ -17,6 +17,7 @@ use lina_psyche_bridge::{
 };
 
 use crate::common::{Host, config, eventually, message_id};
+use crate::machines::Machines;
 use crate::messages::message;
 use crate::model::{self, Answer, KEY, Model};
 use crate::support::{Cut, Cutter, TestDb};
@@ -74,10 +75,15 @@ fn with_config(
         Box::new(JournalStore::new(database)),
         Box::new(channels),
         Box::new(runtime),
+        Box::new(NoWorkers),
     )
     .unwrap();
     let client = Client::new(&format!("http://{}", server.addr()), TOKEN).unwrap();
-    let host = Host { server, client };
+    let host = Host {
+        server,
+        client,
+        machines: Machines::default(),
+    };
     eventually(|| host.get("/health/ready").status == 200);
     host
 }

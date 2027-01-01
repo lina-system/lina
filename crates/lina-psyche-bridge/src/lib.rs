@@ -6,7 +6,8 @@
 //! alerts to the owner's Telegram chat.
 //!
 //! [`Database`] opens the storage. [`JournalStore`] and [`MessageStore`] keep the core's journal
-//! and the messenger messages in it. [`PsycheRuntime`] is the agent. None of them may be used
+//! and the messenger messages in it. [`PsycheRuntime`] is the agent. [`Workers`] gives work to the
+//! owner's machines, and [`worker`] is what runs on one of them. None of them may be used
 //! inside an async runtime, because they wait on their own. [`BackendStore`]
 //! keeps the records of Psyche's shared backend. It is opened and dropped outside a runtime and used
 //! inside one. [`JoinedStore`] does the same work in a transaction that is already open.
@@ -29,6 +30,10 @@ mod product;
 mod runtime;
 mod schema;
 #[cfg(unix)]
+pub mod worker;
+#[cfg(unix)]
+mod workers;
+#[cfg(unix)]
 mod writer;
 
 #[cfg(unix)]
@@ -45,3 +50,5 @@ pub use psyche_system::contract::{Contract, Fault, Feature, Unreadable};
 #[cfg(unix)]
 pub use runtime::{Messages, ModelSettings, PsycheRuntime, RuntimeSettings};
 pub use schema::LinaDomain;
+#[cfg(unix)]
+pub use workers::Workers;

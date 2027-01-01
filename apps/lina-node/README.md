@@ -1,5 +1,7 @@
 # Headless node
 
+> **Being replaced.** `lina-core` no longer answers this program. Use [`lina-core worker`](../lina-core/README.md#workers).
+
 On Linux or macOS, set `LINA_NODE_TOKEN` for an already joined node, then run
 
 ```sh
@@ -32,7 +34,7 @@ The node sends a saved report to `/runs/{run}/end`, registering at
 the same bytes. A stop or a stale claim replaces the report with an exit receipt.
 The node retries that receipt until a successful poll.
 
-Only for a headless peer that implements `/result`, such as the new core, append `--result`. That
+Only for a headless peer that implements `/result`, append `--result`. That
 route takes `run`, `node`, `claim_hash`, `result` and `exit_code` and acknowledges
 with HTTP 200 or 204. It is separate from the [node API](../../contracts/openapi/platform-node.yaml).
 The node never switches routes automatically.

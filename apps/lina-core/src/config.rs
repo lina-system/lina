@@ -16,7 +16,7 @@ use crate::token::name;
 pub const DEMO_LISTEN: &str = "127.0.0.1:7420";
 const LISTEN: &str = "127.0.0.1:7430";
 /// The settings that may stand in one section more than once.
-const REPEATABLE: [&str; 3] = ["arg", "env", "exclude_room"];
+const REPEATABLE: [&str; 4] = ["arg", "env", "exclude_room", "tool"];
 /// LINA Helper answers within a minute, also when it cannot read. A batch waits a little longer.
 const BATCH_SECONDS: u64 = 90;
 const PASS_SECONDS: u64 = 600;
@@ -48,10 +48,18 @@ pub struct Core {
     pub postgres: Postgres,
     pub model: Model,
     pub worker: PathBuf,
+    pub workers: Option<Workers>,
     /// How long no further message may come before a reply begins.
     pub quiet: Duration,
     /// How long after the first message it begins at the latest.
     pub quiet_limit: Duration,
+}
+
+/// Other machines that work for this core.
+pub struct Workers {
+    pub listen: String,
+    /// What the next one that joins gets work for.
+    pub tools: Vec<String>,
 }
 
 pub enum Postgres {
@@ -107,7 +115,7 @@ struct Section<'a> {
     settings: Vec<Setting<'a>>,
 }
 
-const REAL: [&str; 3] = ["postgres", "model", "worker"];
+const REAL: [&str; 4] = ["postgres", "model", "worker", "workers"];
 
 impl Config {
     /// For `lina-core --local-demo --config FILE`.
@@ -177,6 +185,9 @@ impl Config {
                     }
                     None => beside_core("psyche-worker")?,
                 },
+                workers: section("workers")
+                    .map(|section| Workers::read(section))
+                    .transpose()?,
                 data,
             };
             let token_file = match top.get("token_file") {
@@ -221,7 +232,7 @@ impl Config {
                     let known = if demo {
                         "the sections are [telegram], [mail] and [collector SOURCE]"
                     } else {
-                        "the sections are [model], [postgres], [worker], [telegram], [mail] and [collector SOURCE]"
+                        "the sections are [model], [postgres], [worker], [workers], [telegram], [mail] and [collector SOURCE]"
                     };
                     return Err(section.error(section.line, known));
                 }
@@ -274,6 +285,23 @@ impl Postgres {
         Ok(Self::Server {
             url_file: section.path("url_file")?,
             password_file: section.path("password_file")?,
+        })
+    }
+}
+
+impl Workers {
+    fn read(section: &Section) -> Result<Self, String> {
+        section.expect(&["listen", "tool"])?;
+        let tools: Vec<_> = section
+            .all("tool")
+            .map(|tool| tool.value.to_owned())
+            .collect();
+        if tools.is_empty() {
+            return Err(section.error(section.line, "missing tool"));
+        }
+        Ok(Self {
+            listen: section.required("listen")?.value.to_owned(),
+            tools,
         })
     }
 }

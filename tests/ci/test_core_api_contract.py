@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import http.client
 import json
 import re
+import secrets
 import socket
+import ssl
 import subprocess
 import time
 import uuid
@@ -21,7 +24,7 @@ from ruamel.yaml import YAML
 
 ROOT = Path(__file__).resolve().parents[2]
 SPECS = {
-    name: YAML(typ="safe").load(ROOT / "contracts/openapi" / f"{name}.yaml") for name in ("channels", "talk", "goals", "permissions", "platform", "platform-node", "world")
+    name: YAML(typ="safe").load(ROOT / "contracts/openapi" / f"{name}.yaml") for name in ("channels", "talk", "goals", "permissions", "platform", "world")
 }
 TYPES = {"object": dict, "array": list, "string": str, "boolean": bool, "integer": int, "number": (int, float)}
 IGNORED = {"description", "discriminator", "default", "maxLength", "minLength"}
@@ -81,11 +84,51 @@ def mismatch(spec: dict, schema: dict, value: Any, at: str = "$") -> str | None:
     return None
 
 
+class Worker:
+    """A machine that works for the core, in the protocol of Psyche's Phoebe."""
+
+    def __init__(self, address: str, invitation: str) -> None:
+        self.address = address
+        invite, secret, self.pin = invitation.strip().split(".")
+        key = secrets.token_hex(32)
+        digest = hashlib.sha256(key.encode()).hexdigest()
+        joining = {"invite": invite, "secret": secret, "key": digest, "name": "contract", "facts": {}}
+        self.key = ""
+        self.key = f"{self.ask('enroll', joining)['node']}.{key}"
+
+    def ask(self, route: str, body: object) -> Any:
+        # The certificate is self-made, and the invitation says which one it is.
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        connection = http.client.HTTPSConnection(self.address, timeout=20, context=context)
+        connection.connect()
+        assert hashlib.sha256(connection.sock.getpeercert(binary_form=True)).hexdigest() == self.pin
+        headers = {"Content-Type": "application/json", "Authorization": f"Bearer {self.key}"}
+        connection.request("POST", f"/fleet/unstable-1/{route}", json.dumps(body), headers)
+        response = connection.getresponse()
+        text = response.read().decode()
+        assert response.status == 200, text
+        return json.loads(text)
+
+    def take(self) -> dict:
+        until = time.monotonic() + 20
+        while not (offers := self.ask("poll", {"held": [], "room": 1, "wait": 0})["offers"]):
+            assert time.monotonic() < until, "the core gave no work"
+            time.sleep(0.02)
+        return offers[0]
+
+    def end(self, offer: dict, result: str) -> str:
+        finished = {"ok": True, "result": {"exit_code": 0, "result": result}}
+        report = {"job": offer["job"], "epoch": offer["epoch"], "n": 1, "body": {"finished": finished}}
+        return self.ask("report", [report])[0]
+
+
 class Core:
-    def __init__(self, address: str, token: str, node_token: str) -> None:
+    def __init__(self, address: str, token: str, worker: Worker) -> None:
         self.address = address
         self.app = {"X-Lina-Token": token, "X-Lina-Client": "terminal"}
-        self.node = {"Authorization": f"Bearer {node_token}"}
+        self.worker = worker
         self.etag = ""
 
     def call(
@@ -96,7 +139,7 @@ class Core:
         document = SPECS[spec]
         operation = document["paths"][route][method.lower()]
         prefix = document["paths"][route].get("servers", document["servers"])[0]["url"].rstrip("/")
-        headers = {**(self.node if spec == "platform-node" else self.app), **(headers or {})}
+        headers = {**self.app, **(headers or {})}
         connection = http.client.HTTPConnection(self.address, timeout=20)
         content = body if body is None or isinstance(body, bytes) else json.dumps(body)
         connection.request(method, prefix + route.format(**path) + query, content, headers)
@@ -169,8 +212,11 @@ def core(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Core]:
     with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as process:
         try:
             assert process.stdout
-            lines = [process.stdout.readline() for _ in range(3)]
-            yield Core(lines[0].rsplit("/", 1)[1].strip(), token.read_text(), token.with_name("token.node").read_text())
+            lines = [process.stdout.readline() for _ in range(4)]
+            hub = re.search(r"worker join https://(\S+)", lines[3])
+            assert hub, lines
+            worker = Worker(hub[1], token.with_name("token.worker").read_text())
+            yield Core(lines[0].rsplit("/", 1)[1].strip(), token.read_text(), worker)
         finally:
             process.kill()
 
@@ -298,25 +344,24 @@ def test_the_reports_and_their_sources_match_the_contract(core: Core) -> None:
     core.call("goals", "GET", "/goals/items/{id}/sources", 404, id=str(uuid.uuid4()))
 
 
-def test_node_answers_match_the_contract(core: Core) -> None:
-    idle = {"build": "0.0.1", "tools": ["demo"], "room": 1, "claims": [], "accepts_wait": True, "facts": {}}
-
-    def poll(body: dict) -> dict:
-        return core.call("platform-node", "POST", "/poll", 200, body)
-
-    core.call("platform-node", "POST", "/wait", 200, poll(idle)["queue_epoch"])
-    core.call("platform-node", "POST", "/poll", 426, {**idle, "build": "9.0.0"})
+def test_the_result_of_a_worker_reaches_the_conversation_once(core: Core) -> None:
     core.talk("work on the contract")
-    offer = poll(idle)["prepare"]
-    held = {"run": offer["run"], "claim": offer["claim"]}
-    given = poll({"start": {**held, "observed": {"node": "0.0.1", "setup": offer["setup"]}}})["run"]
-    assert given["brief"] == "on the contract"
-    assert poll({**idle, "room": 0, "claims": [held]})["stop"] == []
-    end = {"claim": str(uuid.uuid4()), "cause": "exit", "exit_code": 0, "result": "done", "head": None}
-    core.call("platform-node", "POST", "/runs/{run}/end", 409, end, run=offer["run"])
-    core.call("platform-node", "POST", "/runs/{run}/end", 204, {**end, "claim": offer["claim"]}, run=offer["run"])
-    history = core.call("talk", "GET", "/agents/{agent}/talk", 200, agent="lina")
-    assert history["messages"][-1]["content"].endswith("done")
+    offer = core.worker.take()
+    assert offer["payload"] == {"tool": "demo", "brief": "on the contract"}
+    assert core.worker.end({**offer, "epoch": offer["epoch"] + 1}, "wrong") == "stale"
+    assert core.worker.end(offer, "the contract is done") == "committed"
+    # By now the core may have forgotten the finished work.
+    assert core.worker.end(offer, "the contract is done") in ("repeated", "stale")
+
+    def results() -> list[dict]:
+        history = core.call("talk", "GET", "/agents/{agent}/talk", 200, agent="lina")
+        return [message for message in history["messages"] if message["content"].endswith("the contract is done")]
+
+    until = time.monotonic() + 20
+    while not results():
+        assert time.monotonic() < until, "the result did not arrive"
+        time.sleep(0.02)
+    assert len(results()) == 1
 
 
 def test_messenger_answers_match_the_contract(core: Core) -> None:
@@ -352,13 +397,12 @@ def test_the_reads_of_the_first_screen_match_the_contract(core: Core) -> None:
 
     # Work that ends leaves a report.
     core.talk("work on the report")
-    idle = {"build": "0.0.1", "tools": ["demo"], "room": 1, "claims": [], "facts": {}}
-    offer = core.call("platform-node", "POST", "/poll", 200, idle)["prepare"]
-    start = {"run": offer["run"], "claim": offer["claim"], "observed": {"node": "0.0.1", "setup": offer["setup"]}}
-    core.call("platform-node", "POST", "/poll", 200, {"start": start})
-    end = {"claim": offer["claim"], "cause": "exit", "exit_code": 0, "result": "done", "head": None}
-    core.call("platform-node", "POST", "/runs/{run}/end", 204, end, run=offer["run"])
-    notices = core.call("talk", "GET", "/notices", 200)
+    before = len(core.call("talk", "GET", "/notices", 200)["notices"])
+    core.worker.end(core.worker.take(), "done")
+    until = time.monotonic() + 20
+    while len((notices := core.call("talk", "GET", "/notices", 200))["notices"]) == before:
+        assert time.monotonic() < until, "the work left no report"
+        time.sleep(0.02)
     assert notices["unread"] == len(notices["notices"]) > 0
     last = notices["notices"][-1]["id"]
     assert core.call("talk", "GET", "/notices", 200, query=f"?before={last}")["notices"] == []
@@ -423,14 +467,10 @@ def test_the_acts_on_goals_and_to_dos_match_the_contract(core: Core) -> None:
 
     # The demo cannot verify an empty report, so the goal waits for the person.
     core.talk("work on the marks")
-    idle = {"build": "0.0.1", "tools": ["demo"], "room": 1, "claims": [], "facts": {}}
-    offer = core.call("platform-node", "POST", "/poll", 200, idle)["prepare"]
-    start = {"run": offer["run"], "claim": offer["claim"], "observed": {"node": "0.0.1", "setup": offer["setup"]}}
-    core.call("platform-node", "POST", "/poll", 200, {"start": start})
+    offer = core.worker.take()
     goal = core.items("?kind=goal")[0]["id"]
     act("done", 409, goal)
-    end = {"claim": offer["claim"], "cause": "exit", "exit_code": 0, "result": " ", "head": None}
-    core.call("platform-node", "POST", "/runs/{run}/end", 204, end, run=offer["run"])
+    core.worker.end(offer, " ")
     until = time.monotonic() + 20
     while core.call("goals", "GET", item, 200, id=goal)["state"] != "stuck":
         assert time.monotonic() < until, "the goal did not wait for the person"

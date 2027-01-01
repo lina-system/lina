@@ -24,6 +24,9 @@ mod goal_actions;
 mod home;
 mod journal;
 mod local;
+#[allow(dead_code)]
+#[path = "../../../lina-api/tests/server/machines.rs"]
+mod machines;
 mod messages;
 #[allow(dead_code)]
 mod model;
@@ -38,3 +41,4 @@ mod settings;
 mod site;
 mod support;
 mod withdrawal;
+mod workers;

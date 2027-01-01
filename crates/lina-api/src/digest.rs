@@ -3,7 +3,7 @@
 
 use lina_contract::digest::blocks;
 pub(crate) use lina_contract::digest::sha256;
-pub(crate) use lina_contract::hex::{hex, unhex};
+pub(crate) use lina_contract::hex::hex;
 
 pub(crate) fn sha1(data: &[u8]) -> [u8; 20] {
     let mut hash: [u32; 5] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0];
