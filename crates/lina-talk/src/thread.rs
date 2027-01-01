@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TurnId {
@@ -37,20 +37,6 @@ pub struct Turn {
     pub state: TurnState,
 }
 
-impl Turn {
-    fn is_pending(&self) -> bool {
-        matches!(self.state, TurnState::Pending { .. })
-    }
-
-    fn expire(&mut self, now: u64) -> bool {
-        if !matches!(self.state, TurnState::Pending { deadline } if now >= deadline) {
-            return false;
-        }
-        self.state = TurnState::TimedOut;
-        true
-    }
-}
-
 /// A recurring promise has a distinct occurrence at each agreed time.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct Promise {
@@ -74,6 +60,8 @@ pub struct Report {
 pub struct Thread {
     id: u64,
     turns: Vec<Turn>,
+    /// The opener and the place of every joined turn, so nothing has to read the whole thread.
+    joined: BTreeSet<(usize, usize)>,
     reports: BTreeMap<Promise, Report>,
 }
 
@@ -82,6 +70,7 @@ impl Thread {
         Self {
             id,
             turns: Vec::new(),
+            joined: BTreeSet::new(),
             reports: BTreeMap::new(),
         }
     }
@@ -92,8 +81,8 @@ impl Thread {
 
     /// Takes the place of the turn before it, if that still waits for its answer.
     pub fn start(&mut self, request: &str, deadline: u64) -> TurnId {
-        if let Some(turn) = self.turns.last_mut().filter(|turn| turn.is_pending()) {
-            turn.state = TurnState::Superseded { answer: None };
+        if let Some(last) = self.turns.last() {
+            self.settle(last.id, TurnState::Superseded { answer: None });
         }
         self.queue(request, deadline)
     }
@@ -125,8 +114,11 @@ impl Thread {
 
     /// The turns that the answer to `opener` covers, oldest first and with itself.
     pub fn members(&self, opener: TurnId) -> impl Iterator<Item = &Turn> {
-        self.turns.iter().filter(move |turn| {
-            turn.id == opener || turn.state == TurnState::Joined { into: opener }
+        self.get(opener).into_iter().flat_map(|turn| {
+            let at = turn.id.index;
+            let joined = |from, to| self.joined.range(from..to).map(|&(_, i)| &self.turns[i]);
+            let earlier = joined((at, 0), (at, at));
+            earlier.chain([turn]).chain(joined((at, at), (at + 1, 0)))
         })
     }
 
@@ -142,49 +134,52 @@ impl Thread {
         if id == into || !open || !self.is_pending(into) {
             return false;
         }
-        self.turns[id.index].state = TurnState::Joined { into };
+        self.set(id.index, TurnState::Joined { into });
         self.hand_over(id, into);
         true
     }
 
     /// A joined turn gets an answer of its own again.
     pub fn reopen(&mut self, id: TurnId) -> bool {
-        if self.opener(id) == id {
-            return false;
-        }
         // Work on it has not begun, so no time runs yet.
-        self.turns[id.index].state = TurnState::Pending { deadline: u64::MAX };
-        true
+        self.part(id, TurnState::Pending { deadline: u64::MAX })
     }
 
     /// A joined turn is not asked any more, and the others go on without it.
     pub fn leave(&mut self, id: TurnId) -> bool {
-        if self.opener(id) == id {
-            return false;
+        self.part(id, TurnState::Interrupted)
+    }
+
+    fn part(&mut self, id: TurnId, state: TurnState) -> bool {
+        let joined = self.opener(id) != id;
+        if joined {
+            self.set(id.index, state);
         }
-        self.turns[id.index].state = TurnState::Interrupted;
-        true
+        joined
     }
 
     fn hand_over(&mut self, opener: TurnId, into: TurnId) {
-        let joined = TurnState::Joined { into: opener };
-        for turn in self.turns.iter_mut().filter(|turn| turn.state == joined) {
-            turn.state = TurnState::Joined { into };
+        let joined = self.joined.range((opener.index, 0)..(opener.index + 1, 0));
+        for (_, turn) in joined.copied().collect::<Vec<_>>() {
+            self.set(turn, TurnState::Joined { into });
+        }
+    }
+
+    /// Every change of a state comes through here, so `joined` always agrees with it.
+    fn set(&mut self, turn: usize, state: TurnState) {
+        let old = std::mem::replace(&mut self.turns[turn].state, state);
+        // First the old place, because a turn can join the same opener again.
+        if let TurnState::Joined { into } = old {
+            self.joined.remove(&(into.index, turn));
+        }
+        if let TurnState::Joined { into } = self.turns[turn].state {
+            self.joined.insert((into.index, turn));
         }
     }
 
     /// The time for the answer counts from the moment that work on it begins.
     pub fn begin(&mut self, id: TurnId, until: u64) -> bool {
-        match self.pending(id) {
-            Some(Turn {
-                state: TurnState::Pending { deadline },
-                ..
-            }) => {
-                *deadline = until;
-                true
-            }
-            _ => false,
-        }
+        self.settle(id, TurnState::Pending { deadline: until })
     }
 
     /// Changes a request that has no answer yet.
@@ -201,20 +196,16 @@ impl Thread {
     pub fn correct(&mut self, id: TurnId, request: &str, deadline: u64) -> Option<TurnId> {
         self.turns.last().filter(|turn| turn.id == id)?;
         let opener = self.opener(id);
-        let state = &mut self.turns[opener.index].state;
-        let answer = match state {
-            TurnState::Answered(answer) => Some(Some(std::mem::take(answer))),
-            TurnState::Pending { .. } => Some(None),
-            _ => None,
+        let (open, answer) = match &mut self.turns[opener.index].state {
+            TurnState::Answered(answer) => (true, Some(std::mem::take(answer))),
+            state => (matches!(state, TurnState::Pending { .. }), None),
         };
-        if opener != id || answer.is_some() {
-            self.turns[id.index].state = TurnState::Superseded {
-                answer: answer.flatten(),
-            };
+        if opener != id || open {
+            self.set(id.index, TurnState::Superseded { answer });
         }
         let new = self.queue(request, deadline);
         if opener != id {
-            self.turns[opener.index].state = TurnState::Joined { into: new };
+            self.set(opener.index, TurnState::Joined { into: new });
         }
         self.hand_over(opener, new);
         Some(new)
@@ -225,36 +216,31 @@ impl Thread {
     }
 
     pub fn is_pending(&self, id: TurnId) -> bool {
-        self.get(id).is_some_and(Turn::is_pending)
+        let state = self.get(id).map(|turn| &turn.state);
+        matches!(state, Some(TurnState::Pending { .. }))
     }
 
-    fn pending(&mut self, id: TurnId) -> Option<&mut Turn> {
-        let turn = self.turns.get_mut(id.index)?;
-        (turn.id == id && turn.is_pending()).then_some(turn)
+    fn settle(&mut self, id: TurnId, state: TurnState) -> bool {
+        let pending = self.is_pending(id);
+        if pending {
+            self.set(id.index, state);
+        }
+        pending
     }
 
     pub fn answer(&mut self, id: TurnId, now: u64, text: &str) -> bool {
-        let Some(turn) = self.pending(id) else {
-            return false;
-        };
-        if turn.expire(now) {
-            return false;
-        }
-        turn.state = TurnState::Answered(text.into());
-        true
+        !self.expire(id, now) && self.settle(id, TurnState::Answered(text.into()))
     }
 
     pub fn expire(&mut self, id: TurnId, now: u64) -> bool {
-        self.pending(id).is_some_and(|turn| turn.expire(now))
+        let state = self.get(id).map(|turn| &turn.state);
+        let due = matches!(state, Some(TurnState::Pending { deadline }) if now >= *deadline);
+        due && self.settle(id, TurnState::TimedOut)
     }
 
     /// Close an unfinished reply without claiming external actions stopped.
     pub fn interrupt(&mut self, id: TurnId) -> bool {
-        let Some(turn) = self.pending(id) else {
-            return false;
-        };
-        turn.state = TurnState::Interrupted;
-        true
+        self.settle(id, TurnState::Interrupted)
     }
 
     pub fn reports(&self) -> &BTreeMap<Promise, Report> {
