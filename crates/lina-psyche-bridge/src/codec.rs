@@ -125,7 +125,8 @@ pub(crate) fn event_name(stored: &str) -> Option<&'static str> {
     EVENTS.into_iter().find(|name| *name == stored)
 }
 
-/// The entry of a row of the ledger. `body` is what a receiver answered, when it is still there.
+/// The entry of a row of the ledger. `body` is what a receiver answered, when it is still there or
+/// was blank.
 pub(crate) fn from_event(event: Event, body: Option<&str>) -> Result<Entry, Unreadable> {
     let Event { name, at, send } = event;
     Ok(match (name, send) {

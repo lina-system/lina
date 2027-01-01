@@ -16,12 +16,6 @@ fn words(random: &mut Random) -> String {
         .into()
 }
 
-/// A blank one would become a proof (lina#3414). No backend gives one, and the core records no such
-/// check.
-fn receipt(random: &mut Random) -> String {
-    random.pick(&[SECRET, "salary 한\0"]).into()
-}
-
 fn maybe<T>(random: &mut Random, make: impl FnOnce(&mut Random) -> T) -> Option<T> {
     (random.below(2) == 0).then(|| make(random))
 }
@@ -174,12 +168,12 @@ fn entry(random: &mut Random) -> Entry {
             Entry::Ended { outcome, at }
         }
         7 => {
-            let accepted = SendResult::Accepted(receipt(random));
+            let accepted = SendResult::Accepted(words(random));
             let result = random.pick(&[accepted.clone(), accepted, SendResult::Unknown]);
             Entry::Sent { result, at }
         }
         8 => {
-            let verified = Evidence::Verified(receipt(random));
+            let verified = Evidence::Verified(words(random));
             let proof = random.pick(&[verified.clone(), verified, Evidence::Missing]);
             Entry::Checked { proof, at }
         }

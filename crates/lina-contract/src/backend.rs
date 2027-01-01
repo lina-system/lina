@@ -183,6 +183,7 @@ impl Entry {
                 Outcome::Failed(fault) => fault.message = gone(),
                 Outcome::Stopped | Outcome::TimedOut | Outcome::Interrupted => {}
             },
+            // A blank one stays, because it proves nothing and any text in its place would.
             Self::Sent {
                 result: SendResult::Accepted(reference),
                 ..
@@ -190,7 +191,7 @@ impl Entry {
             | Self::Checked {
                 proof: Evidence::Verified(reference),
                 ..
-            } => *reference = gone(),
+            } if !reference.trim().is_empty() => *reference = gone(),
             Self::Job {
                 step: JobStep::Ended(end),
                 ..
