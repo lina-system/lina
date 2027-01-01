@@ -78,7 +78,8 @@ export function goalProgress(item: GoalLine["item"]) {
   const { tasks_verified: done, tasks_planned: total } = goalCounts(item), waits = item.goal.waits ?? [];
   const checked = new Set(waits.map(({ task }) => task)).size;
   if ((item.state === "waiting" || item.state === "running") && checked && total && waits.every(({ kind }) => kind === "checks") && total - (done ?? 0) <= checked) return T.checkLeft;
-  return [STATE_WORD[readingOf(item).state], total ? `${done ?? 0}/${total}` : null].filter(Boolean).join(SEP);
+  const { state, reason } = readingOf(item);
+  return [reason === "ceiling" ? READING_WORD.ceiling : STATE_WORD[state], total ? `${done ?? 0}/${total}` : null].filter(Boolean).join(SEP);
 }
 
 const goalRow = (list: Element | null | undefined, id: string) => [...(list?.querySelectorAll<HTMLElement>("[data-goal]") ?? [])].find(each => each.dataset.goal === id);

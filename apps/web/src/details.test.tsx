@@ -482,7 +482,7 @@ describe("goal card live updates, todo detail, pane chrome and status reading", 
     expect(within(v2.getByTestId("screen-file")).queryByText("이사 체크리스트.pdf")).toBeNull();
   });
 
-  test("todo detail omits reply field, links keeper chat unless beside it, and shows due day without 결정 필요", async () => {
+  test("todo detail has a field only for a question without options, links keeper chat unless beside it, and shows due day without 결정 필요", async () => {
     const detailEl = (v: ReturnType<typeof render>) => waitFor(() => {
       const el = v.container.querySelector("article[data-testid=screen-item]") as HTMLElement | null;
       expect(el).not.toBeNull();
@@ -492,7 +492,7 @@ describe("goal card live updates, todo detail, pane chrome and status reading", 
       for (const id of ["T2", "T3", "G3-ask"]) {
         const view = await openApp(`#/items/${id}`, { wide });
         const det = await detailEl(view);
-        expect(within(det).queryAllByRole("textbox")).toHaveLength(0);
+        expect(within(det).queryAllByRole("textbox")).toHaveLength(id === "G3-ask" ? 1 : 0);
         expect(within(det).queryByTestId("talk")).toBeNull();
         expect(within(det).getByTestId("item-keeper").textContent).toMatch(/^\S+ 챙김$/);
         const link = within(det).getByTestId("item-chat");

@@ -15,6 +15,7 @@ mod originals;
 mod reads;
 mod results;
 mod startup;
+mod stopped;
 mod talk;
 mod telegram;
 mod waiting;

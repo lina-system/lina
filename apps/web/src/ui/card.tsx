@@ -8,6 +8,8 @@ import { heldQuestion } from "../../../client/src/model/todos";
 import { dayLabel, dueLabel } from "../../../client/src/time";
 import { DETAIL_WORD, PUSH_RECOMMEND, SEP, W } from "../../../client/src/words";
 import { useActions } from "./actions";
+import { KoreanInput } from "../korean-input";
+import { SendButton } from "../screens/comments";
 import { ResultFace } from "../screens/desk-revision";
 import { agentColor, AgentMark, agentName, ErrorLine, Refused, refusedProps, useApp } from "./parts";
 import { PreparedLines } from "./prepared";
@@ -59,6 +61,22 @@ export function CardMark({ card, target = false }: { card: Card; target?: boolea
   }
   if (mark.kind === "agent") return <span class="item-card-mark is-agent"><AgentMark id={card.agent} /></span>;
   return <span class={`item-card-mark is-${mark.kind === "task" ? `task is-${mark.step}` : mark.kind}`} aria-hidden="true" />;
+}
+
+/** Where a question without options is answered. What was typed stays until the core has taken it. */
+export function OwnAnswer({ card }: { card: Card }) {
+  const actions = useActions(), busy = actions.cardBusy(card.id), why = useId(), [text, setText] = useState("");
+  const refused = card.refused !== null, answer = text.trim();
+  return (
+    <>
+      <form class="comment-form item-card-write" data-testid="own-answer" onSubmit={(event) => { event.preventDefault(); if (answer && !busy && !refused) void actions.choose(card.id, { text: answer }); }}>
+        <KoreanInput label={W.answerField} value={text} onValue={setText} refusedWhy={refused ? why : undefined} inline />
+        {/* The chat has a send button of its own on the same screen. */}
+        <SendButton busy={busy} empty={refused || !answer} label={W.answerSend} />
+      </form>
+      <Refused id={why} line={card.refused && W.answerRefused[card.refused]} />
+    </>
+  );
 }
 
 /**
@@ -135,6 +153,7 @@ export function ItemCard({ id, docked = false, dockLabel, selected = false, reas
         </div>
       ) : null}
       {asks && !plain ? reason : null}
+      {card.writes ? <OwnAnswer key={id} card={card} /> : null}
       {card.rest ? <button type="button" class="item-card-rest" disabled={busy} {...refusedProps(card.refused !== null, why)} onClick={() => { if (card.refused === null) void actions.choose(id, { rest: "as_recommended" }); }}>{W.restAsRecommended}</button> : null}
       {card.options.length || card.rest ? <Refused id={why} line={card.refused && W.answerRefused[card.refused]} /> : null}
       {card.spend ? (

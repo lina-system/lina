@@ -1449,6 +1449,22 @@ main,
 .ask.approve .options button {
   flex: 1;
 }
+.options .own {
+  flex: 1;
+}
+.options .own input {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--field-line);
+  border-radius: var(--r-ctl);
+  background: var(--bg);
+}
+.options .own button {
+  border: 0;
+  color: var(--accent);
+}
 .glass {
   background: color-mix(in srgb, var(--bg) 84%, transparent);
   backdrop-filter: blur(24px) saturate(150%);
@@ -2197,7 +2213,7 @@ mark {
   .dock {
     padding: 6px 16px 10px;
   }
-  .options button {
+  .options :is(button, .own input) {
     min-height: 44px;
   }
   .wait .row {

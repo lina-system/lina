@@ -260,6 +260,23 @@ impl Script {
                     },
                 })
             }
+            // Two sends that do not wait for each other.
+            "twice" => {
+                let send = |step, recipient: &str| SendDraft {
+                    step,
+                    account: AccountId::new("owner@").unwrap(),
+                    target: TargetId::new("mail").unwrap(),
+                    recipient: RecipientId::new(recipient).unwrap(),
+                    body: rest.into(),
+                };
+                Ok(Reply::Goal {
+                    text: "I need your approvals.".into(),
+                    revises: None,
+                    steps: vec![Step::new(1), Step::new(2)],
+                    sends: vec![send(1, "team"), send(2, "guests")],
+                    jobs: vec![],
+                })
+            }
             // One send fits and one is empty. One job waits for the empty one, and one for nothing.
             "several" => {
                 let send = |step, body: &str| SendDraft {

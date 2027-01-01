@@ -46,7 +46,7 @@ const syntheticBranch = (task: string): Run["branch"] => ({
   open_command: `git fetch origin lina/${task} && git worktree add --detach ../lina-${task} ${BRANCH_HEAD}`,
 });
 const taskRow = (f: Fields & { n: number; purpose?: string; doneWhen: string; after?: number[]; runs: Run[] }): TaskItem => ({ ...common(f, false), kind: "task", task: { n: f.n, purpose: f.purpose ?? null, done_when: f.doneWhen, after: f.after ?? [], branch_holder: "run", owner_branch: null, runs: f.runs } });
-const todoRow = (f: Omit<Fields, "state"> & { options?: string[]; recommend?: string; reason?: string; material?: string }): TodoItem => ({ ...common({ ...f, state: "waiting" }, true), kind: "todo", todo: { options: f.options ?? [], recommend: f.recommend ?? "", reason: f.reason ?? "", material: f.material ?? "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: f.goal || f.options ? "agent" : "person", judgement: false, shown: true, went_ahead: false, endable: !(f.goal || f.options), assignedAgent: null, prepared: null, accepts: { options: f.options ?? [], reason: null }, reopen: { allowed: false, reason: "not_reopenable" } } });
+const todoRow = (f: Omit<Fields, "state"> & { options?: string[]; recommend?: string; reason?: string; material?: string; judgement?: boolean }): TodoItem => ({ ...common({ ...f, state: "waiting" }, true), kind: "todo", todo: { options: f.options ?? [], recommend: f.recommend ?? "", reason: f.reason ?? "", material: f.material ?? "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: f.goal || f.options ? "agent" : "person", judgement: f.judgement ?? false, shown: true, went_ahead: false, endable: !(f.goal || f.options), assignedAgent: null, prepared: null, accepts: { options: f.options ?? [], reason: null }, reopen: { allowed: false, reason: "not_reopenable" } } });
 
 type Machine = Scene["devices"]["nodes"][number];
 type Failure = NonNullable<Machine["tools"][number]["failure"]>;
@@ -104,7 +104,7 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
   const todos: TodoItem[] = [
     todoRow({ id: "T2", goal: "G1", owner: delegate ?? agentId(0), title: "배포를 금요일 오후에 할지 결정 필요", since: now - 3 * DAY, options: ["금요일 오후", "월요일 오전"], recommend: "금요일 오후", reason: "금요일 오후가 사용량이 가장 적어요." }),
     todoRow({ id: "G3-ask", goal: "G3", task: "k-105", owner: agentId(2), title: "복구 연습에 쓸 두 시간 확인 필요", since: now - 2 * HOUR, material: "이번 주 후보 시간 두 개를 골라 둠" }),
-    todoRow({ id: "T12", goal: "G5", owner: agentId(2), title: "자주 쓰는 검색어 열 개 확인 필요", since: now - DAY }),
+    todoRow({ id: "T12", goal: "G5", owner: agentId(2), title: "자주 쓰는 검색어 열 개 확인 필요", since: now - DAY, judgement: true }),
     todoRow({ id: "k-102-ask", goal: "G2", task: "k-102", owner: agentId(1), title: "카드 번호를 앞 여섯 자리까지 표시할지 결정 필요", since: now - DAY - 4 * HOUR }),
     todoRow({ id: "T3", owner: agentId(0), title: "공지 문구 확인", since: now - DAY, due: day(now, weekOffset) }),
     todoRow({ id: "T9", owner: agentId(2), title: "저장소 접근 권한 주기", since: now - 2 * DAY, due: day(now, 30) }),

@@ -173,7 +173,7 @@ test.describe("goal-held", () => {
       await page.goto("/app/#/talk");
       const row = page.getByTestId("goal-list").locator(`.goal-row[data-goal="${GOAL}"]`);
       await expect(row).toContainText("환불 문의 답장 정리", { timeout: 30_000 });
-      await expect(row.locator(".state-pill")).toHaveText("예정", { timeout: 30_000 });
+      await expect(row.locator(".state-pill")).toHaveText("결정 대기", { timeout: 30_000 });
       seen(info, "row", await row.innerText());
       await row.scrollIntoViewIfNeeded();
       await coreShot(page, info, `511-row-${width}.png`);
@@ -435,7 +435,9 @@ test.describe("todo-detail-core", () => {
 
   async function boxes(page: Page, info: TestInfo, step: string) {
     await expect(page.getByTestId("talk-loading")).toHaveCount(0);
-    const [all, quick, message, detail] = await Promise.all([page.getByRole("textbox").filter({ visible: true }).count(), page.getByTestId("todo-quick-add").getByRole("textbox").filter({ visible: true }).count(), page.getByRole("textbox", { name: "메시지" }).filter({ visible: true }).count(), detailOf(page).getByRole("textbox").filter({ visible: true }).count()]);
+    // A question without options has a field of its own (lina#2926); what is left is for talking.
+    const shown = page.locator(":not([data-testid=own-answer] *)").and(page.getByRole("textbox")).filter({ visible: true });
+    const [all, quick, message, detail] = await Promise.all([shown.count(), page.getByTestId("todo-quick-add").getByRole("textbox").filter({ visible: true }).count(), page.getByRole("textbox", { name: "메시지" }).filter({ visible: true }).count(), detailOf(page).locator(shown).count()]);
     note(info, `${step}\tall=${all} message=${message} quick-add=${quick} detail=${detail}\t${new URL(page.url()).hash}`);
     expect(all - quick, `${step}: boxes besides quick-add`).toBeLessThanOrEqual(1);
     expect(all - quick, `${step}: a box that is not 메시지`).toBe(message);
@@ -467,7 +469,7 @@ test.describe("todo-detail-core", () => {
     if (way) await takeWay(page, info, each.id, way, each.carded, `${step}>way`);
   }
 
-  test("each kind of to-do is opened and answered with one text box on screen", async ({ page, request }, info) => {
+  test("each kind of to-do is opened and answered with one text box for talking on screen", async ({ page, request }, info) => {
     test.skip(info.project.name === "wide-dark", "1280 and 390 only");
     test.setTimeout(240_000);
     const [tag, width] = [info.project.name, page.viewportSize()?.width] as const;
