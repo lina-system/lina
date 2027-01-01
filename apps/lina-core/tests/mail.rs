@@ -43,6 +43,10 @@ impl RuntimeBackend for Runtime {
         Ok(None)
     }
 
+    fn is_about(&self, _: &Ask, _: &str, _: &Stop) -> Result<bool, Fault> {
+        unreachable!()
+    }
+
     fn reply(&self, _: &Ask, _: &ReplyLog<'_>, _: &Stop) -> Result<Reply, Fault> {
         Ok(Reply::Mail {
             text: "I need your approval.".into(),

@@ -203,17 +203,15 @@ impl LinaCoreService {
         steps: Vec<Step>,
     ) -> Result<Work, WorkError> {
         let agent = self.agents.get(agent).ok_or(WorkError::UnknownAgent)?;
-        let request = thread
-            .turns()
-            .last()
-            .filter(|t| t.id == turn)
-            .ok_or(WorkError::StaleTurn)?;
+        if !thread.is_pending(turn) {
+            return Err(WorkError::StaleTurn);
+        }
         let id = self.next_goal;
         let goal = Goal::new(
             id,
             owner.as_str(),
             agent.id().as_str(),
-            &request.request,
+            &thread.request(turn),
             steps,
         )
         .map_err(WorkError::Goal)?;

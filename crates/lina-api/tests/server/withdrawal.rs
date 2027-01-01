@@ -190,7 +190,7 @@ fn a_request_that_is_withdrawn_while_the_core_starts_is_not_looked_for() {
         state.finding = Some(Finding::NotAccepted);
         state.finds = 0;
     });
-    let host = Host::open(store.clone(), &script, lina_api::Config::default());
+    let host = Host::open(store.clone(), &script, config());
     // The core has read its journal before it starts the runtime.
     script.until(|state| state.starts == 2);
     store.withdraw(request);

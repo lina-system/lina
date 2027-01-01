@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use std::thread;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use lina_api::backend::*;
 use lina_api::client::Client;
@@ -16,7 +16,7 @@ use lina_psyche_bridge::{
     RuntimeSettings,
 };
 
-use crate::common::{Host, eventually, message_id};
+use crate::common::{Host, config, eventually, message_id};
 use crate::messages::message;
 use crate::model::{self, Answer, KEY, Model};
 use crate::support::{Cut, Cutter, TestDb};
@@ -58,10 +58,19 @@ pub fn host(
     channels: impl ChannelStore<Error = Fault> + Send + 'static,
     runtime: impl RuntimeBackend + 'static,
 ) -> Host {
+    with_config(database, channels, runtime, config())
+}
+
+fn with_config(
+    database: Arc<Database>,
+    channels: impl ChannelStore<Error = Fault> + Send + 'static,
+    runtime: impl RuntimeBackend + 'static,
+    config: Config,
+) -> Host {
     let server = Server::start(
         "127.0.0.1:0",
         TOKEN.into(),
-        Config::default(),
+        config,
         Box::new(JournalStore::new(database)),
         Box::new(channels),
         Box::new(runtime),
@@ -86,6 +95,14 @@ pub fn conversation(folder: &Path) -> String {
     text
 }
 
+fn host_that_waits(database: Arc<Database>, runtime: PsycheRuntime) -> Host {
+    let waits = Config {
+        quiet: Duration::from_millis(500),
+        ..config()
+    };
+    with_config(database, runtime.messages(), runtime, waits)
+}
+
 /// Loses the connection of the journal right before the finished reply is stored.
 pub struct Lost(pub PsycheRuntime, pub Cutter);
 
@@ -102,6 +119,10 @@ impl RuntimeBackend for Lost {
 
     fn search(&self, ask: &Ask, stop: &Stop) -> Result<Option<SearchQuery>, Fault> {
         self.0.search(ask, stop)
+    }
+
+    fn is_about(&self, running: &Ask, message: &str, stop: &Stop) -> Result<bool, Fault> {
+        self.0.is_about(running, message, stop)
     }
 
     fn reply(&self, ask: &Ask, log: &ReplyLog<'_>, stop: &Stop) -> Result<Reply, Fault> {
@@ -959,4 +980,64 @@ fn words_that_the_agent_used_before_it_read_the_room_are_no_quote_of_it() {
     for stays in [COMMAND, AGAIN] {
         assert!(asked.contains(stays), "{stays}: {asked}");
     }
+}
+
+#[test]
+fn three_messages_and_a_correction_during_the_reply_get_one_answer() {
+    let (test, model) = (TestDb::new(), Model::start());
+    let folder = tempfile::tempdir().unwrap();
+    let database = test.open();
+    let runtime = open(database.clone(), folder.path(), &model);
+    let first = host_that_waits(database.clone(), runtime);
+    model.answers(Answer::Hang("A table for two on".into()));
+    model.answers(Answer::Text("A table for three on Friday.".into()));
+    let same = lina_api::json::Json::object([("same", true.into())]);
+    model.state().forms.push(("about", same));
+    let two = thread::scope(|scope| {
+        let said = ["Book dinner.", "On Friday.", "For two."].map(|text| {
+            let before = first.history().len();
+            let talk = scope.spawn(|| first.say(text));
+            eventually(|| first.history().len() == before + 1);
+            talk
+        });
+        eventually(|| {
+            let history = first.client.history("lina").unwrap();
+            history.body.to_string().contains("for two on")
+        });
+        let fixed = first.say("No, for three.").1;
+        assert_eq!(fixed.delivery.as_deref(), Some("steered"));
+        let said = said.map(|talk| talk.join().unwrap());
+        let answer = Some("A table for three on Friday.".to_owned());
+        let answers = said.each_ref().map(|(_, talk)| talk.answer.clone());
+        assert_eq!(answers, [answer, None, None]);
+        said[2].0
+    });
+    assert_eq!(first.answers(), ["A table for three on Friday."]);
+    // The broken request to the model ended, and the next one has every message and the reason.
+    assert_eq!(model.state().left, 1);
+    let talk = model.talk();
+    assert_eq!(talk.len(), 2);
+    assert!(talk[0].contains("Book dinner.\nOn Friday.\nFor two."));
+    assert!(!talk[0].contains("does not count"));
+    assert!(talk[1].contains("Book dinner.\nOn Friday.\nFor two.\nNo, for three."));
+    assert!(talk[1].contains("the person added to it while you worked on it"));
+
+    let history = first.history();
+    drop(first);
+    let runtime = open(database.clone(), folder.path(), &model);
+    let next = host_that_waits(database.clone(), runtime);
+    assert_eq!(next.history(), history);
+    assert_eq!(model.talk().len(), 2, "nothing is asked again");
+
+    // The reply had the message, so it goes too, also when the core did not run.
+    drop(next);
+    test.open().withdraw_request(two).unwrap();
+    let runtime = open(database.clone(), folder.path(), &model);
+    let last = host_that_waits(database, runtime);
+    let shown = format!("{:?}", last.history());
+    assert!(
+        !shown.contains("For two") && !shown.contains("for three on"),
+        "{shown}"
+    );
+    assert!(shown.contains("On Friday."), "{shown}");
 }

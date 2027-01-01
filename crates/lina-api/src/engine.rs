@@ -25,11 +25,13 @@ mod goals;
 mod outbox;
 mod plan;
 mod turns;
+mod waiting;
 
 pub(crate) use actions::TodoRow;
 pub(crate) use goals::GoalRow;
 pub(crate) use outbox::{Card, CardState, Decision, Lookup};
 pub(crate) use turns::{Accepted, End, Turn, cause};
+pub(crate) use waiting::{EditState, Edited};
 
 const RETRY: Duration = Duration::from_secs(1);
 
@@ -56,6 +58,11 @@ pub struct Config {
     pub owner: PersonId,
     /// How long one reply may take.
     pub reply_limit: Duration,
+    /// A reply begins once no further message has come for this long, so that one reply answers
+    /// what belongs together.
+    pub quiet: Duration,
+    /// It begins this long after the first of them at the latest.
+    pub quiet_limit: Duration,
     pub nodes: Vec<NodeAccess>,
     /// How long a node may be silent before its work is given out again.
     pub node_lease: Duration,
@@ -73,6 +80,8 @@ impl Default for Config {
             agent_name: "Lina".into(),
             owner: PersonId::new("owner").expect("valid person id"),
             reply_limit: Duration::from_secs(600),
+            quiet: Duration::from_secs(2),
+            quiet_limit: Duration::from_secs(10),
             nodes: vec![],
             node_lease: Duration::from_secs(15),
             lookup_pause: Duration::from_secs(5),
@@ -143,6 +152,8 @@ pub(crate) struct Core {
     pub(crate) running: Option<(usize, Stop)>,
     /// The goal whose result is being checked or judged.
     reviewing: Option<(usize, Stop)>,
+    /// The question whether a message is about the running request.
+    sorting: Option<Stop>,
     pub(crate) feed: Feed,
     pub(crate) closing: bool,
     /// The owner withdrew a request, so everything is built again from the journal.
@@ -190,6 +201,7 @@ impl Core {
             commanded: HashSet::new(),
             running: None,
             reviewing: None,
+            sorting: None,
             feed: Feed::new(Uuid::random()?),
             closing: false,
             reread: false,
@@ -214,7 +226,8 @@ impl Core {
     }
 
     fn stop_runtime(&self) {
-        for (_, stop) in self.running.iter().chain(&self.reviewing) {
+        let stops = self.running.iter().chain(&self.reviewing);
+        for stop in stops.map(|(_, stop)| stop).chain(&self.sorting) {
             stop.fire();
         }
     }
@@ -245,6 +258,7 @@ impl Core {
             | Entry::Todo { .. }
             | Entry::Kept { .. }
             | Entry::Delta(_)
+            | Entry::Turn { .. }
             | Entry::Ended { .. }
             | Entry::Alerted { .. }
             | Entry::Commanded { .. } => None,
@@ -294,15 +308,23 @@ impl Core {
             Entry::Asked {
                 text,
                 corrects,
+                arrival,
                 at,
                 deadline,
                 telegram,
             } => {
-                self.apply_asked(key.request_id, text, corrects, at, deadline)?;
+                self.apply_asked(key.request_id, text, corrects, arrival, at, deadline)?;
                 let turn = self.turns.last_mut().expect("the new turn");
-                turn.telegram = telegram;
+                turn.telegram = telegram.or(turn.telegram);
                 turn.withdrawn = withdrawn;
-                Ok(())
+                match arrival {
+                    Arrival::Joined(opener) => self.join(self.turns.len() - 1, opener, at),
+                    _ => Ok(()),
+                }
+            }
+            Entry::Turn { step, at } => {
+                let turn = self.took(key)?;
+                self.apply_turn(turn, step, at)
             }
             Entry::Kept {
                 text,
@@ -324,7 +346,7 @@ impl Core {
             Entry::Alerted { step, .. } => self.apply_alerted(key.request_id, step),
             Entry::Job { step, at } => self.apply_job(key.request_id, step, at),
             Entry::Delta(text) => {
-                let turn = *self.by_request.get(&key.request_id).ok_or("no such turn")?;
+                let turn = self.took(key)?;
                 self.turns[turn].deltas.push(text);
                 Ok(())
             }
@@ -482,14 +504,29 @@ impl Engine {
         {
             return busy("an approved message is going out; try it again in a moment");
         }
-        core.store.withdraw(request)?;
+        // The replies that covered the message can repeat it. They go with the message that each
+        // is the reply to.
+        let replies = core.by_request.get(&request);
+        let replies = replies.map(|turn| core.repeated_by(*turn));
+        let replies = replies.unwrap_or_default();
+        // The message itself comes last, so a repeat after a fault finds the same replies.
+        let mut gone = replies.into_iter().chain([request]);
+        let mut count = 0;
+        let result = gone.try_for_each(|request| {
+            core.store.withdraw(request)?;
+            count += 1;
+            Ok(())
+        });
+        if count == 0 {
+            return result;
+        }
         core.stop_runtime();
         core.phase = Phase::Starting(None);
         core.reread = true;
         self.changed.notify_all();
         loop {
             match &core.phase {
-                Phase::Ready => return Ok(()),
+                Phase::Ready => return result,
                 Phase::Down(fault) => return Err(fault.clone()),
                 Phase::Starting(_) if core.closing => return busy("the core is shutting down"),
                 Phase::Starting(_) => core = self.changed.wait(core).expect("core state"),
@@ -502,6 +539,7 @@ impl Engine {
     pub(crate) fn review(&self) {
         std::thread::scope(|scope| {
             scope.spawn(|| self.look_up_sends());
+            scope.spawn(|| self.sort_messages());
             self.review_goals();
         });
     }
@@ -533,8 +571,16 @@ impl Engine {
         for logged in entries {
             core.replay(logged.key, logged.entry, logged.withdrawn)?;
         }
+        let left = core.left_behind();
+        if !left.is_empty() {
+            for request in left {
+                core.store.withdraw(request)?;
+            }
+            drop(core);
+            return self.start();
+        }
         core.restore_alerts(alerts);
-        core = self.recover_turn(core)?;
+        core = self.recover_turns(core)?;
         core = self.settle_open_sends(core)?;
         core.drop_withdrawn_goals()?;
         core.phase = Phase::Ready;
@@ -580,6 +626,9 @@ pub(crate) mod tests {
         }
         fn search(&self, _: &Ask, _: &Stop) -> Result<Option<SearchQuery>, Fault> {
             Ok(None)
+        }
+        fn is_about(&self, _: &Ask, _: &str, _: &Stop) -> Result<bool, Fault> {
+            Ok(false)
         }
         fn reply(&self, _: &Ask, _: &ReplyLog<'_>, _: &Stop) -> Result<Reply, Fault> {
             unreachable!("the test gives the reply")

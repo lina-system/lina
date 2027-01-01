@@ -14,7 +14,7 @@ use lina_talk::sdk::STARTED_EVENT;
 use super::{Answer, Shared, actions, not_found};
 use crate::backend::Uuid;
 use crate::digest::{hex, sha256};
-use crate::engine::{Accepted, Core, End, Engine, Phase, Refusal, now};
+use crate::engine::{Accepted, Core, EditState, Edited, End, Engine, Phase, Refusal, now};
 use crate::http::{BODY, Request};
 use crate::ids::random_token;
 use crate::json::Json;
@@ -256,7 +256,12 @@ fn talk(
                 None => Uuid::random()
                     .map_err(|error| Refusal::new(503, "transient", error.to_string()))?,
             };
-            let accepted = engine.ask(id, &text, None, None)?;
+            let after_this = match body.get("after_this") {
+                None => false,
+                Some(Json::Bool(after_this)) => *after_this,
+                Some(_) => return Err(invalid_talk("after_this is true or false")),
+            };
+            let accepted = engine.ask(id, &text, None, None, after_this)?;
             stream(engine, &accepted, out);
             Ok(Answer::Streamed)
         }
@@ -266,9 +271,39 @@ fn talk(
             let body = request.body(reader, BODY)?;
             let (id, text) = message(&body, &["id", "parts"])?;
             let id = id.ok_or_else(|| invalid_talk("a correction needs an id"))?;
-            let accepted = engine.ask(id, &text, Some(old), None)?;
+            let accepted = engine.ask(id, &text, Some(old), None, false)?;
             stream(engine, &accepted, out);
             Ok(Answer::Streamed)
+        }
+        ["messages", message, "edit", "hold"] => {
+            request.expect("POST")?;
+            let text = request.text(reader, BODY)?;
+            let body = match text.as_str() {
+                "" => Json::object([]),
+                text => crate::http::json(text)?,
+            };
+            let edit = match edit_id(&body, &["edit_id"])? {
+                Some(edit) => edit.to_owned(),
+                None => Uuid::random()
+                    .map_err(|error| Refusal::new(503, "transient", error.to_string()))?
+                    .to_string(),
+            };
+            engine.hold_message(message, &edit).map(edited)
+        }
+        ["messages", message, "edit", "save"] => {
+            request.expect("POST")?;
+            client(request)?;
+            let body = request.body(reader, BODY)?;
+            let edit = edit_id(&body, &["edit_id", "parts"])?.ok_or_else(no_edit)?;
+            engine
+                .save_message(message, edit, &words(&body)?)
+                .map(edited)
+        }
+        ["messages", message, "edit", "cancel"] => {
+            request.expect("POST")?;
+            let body = request.body(reader, BODY)?;
+            let edit = edit_id(&body, &["edit_id"])?.ok_or_else(no_edit)?;
+            engine.release_message(message, edit).map(edited)
         }
         ["stop"] => {
             request.expect("POST")?;
@@ -290,6 +325,44 @@ fn invalid_talk(message: impl Into<String>) -> Refusal {
     Refusal::new(400, "invalid_talk_body", message)
 }
 
+fn no_edit() -> Refusal {
+    Refusal::new(400, "invalid_edit_body", "edit_id is missing")
+}
+
+fn edit_id<'a>(body: &'a Json, fields: &[&str]) -> Result<Option<&'a str>, Refusal> {
+    actions::only(body, fields, "invalid_edit_body")?;
+    let Some(edit) = body.get("edit_id") else {
+        return Ok(None);
+    };
+    let visible = |text: &&str| {
+        (1..=128).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_graphic())
+    };
+    edit.text().filter(visible).map(Some).ok_or_else(|| {
+        let message = "edit_id takes 1 to 128 visible ASCII characters without spaces";
+        Refusal::new(400, "invalid_edit_body", message)
+    })
+}
+
+fn edited(edited: Edited) -> Answer {
+    let state = match edited.state {
+        EditState::Held => "held",
+        EditState::Saved => "saved",
+        EditState::Cancelled => "cancelled",
+    };
+    let mut body = Json::object([
+        ("state", state.into()),
+        ("message_id", edited.message.into()),
+        ("edit_id", edited.edit.into()),
+    ]);
+    if let Some(text) = edited.text {
+        body = body.with("content", text.as_str()).with("text", text);
+    }
+    if edited.state != EditState::Held {
+        body = body.with("replayed", edited.replayed);
+    }
+    Answer::Json(body)
+}
+
 /// Text is all this core takes so far. It refuses the contract's other fields,
 /// because dropping one silently would change what the person asked.
 fn message(body: &Json, fields: &[&str]) -> Result<(Option<Uuid>, String), Refusal> {
@@ -299,9 +372,6 @@ fn message(body: &Json, fields: &[&str]) -> Result<(Option<Uuid>, String), Refus
     if let Some((name, _)) = given.iter().find(|(name, _)| !fields.contains(&&**name)) {
         return Err(invalid_talk(format!("{name} is not supported yet")));
     }
-    if !matches!(body.get("after_this"), None | Some(Json::Bool(false))) {
-        return Err(invalid_talk("after_this is not supported yet"));
-    }
     let id = body
         .get("id")
         .map(|id| {
@@ -310,6 +380,11 @@ fn message(body: &Json, fields: &[&str]) -> Result<(Option<Uuid>, String), Refus
                 .ok_or_else(|| invalid_talk("id is not a UUID"))
         })
         .transpose()?;
+    Ok((id, words(body)?))
+}
+
+/// The text of a message from its parts.
+fn words(body: &Json) -> Result<String, Refusal> {
     let mut texts = vec![];
     for part in body.get("parts").map(Json::list).unwrap_or_default() {
         match (part, part.text_at(&["type"]), part.text_at(&["text"])) {
@@ -330,7 +405,7 @@ fn message(body: &Json, fields: &[&str]) -> Result<(Option<Uuid>, String), Refus
             "a message has at most 4000 characters",
         ));
     }
-    Ok((id, text))
+    Ok(text)
 }
 
 fn add(shared: &Shared, body: &Json) -> Result<Answer, Refusal> {
@@ -481,13 +556,13 @@ fn follow(engine: &Engine, accepted: &Accepted, out: &mut TcpStream) -> io::Resu
     let message = core.message_id(accepted.request);
     let agent = core.config.agent.as_str().to_owned();
     let session = core.session.to_string();
-    let text = core.turns[accepted.turn].text.clone();
     drop(core);
     let mut started = Json::object([
         ("agent", agent.into()),
         ("session_id", session.as_str().into()),
         ("message_id", message.as_str().into()),
     ]);
+    let as_joined = started.clone().with("delivery", "steered");
     if accepted.duplicate {
         started = started.with("delivery", "duplicate");
     } else if accepted.queued {
@@ -505,19 +580,28 @@ fn follow(engine: &Engine, accepted: &Accepted, out: &mut TcpStream) -> io::Resu
     }
     let reply = format!("{message}:reply");
     let id = || ("message_id", Json::from(reply.as_str()));
-    let (mut running, mut seen) = (false, 0);
+    let (mut runs, mut seen) = (0, 0);
+    // A client puts the pieces together, and those of a reply that began again do not belong to
+    // the ones it has. It gets the whole answer at the end.
+    let mut in_pieces = true;
     loop {
-        let progress = engine.progress(accepted.turn, running, seen);
-        if progress.started && !running {
-            running = true;
-            let user = Json::object([("role", "user".into()), ("content", text.as_str().into())]);
+        let progress = engine.progress(accepted.turn, runs, seen);
+        if progress.runs != runs {
+            in_pieces &= seen == 0;
+            seen = 0;
+        }
+        if progress.runs > 0 && runs == 0 {
+            // It can have been edited while it waited.
+            let text = engine.core().turns[accepted.turn].text.clone();
+            let user = Json::object([("role", "user".into()), ("content", text.into())]);
             frames.run_event("run.started", &[("user_message", user)])?;
             let assistant =
                 Json::object([("id", reply.as_str().into()), ("role", "assistant".into())]);
             frames.run_event("message.started", &[("message", assistant)])?;
         }
+        runs = progress.runs;
         seen += progress.deltas.len();
-        for delta in progress.deltas {
+        for delta in progress.deltas.into_iter().filter(|_| in_pieces) {
             frames.run_event("assistant.delta", &[id(), ("delta", delta.into())])?;
         }
         let Some(end) = progress.end else {
@@ -528,6 +612,7 @@ fn follow(engine: &Engine, accepted: &Accepted, out: &mut TcpStream) -> io::Resu
                 frames.run_event("assistant.completed", &[id(), ("content", content.into())])?;
                 frames.run_event("run.completed", &[id()])?;
             }
+            End::Joined => frames.send(STARTED_EVENT, as_joined)?,
             End::Cancelled => frames.run_event("run.cancelled", &[id()])?,
             End::Failed(cause, fault) => {
                 let fields = [

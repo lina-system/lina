@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! Messenger messages from a collector's batch to the reads and the commands.
 
-use lina_api::Config;
 use lina_api::backend::*;
 use lina_api::client::Response;
 use lina_api::json::Json;
@@ -19,7 +18,7 @@ const DINNER: &str = "13:example/owner6:family1";
 
 fn host(channels: &MemoryChannels) -> Host {
     let (store, script) = (MemoryStore::default(), Script::default());
-    let host = Host::with_channels(store, channels, &script, Config::default());
+    let host = Host::with_channels(store, channels, &script, config());
     eventually(|| host.get("/health/ready").status == 200);
     host
 }
@@ -207,7 +206,7 @@ fn a_repeated_telegram_command_does_not_undo_a_newer_decision() {
     let (store, script) = (MemoryStore::default(), Script::default());
     let channels = MemoryChannels::default();
     let open = || {
-        let host = Host::with_channels(store.clone(), &channels, &script, Config::default());
+        let host = Host::with_channels(store.clone(), &channels, &script, config());
         eventually(|| host.get("/health/ready").status == 200);
         host
     };

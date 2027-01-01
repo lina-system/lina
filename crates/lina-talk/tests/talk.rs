@@ -40,19 +40,55 @@ fn only_the_latest_request_can_receive_one_answer() {
 fn deadline_and_restart_close_pending_turns_without_reopening_them() {
     let mut thread = Thread::new(1);
     let old = thread.start("First", 10);
-    assert!(!thread.expire(9));
+    assert!(!thread.expire(old, 9));
     assert!(!thread.answer(old, 10, "late"));
     assert_eq!(thread.turns()[0].state, TurnState::TimedOut);
-    thread.start("Second", 20);
-    assert!(thread.expire(21));
+    let second = thread.start("Second", 20);
+    assert!(thread.expire(second, 21));
     let pending = thread.start("Third", 30);
-    assert!(thread.interrupt());
-    assert!(!thread.interrupt());
+    assert!(thread.interrupt(pending));
+    assert!(!thread.interrupt(pending));
     assert!(!thread.answer(pending, 25, "late"));
     assert_eq!(thread.turns()[2].state, TurnState::Interrupted);
     let next = thread.start("Next", 40);
     assert!(thread.answer(next, 31, "ok"));
-    assert!(!thread.interrupt());
+    assert!(!thread.interrupt(next));
+}
+
+#[test]
+fn one_answer_covers_every_request_that_joined_and_a_correction_keeps_the_others() {
+    let mut thread = Thread::new(1);
+    let dinner = thread.queue("Book dinner", 10);
+    let music = thread.queue("Play music", 10);
+    let day = thread.queue("On Friday", 10);
+    let count = thread.queue("For two", 10);
+    assert!(thread.join(count, day) && thread.join(day, dinner));
+    assert!(!thread.join(music, day) && !thread.join(dinner, dinner));
+    // Each can go elsewhere or open a turn by itself, and the others stay together.
+    assert!(thread.join(day, music) && thread.join(day, dinner));
+    assert!(thread.reopen(day) && !thread.reopen(day));
+    assert_eq!(thread.request(day), "On Friday");
+    assert_eq!(thread.request(dinner), "Book dinner\nFor two");
+    assert!(thread.join(day, dinner));
+    assert_eq!(thread.request(dinner), "Book dinner\nOn Friday\nFor two");
+    assert_eq!(thread.opener(count), dinner);
+    assert!(thread.reword(day, "On Monday"));
+
+    // The time counts from the start of the work, and the answers are independent.
+    assert!(thread.begin(dinner, 100));
+    assert!(!thread.answer(count, 50, "a request that joined has no answer of its own"));
+    assert!(thread.answer(dinner, 50, "Booked"));
+    assert!(thread.is_pending(music));
+    assert!(!thread.reword(day, "too late") && !thread.begin(dinner, 200));
+
+    let fixed = thread.correct(count, "For three", 200).unwrap();
+    assert_eq!(thread.request(fixed), "Book dinner\nOn Monday\nFor three");
+    let old = TurnState::Superseded {
+        answer: Some("Booked".into()),
+    };
+    assert_eq!(thread.turns()[count.index()].state, old);
+    assert!(!thread.answer(dinner, 60, "stale"));
+    assert!(thread.answer(fixed, 60, "Booked for three"));
 }
 
 #[test]

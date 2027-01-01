@@ -39,6 +39,7 @@ pub enum Entry {
     Asked {
         text: String,
         corrects: Option<Uuid>,
+        arrival: Arrival,
         at: u64,
         deadline: u64,
         /// The Telegram bot it came through, which also gets the reply.
@@ -52,6 +53,11 @@ pub enum Entry {
         at: u64,
     },
     Delta(String),
+    /// What happened to a message before its reply ended.
+    Turn {
+        step: TurnStep,
+        at: u64,
+    },
     Ended {
         outcome: Outcome,
         at: u64,
@@ -152,6 +158,10 @@ impl Entry {
                 *forwarded_from = forwarded_from.as_ref().map(|_| gone());
             }
             Self::Delta(text) => text.clear(),
+            Self::Turn {
+                step: TurnStep::Edited { text, .. },
+                ..
+            } => *text = gone(),
             Self::Ended { outcome, .. } => match outcome {
                 Outcome::Reply(reply) => reply.redact(),
                 Outcome::Failed(fault) => fault.message = gone(),
@@ -190,6 +200,7 @@ impl Entry {
                 TodoStep::Answered(_) | TodoStep::Reopened => {}
             },
             Self::Sent { .. }
+            | Self::Turn { .. }
             | Self::Goal { .. }
             | Self::Reconsidered { .. }
             | Self::Checked { .. }
@@ -223,6 +234,46 @@ pub struct Logged {
     pub entry: Entry,
     /// The request was withdrawn, and `entry` is what [`Entry::redacted`] leaves of it.
     pub withdrawn: bool,
+}
+
+/// What a new message means for the one before it, if that still waits for its reply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrival {
+    /// It took its place, and its own reply began at once. Only in journals from before messages
+    /// were collected.
+    Replaced,
+    /// It gets a reply of its own after it.
+    Queued,
+    /// The same, and it never joins what came before it, because the owner said so.
+    Apart,
+    /// One reply answers it together with this message.
+    Joined(Uuid),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TurnStep {
+    /// The reply to `opener` answers it too. A reply that had begun starts over.
+    Joined {
+        opener: Uuid,
+    },
+    /// The message entered a request to the model, with what joined it. It can begin again.
+    Begun {
+        deadline: u64,
+        /// Had joined it, and was withdrawn before.
+        without: Vec<Uuid>,
+    },
+    /// The owner edits it, so its reply does not begin.
+    Held {
+        edit: String,
+    },
+    /// Ends the hold with the new text.
+    Edited {
+        edit: String,
+        text: String,
+    },
+    EditCancelled {
+        edit: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -474,7 +525,10 @@ pub struct Found {
 pub struct Ask {
     pub request_id: Uuid,
     pub agent: String,
+    /// All messages that this reply answers, in the order they came.
     pub text: String,
+    /// A reply to the same request was broken off, because a message joined it.
+    pub again: bool,
     pub earlier: Vec<Exchange>,
     /// The latest ones, oldest first.
     pub reports: Vec<WorkReport>,
@@ -707,6 +761,12 @@ pub trait RuntimeBackend: Accounts + Send + Sync {
     /// Decides whether the reply needs messenger messages and which. The core runs the search,
     /// leaves out what the owner excluded, and puts the result in [`Ask::found`].
     fn search(&self, ask: &Ask, stop: &Stop) -> Result<Option<SearchQuery>, Fault>;
+
+    /// Whether `message`, which came while the reply to `running` is being made, is about the same
+    /// request. Then that reply is broken off and begins again with both. Otherwise the message
+    /// waits for a reply of its own, as it also does after a fault. This can run beside
+    /// [`RuntimeBackend::reply`] and changes nothing.
+    fn is_about(&self, running: &Ask, message: &str, stop: &Stop) -> Result<bool, Fault>;
 
     /// Return only after everything started for this reply has ended, also when
     /// `stop` fires. The core shows a reply as stopped once this returns.

@@ -849,6 +849,12 @@ impl RuntimeBackend for PsycheRuntime {
         needs
     }
 
+    fn is_about(&self, running: &Ask, message: &str, stop: &Stop) -> Result<bool, Fault> {
+        let question = calls::about(running, message);
+        let answer = self.0.ask(question, &|| not_stopped(stop))?;
+        Ok(answer["same"] == true)
+    }
+
     fn reply(&self, ask: &Ask, log: &ReplyLog<'_>, stop: &Stop) -> Result<Reply, Fault> {
         self.0.begin(ask.request_id);
         let reply = self.0.converse(ask, log, stop);

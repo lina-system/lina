@@ -818,7 +818,7 @@ mod tests {
             )
             .unwrap();
             engine.start().unwrap();
-            engine.ask(Uuid::NIL, "mail it", None, None).unwrap();
+            engine.ask(Uuid::NIL, "mail it", None, None, false).unwrap();
             let id = {
                 let mut core = engine.core();
                 let reply = Reply::Mail {
@@ -856,7 +856,9 @@ mod tests {
             )
             .unwrap();
             engine.start().unwrap();
-            engine.ask(Uuid::NIL, "tell them", None, None).unwrap();
+            engine
+                .ask(Uuid::NIL, "tell them", None, None, false)
+                .unwrap();
             let mut core = engine.core();
             let reply = Reply::Goal {
                 text: "I need your approval.".into(),

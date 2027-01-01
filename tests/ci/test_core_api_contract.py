@@ -11,6 +11,7 @@ import subprocess
 import time
 import uuid
 from collections.abc import Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -185,6 +186,56 @@ def test_talk_answers_match_the_contract(core: Core) -> None:
     assert [message["content"] for message in history["messages"]] == ["hello", "goodbye", "[local demo] You said: goodbye"]
     page = core.call("talk", "GET", "/agents/{agent}/talk", 200, agent="lina", query="?limit=1")
     assert page["next_before"] == page["messages"][0]["id"]
+
+
+def test_the_edit_of_a_waiting_message_matches_the_contract(core: Core) -> None:
+    def start(pool: ThreadPoolExecutor, text: str, **fields: object) -> tuple[Future, str]:
+        name = str(uuid.uuid4())
+        body = {"id": name, "parts": [{"type": "text", "text": text}], **fields}
+        return pool.submit(core.call, "talk", "POST", "/agents/{agent}/talk", 200, body, agent="lina"), f"agent:lina:{name.replace('-', '')}"
+
+    def shown(message: str) -> dict:
+        history = core.call("talk", "GET", "/agents/{agent}/talk", 200, agent="lina")
+        return next((entry for entry in history["messages"] if entry["id"] == message), {})
+
+    def until(message: str, state: str) -> None:
+        end = time.monotonic() + 20
+        while shown(message).get("state") != state:
+            assert time.monotonic() < end, f"the message was never {state}"
+            time.sleep(0.02)
+
+    def edit(act: str, status: int, message: str, body: object = None) -> dict:
+        route = f"/agents/{{agent}}/talk/messages/{{message}}/edit/{act}"
+        return core.call("talk", "POST", route, status, body, agent="lina", message=message)
+
+    with ThreadPoolExecutor() as pool:
+        running, first = start(pool, "wait")
+        until(first, "running")
+        joined, added = start(pool, "also this")
+        assert joined.result()[-2]["data"]["delivery"] == "steered"
+        assert shown(added)["steered_into"] == first
+        queued, later = start(pool, "for later", after_this=True)
+        until(later, "queued")
+
+        given = edit("hold", 200, later)["edit_id"]
+        assert edit("cancel", 200, later, {"edit_id": given})["state"] == "cancelled"
+        name = {"edit_id": "one"}
+        assert edit("hold", 200, later, name) == edit("hold", 200, later, name)
+        assert shown(later)["edit_held"] is True
+        edit("hold", 409, later)
+        words = {**name, "parts": [{"type": "text", "text": "new words"}]}
+        edit("save", 400, later, name)
+        edit("save", 413, later, {**name, "parts": [{"type": "text", "text": "x" * 4001}]})
+        assert edit("save", 200, later, words)["content"] == "new words"
+        assert edit("save", 200, later, words)["replayed"] is True
+        edit("cancel", 409, later, name)
+        edit("cancel", 400, later, {"edit_id": ""})
+        edit("hold", 400, later, {"edit_id": "a b"})
+        for act, body in (("hold", None), ("save", words), ("cancel", name)):
+            edit(act, 404, "agent:lina:nobody", body)
+        assert (shown(later)["content"], shown(later)["edit_version"]) == ("new words", 1)
+        core.call("talk", "POST", "/agents/{agent}/talk/stop", 204, agent="lina")
+        assert running.result()[-2]["event"] == queued.result()[-2]["event"] == "run.cancelled"
 
 
 def test_goals_and_approvals_match_the_contract_in_every_state(core: Core) -> None:

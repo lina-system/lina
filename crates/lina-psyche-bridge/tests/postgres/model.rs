@@ -225,6 +225,7 @@ fn formed(state: &mut State, form: &str, call: &Call) -> Json {
             Json::object([("keep", kept.into())])
         }
         "judgment" => Json::object([("accepted", true.into())]),
+        "about" => Json::object([("same", false.into())]),
         "needs" => Json::object([
             ("search", false.into()),
             ("words", "".into()),

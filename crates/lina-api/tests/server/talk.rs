@@ -159,7 +159,7 @@ fn a_failed_reply_names_its_class_and_a_slow_one_times_out() {
     let script = Script::default();
     let config = Config {
         reply_limit: Duration::from_millis(300),
-        ..Config::default()
+        ..config()
     };
     let host = Host::open(MemoryStore::default(), &script, config);
     eventually(|| host.get("/health/ready").status == 200);

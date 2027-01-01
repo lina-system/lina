@@ -102,6 +102,75 @@ fn a_repeated_message_runs_once_and_its_reply_goes_to_its_own_bot() {
 }
 
 #[test]
+fn messages_in_a_row_get_one_reply_in_the_chat_also_when_the_first_came_from_the_app() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let config = Config {
+        quiet: Duration::from_millis(400),
+        ..config()
+    };
+    let host = Host::open(store, &script, config);
+    eventually(|| host.get("/health/ready").status == 200);
+    std::thread::scope(|scope| {
+        scope.spawn(|| host.say("book dinner"));
+        eventually(|| host.history().len() == 1);
+        host.receives(1, false, r#"{"text":"on Friday"}"#);
+        host.receives(2, false, r#"{"text":"for two"}"#);
+    });
+    assert_eq!(
+        text(&host.due(), &["text"]),
+        "re: book dinner\non Friday\nfor two"
+    );
+    assert_eq!(host.claim(BOT), None);
+    script.with(|state| assert_eq!(state.runs.len(), 1));
+}
+
+#[test]
+fn messages_through_two_bots_are_each_answered_by_their_own() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let config = Config {
+        quiet: Duration::from_millis(300),
+        ..config()
+    };
+    let host = Host::open(store, &script, config);
+    eventually(|| host.get("/health/ready").status == 200);
+    host.receives(1, false, r#"{"text":"hello"}"#);
+    let key = "telegram:8:message:1";
+    let body = format!(
+        r#"{{"key":"{key}","kind":"message","text":"there","forwarded":false,"message":{{"text":"there"}}}}"#
+    );
+    assert_eq!(host.telegram("inbound", &body).0, 200);
+    eventually(|| host.answers().len() == 2);
+    assert_eq!(text(&host.due(), &["text"]), "re: hello");
+    assert_eq!(text(&host.claim(8).unwrap(), &["text"]), "re: there");
+}
+
+#[test]
+fn a_message_that_was_withdrawn_before_the_reply_brings_no_bot_into_it() {
+    let (store, script) = (MemoryStore::default(), Script::default());
+    let config = Config {
+        quiet: Duration::from_millis(800),
+        ..config()
+    };
+    let host = Host::open(store, &script, config);
+    eventually(|| host.get("/health/ready").status == 200);
+    std::thread::scope(|scope| {
+        let client = host.client.clone();
+        let id = Uuid::random().unwrap().to_string();
+        scope.spawn(move || client.talk("lina", &id, "private", None, |_, _| {}));
+        eventually(|| host.history().len() == 1);
+        host.receives(1, false, r#"{"text":"from the chat"}"#);
+        let history = host.client.history("lina").unwrap().body;
+        let last = history.get("messages").unwrap().list().last().unwrap();
+        let id = last.text_at(&["id"]).unwrap().rsplit(':').next().unwrap();
+        host.server
+            .withdraw(Uuid::from_simple(id).unwrap())
+            .unwrap();
+    });
+    eventually(|| host.answers() == ["re: private"]);
+    assert_eq!(host.claim(BOT), None);
+}
+
+#[test]
 fn a_send_is_repeated_only_after_telegram_certainly_did_not_take_it() {
     let (store, script) = (MemoryStore::default(), Script::default());
     let host = Host::start(&store, &script);
@@ -285,7 +354,7 @@ fn the_core_marks_its_own_alerts_and_never_the_words_of_the_agent() {
 fn a_late_and_an_interrupted_reply_are_marked() {
     let config = Config {
         reply_limit: Duration::from_millis(50),
-        ..Config::default()
+        ..config()
     };
     let (store, script) = (MemoryStore::default(), Script::default());
     let host = Host::open(store.clone(), &script, config);
@@ -349,7 +418,7 @@ fn a_send_with_an_unknown_or_an_altered_outcome_is_marked_also_after_a_restart()
         let config = || Config {
             lookup_pause: Duration::from_millis(20),
             lookup_limit: Duration::ZERO,
-            ..Config::default()
+            ..config()
         };
         let host = Host::open(store.clone(), &script, config());
         eventually(|| host.get("/health/ready").status == 200);

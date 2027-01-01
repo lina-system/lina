@@ -212,8 +212,9 @@ fn an_unrelated_message_does_not_end_a_goal_whose_correction_waits_for_its_reply
     thread::scope(|scope| {
         scope.spawn(|| host.talk(correction, "hold", Some(old)));
         script.until(|state| state.running == 1);
-        host.say("what time is it?");
+        host.client.stop("lina", &message_id(correction)).unwrap();
     });
+    host.say("what time is it?");
     for host in [&host, &open(&store, &script, LEASE)] {
         let [(_, state)] = &host.goals()[..] else {
             panic!("one goal");
@@ -235,7 +236,12 @@ fn a_later_reply_can_bring_the_plan_of_a_correction_that_got_none() {
     let correction = Uuid::random().unwrap();
     thread::scope(|scope| {
         scope.spawn(|| host.talk(correction, "hold the final", Some(old)));
-        script.until(|state| state.running == 1);
+        eventually(|| {
+            let history = host.client.history("lina").unwrap().body;
+            history
+                .get("reply")
+                .is_some_and(|reply| reply.list()[0].text_at(&["content"]) == Some("a part"))
+        });
         host.client.stop("lina", &message_id(correction)).unwrap();
     });
     assert_eq!(host.goals(), [(goal.clone(), "stuck".to_owned())]);
@@ -260,7 +266,7 @@ fn the_next_reply_knows_the_reports_and_the_messages_it_asked_for() {
             id: "a".into(),
             token: "a-token".into(),
         }],
-        ..Config::default()
+        ..config()
     };
     let host = Host::with_channels(store, &channels, &script, config);
     eventually(|| host.get("/health/ready").status == 200);

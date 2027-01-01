@@ -19,7 +19,7 @@ fn bad(code: &'static str, message: impl Into<String>) -> Refusal {
 }
 
 /// Dropping a field silently would change what the person asked.
-fn only(body: &Json, fields: &[&str], code: &'static str) -> Result<(), Refusal> {
+pub(super) fn only(body: &Json, fields: &[&str], code: &'static str) -> Result<(), Refusal> {
     let Json::Object(given) = body else {
         return Err(bad(code, "an object is required"));
     };

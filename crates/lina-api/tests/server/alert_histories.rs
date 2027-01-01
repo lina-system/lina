@@ -85,6 +85,7 @@ pub fn write_reply(store: &mut dyn StoreBackend, text: &str, steps: &[AlertStep]
     let asked = Entry::Asked {
         text: "hello".into(),
         corrects: None,
+        arrival: Arrival::Replaced,
         at: 1,
         deadline: u64::MAX / 4,
         telegram: Some(BOT),

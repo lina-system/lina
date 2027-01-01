@@ -150,12 +150,18 @@ fn a_person_talks_corrects_stops_and_approves_in_the_terminal() {
 fn piped_lines_keep_their_order_and_get_an_answer_before_the_client_leaves() {
     let (_demo, url, token) = demo("piped");
     let mut chat = chat(&url, &token);
-    // Each line replaces the one before it, so any other order ends elsewhere.
-    for line in ["wait", "/edit wait", "wait", "/edit one line"] {
+    // One reply answers them all, so any other order shows in it.
+    for line in ["one", "two", "three", "/edit four"] {
         chat.enter(line);
     }
     drop(chat.input.take());
-    chat.read("lina> [local demo] You said: one line");
+    chat.read("lina> [local demo] You said: one");
+    for line in ["two", "four"] {
+        assert_eq!(
+            chat.lines.recv_timeout(Duration::from_secs(10)).unwrap(),
+            line
+        );
+    }
     assert!(chat.child.wait().unwrap().success());
 }
 

@@ -5,7 +5,6 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use lina_api::Config;
 use lina_api::backend::*;
 
 use crate::alert_histories::{Random, claim, receipt, run, write_reply};
@@ -107,7 +106,7 @@ fn nothing_that_may_have_arrived_goes_out_again_in_any_history() {
     for seed in 0..40 {
         let store = Broken::default();
         let start = |script: &Script| {
-            let host = Host::open(store.clone(), script, Config::default());
+            let host = Host::open(store.clone(), script, config());
             eventually(|| host.get("/health/ready").status == 200);
             host
         };
