@@ -18,7 +18,7 @@ fn a_messenger_turn_keeps_only_its_reference_and_external_grade() {
 }
 
 #[test]
-fn only_forgetting_withdraws_support_even_after_the_raw_observation_expires() {
+fn only_forgetting_withdraws_an_old_observation_and_its_support() {
     let mut app = LinaCoreService::default();
     let make = |instance: &str| OriginalId {
         event: EventId {
@@ -46,14 +46,9 @@ fn only_forgetting_withdraws_support_even_after_the_raw_observation_expires() {
     let mut evidence = vec![screen.event.clone(), saved.event.clone()];
     let mut decisions = evidence.clone();
     let month = 30 * 86400;
-    assert!(capture.expire(1 + month).is_empty());
-    for id in capture.expire(2 + month) {
-        originals.retain(|kept| *kept != id);
+    for id in [&screen, &saved] {
+        assert_eq!(capture.receive(id, 1..1, 100 * month), Ok(Intake::Repeated));
     }
-    assert_eq!(originals, std::slice::from_ref(&saved));
-    assert_eq!(capture.raw_state(&screen), Some(RawState::Expired));
-    assert!(capture.expire(100 * month).is_empty());
-    assert_eq!(capture.raw_state(&saved), Some(RawState::Available));
     let edit = OriginalId {
         revision: "2".into(),
         ..screen.clone()
@@ -77,10 +72,11 @@ fn only_forgetting_withdraws_support_even_after_the_raw_observation_expires() {
     assert_eq!(evidence, std::slice::from_ref(&saved.event));
     assert_eq!(decisions, evidence);
     assert_eq!(originals, std::slice::from_ref(&saved));
-    assert_eq!(app.capture.raw_state(&edit), None);
+    assert!(!app.capture.is_kept(&screen));
+    assert!(!app.capture.is_kept(&edit));
     assert_eq!(
         app.capture.receive(&edit, 1..1, 101 * month),
         Err(CaptureError::Forgotten)
     );
-    assert_eq!(app.capture.raw_state(&saved), Some(RawState::Available));
+    assert!(app.capture.is_kept(&saved));
 }
