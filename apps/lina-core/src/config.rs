@@ -4,7 +4,7 @@
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
 use std::ops::RangeInclusive;
-use std::path::{self, Component, Path, PathBuf};
+use std::path::{self, Path, PathBuf};
 use std::time::Duration;
 
 use lina_api::Collector;
@@ -295,15 +295,30 @@ fn ledger(top: &Section, data: &Path, postgres: &Postgres) -> Result<PathBuf, St
     Ok(folder)
 }
 
-/// Without links and `..`, also when the end of the path does not exist yet.
+/// Without links and `..`, also when the end of the path, or what a link points to, does not exist yet.
 fn resolved(path: &Path) -> PathBuf {
+    let parts = |path: &Path| -> Vec<PathBuf> {
+        let parts = path.components().rev();
+        parts.map(|part| part.as_os_str().into()).collect()
+    };
     let mut whole = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::ParentDir => drop(whole.pop()),
-            part => whole.push(part),
+    let mut rest = parts(path);
+    // As many as Linux follows, so links in a circle end.
+    let mut links = 40;
+    while let Some(part) = rest.pop() {
+        if part.as_os_str() == ".." {
+            whole.pop();
+            continue;
         }
-        whole = whole.canonicalize().unwrap_or(whole);
+        let next = whole.join(part);
+        if let Ok(real) = next.canonicalize() {
+            whole = real;
+        } else if let Some(target) = fs::read_link(&next).ok().filter(|_| links > 0) {
+            links -= 1;
+            rest.extend(parts(&target));
+        } else {
+            whole = next;
+        }
     }
     whole
 }
@@ -681,7 +696,16 @@ mod tests {
         let home = std::env::temp_dir().join(format!("lina-config-{}", std::process::id()));
         let home_name = home.file_name().unwrap().to_str().unwrap().to_owned();
         fs::create_dir_all(home.join("data")).unwrap();
-        std::os::unix::fs::symlink("data", home.join("link")).unwrap();
+        for (link, to) in [
+            ("link", "data"),
+            // The data folder is not there before the first start.
+            ("early", "new"),
+            ("deep", "new/inner"),
+            ("aside", "sent-2"),
+            ("loop", "loop"),
+        ] {
+            std::os::unix::fs::symlink(to, home.join(link)).unwrap();
+        }
         let read = |settings: &str| {
             let file = home.join("lina.conf");
             let model = "[model]\nurl = https://api.example\nprotocol = openai-chat\nname = m\nkey_env = K\n";
@@ -700,6 +724,8 @@ mod tests {
             ),
             ("data = data\nledger = sent", home.join("sent")),
             ("data = data\nledger = data-2", home.join("data-2")),
+            ("data = new\nledger = aside", home.join("aside")),
+            ("data = new\nledger = loop", home.join("loop")),
         ] {
             assert_eq!(read(settings), Ok(place), "{settings}");
         }
@@ -708,6 +734,10 @@ mod tests {
             "data = data\nledger = data/ledger",
             "data = data\nledger = new/../data/ledger",
             "data = data\nledger = link/ledger",
+            "data = new\nledger = early",
+            "data = new\nledger = early/ledger",
+            "data = new\nledger = deep/../ledger",
+            "data = early\nledger = new/ledger",
             "data = .\nledger = ledger",
             "data = data\nledger = base/ledger|[postgres]\nfolder = base",
         ] {
