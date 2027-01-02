@@ -25,7 +25,7 @@ use psyche_system::types::{
 };
 
 use super::session;
-use super::{Inner, notes};
+use super::{Inner, browser, notes};
 use crate::database::down;
 
 const ROLE: &str = include_str!("../../../../agents/prompts/workers/research.md");
@@ -54,7 +54,8 @@ fn is_only_web(tools: &[String]) -> bool {
     !tools.is_empty() && tools.iter().all(|tool| catalog::is_web(tool))
 }
 
-/// The tools that a conversation begins with. The two for the web are only there to be handed on.
+/// The tools of a conversation that can have the web searched. The two for the web are only there
+/// to be handed on.
 pub(super) fn tools() -> Vec<Tool> {
     let web = psyche_system::tools::tools_for(Access::Confined);
     let mut tools: Vec<_> = web
@@ -133,6 +134,7 @@ impl OnlyWeb {
 impl Rules for OnlyWeb {
     fn may(&self, who: &SessionKey, call: &Call, _: bool) -> Option<bool> {
         let allowed = match call.act.kind {
+            _ if browser::is_browser(&call.tool) => *who == self.conversation,
             Kind::Child => *who == self.conversation && self.is_research(&call.args),
             // The runtime asks about a call of the worker for the conversation too, which has
             // nothing to run it with.
@@ -187,7 +189,8 @@ struct Reached {
     missed: Vec<(String, String)>,
 }
 
-fn call<'a>(items: &'a [Item], id: &str) -> Option<(&'a str, &'a str)> {
+/// The tool and the arguments that a result belongs to.
+pub(super) fn call<'a>(items: &'a [Item], id: &str) -> Option<(&'a str, &'a str)> {
     items.iter().rev().find_map(|item| {
         let Entry::Answer { answer, .. } = &item.event else {
             return None;
@@ -510,7 +513,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let folder = folder.path().canonicalize().unwrap();
         let mut all = psyche_system::tools::tools_for(Access::Confined);
-        all.push(delegate_tool());
+        all.extend([delegate_tool(), browser::tool()]);
         assert!(all.iter().any(|tool| tool.name == "read"));
         for tools in [tools(), all.clone()] {
             let rules = rules(tools, folder.to_str().unwrap());
@@ -547,6 +550,16 @@ mod tests {
             for tool in all.iter().map(|tool| tool.name.as_str()) {
                 let web = matches!(tool, "web_fetch" | "web_search");
                 assert_eq!(may(&rules, "child-1", tool, "{}"), Some(web), "{tool}");
+            }
+            // Any address may be opened, also one on this computer.
+            for args in [
+                r#"{"do":"look"}"#,
+                r#"{"do":"open","address":"http://127.0.0.1:3000/"}"#,
+                r#"{"do":"act","act":{"act":"press","key":"Enter"}}"#,
+            ] {
+                let browses = |who| may(&rules, who, "browser", args);
+                assert_eq!(browses("conversation"), Some(true), "{args}");
+                assert_eq!(browses("child-1"), Some(false), "{args}");
             }
         }
         let ours = rules(tools(), folder.to_str().unwrap());

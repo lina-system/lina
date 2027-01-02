@@ -103,6 +103,26 @@ site that refuses it. It goes on with what it can reach.
 Searches go to DuckDuckGo. To use your own service with the JSON interface of SearXNG, set `PSYCHE_WEB_SEARCH_URL` to its address
 in the environment of `up`.
 
+### Pages in a browser
+
+The agent can open a page in a real browser, read it, click, type, choose, scroll and use several tabs. It does so when you ask for
+it or when a page shows nothing without one. [Theia](https://github.com/thisisjun786/psyche/tree/c3dad4633b65b65d0e909e867f1eec9bd0a81bc3/crates/surface-browser)
+of Psyche drives the browser. It needs no Node.js and no extension.
+
+- **Install a browser** on the computer that runs `up`: Google Chrome or Chromium, or `npx playwright install chromium`. LINA takes
+  the newest one of Playwright and then the one of the system. Without any, everything else works, and the agent tells you what to install
+  when it needs one. LINA finds it at the next try, without a restart.
+- **Nobody is signed in there.** The browser has no window, and its profile is new and empty each time. It is not your own browser and does not
+  use your key store. LINA cannot sign in with your vault yet.
+- **It stays open between your messages,** so the agent can go on in the same tab. It ends with its last tab, and with `up`.
+- **Any address opens,** also one on this computer or in your own network.
+- **Before the agent sends something to somebody, pays or deletes for good,** it is told to show you what would go out and to wait for your
+  word. These are its instructions. LINA cannot tell such a click from another one, so nothing else stops it.
+- `/stop` ends the step at once. What the page already got stays there. When nobody knows whether a click arrived, LINA does not repeat
+  it until you write again.
+- The addresses that the agent opened here are not in the list of pages below a reply, which only has those of a worker.
+- A conversation that began before this version has no browser and goes on without one. `up` says so at its start.
+
 The data folder and the database belong together. Move or restore both.
 
 ### The ledger of sends
@@ -169,6 +189,15 @@ Without this section LINA finds PostgreSQL 18 in the usual folders and runs a se
 | Setting | |
 | --- | --- |
 | `program` | The default is `psyche-worker` beside the running `lina-core`. |
+
+### `[browser]`
+
+Without this section LINA looks for a [browser](#pages-in-a-browser) when the agent first needs one.
+
+| Setting | |
+| --- | --- |
+| `program` | The browser, such as `/opt/chromium/chrome`. It has to be a Chromium. |
+| `arg` | One more argument for it. Repeat the line for several. Ubuntu refuses the sandbox of a browser that was not installed as a package, such as the one of Playwright. Install Google Chrome, or write `arg = --no-sandbox`. |
 
 ### `[workers]`
 

@@ -113,7 +113,7 @@ impl Home {
     }
 }
 
-fn sha256(text: &str) -> String {
+pub fn sha256(text: &str) -> String {
     let mut sum = Command::new("shasum")
         .args(["-a", "256"])
         .stdin(Stdio::piped())

@@ -52,7 +52,7 @@ pub use migrations::product_schemas;
 pub use product::{PRODUCT_ID, PSYCHE_VERSION, read_product};
 pub use psyche_system::contract::{Contract, Fault, Feature, Unreadable};
 #[cfg(unix)]
-pub use runtime::{Messages, ModelSettings, PsycheRuntime, RuntimeSettings};
+pub use runtime::{BrowserSettings, Messages, ModelSettings, PsycheRuntime, RuntimeSettings};
 pub use schema::LinaDomain;
 #[cfg(unix)]
 pub use workers::Workers;

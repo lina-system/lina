@@ -354,7 +354,7 @@ fn a_worker_that_broke_off_is_named_and_the_others_still_count() {
         state
             .worker
             .push_back(fetch("https://museum.example/about"));
-        state.worker.extend((0..40).map(|_| fetch(page)));
+        state.worker.extend((0..80).map(|_| fetch(page)));
     }
     let reply = host.say("when is it open, and for how much?").1.answer;
     let reply = reply.unwrap();
@@ -480,7 +480,7 @@ fn a_repeated_task_that_broke_off_is_still_named() {
         state.worker.push_back(fetch(OPENS));
         state.worker.push_back(Answer::Text("At nine.".into()));
         let page = "https://museum.example/prices";
-        state.worker.extend((0..40).map(|_| fetch(page)));
+        state.worker.extend((0..80).map(|_| fetch(page)));
     }
     let reply = host.say("when is it open?").1.answer.unwrap();
     let missing = "- https://museum.example/prices: the server answered HTTP 404";

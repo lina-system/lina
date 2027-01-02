@@ -6,6 +6,7 @@
 //! run that a crash cut off is ended and never continued. The session lives in files under the
 //! data folder, and the memories on the seat in PostgreSQL.
 
+mod browser;
 mod calls;
 mod notes;
 mod partial;
@@ -46,6 +47,7 @@ use crate::database::{
     shown_from, shown_in, shown_source,
 };
 use crate::{MessageStore, PRODUCT_ID};
+pub use browser::BrowserSettings;
 use calls::{Mails, Question};
 use partial::{Partial, Reader};
 use session::Session;
@@ -83,6 +85,7 @@ pub struct RuntimeSettings {
     pub model: ModelSettings,
     /// The account approved mails go out from. Without one no mail is prepared.
     pub mail: Option<AccountId>,
+    pub browser: BrowserSettings,
 }
 
 /// What a reply was given from messengers, for an exclusion that comes from another thread.
@@ -732,7 +735,13 @@ impl Inner {
                         failure = Some(session::gone(&live));
                     }
                     EventKind::Question { id, call, .. } => {
-                        let answer = live.answer(id, session.web.may_repeat(&call));
+                        let may = if browser::is_browser(&call.tool) {
+                            let entries = session::read(self)?.ok_or_else(session::broken)?;
+                            browser::may_repeat(&entries, event.run, &call.args)
+                        } else {
+                            session.web.may_repeat(&call)
+                        };
+                        let answer = live.answer(id, may);
                         self.runtime
                             .block_on(answer)
                             .map_err(|error| session::fault(&live, &error))?;

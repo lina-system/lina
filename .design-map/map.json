@@ -1796,10 +1796,11 @@
         "로그인하려고 비밀번호를 모델 지시나 작업 기록에 넣는다.",
         "인증 화면에서 작업을 끝내고 처음부터 다시 시작한다."
       ],
-      "current_gap": "도우미가 메시지 수집용으로 코어와 연결되지만 화면 조작은 연결되지 않았다. 프로필과 도우미의 안전장치는 일부 있다. 금고를 쓰는 로그인, 사람에게 화면을 넘기는 과정과 실제 과제 증명이 남았다.",
+      "current_gap": "새 코어의 대화가 Theia로 공개 페이지를 열고 조작한다. 맥 화면 조작은 아직이고 프로필과 도우미의 안전장치는 일부 있다. 금고를 쓰는 로그인, 사람에게 화면을 넘기는 과정과 실제 과제 증명이 남았다.",
       "evidence": [],
       "target_repo": "lina-system/lina",
       "live_paths": [
+        "crates/lina-psyche-bridge/src/runtime/browser.rs",
         "services/browser/",
         "services/helper/macos/",
         "services/node/",
@@ -1830,7 +1831,8 @@
         1784,
         2063,
         2718,
-        3000
+        3000,
+        3431
       ],
       "decision_lines": [
         {

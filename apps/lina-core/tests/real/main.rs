@@ -769,6 +769,81 @@ fn a_missing_part_is_named_and_nothing_else_starts_in_its_place() {
 }
 
 #[test]
+fn a_missing_browser_stops_nothing_but_its_own_calls() {
+    let home = Home::new();
+    home.configure("[browser]\nprogram = no-browser\narg = --no-sandbox\n");
+    let core = home.up();
+    assert_eq!(core.say("hello"), "Noted.");
+    let args = [
+        ("do", "open".into()),
+        ("address", "https://a.example/".into()),
+    ];
+    home.model.answers(Answer::Tool(
+        "Let me look.".into(),
+        "browser",
+        Json::object(args),
+    ));
+    assert!(core.say("open a page").ends_with("Noted."));
+    let told = home.model.talk().pop().unwrap();
+    assert!(told.contains("npx playwright install chromium"), "{told}");
+    assert_eq!(core.say("never mind"), "Noted.");
+    core.terminate();
+}
+
+/// Before there was a browser, a conversation recorded no such tool.
+#[test]
+fn a_conversation_that_began_without_a_browser_goes_on_without_it() {
+    const SUM: &str = r#","sha256":""#;
+    let home = Home::new();
+    let core = home.up();
+    core.say("hello");
+    core.terminate();
+    let mut changed = 0;
+    for owner in fs::read_dir(home.folder.join("data/psyche/sessions")).unwrap() {
+        for file in fs::read_dir(owner.unwrap().path()).unwrap().flatten() {
+            let Ok(text) = fs::read_to_string(file.path()) else {
+                continue;
+            };
+            let mut old = String::new();
+            for line in text.lines() {
+                let named = r#"browser\""#;
+                match line.rsplit_once(SUM) {
+                    Some((payload, _)) if payload.contains(named) => {
+                        // The record keeps the tools in the order of their names.
+                        let payload = payload.replace(named, r#"browsed\""#);
+                        let sum = scenes::sha256(&format!("{payload}}}"));
+                        old.push_str(&format!("{payload}{SUM}{sum}\"}}\n"));
+                        changed += 1;
+                    }
+                    _ => old.push_str(&format!("{line}\n")),
+                }
+            }
+            fs::write(file.path(), old).unwrap();
+        }
+    }
+    assert!(changed > 0, "the record names its tools in another way");
+    let core = home.up();
+    let args = [
+        ("do", "open".into()),
+        ("address", "https://a.example/".into()),
+    ];
+    home.model.answers(Answer::Tool(
+        "Let me look.".into(),
+        "browser",
+        Json::object(args),
+    ));
+    assert!(core.say("open a page").ends_with("Noted."));
+    let told = home.model.talk().pop().unwrap();
+    assert!(
+        told.contains("hello") && !told.contains("npx playwright"),
+        "{told}"
+    );
+    core.terminate();
+    let errors = fs::read_to_string(home.folder.join("errors")).unwrap();
+    assert!(errors.contains("began without a browser"), "{errors}");
+}
+
+#[test]
 fn a_word_that_a_local_model_takes_for_a_key_hides_nothing() {
     let home = Home::new();
     // The same word also stands in the settings of the conversation.
