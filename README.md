@@ -21,7 +21,7 @@
 Personal agents that carry conversation, experience, and work through to verified outcomes. LINA is more than a single agent: inside it are agents with different names and voices that share one memory, pick their own tools, and see the work through.
 
 > [!WARNING]
-> **The server cannot start from this checkout.** The runtime, memory, world, storage and tool library moved to [Psyche](https://github.com/thisisjun786/psyche). The core, node and Telegram bridge await the new core. See [what does not run yet](docs/development/not-running-yet.md).
+> **The server cannot start from this checkout.** The runtime, memory, world, storage and tool library moved to [Psyche](https://github.com/thisisjun786/psyche). The core and node await the new core. See [what does not run yet](docs/development/not-running-yet.md).
 
 ## What LINA does
 
@@ -82,7 +82,7 @@ The [documentation map](docs/README.md) connects the product design to implement
 | `core/` | [LINA server code](core/README.md) for conversations, goals, outside messengers, devices and the app API |
 | `agents/` | [LINA's product definition, base texts and worker prompts](agents/README.md) |
 | `apps/` | [Owner clients](apps/README.md): shared client (`client/`), web app (`web/`), Even Realities G2 glasses client (`glasses/`), and [native skeleton](apps/native/README.md) (`native/`) |
-| `services/` | [Runtime services and device hosts](services/README.md): `node/` (`lina-node`), `telegram/` (`lina-telegram`), [`helper/macos/`](services/helper/macos/README.md) (`lina-helper`), and `browser/` (`lina-browser-host`) |
+| `services/` | [Runtime services and device hosts](services/README.md): `node/` (`lina-node`), [`helper/macos/`](services/helper/macos/README.md) (`lina-helper`), and `browser/` (`lina-browser-host`) |
 | `contracts/` | [Shared contracts](contracts/README.md): OpenAPI HTTP/WebSocket schemas (`openapi/`), `module-graph.json` DAG, and model effort constants (`models/`) |
 | `deploy/` | Server and node install scripts, systemd unit, AppArmor profile (`server/`), and slot container image (`slot/`) |
 | `docs/` | [Documentation map](docs/README.md), [LINA core docs](docs/core/), [module map](docs/development/modules.md), [install and upgrade guide](docs/operations/install.md), and [delivery rules](docs/development/delivery.md) |

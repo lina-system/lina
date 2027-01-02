@@ -37,7 +37,7 @@ crates/            replacement Rust workspace and domain libraries
 core/              reference server
 agents/            LINA's product definition, base texts and worker prompts
 apps/              clients and the replacement core and Telegram binaries
-services/          worker node, Telegram bridge, browser host, macOS helper
+services/          worker node, browser host, macOS helper
 contracts/         API schemas and the module graph
 deploy/            server and node install, slot image
 scripts/           CI, release and development scripts

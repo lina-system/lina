@@ -61,7 +61,7 @@ These tests [cannot run yet](../development/not-running-yet.md). They return wit
 The tests start their own PostgreSQL container. Set `LINA_AGENT_RUNTIME` to a [built `lina-agent-runtime`](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md), and build the node first:
 
 ```sh
-cargo build --locked --bin lina-node --features lina-node/test-tools --bin lina-telegram
+cargo build --locked --bin lina-node --features lina-node/test-tools
 cargo test --locked -p lina-core --features engine --test goals_suite -- multi_step::
 cargo test --locked -p lina-core --features engine --test goal_suite -- multi_step::
 cargo test --locked -p lina-core --features engine --test node_suite -- a_write_whose_reply_was_lost

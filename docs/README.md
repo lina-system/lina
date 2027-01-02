@@ -67,7 +67,7 @@ The [module map](development/modules.md) distinguishes LINA source from shared c
 ### Services
 
 - **Primary:** [Services module](../services/README.md) · [Worker nodes](core/nodes.md) · [Machines](core/machines.md) · [Previews](core/preview.md) · [Helper](../services/helper/macos/README.md) · [Bridges](core/channels.md)
-- [Node API](../contracts/openapi/platform-node.yaml) · [Telegram bridge](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/README.md#telegram-bridge-lina-telegram) · [Screen access](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/README.md#owner-client-gate)
+- [Node API](../contracts/openapi/platform-node.yaml) · [Telegram bridge](../apps/lina-telegram/README.md) · [Screen access](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/README.md#owner-client-gate)
 
 ### Shared contracts
 

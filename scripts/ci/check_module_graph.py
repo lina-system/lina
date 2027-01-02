@@ -38,7 +38,6 @@ _CARGO_MANIFESTS = (
     ("agent-runtime", "agent-runtime/Cargo.toml"),
     ("apps", "apps/native/Cargo.toml"),
     ("services", "services/node/Cargo.toml"),
-    ("services", "services/telegram/Cargo.toml"),
 )
 _SCRIPT_SCANS = (
     ("agent-runtime", "agent-runtime/lina", ("*.ts",)),
