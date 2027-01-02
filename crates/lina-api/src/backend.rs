@@ -35,8 +35,17 @@ struct Journal {
     /// Each with the request it comes from.
     entries: Vec<(Uuid, Logged)>,
     withdrawn: HashSet<Uuid>,
-    /// The attempts at each part of an alert, and its state.
-    alerts: BTreeMap<AlertPart, (u32, AlertState)>,
+    alerts: BTreeMap<AlertPart, Attempts>,
+}
+
+/// The attempts at one part of an alert.
+#[derive(Clone, Copy)]
+struct Attempts {
+    made: u32,
+    state: AlertState,
+    changed: u64,
+    /// When a part that is due may be tried again.
+    due: u64,
 }
 
 impl MemoryStore {
@@ -121,10 +130,7 @@ impl MemoryStore {
 impl AlertLedger for MemoryStore {
     fn recover(&mut self, _: u64) -> Result<Vec<(AlertPart, AlertState)>, Fault> {
         let journal = self.journal.lock().expect("journal");
-        let all = journal
-            .alerts
-            .iter()
-            .map(|(part, (_, state))| (*part, *state));
+        let all = journal.alerts.iter().map(|(part, row)| (*part, row.state));
         Ok(all.filter(|(_, state)| !state.ended()).collect())
     }
 
@@ -132,23 +138,34 @@ impl AlertLedger for MemoryStore {
         &mut self,
         part: AlertPart,
         _: i64,
-        _: u64,
+        at: u64,
         key: LogKey,
         entry: &Entry,
     ) -> Result<(), Fault> {
         self.append_new(key, part.alert, entry)?;
         let mut journal = self.journal.lock().expect("journal");
-        journal.alerts.entry(part).or_insert((0, AlertState::Due));
+        journal.alerts.entry(part).or_insert(Attempts {
+            made: 0,
+            state: AlertState::Due,
+            changed: at,
+            due: at,
+        });
         Ok(())
     }
 
-    fn claim(&mut self, part: AlertPart, _: u64) -> Result<Option<u32>, Fault> {
+    fn claim(&mut self, part: AlertPart, at: u64) -> Result<Option<u32>, Fault> {
         let mut journal = self.journal.lock().expect("journal");
-        let due = journal.writer == self.writer;
-        let row = journal.alerts.get_mut(&part).filter(|_| due);
-        Ok(row.filter(|row| row.1 == AlertState::Due).map(|row| {
-            *row = (row.0 + 1, AlertState::Out);
-            row.0
+        let writes = journal.writer == self.writer;
+        let row = journal.alerts.get_mut(&part).filter(|_| writes);
+        // A clock that was set back since says nothing about how long the part has waited.
+        let due = |row: &&mut Attempts| {
+            row.state == AlertState::Due && (row.due <= at || at < row.changed)
+        };
+        Ok(row.filter(due).map(|row| {
+            row.made += 1;
+            row.state = AlertState::Out;
+            row.changed = at;
+            row.made
         }))
     }
 
@@ -157,7 +174,7 @@ impl AlertLedger for MemoryStore {
         part: AlertPart,
         attempt: u32,
         outcome: AlertOutcome,
-        _: u64,
+        at: u64,
         key: LogKey,
         entry: &Entry,
     ) -> Result<Option<AlertState>, Fault> {
@@ -168,27 +185,31 @@ impl AlertLedger for MemoryStore {
             .alerts
             .get(&part)
             .copied();
-        let Some((made, old)) = row.filter(|row| (1..=row.0).contains(&attempt)) else {
+        let Some(mut row) = row.filter(|row| (1..=row.made).contains(&attempt)) else {
             return Ok(None);
         };
-        let state = match outcome {
-            AlertOutcome::Received => AlertState::Received,
-            _ if (attempt, old) != (made, AlertState::Out) => old,
-            AlertOutcome::NotReceived => AlertState::Due,
-            AlertOutcome::Refused => AlertState::Refused,
-            AlertOutcome::Unknown => AlertState::Out,
-        };
-        if state.ended() {
+        let latest = (attempt, row.state) == (row.made, AlertState::Out);
+        match outcome {
+            AlertOutcome::Received => row.state = AlertState::Received,
+            AlertOutcome::NotReceived { retry_after_ms } if latest => {
+                row.state = AlertState::Due;
+                row.changed = at;
+                row.due = at.saturating_add(retry_after_ms);
+            }
+            AlertOutcome::Refused if latest => row.state = AlertState::Refused,
+            _ => {}
+        }
+        if row.state.ended() {
             self.append_new(key, part.alert, entry)?;
         }
         let mut journal = self.journal.lock().expect("journal");
-        journal.alerts.insert(part, (made, state));
-        Ok(Some(state))
+        journal.alerts.insert(part, row);
+        Ok(Some(row.state))
     }
 
-    fn attempts(&mut self, part: AlertPart) -> Result<Option<u32>, Fault> {
+    fn attempts(&mut self, part: AlertPart) -> Result<Option<(u32, AlertState)>, Fault> {
         let journal = self.journal.lock().expect("journal");
-        Ok(journal.alerts.get(&part).map(|row| row.0))
+        Ok(journal.alerts.get(&part).map(|row| (row.made, row.state)))
     }
 }
 

@@ -87,6 +87,23 @@ impl Core {
     }
 
     pub(crate) fn push_note(&mut self, id: Uuid, text: String, origin: Origin, at: u64) {
+        self.show_note(id, text, origin, at);
+        self.push_alert(id, Source::Note(self.notes.len() - 1));
+    }
+
+    /// Tells the owner in the app that no alert goes out. The journal has nothing of it, so it is
+    /// gone after a start that found the ledger again, and it is no alert itself.
+    pub(crate) fn say_when_alerts_stopped(&mut self) {
+        if let Some(reason) = self.store.alerts().stopped() {
+            let at = now();
+            let id = Uuid::derived("alerts stopped", Uuid::NIL, at);
+            let text =
+                format!("I send nothing to Telegram for now, and the rest goes on. {reason}");
+            self.show_note(id, text, Origin::Report, at);
+        }
+    }
+
+    fn show_note(&mut self, id: Uuid, text: String, origin: Origin, at: u64) {
         // The app lists the reports as notices too.
         if matches!(origin, Origin::Report) {
             self.feed.push("goals", "notice", id.to_string(), at);
@@ -99,7 +116,6 @@ impl Core {
             own: None,
             origin,
         });
-        self.push_alert(id, Source::Note(self.notes.len() - 1));
         self.talk_changed(at);
     }
 }

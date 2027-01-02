@@ -13,7 +13,7 @@
 //!   itself, `{"code", "title"?, "detail"?, "exit_code"?}`, and `text` is the same in English.
 //! - `telegram/outbox/receipt` takes the `outcome` of one attempt: `received`, `not_received` or `outcome_unknown`.
 //!   Only `not_received` lets the core hand the same key out again. Its `error_code` is Telegram's, so the core can
-//!   give up on a send that Telegram will never take.
+//!   give up on a send that Telegram will never take, and its `retry_after` is how many seconds Telegram asked to wait.
 //!
 //! It also uses routes of the app API. `/stop` reads `agents/lina/talk` and posts to its `stop`, `/goals` reads
 //! `goals/items`, and after a pressed button `goals/items/<approval>` tells whether the approval is closed.
@@ -637,12 +637,18 @@ impl Outbound {
             ),
             Err(Failure::Unknown(_)) => ("outcome_unknown", ("error_code", Json::Null)),
         };
+        // The core keeps it too, because this bridge can end before the time has come.
+        let wait = match &sent {
+            Err(Failure::Refused { wait, .. }) => wait.map(|wait| wait.as_secs().into()),
+            _ => None,
+        };
         self.report(&Json::object([
             ("bot", self.bot.into()),
             ("key", due.get("key").clone()),
             ("attempt", due.get("attempt").clone()),
             ("outcome", outcome.into()),
             detail,
+            ("retry_after", wait.unwrap_or(Json::Null)),
         ]));
         let failure = sent.err()?;
         log("sendMessage", &failure);

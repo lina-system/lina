@@ -394,6 +394,29 @@ fn a_killed_core_ends_the_open_reply_and_the_conversation_goes_on() {
     core.terminate();
 }
 
+#[test]
+fn a_lost_ledger_of_sends_is_named_at_the_start_and_the_conversation_goes_on() {
+    let home = Home::new();
+    let ledger = home.folder.join("data-ledger");
+    let errors = || fs::read_to_string(home.folder.join("errors")).unwrap();
+    home.up().terminate();
+    assert!(ledger.join("recovery.log").is_file());
+    assert!(!errors().contains("WARNING"), "{}", errors());
+    fs::remove_dir_all(&ledger).unwrap();
+
+    let core = home.up();
+    assert!(errors().contains("WARNING: nothing is sent to Telegram"));
+    home.model.answers(Answer::Text("Good morning.".into()));
+    assert_eq!(core.say("hello"), "Good morning.");
+    core.terminate();
+    assert!(!ledger.exists(), "nobody asked for a new one");
+
+    home.start(home.command().arg("--new-ledger")).terminate();
+    assert!(ledger.join("recovery.log").is_file());
+    home.up().terminate();
+    assert!(!errors().contains("WARNING"), "{}", errors());
+}
+
 /// `data = .` in the home folder itself, where LINA, its database and the worker lie between the
 /// owner's files.
 #[test]

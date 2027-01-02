@@ -20,7 +20,7 @@ use crate::common::{Host, config, eventually, message_id};
 use crate::machines::Machines;
 use crate::messages::message;
 use crate::model::{self, Answer, KEY, Model};
-use crate::support::{Cut, Cutter, TestDb};
+use crate::support::{Cut, Cutter, TestDb, new_ledger};
 
 const TOKEN: &str = "runtime-test-token";
 
@@ -72,7 +72,7 @@ fn with_config(
         "127.0.0.1:0",
         TOKEN.into(),
         config,
-        Box::new(JournalStore::new(database)),
+        Box::new(JournalStore::new(database, new_ledger())),
         Box::new(channels),
         Box::new(runtime),
         Box::new(NoWorkers),

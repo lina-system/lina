@@ -5,7 +5,7 @@ LINA's server for one person. It holds one conversation with one agent on
 
 | Command | |
 | --- | --- |
-| `lina-core up --config FILE` | Runs the core, with the Telegram bridge, the mail account and the collectors that the file names. |
+| `lina-core up --config FILE` | Runs the core, with the Telegram bridge, the mail account and the collectors that the file names. `--new-ledger` is for a [lost ledger](#the-ledger-of-sends). |
 | `lina-core --local-demo` | Shows the app API without a model, a database or Psyche. It takes `--listen` and `--token-file`, or `--config FILE` for a [demo with the other parts](#the-local-demo). |
 | `lina-core chat --server URL --token-file FILE` | Talks to a running core in the terminal. |
 | `lina-core worker join URL --invitation-file FILE` | Lets this machine [work for a core](#workers). Once per machine. |
@@ -105,6 +105,20 @@ in the environment of `up`.
 
 The data folder and the database belong together. Move or restore both.
 
+### The ledger of sends
+
+LINA writes down every alert to your Telegram chat before it goes out, in a folder of its own beside the data folder. The
+`ledger` setting names another one. A restored backup is older than what was sent since, and only this folder knows that.
+
+- **Never restore it together with the data.** Leave it as it is. When you move LINA to another computer, move it too.
+- **An alert that went out** after the backup does not go out again, also when nobody knows whether it arrived. What Telegram did not take goes out later.
+- **When the folder is missing, damaged or of another installation,** LINA sends no alert and begins no new ledger.
+  The start prints a warning and the app shows it. The conversation and everything else go on. Put the folder back and start again.
+- **When it is lost for good,** move what is left of it away and start once with `lina-core up --config FILE --new-ledger`. If you restored a backup before,
+  alerts that went out after it can then arrive a second time.
+
+Alerts that went out before LINA had this ledger are not in it. Mails do not use it yet.
+
 ## Settings
 
 Write one `name = value` per line. A value goes on to the end of the line, without quotes, and may contain spaces and
@@ -114,6 +128,7 @@ are not expanded, and programs are not looked up in `PATH`. Only `arg`, `env` an
 | Before the first section | |
 | --- | --- |
 | `data` | Required. The folder of the conversation, and of the database unless `[postgres]` says otherwise. The core creates it for you alone. PostgreSQL's socket lies in it, so its path has to stay below about 80 bytes. |
+| `ledger` | The folder of the [ledger of sends](#the-ledger-of-sends). The default is the path of the data folder with `-ledger` at its end. It must not lie in the data folder or in the folder of the database. |
 | `token_file` | Clients connect with this token. A missing file is created with mode 0600 and kept for the next start. The default is `token` in the data folder. |
 | `listen` | An address on this machine. The default is `127.0.0.1:7430`. |
 | `quiet_seconds` | How long no further message may come before a reply begins. The default is 2. |
@@ -254,7 +269,7 @@ The agent on Psyche's runtime opens no such work yet, only the [demo](#the-local
 model answers, and only the token, the list of workers and the bridge's own files stay after an exit. The collectors read everything again at the next start.
 It has its own address, `127.0.0.1:7420`, and its own token, so that nobody takes it for the core. The file differs in this:
 
-- `token_file` is required, and `data`, `product`, `[model]`, `[postgres]`, `[worker]` and `[workers]` are refused.
+- `token_file` is required, and `data`, `ledger`, `product`, `[model]`, `[postgres]`, `[worker]` and `[workers]` are refused.
 - The invitation for a [worker](#workers) is beside `token_file`, with the ending `.worker`, and is for the tool `demo`. Workers reach the demo on
   the port after its own, and it takes one for silent after 6 seconds.
 - `[mail]` needs `trial = allow`. The demo forgets at exit what it sent, so if you ask for the same mail again after a

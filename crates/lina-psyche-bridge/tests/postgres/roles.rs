@@ -14,7 +14,7 @@ use crate::support::{APP, Sql, TestDb};
 #[test]
 fn rows_of_another_seat_can_be_neither_read_nor_changed() {
     let test = TestDb::new();
-    let mut store = JournalStore::new(test.open());
+    let mut store = JournalStore::new(test.open(), test.ledger());
     store.open().unwrap();
     let request = Uuid::random().unwrap();
     store

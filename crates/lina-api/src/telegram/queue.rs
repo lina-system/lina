@@ -130,7 +130,7 @@ impl<S> Alert<S> {
         match receipt.outcome {
             AlertOutcome::Received => Some(AlertStep::Received),
             _ if !outstanding || receipt.attempt != self.old_attempts => None,
-            AlertOutcome::NotReceived => Some(AlertStep::NotReceived),
+            AlertOutcome::NotReceived { .. } => Some(AlertStep::NotReceived),
             AlertOutcome::Refused => Some(AlertStep::Refused),
             AlertOutcome::Unknown => None,
         }
@@ -143,7 +143,16 @@ impl Receipt {
             (Some("received"), _) => AlertOutcome::Received,
             // Telegram will not take this message later either.
             (Some("not_received"), Some(Json::Int(400 | 403))) => AlertOutcome::Refused,
-            (Some("not_received"), _) => AlertOutcome::NotReceived,
+            (Some("not_received"), _) => {
+                // In seconds, as Telegram says it.
+                let wait = match body.get("retry_after") {
+                    Some(&Json::Int(seconds)) => u64::try_from(seconds).unwrap_or_default(),
+                    _ => 0,
+                };
+                AlertOutcome::NotReceived {
+                    retry_after_ms: wait.saturating_mul(1000),
+                }
+            }
             (Some("outcome_unknown"), _) => AlertOutcome::Unknown,
             _ => return Err(invalid("no known outcome")),
         };
@@ -175,16 +184,49 @@ impl Core {
         alert.ok_or("no such alert")?.apply(step)
     }
 
-    /// Takes over what the ledger has of the parts that did not end. A queued part that it does not
-    /// know may have arrived.
-    pub(crate) fn restore_alerts(&mut self, open: Vec<(AlertPart, AlertState)>) {
-        let open: BTreeMap<_, _> = open.into_iter().collect();
-        for alert in &mut self.alerts {
-            if alert.queued && !alert.state.ended() {
-                let known = open.get(&alert.part());
-                alert.state = known.copied().unwrap_or(AlertState::Out);
+    /// Takes over what the ledger has of the queued parts. One that it does not know may have
+    /// arrived.
+    pub(crate) fn restore_alerts(
+        &mut self,
+        known: Vec<(AlertPart, AlertState)>,
+    ) -> Result<(), Fault> {
+        let known: BTreeMap<_, _> = known.into_iter().collect();
+        for index in 0..self.alerts.len() {
+            let alert = &mut self.alerts[index];
+            if !alert.queued || alert.state.ended() {
+                continue;
+            }
+            let state = known.get(&alert.part()).copied();
+            match state.unwrap_or(AlertState::Out) {
+                state if state.ended() => self.take_state(index)?,
+                state => alert.state = state,
             }
         }
+        Ok(())
+    }
+
+    /// Brings a queued part in line with the ledger, which can know more than the journal: a
+    /// restored backup is older than what was sent. An end is written into the journal.
+    fn take_state(&mut self, alert: usize) -> Result<(), Fault> {
+        let row = &self.alerts[alert];
+        let (part, key, at) = (row.part(), row.key(), now());
+        let known = self.store.alerts().attempts(part);
+        let Some((attempt, state)) = self.stored(known)? else {
+            return Ok(());
+        };
+        let (outcome, step) = match state {
+            AlertState::Received => (AlertOutcome::Received, AlertStep::Received),
+            AlertState::Refused => (AlertOutcome::Refused, AlertStep::Refused),
+            state => {
+                self.alerts[alert].state = state;
+                return Ok(());
+            }
+        };
+        let entry = Entry::Alerted { step, at };
+        let ledger = self.store.alerts();
+        let result = ledger.settle(part, attempt, outcome, at, key, &entry);
+        self.stored(result)?;
+        self.commit(key, entry)
     }
 
     /// Takes the right to send the part of an alert that is due. `None` when the ledger refuses.
@@ -203,6 +245,7 @@ impl Core {
         }
         let result = self.store.alerts().claim(part, at);
         let Some(number) = self.stored(result)? else {
+            self.take_state(alert)?;
             return Ok(None);
         };
         let row = &mut self.alerts[alert];
@@ -234,7 +277,7 @@ impl Core {
             };
             let made = self.store.alerts().attempts(of);
             return match self.stored(made)? {
-                Some(made) if attempt > made => Err(unknown_send()),
+                Some((made, _)) if attempt > made => Err(unknown_send()),
                 // The part ended before the ledger, so the journal knows every attempt at it.
                 None if from_before => Err(unknown_send()),
                 _ => Ok(()),
@@ -265,15 +308,24 @@ impl Engine {
         };
         let mut core = self.core();
         core.ready()?;
-        for index in 0..core.alerts.len() {
-            let alert = &core.alerts[index];
-            if alert.state != AlertState::Due {
-                continue;
-            }
-            let Some(message) = core.alert_message(&alert.source, *bot, alert.part) else {
+        let nothing = Json::object([("send", Json::Null)]);
+        if core.store.alerts().stopped().is_some() {
+            return Ok(nothing);
+        }
+        let mut index = 0;
+        while let Some(alert) = core.alerts.get(index) {
+            let part = alert.part;
+            let message = (alert.state == AlertState::Due)
+                .then(|| core.alert_message(&alert.source, *bot, part));
+            let Some(message) = message.flatten() else {
+                index += 1;
                 continue;
             };
             let Some(attempt) = core.claim_part(index, *bot, message.last)? else {
+                // The ledger can know that this part has arrived. Then the next one is due.
+                if core.alerts[index].part == part {
+                    index += 1;
+                }
                 continue;
             };
             let alert = &core.alerts[index];
@@ -287,7 +339,7 @@ impl Engine {
             }
             return Ok(Json::object([("send", send)]));
         }
-        Ok(Json::object([("send", Json::Null)]))
+        Ok(nothing)
     }
 
     pub(crate) fn telegram_receipt(&self, body: &Json) -> Result<Json, Refusal> {

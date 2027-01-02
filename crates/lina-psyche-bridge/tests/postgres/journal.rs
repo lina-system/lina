@@ -115,14 +115,14 @@ fn entries_come_back_in_the_order_they_were_written_with_everything_in_them() {
             },
         ),
     ];
-    let mut store = JournalStore::new(test.open());
+    let mut store = JournalStore::new(test.open(), test.ledger());
     assert_eq!(store.open().unwrap(), []);
     for (key, request, entry) in &entries {
         assert_eq!(store.append(*key, *request, entry), Ok(Appended::New));
     }
     drop(store);
 
-    let mut store = JournalStore::new(test.open());
+    let mut store = JournalStore::new(test.open(), test.ledger());
     let wanted: Vec<_> = entries
         .into_iter()
         .map(|(key, _, entry)| Logged {
@@ -137,7 +137,7 @@ fn entries_come_back_in_the_order_they_were_written_with_everything_in_them() {
 #[test]
 fn a_core_finds_its_conversation_goals_and_sends_after_a_restart() {
     let (test, script) = (TestDb::new(), Script::default());
-    let first = host(JournalStore::new(test.open()), &script);
+    let first = host(JournalStore::new(test.open(), test.ledger()), &script);
     first.say("replay");
     first.say("send the report");
     first.answer(&first.open_cards()[0], "approve");
@@ -153,7 +153,7 @@ fn a_core_finds_its_conversation_goals_and_sends_after_a_restart() {
     drop(first);
 
     for _ in 0..2 {
-        let again = host(JournalStore::new(test.open()), &script);
+        let again = host(JournalStore::new(test.open(), test.ledger()), &script);
         assert_eq!(again.history(), history);
         assert_eq!(
             (again.goal(), again.open_cards()),
@@ -170,7 +170,7 @@ fn a_core_finds_its_conversation_goals_and_sends_after_a_restart() {
 fn a_commit_whose_answer_was_lost_counts_once() {
     let test = TestDb::new();
     let (database, cutter) = test.open_through_cutter();
-    let mut store = JournalStore::new(database);
+    let mut store = JournalStore::new(database, test.ledger());
     store.open().unwrap();
     let request = id();
     let first = key(request, 0);
@@ -197,7 +197,9 @@ fn a_commit_whose_answer_was_lost_counts_once() {
     assert_eq!(owner.count("product_lina_talk.journal"), 3);
     assert_eq!(owner.count("product_lina_talk.contents"), 3);
     drop(store);
-    let entries = JournalStore::new(test.open()).open().unwrap();
+    let entries = JournalStore::new(test.open(), test.ledger())
+        .open()
+        .unwrap();
     assert_eq!(entries[0].entry, asked("one"));
 }
 
@@ -205,7 +207,7 @@ fn a_commit_whose_answer_was_lost_counts_once() {
 fn a_commit_that_never_arrived_wrote_nothing() {
     let test = TestDb::new();
     let (database, cutter) = test.open_through_cutter();
-    let mut store = JournalStore::new(database);
+    let mut store = JournalStore::new(database, test.ledger());
     store.open().unwrap();
     let request = id();
     cutter.arm("product_lina_talk.journal", Cut::BeforeCommit);
@@ -221,13 +223,13 @@ fn a_commit_that_never_arrived_wrote_nothing() {
 fn only_one_writer_at_a_time() {
     let test = TestDb::new();
     let request = id();
-    let mut first = JournalStore::new(test.open());
+    let mut first = JournalStore::new(test.open(), test.ledger());
     first.open().unwrap();
     first
         .append(key(request, 0), request, &asked("one"))
         .unwrap();
 
-    let mut second = JournalStore::new(test.open());
+    let mut second = JournalStore::new(test.open(), test.ledger());
     let refused = second.open().unwrap_err();
     assert_eq!(refused.kind, FaultKind::DependencyDown);
     assert!(refused.message.contains("another LINA"), "{refused}");
@@ -260,7 +262,7 @@ fn only_one_writer_at_a_time() {
 #[test]
 fn a_number_that_does_not_fit_is_refused_and_stores_nothing() {
     let test = TestDb::new();
-    let mut store = JournalStore::new(test.open());
+    let mut store = JournalStore::new(test.open(), test.ledger());
     store.open().unwrap();
     let request = id();
     let most = i64::MAX as u64;
@@ -297,7 +299,7 @@ fn a_number_that_does_not_fit_is_refused_and_stores_nothing() {
 fn sends_after_a_takeover(cut: Cut, answer: &str) -> (usize, Vec<String>) {
     let (test, script) = (TestDb::new(), Script::default());
     let (database, cutter) = test.open_through_cutter();
-    let first = host(JournalStore::new(database), &script);
+    let first = host(JournalStore::new(database, test.ledger()), &script);
     first.say("send once");
     let card = first.open_cards().remove(0);
     script.with(|state| state.finding = Some(Finding::NotAccepted));
@@ -306,7 +308,7 @@ fn sends_after_a_takeover(cut: Cut, answer: &str) -> (usize, Vec<String>) {
     std::thread::scope(|scope| {
         let approval = scope.spawn(|| first.answer(&card, "approve"));
         eventually(|| !cutter.is_armed());
-        let second = host(JournalStore::new(test.open()), &script);
+        let second = host(JournalStore::new(test.open(), test.ledger()), &script);
         let card = second.open_cards().remove(0);
         assert_eq!(second.answer(&card, answer).status, 200);
         drop(second);
@@ -336,7 +338,7 @@ fn a_core_that_lost_its_connection_during_an_approval_sends_nothing() {
 fn a_lost_commit_is_not_taken_for_what_another_writer_put_there() {
     let test = TestDb::new();
     let (database, cutter) = test.open_through_cutter();
-    let mut first = JournalStore::new(database);
+    let mut first = JournalStore::new(database, test.ledger());
     first.open().unwrap();
     let request = id();
     cutter.hold_news(true);
@@ -344,7 +346,7 @@ fn a_lost_commit_is_not_taken_for_what_another_writer_put_there() {
     let result = std::thread::scope(|scope| {
         let write = scope.spawn(|| first.append(key(request, 0), request, &asked("mine")));
         eventually(|| !cutter.is_armed());
-        let mut second = JournalStore::new(test.open());
+        let mut second = JournalStore::new(test.open(), test.ledger());
         second.open().unwrap();
         second
             .append(key(request, 0), request, &asked("theirs"))
@@ -363,7 +365,11 @@ fn a_waiting_message_and_its_edit_outlive_a_restart() {
         quiet: Duration::from_secs(60),
         ..config()
     };
-    let first = Host::open(JournalStore::new(test.open()), &script, waiting);
+    let first = Host::open(
+        JournalStore::new(test.open(), test.ledger()),
+        &script,
+        waiting,
+    );
     eventually(|| first.get("/health/ready").status == 200);
     let (dinner, count) = (id(), id());
     thread::scope(|scope| {
@@ -391,7 +397,7 @@ fn a_waiting_message_and_its_edit_outlive_a_restart() {
         );
         drop(first);
     });
-    let next = host(JournalStore::new(test.open()), &script);
+    let next = host(JournalStore::new(test.open(), test.ledger()), &script);
     eventually(|| next.answers() == ["re: dinner\nfor three"]);
     script.with(|state| assert_eq!(state.runs.len(), 1));
 }

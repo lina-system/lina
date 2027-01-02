@@ -11,7 +11,7 @@ use crate::support::TestDb;
 #[test]
 fn acts_on_goals_and_to_dos_survive_a_restart() {
     let (test, script) = (TestDb::new(), Script::default());
-    let first = host(JournalStore::new(test.open()), &script);
+    let first = host(JournalStore::new(test.open(), test.ledger()), &script);
     let goal = stuck_goal(&first, &script);
     let act = |path: &str, body: &str, status: u16| {
         let answer = post(&first, path, body);
@@ -48,26 +48,26 @@ fn acts_on_goals_and_to_dos_survive_a_restart() {
     drop(first);
 
     for _ in 0..2 {
-        let again = host(JournalStore::new(test.open()), &script);
+        let again = host(JournalStore::new(test.open(), test.ledger()), &script);
         assert_eq!(items(&again), shown);
         // The same delivery finds the same to-do.
         assert_eq!(post(&again, "", import).status, 200);
         assert_eq!(items(&again), shown);
     }
-    let again = host(JournalStore::new(test.open()), &script);
+    let again = host(JournalStore::new(test.open(), test.ledger()), &script);
     assert_eq!(post(&again, &format!("/{goal}/undo"), "").status, 200);
 }
 
 #[test]
 fn a_done_mark_is_too_old_to_take_back_also_after_a_restart() {
     let (test, script) = (TestDb::new(), Script::default());
-    let first = host(JournalStore::new(test.open()), &script);
+    let first = host(JournalStore::new(test.open(), test.ledger()), &script);
     let goal = stuck_goal(&first, &script);
     drop(first);
-    let mut store = JournalStore::new(test.open());
+    let mut store = JournalStore::new(test.open(), test.ledger());
     mark_done(&mut store, &goal, 10 * 60_000);
     drop(store);
-    let again = host(JournalStore::new(test.open()), &script);
+    let again = host(JournalStore::new(test.open(), test.ledger()), &script);
     let undo = post(&again, &format!("/{goal}/undo"), "");
     assert_eq!(undo.code(), Some("undo_expired"));
 }

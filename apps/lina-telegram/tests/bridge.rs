@@ -229,6 +229,8 @@ struct Core {
     attempts: BTreeMap<u64, Notification>,
     conversation: Vec<Report>,
     receipts: Vec<(String, String)>,
+    /// How many seconds each of them says that Telegram asked to wait.
+    waits: Vec<Json>,
 }
 
 fn core(state: &Mutex<Core>, route: &str, body: &Json) -> Answer {
@@ -283,6 +285,7 @@ fn core(state: &Mutex<Core>, route: &str, body: &Json) -> Answer {
                 _ => false,
             };
             core.receipts.push((key, outcome));
+            core.waits.push(body.get("retry_after").clone());
             Some((200, Json::object([])))
         }
         "/api/lina/agents/lina/talk?limit=100" => {
@@ -628,6 +631,11 @@ fn a_refused_send_goes_out_once_when_telegram_takes_it() {
     wait("the send", || {
         world.core().status("busy") == Some(Status::Sent)
     });
+    {
+        let core = world.core();
+        assert_eq!(core.waits[0].as_i64(), Some(1));
+        assert_eq!(core.waits.last(), Some(&Json::Null));
+    }
     let telegram = world.telegram();
     assert_eq!(telegram.shown.len(), 1);
     assert_eq!(

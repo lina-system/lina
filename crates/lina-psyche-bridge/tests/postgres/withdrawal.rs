@@ -36,7 +36,7 @@ fn a_withdrawn_mail_leaves_the_ledger_and_is_not_sent_again() {
     let (test, script) = (TestDb::new(), Script::default());
     let owner = test.owner();
     let database = test.open();
-    let store = || JournalStore::new(database.clone());
+    let store = || JournalStore::new(database.clone(), test.ledger());
     let first = host(store(), &script);
     script.with(|state| {
         state.files = vec![MailFile {
@@ -101,7 +101,7 @@ fn dispatch() -> Entry {
 fn a_running_store_notices_a_withdrawal() {
     let test = TestDb::new();
     let database = test.open();
-    let mut store = JournalStore::new(database.clone());
+    let mut store = JournalStore::new(database.clone(), test.ledger());
     store.open().unwrap();
     let (request, card) = (Uuid::random().unwrap(), Uuid::random().unwrap());
     store
@@ -136,7 +136,7 @@ fn a_running_store_notices_a_withdrawal() {
     assert_eq!(read(&mut store), wanted);
     drop(store);
     // The same after a restart, when the store has not asked for the source yet.
-    let mut store = JournalStore::new(test.open());
+    let mut store = JournalStore::new(test.open(), test.ledger());
     assert_eq!(read(&mut store), wanted);
     let refused = store.append(key(card, 1), request, &dispatch());
     assert_eq!(refused.unwrap_err().kind, FaultKind::Refused);
@@ -146,7 +146,7 @@ fn a_running_store_notices_a_withdrawal() {
 fn a_source_without_its_entry_does_no_harm() {
     let test = TestDb::new();
     let (database, cutter) = test.open_through_cutter();
-    let mut store = JournalStore::new(database.clone());
+    let mut store = JournalStore::new(database.clone(), test.ledger());
     store.open().unwrap();
     let sources = || {
         let owner = test.owner();
@@ -182,7 +182,7 @@ fn a_source_without_its_entry_does_no_harm() {
 fn a_withdrawal_during_the_writing_leaves_no_text_and_loses_no_entry() {
     let test = TestDb::new();
     let database = test.open();
-    let mut store = JournalStore::new(database.clone());
+    let mut store = JournalStore::new(database.clone(), test.ledger());
     store.open().unwrap();
     let requests: Vec<_> = (0..20).map(|_| Uuid::random().unwrap()).collect();
     let withdraw = |database: &Database, requests: &[Uuid]| {
@@ -222,7 +222,7 @@ fn a_withdrawal_during_the_writing_leaves_no_text_and_loses_no_entry() {
 fn a_reply_leaves_no_name_of_an_agent_or_a_tool_behind() {
     let test = TestDb::new();
     let database = test.open();
-    let mut store = JournalStore::new(database.clone());
+    let mut store = JournalStore::new(database.clone(), test.ledger());
     store.open().unwrap();
     let request = Uuid::random().unwrap();
     let mut step = Step::new(1);
@@ -253,7 +253,7 @@ fn a_blank_receipt_still_proves_nothing_once_its_request_is_withdrawn() {
     for case in RECEIPTS {
         let (test, script) = (TestDb::new(), Script::default());
         let database = test.open();
-        let start = || host(JournalStore::new(database.clone()), &script);
+        let start = || host(JournalStore::new(database.clone(), test.ledger()), &script);
         withdraw_after_receipt(case, &script, start, |request| {
             database.withdraw_request(request).unwrap()
         });
@@ -265,7 +265,7 @@ fn a_blank_receipt_still_proves_nothing_once_its_request_is_withdrawn() {
 fn a_receipt_reads_back_as_it_was_or_as_the_withdrawal_left_it() {
     let test = TestDb::new();
     let database = test.open();
-    let mut store = JournalStore::new(database.clone());
+    let mut store = JournalStore::new(database.clone(), test.ledger());
     store.open().unwrap();
     let (early, late) = (Uuid::random().unwrap(), Uuid::random().unwrap());
     // The last one is a receipt like any other, although it looks withdrawn.

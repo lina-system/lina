@@ -22,7 +22,7 @@ const USAGE: &str = "usage: lina-core up --config FILE | --local-demo | chat --s
 const DEMO_USAGE: &str =
     "usage: lina-core --local-demo [--config FILE | [--listen ADDRESS] [--token-file PATH]]";
 const UP_USAGE: &str =
-    "usage: lina-core up --config FILE. apps/lina-core/README.md lists the settings";
+    "usage: lina-core up --config FILE [--new-ledger]. apps/lina-core/README.md lists the settings";
 const CHAT_USAGE: &str = "usage: lina-core chat --server URL [--token-file PATH]";
 
 #[derive(Default)]
@@ -71,9 +71,11 @@ fn main() -> Result<(), String> {
     match args.first().and_then(|arg| arg.to_str()) {
         Some("--self-check") if args.len() == 1 => self_check().map_err(Into::into),
         Some("up") => match &args[1..] {
-            [flag, path] if flag == "--config" => {
+            [flag, path, rest @ ..]
+                if flag == "--config" && (rest.is_empty() || rest == ["--new-ledger"]) =>
+            {
                 let (config, core) = Config::core(Path::new(path))?;
-                up::core(config, core)
+                up::core(config, core, !rest.is_empty())
             }
             _ => Err(UP_USAGE.into()),
         },

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use lina_api::backend::*;
 use lina_channels::sdk::{ChannelStore, SourceId};
-use lina_psyche_bridge::{Database, JournalStore, MessageStore, Place};
+use lina_psyche_bridge::{Database, JournalStore, MessageStore, Place, SendLedger};
 
 use crate::journal::{asked, key};
 use crate::support::product;
@@ -20,11 +20,13 @@ fn lina_starts_its_own_server_and_finds_its_data_again() {
         programs: PathBuf::from(programs),
         root: folder.path().join("pg"),
     };
+    let data = folder.path().join("data");
+    let ledger = SendLedger::new(folder.path().join("ledger"), data);
     let request = Uuid::random().unwrap();
     for start in 0..2 {
         let database = Database::open(&place, &product()).unwrap();
         // Both stores are open in one process.
-        let mut store = JournalStore::new(database.clone());
+        let mut store = JournalStore::new(database.clone(), ledger.clone());
         let messages = MessageStore::open(database).unwrap();
         let source = SourceId::new("discord/1").unwrap();
         assert_eq!(messages.cursor(&source), Ok(None));

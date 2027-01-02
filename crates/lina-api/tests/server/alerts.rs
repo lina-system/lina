@@ -96,7 +96,7 @@ impl AlertLedger for Broken {
         self.through(|store| store.settle(part, attempt, outcome, at, key, entry))
     }
 
-    fn attempts(&mut self, part: AlertPart) -> Result<Option<u32>, Fault> {
+    fn attempts(&mut self, part: AlertPart) -> Result<Option<(u32, AlertState)>, Fault> {
         self.inner.attempts(part)
     }
 }
@@ -114,7 +114,7 @@ fn nothing_that_may_have_arrived_goes_out_again_in_any_history() {
             *store.next.lock().unwrap() = Some([Fails::Before, Fails::After][random.below(2)]);
         };
         let calm = || *store.next.lock().unwrap() = None;
-        run(seed, 200, store.clone(), start, trouble, calm);
+        run(seed, 200, store.clone(), start, trouble, calm, None);
     }
 }
 
@@ -137,7 +137,15 @@ fn late_proof_of_an_attempt_from_before_the_ledger_ends_the_part() {
         let host = Host::start(&store, &Script::default());
         if claimed {
             assert_eq!(claim(&host).unwrap().unwrap().1, 3);
-            assert_eq!(receipt(&host, &key, 3, AlertOutcome::NotReceived), 200);
+            assert_eq!(
+                receipt(
+                    &host,
+                    &key,
+                    3,
+                    AlertOutcome::NotReceived { retry_after_ms: 0 }
+                ),
+                200
+            );
         }
         // That attempt was at the part before it.
         assert_eq!(receipt(&host, &key, 1, AlertOutcome::Received), 200);

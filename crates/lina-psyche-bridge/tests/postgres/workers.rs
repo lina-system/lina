@@ -12,7 +12,7 @@ use std::time::Duration;
 use lina_api::Server;
 use lina_api::backend::*;
 use lina_api::client::Client;
-use lina_psyche_bridge::{Database, JournalStore, Workers, worker};
+use lina_psyche_bridge::{Database, JournalStore, SendLedger, Workers, worker};
 
 use crate::common::{Host, Script, TOKEN, config, eventually};
 use crate::machines::Machines;
@@ -58,11 +58,12 @@ impl Place {
         let mut workers = Workers::on_database(database.clone(), silence).unwrap();
         let address = workers.listen(listen, &self.path("cert")).unwrap();
         let invitation = workers.invite("demo").unwrap();
+        let ledger = SendLedger::new(self.path("ledger"), self.path("data"));
         let server = Server::start(
             "127.0.0.1:0",
             TOKEN.into(),
             config(),
-            Box::new(JournalStore::new(database.clone())),
+            Box::new(JournalStore::new(database.clone(), ledger)),
             Box::new(MemoryChannels::default()),
             Box::new(self.script.clone()),
             Box::new(workers),
