@@ -484,7 +484,7 @@ fn a_withdrawn_request_takes_its_deliveries_with_it() {
     let test = TestDb::new();
     let database: Arc<Database> = test.open();
     let store = BackendStore::open(database.clone()).unwrap();
-    let mut journal = JournalStore::new(database.clone());
+    let mut journal = JournalStore::new(database.clone(), test.ledger());
     journal.open().unwrap();
     let request = Uuid::random().unwrap();
     journal
@@ -513,11 +513,11 @@ fn a_withdrawn_request_takes_its_deliveries_with_it() {
         .unwrap();
 
     database.withdraw_request(request).unwrap();
-    let left = runtime.block_on(store.scan("")).unwrap();
+    let left = runtime.block_on(store.scan("delivery/")).unwrap();
     let left: Vec<_> = left.iter().map(|(key, _)| key.as_str()).collect();
     assert_eq!(left, ["delivery/item/notice", "delivery/open/notice"]);
     // Nothing comes back under it.
     let late = enqueue("late", Some(request));
     assert!(matches!(late, Err(Error::Invalid(_))), "{late:?}");
-    assert_eq!(runtime.block_on(store.scan("")).unwrap().len(), 2);
+    assert_eq!(runtime.block_on(store.scan("delivery/")).unwrap().len(), 2);
 }

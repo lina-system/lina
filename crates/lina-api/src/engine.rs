@@ -590,10 +590,11 @@ impl Engine {
             drop(core);
             return self.start();
         }
-        core.restore_alerts(alerts);
+        core.restore_alerts(alerts)?;
         core = self.recover_turns(core)?;
         core = self.settle_open_sends(core)?;
         core.drop_withdrawn_goals()?;
+        core.say_when_alerts_stopped();
         core.phase = Phase::Ready;
         Ok(())
     }

@@ -31,6 +31,7 @@ mod messages;
 #[allow(dead_code)]
 mod model;
 mod research;
+mod restored;
 mod roles;
 mod runtime;
 mod screen;

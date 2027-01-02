@@ -3,12 +3,14 @@
 
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
+use std::{fs, io};
 
 use lina_api::backend::Uuid;
-use lina_psyche_bridge::{Database, Place};
+use lina_psyche_bridge::{Database, Place, SendLedger};
+use tempfile::TempDir;
 use tokio::runtime::Runtime;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, NoTls, Row};
@@ -62,11 +64,26 @@ impl Sql {
     }
 }
 
+/// For a test that is about no alert, and that need not find the same one after a restart.
+pub fn new_ledger() -> SendLedger {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(Uuid::random().unwrap().to_string());
+    SendLedger::new(folder.join("ledger"), folder.join("data")).replace()
+}
+
 pub struct TestDb {
     /// `user:password@host:port` of the superuser.
     server: String,
     name: String,
     admin: Sql,
+    /// The data folder and the ledger of sends.
+    folder: TempDir,
+    copies: Mutex<Vec<String>>,
+}
+
+/// The database and the data folder at one moment. The ledger of sends is in no backup.
+pub struct Backup {
+    name: String,
+    mark: Option<String>,
 }
 
 impl TestDb {
@@ -82,7 +99,53 @@ impl TestDb {
             server,
             name,
             admin,
+            folder: tempfile::tempdir().unwrap(),
+            copies: Mutex::default(),
         }
+    }
+
+    pub fn ledger(&self) -> SendLedger {
+        SendLedger::new(self.ledger_folder(), self.folder.path().join("data"))
+    }
+
+    pub fn ledger_folder(&self) -> PathBuf {
+        self.folder.path().join("ledger")
+    }
+
+    /// The file with the ID of the ledger in the data folder.
+    pub fn mark(&self) -> PathBuf {
+        self.folder.path().join("data/ledger.id")
+    }
+
+    /// Ends every connection to the database, so drop what has one before.
+    pub fn backup(&self) -> Backup {
+        let name = format!("lina_test_{}", Uuid::random().unwrap().simple());
+        self.copies.lock().unwrap().push(name.clone());
+        self.copy(&self.name, &name);
+        Backup {
+            name,
+            mark: read(&self.mark()),
+        }
+    }
+
+    /// Brings the database and the data folder back together, as the README asks for.
+    pub fn restore(&self, backup: &Backup) {
+        self.admin
+            .run(&format!("DROP DATABASE {} WITH (FORCE)", self.name));
+        self.copy(&backup.name, &self.name);
+        match &backup.mark {
+            Some(mark) => fs::write(self.mark(), mark).unwrap(),
+            None if self.mark().exists() => fs::remove_file(self.mark()).unwrap(),
+            None => {}
+        }
+    }
+
+    fn copy(&self, from: &str, to: &str) {
+        self.admin.run(&format!(
+            "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname = '{from}'"
+        ));
+        self.admin
+            .run(&format!("CREATE DATABASE {to} TEMPLATE {from}"));
     }
 
     pub fn url(&self) -> String {
@@ -132,8 +195,17 @@ impl TestDb {
 
 impl Drop for TestDb {
     fn drop(&mut self) {
-        let sql = format!("DROP DATABASE {} WITH (FORCE)", self.name);
-        let _ = self.admin.try_execute(&sql, &[]);
+        for name in self.copies.lock().unwrap().iter().chain([&self.name]) {
+            let sql = format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)");
+            let _ = self.admin.try_execute(&sql, &[]);
+        }
+    }
+}
+
+fn read(file: &Path) -> Option<String> {
+    match fs::read_to_string(file) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        text => Some(text.unwrap()),
     }
 }
 

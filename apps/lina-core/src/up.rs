@@ -14,7 +14,8 @@ use lina_api::client::Client;
 use lina_api::{Collectors, Server};
 use lina_mail::{Limits, MailAccount};
 use lina_psyche_bridge::{
-    Database, JournalStore, ModelSettings, Place, PsycheRuntime, RuntimeSettings, Workers,
+    Database, JournalStore, ModelSettings, Place, PsycheRuntime, RuntimeSettings, SendLedger,
+    Workers,
 };
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::low_level::pipe;
@@ -39,7 +40,8 @@ pub fn demo(config: Config) -> Result<(), String> {
     outside.attend(config, &server, channels)
 }
 
-pub fn core(config: Config, core: Core) -> Result<(), String> {
+/// With `new_ledger` the owner accepts that what was sent before is not known.
+pub fn core(config: Config, core: Core, new_ledger: bool) -> Result<(), String> {
     if demo::default_token_file().is_ok_and(|file| file == config.token_file) {
         return Err("this token_file is the one of the local demo. Name another one".into());
     }
@@ -74,7 +76,11 @@ pub fn core(config: Config, core: Core) -> Result<(), String> {
         }
         None => None,
     };
-    let journal = JournalStore::new(database);
+    let mut ledger = SendLedger::new(core.ledger.clone(), core.data.clone());
+    if new_ledger {
+        ledger = ledger.replace();
+    }
+    let journal = JournalStore::new(database, ledger.clone());
     let messages = psyche.messages();
     exclude(&messages, &config)?;
     let agent = Agent {
@@ -97,6 +103,12 @@ pub fn core(config: Config, core: Core) -> Result<(), String> {
     .map_err(|error| format!("cannot serve on {}: {error}", config.listen))?;
     wait_until_ready(&server, &token.value, START)?;
     token.publish()?;
+    if let Some(reason) = ledger.stopped() {
+        eprintln!(
+            "lina-core: WARNING: nothing is sent to Telegram, and the rest goes on. {reason} The ledger is the folder {}. Put it back and start again. apps/lina-core/README.md says what to do when it is lost",
+            core.ledger.display()
+        );
+    }
     println!("lina-core is ready on http://{}", server.addr());
     println!(
         "Connect with: lina-core chat --server http://{} --token-file {}",

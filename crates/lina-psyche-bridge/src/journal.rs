@@ -15,6 +15,7 @@ use tokio_postgres::{IsolationLevel, Row, Transaction};
 use crate::backend_store::BackendStore;
 use crate::codec::{self, Unreadable, bigint, place};
 use crate::database::{Database, LEDGER, SourceState, down, failed, request_source};
+use crate::ledger::SendLedger;
 use crate::writer::{Failure, Lock, Stopped, Writer};
 
 /// How long PostgreSQL may take to notice that the last writer is gone.
@@ -34,6 +35,7 @@ pub struct JournalStore {
     /// For the attempts at an alert, which are saved before they are made. `None` before the first
     /// [`open`](StoreBackend::open).
     backend: Option<BackendStore>,
+    pub(crate) ledger: SendLedger,
 }
 
 /// An entry as it goes into the tables.
@@ -66,12 +68,13 @@ struct Body {
 }
 
 impl JournalStore {
-    pub fn new(database: Arc<Database>) -> Self {
+    pub fn new(database: Arc<Database>, ledger: SendLedger) -> Self {
         Self {
             writer: Writer::new(database, Lock::Journal),
             next: None,
             sources: HashMap::new(),
             backend: None,
+            ledger,
         }
     }
 
@@ -174,9 +177,14 @@ impl StoreBackend for JournalStore {
         if self.writer.database.register(LEDGER)? != SourceState::Live {
             return Err(down("the source of the ledger was withdrawn"));
         }
-        if self.backend.is_none() {
-            self.backend = Some(BackendStore::open(self.writer.database.clone())?);
-        }
+        let database = self.writer.database.clone();
+        let mut backend = match self.backend.take() {
+            Some(backend) => backend,
+            None => BackendStore::open(database.clone())?,
+        };
+        let ledger = database.runtime.block_on(self.ledger.open(&backend))?;
+        backend.keep_attempts(ledger);
+        self.backend = Some(backend);
         self.read()
     }
 

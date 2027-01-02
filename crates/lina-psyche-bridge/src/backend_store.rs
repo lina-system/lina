@@ -16,6 +16,7 @@ use lina_contract::backend::{Fault, Uuid};
 use psyche_system::backend::store::{Change, Row, RowError, Store};
 use psyche_system::mnemosyne::products;
 use psyche_system::outlets::BoxFuture;
+use psyche_system::outlets::delivery::Attempts;
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 use tokio_postgres::types::Type;
@@ -38,6 +39,7 @@ pub struct BackendStore {
     client: Mutex<Option<Client>>,
     seat: i32,
     database: Arc<Database>,
+    attempts: Option<Arc<dyn Attempts>>,
 }
 
 impl BackendStore {
@@ -52,7 +54,18 @@ impl BackendStore {
             client: Mutex::new(Some(client.map_err(|error| down(error.to_string()))?)),
             seat,
             database,
+            attempts: None,
         })
+    }
+
+    /// Every attempt at a delivery is in this ledger too, before it is made. A restored backup leaves
+    /// it as it is.
+    pub(crate) fn keep_attempts(&mut self, ledger: Arc<dyn Attempts>) {
+        self.attempts = Some(ledger);
+    }
+
+    pub(crate) fn ledger(&self) -> Option<&Arc<dyn Attempts>> {
+        self.attempts.as_ref()
     }
 
     async fn run(&self, work: Work<'_>) -> Result<Rows, RowError> {
@@ -100,6 +113,10 @@ impl Store for BackendStore {
     fn durable(&self) -> bool {
         true
     }
+
+    fn attempts(&self) -> Option<&dyn Attempts> {
+        self.attempts.as_deref()
+    }
 }
 
 /// The store inside an open transaction of the caller, who commits it.
@@ -111,6 +128,7 @@ pub struct JoinedStore<'a> {
     tx: &'a Transaction<'a>,
     seat: i32,
     source: String,
+    attempts: Option<Arc<dyn Attempts>>,
 }
 
 impl<'a> JoinedStore<'a> {
@@ -144,7 +162,14 @@ impl<'a> JoinedStore<'a> {
             tx,
             seat,
             source: request.map_or_else(|| LEDGER.into(), request_source),
+            attempts: None,
         })
+    }
+
+    /// The same ledger as the [`BackendStore`] has.
+    pub(crate) fn with_attempts(mut self, ledger: Option<Arc<dyn Attempts>>) -> Self {
+        self.attempts = ledger;
+        self
     }
 
     async fn run(&self, work: Work<'_>) -> Result<Rows, RowError> {
@@ -167,6 +192,10 @@ impl Store for JoinedStore<'_> {
 
     fn durable(&self) -> bool {
         false
+    }
+
+    fn attempts(&self) -> Option<&dyn Attempts> {
+        self.attempts.as_deref()
     }
 }
 

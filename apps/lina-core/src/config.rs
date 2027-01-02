@@ -4,7 +4,7 @@
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
 use std::ops::RangeInclusive;
-use std::path::{self, Path, PathBuf};
+use std::path::{self, Component, Path, PathBuf};
 use std::time::Duration;
 
 use lina_api::Collector;
@@ -43,6 +43,8 @@ pub struct Config {
 pub struct Core {
     /// The folder of everything that has to outlive the process.
     pub data: PathBuf,
+    /// The folder of the ledger of sends, which a restored backup must leave as it is.
+    pub ledger: PathBuf,
     /// The folder `agents/product`.
     pub product: PathBuf,
     pub postgres: Postgres,
@@ -123,8 +125,11 @@ impl Config {
         read(file, |top, sections| {
             let real = sections.iter().find(|section| REAL.contains(&section.kind));
             let real = real.map(|section| (section.line, section.kind));
-            let data = top.get("data").map(|setting| (setting.line, "data"));
-            if let Some((line, name)) = data.or(real) {
+            let kept = ["data", "ledger"].into_iter();
+            let kept = kept
+                .filter_map(|name| Some((top.get(name)?.line, name)))
+                .next();
+            if let Some((line, name)) = kept.or(real) {
                 let wrong = format!(
                     "{name} is for `lina-core up`. The local demo has no model and forgets everything"
                 );
@@ -143,6 +148,7 @@ impl Config {
                 "listen",
                 "token_file",
                 "data",
+                "ledger",
                 "product",
                 "quiet_seconds",
                 "quiet_limit_seconds",
@@ -163,20 +169,22 @@ impl Config {
                 )
             })?;
             let usual = lina_api::Config::default();
+            let postgres = match section("postgres") {
+                Some(section) => Postgres::read(section, &data)?,
+                None => Postgres::Local {
+                    programs: None,
+                    folder: data.join("pg"),
+                },
+            };
             let core = Core {
+                ledger: ledger(top, &data, &postgres)?,
                 quiet: top.seconds("quiet_seconds", usual.quiet.as_secs())?,
                 quiet_limit: top.seconds("quiet_limit_seconds", usual.quiet_limit.as_secs())?,
                 product: match top.get("product") {
                     Some(product) => top.folder.join(product.value),
                     None => beside_core("agents/product")?,
                 },
-                postgres: match section("postgres") {
-                    Some(section) => Postgres::read(section, &data)?,
-                    None => Postgres::Local {
-                        programs: None,
-                        folder: data.join("pg"),
-                    },
-                },
+                postgres,
                 model: Model::read(model)?,
                 worker: match section("worker") {
                     Some(section) => {
@@ -254,6 +262,50 @@ fn read<T>(
     let mut sections = parse(file, folder, &text)?;
     let top = sections.remove(0);
     build(&top, sections)
+}
+
+/// Beside the data folder unless the settings say otherwise. Inside of what is restored from a backup it
+/// would forget what was sent since.
+fn ledger(top: &Section, data: &Path, postgres: &Postgres) -> Result<PathBuf, String> {
+    let given = top.get("ledger");
+    let folder = match given {
+        Some(folder) => top.folder.join(folder.value),
+        None => {
+            let data = resolved(data);
+            let mut name = data.file_name().unwrap_or_default().to_owned();
+            name.push("-ledger");
+            data.with_file_name(name)
+        }
+    };
+    let mut restored = vec![data];
+    if let Postgres::Local { folder, .. } = postgres {
+        restored.push(folder);
+    }
+    let place = resolved(&folder);
+    if restored
+        .iter()
+        .any(|folder| place.starts_with(resolved(folder)))
+    {
+        let line = given
+            .or(top.get("data"))
+            .map_or(top.line, |setting| setting.line);
+        let wrong = "ledger lies in the folder of the data or of the database. A backup that brings them back must not bring it back";
+        return Err(top.error(line, wrong));
+    }
+    Ok(folder)
+}
+
+/// Without links and `..`, also when the end of the path does not exist yet.
+fn resolved(path: &Path) -> PathBuf {
+    let mut whole = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => drop(whole.pop()),
+            part => whole.push(part),
+        }
+        whole = whole.canonicalize().unwrap_or(whole);
+    }
+    whole
 }
 
 fn beside_core(name: &str) -> Result<PathBuf, String> {
@@ -623,6 +675,50 @@ impl<'a> Section<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ledger_lies_outside_of_what_a_backup_brings_back() {
+        let home = std::env::temp_dir().join(format!("lina-config-{}", std::process::id()));
+        let home_name = home.file_name().unwrap().to_str().unwrap().to_owned();
+        fs::create_dir_all(home.join("data")).unwrap();
+        std::os::unix::fs::symlink("data", home.join("link")).unwrap();
+        let read = |settings: &str| {
+            let file = home.join("lina.conf");
+            let model = "[model]\nurl = https://api.example\nprotocol = openai-chat\nname = m\nkey_env = K\n";
+            let (settings, postgres) = settings.split_once('|').unwrap_or((settings, ""));
+            fs::write(&file, format!("{settings}\n{model}{postgres}")).unwrap();
+            Config::core(&file).map(|(_, core)| core.ledger)
+        };
+        let real = home.canonicalize().unwrap();
+        for (settings, place) in [
+            ("data = data", real.join("data-ledger")),
+            ("data = new", real.join("new-ledger")),
+            // The data folder can be the home folder.
+            (
+                "data = .",
+                real.with_file_name(format!("{home_name}-ledger")),
+            ),
+            ("data = data\nledger = sent", home.join("sent")),
+            ("data = data\nledger = data-2", home.join("data-2")),
+        ] {
+            assert_eq!(read(settings), Ok(place), "{settings}");
+        }
+        for settings in [
+            "data = data\nledger = data",
+            "data = data\nledger = data/ledger",
+            "data = data\nledger = new/../data/ledger",
+            "data = data\nledger = link/ledger",
+            "data = .\nledger = ledger",
+            "data = data\nledger = base/ledger|[postgres]\nfolder = base",
+        ] {
+            let wrong = read(settings).unwrap_err();
+            assert!(
+                wrong.starts_with("lina.conf:2: ledger lies in"),
+                "{settings}: {wrong}"
+            );
+        }
+        fs::remove_dir_all(&home).unwrap();
+    }
 
     #[test]
     fn a_model_may_run_in_the_private_network_but_plain_http_never_goes_to_the_internet() {

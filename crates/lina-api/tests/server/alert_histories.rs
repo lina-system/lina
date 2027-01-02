@@ -64,7 +64,7 @@ pub fn claim(host: &Host) -> Result<Option<(String, i64, String)>, u16> {
 pub fn receipt(host: &Host, key: &str, attempt: i64, outcome: AlertOutcome) -> u16 {
     let (outcome, code) = match outcome {
         AlertOutcome::Received => ("received", "null"),
-        AlertOutcome::NotReceived => ("not_received", "429"),
+        AlertOutcome::NotReceived { .. } => ("not_received", "429"),
         AlertOutcome::Refused => ("not_received", "400"),
         AlertOutcome::Unknown => ("outcome_unknown", "null"),
     };
@@ -123,12 +123,23 @@ struct Model {
     old: i64,
     /// A claim had no answer, so the next attempt was made or not.
     lost: bool,
+    /// How many attempts were made when older data came back. The bridge ended with the core then, so
+    /// nobody says any more what became of them.
+    silent: usize,
+    /// One of them may have arrived. It is never sent again, or only if it was lost before it was made.
+    gone: bool,
 }
 
 impl Model {
     fn next(&self) -> i64 {
         let in_ledger = |(part, number): &&(usize, i64)| *part == self.part && *number > self.old;
         self.old + self.made.iter().filter(in_ledger).count() as i64 + 1
+    }
+
+    /// The core goes on with a backup of its data. What was sent since stays sent.
+    fn restored(&mut self) {
+        self.silent = self.made.len();
+        self.gone |= self.now == Now::Out || self.lost;
     }
 
     fn arrives(&mut self) {
@@ -150,15 +161,15 @@ impl Model {
         }
         if self.now == Now::Out && self.made.last() == Some(&(part, attempt)) {
             match outcome {
-                AlertOutcome::NotReceived => self.now = Now::Due,
+                AlertOutcome::NotReceived { retry_after_ms: 0 } => self.now = Now::Due,
                 AlertOutcome::Refused => self.now = Now::Ended,
                 _ => {}
             }
         }
     }
 
-    /// Writes an alert with a random past from before the ledger, or with none.
-    fn write(store: &mut dyn StoreBackend, random: &mut Random) -> Self {
+    /// Writes an alert with a random past from before the ledger if `past`, or with none.
+    fn write(store: &mut dyn StoreBackend, random: &mut Random, past: bool) -> Self {
         let text = random.text();
         let (mut texts, mut units) = (vec![String::new()], 0);
         for c in text.chars() {
@@ -177,9 +188,12 @@ impl Model {
             made: vec![],
             old: 0,
             lost: false,
+            silent: 0,
+            gone: false,
         };
         let mut steps = vec![];
-        for _ in 0..[0, 0, 1, 2, 5][random.below(5)] {
+        let attempts = [0, 0, 1, 2, 5][random.below(5)];
+        for _ in 0..if past { attempts } else { 0 } {
             let (part, last) = (model.part, model.part + 1 == model.texts.len());
             model.old += 1;
             model.made.push((part, model.old));
@@ -189,7 +203,10 @@ impl Model {
                 0 => break,
                 1 => (AlertStep::Refused, AlertOutcome::Refused),
                 2..=4 => (AlertStep::Received, AlertOutcome::Received),
-                _ => (AlertStep::NotReceived, AlertOutcome::NotReceived),
+                _ => (
+                    AlertStep::NotReceived,
+                    AlertOutcome::NotReceived { retry_after_ms: 0 },
+                ),
             };
             steps.push(step);
             model.told(part, model.old, outcome);
@@ -262,6 +279,7 @@ impl<S: Fn(&Script) -> Host> History<S> {
         alert.made.push((alert.part, attempt));
         alert.now = Now::Out;
         alert.lost = false;
+        alert.gone = false;
         self.sent += 1;
     }
 
@@ -283,7 +301,12 @@ impl<S: Fn(&Script) -> Host> History<S> {
     /// The bridge finds out what became of a claim without an answer.
     fn find(&mut self, index: usize) {
         let (part, next) = (self.alerts[index].part, self.alerts[index].next());
-        if self.tell(index, part, next, AlertOutcome::NotReceived) {
+        if self.tell(
+            index,
+            part,
+            next,
+            AlertOutcome::NotReceived { retry_after_ms: 0 },
+        ) {
             self.alerts[index].made.push((part, next));
         }
         self.alerts[index].lost = false;
@@ -294,8 +317,8 @@ impl<S: Fn(&Script) -> Host> History<S> {
             AlertOutcome::Received,
             AlertOutcome::Received,
             AlertOutcome::Received,
-            AlertOutcome::NotReceived,
-            AlertOutcome::NotReceived,
+            AlertOutcome::NotReceived { retry_after_ms: 0 },
+            AlertOutcome::NotReceived { retry_after_ms: 0 },
             AlertOutcome::Unknown,
             AlertOutcome::Unknown,
             AlertOutcome::Refused,
@@ -304,10 +327,13 @@ impl<S: Fn(&Script) -> Host> History<S> {
         let outcome = OUTCOMES[random.below(OUTCOMES.len())];
         let alert = &self.alerts[index];
         let at = format!("seed {}, step {}: {}", self.seed, self.step, alert.id);
+        if alert.gone {
+            return;
+        }
         if alert.lost && random.below(4) == 0 {
             return self.find(index);
         }
-        if alert.made.is_empty() || (!alert.lost && random.below(8) == 0) {
+        if alert.made.len() == alert.silent || (!alert.lost && random.below(8) == 0) {
             let (part, attempt) =
                 [(alert.part, alert.next()), (alert.part + 1, 1)][random.below(2)];
             if !alert.lost {
@@ -321,7 +347,7 @@ impl<S: Fn(&Script) -> Host> History<S> {
         // Mostly the latest attempt, and otherwise one from any time.
         let late = random.below(3) == 0;
         let place = if late {
-            random.below(alert.made.len())
+            alert.silent + random.below(alert.made.len() - alert.silent)
         } else {
             alert.made.len() - 1
         };
@@ -335,7 +361,9 @@ impl<S: Fn(&Script) -> Host> History<S> {
 }
 
 /// Runs one history on `store`, which `start` opens again and again. `trouble` may let one of the next
-/// writes fail, and `calm` takes that back.
+/// writes fail, and `calm` takes that back. `down` can back the data up while no core runs, or bring a
+/// backup back, and says whether it did. Attempts from before the ledger are in no ledger, so there are
+/// none then.
 pub fn run(
     seed: u64,
     steps: usize,
@@ -343,10 +371,11 @@ pub fn run(
     start: impl Fn(&Script) -> Host,
     trouble: impl Fn(&mut Random),
     calm: impl Fn(),
+    down: Option<&dyn Fn(&mut Random) -> bool>,
 ) {
     let mut random = Random(seed);
     store.open().unwrap();
-    let alerts = (0..8).map(|_| Model::write(&mut store, &mut random));
+    let alerts = (0..8).map(|_| Model::write(&mut store, &mut random, down.is_none()));
     let alerts = alerts.collect();
     drop(store);
     let mut history = History {
@@ -361,7 +390,13 @@ pub fn run(
     for step in 0..steps {
         history.step = step;
         match random.below(24) {
-            0 => history.restart(),
+            0 => {
+                history.host = None;
+                if down.is_some_and(|down| down(&mut random)) {
+                    history.alerts.iter_mut().for_each(Model::restored);
+                }
+                history.restart();
+            }
             1..=3 => trouble(&mut random),
             4..=12 => history.claim(),
             _ => history.receipt(&mut random),
@@ -372,19 +407,35 @@ pub fn run(
     history.restart();
     for index in 0..history.alerts.len() {
         history.step += 1;
+        if history.alerts[index].gone {
+            continue;
+        }
         if history.alerts[index].lost {
             history.find(index);
         }
         if history.alerts[index].now == Now::Out {
             let (part, attempt) = *history.alerts[index].made.last().unwrap();
-            assert!(history.tell(index, part, attempt, AlertOutcome::NotReceived));
-            history.alerts[index].told(part, attempt, AlertOutcome::NotReceived);
+            assert!(history.tell(
+                index,
+                part,
+                attempt,
+                AlertOutcome::NotReceived { retry_after_ms: 0 }
+            ));
+            history.alerts[index].told(
+                part,
+                attempt,
+                AlertOutcome::NotReceived { retry_after_ms: 0 },
+            );
         }
     }
-    while history.alerts.iter().any(|alert| alert.now != Now::Ended) {
+    let open = |alert: &Model| alert.now != Now::Ended && !alert.gone;
+    while history.alerts.iter().any(open) {
         history.step += 1;
         history.claim();
-        let out = history.alerts.iter().position(|a| a.now == Now::Out);
+        let out = history
+            .alerts
+            .iter()
+            .position(|a| a.now == Now::Out && !a.gone);
         let index = out.expect("a part was handed out");
         let (part, attempt) = *history.alerts[index].made.last().unwrap();
         assert!(history.tell(index, part, attempt, AlertOutcome::Received));

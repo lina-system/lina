@@ -5,11 +5,15 @@
 //! journal entry that says so. The right to send is taken between the two, on the connection of
 //! [`BackendStore`], because the ledger wants every attempt on disk before it is made.
 //!
+//! Every attempt and its end are in the [`SendLedger`](crate::SendLedger) too, which a restored backup does
+//! not take back. The records are brought up to it at the start and before each attempt. When it cannot be
+//! read or written, nothing is sent, and everything else goes on.
+//!
 //! The message in the ledger is only the ID of the part. The text stays with its request, so the
 //! records name nobody and outlive a withdrawal, and what may have arrived is never sent again.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use lina_contract::backend::*;
 use psyche_system::backend::Error;
@@ -17,9 +21,10 @@ use psyche_system::backend::channel::{Outbound, Place};
 use psyche_system::backend::delivery::{Deliveries, Delivery, Found, Receipt, Sent, State};
 use psyche_system::backend::store::{Change, Row, RowError, Store};
 use psyche_system::outlets::BoxFuture;
+use psyche_system::outlets::delivery::{Attempts, Stage, Standing};
 use psyche_system::types::At;
 
-use crate::backend_store::JoinedStore;
+use crate::backend_store::{BackendStore, JoinedStore};
 use crate::database::down;
 use crate::journal::JournalStore;
 
@@ -56,19 +61,23 @@ fn state_of(delivery: &Delivery) -> AlertState {
 
 fn fault(error: Error) -> Fault {
     match error {
-        Error::Unsure(_) | Error::Conflict => Fault::new(FaultKind::Transient, error.to_string()),
+        // Without the ledger of attempts nothing was sent. The conversation does not need it.
+        Error::Unsure(_) | Error::Conflict | Error::Ledger(_) => {
+            Fault::new(FaultKind::Transient, error.to_string())
+        }
         error => down(format!("the delivery ledger: {error}")),
     }
 }
 
 /// Records what became of an attempt. `None` when there was no such attempt.
 async fn settle(
-    ledger: Deliveries<'_>,
+    store: &dyn Store,
     id: &str,
     attempt: u32,
     outcome: AlertOutcome,
     at: At,
 ) -> Result<Option<Delivery>, Error> {
+    let ledger = Deliveries::new(store);
     let old = ledger.get(id).await?;
     let Some(old) = old.filter(|old| (1..=old.attempts).contains(&attempt)) else {
         return Ok(None);
@@ -85,20 +94,84 @@ async fn settle(
             message: format!("{id}#{attempt}"),
             at_ms: at.0,
         }),
-        AlertOutcome::NotReceived if unknown => {
-            return ledger
-                .resolve(id, attempt, Found::Absent, at)
+        AlertOutcome::NotReceived { .. } | AlertOutcome::Refused if unknown => {
+            let retry_ms = match outcome {
+                AlertOutcome::NotReceived { retry_after_ms } => {
+                    Some(at.0.saturating_add(retry_after_ms))
+                }
+                _ => None,
+            };
+            return settle_unknown(store, id, attempt, retry_ms, at)
                 .await
                 .map(Some);
         }
-        AlertOutcome::Refused if unknown => return ledger.give_up(id, at).await.map(Some),
-        AlertOutcome::NotReceived => refused(Some(0)),
+        AlertOutcome::NotReceived { retry_after_ms } => refused(Some(retry_after_ms)),
         AlertOutcome::Refused => refused(None),
         AlertOutcome::Unknown => Sent::Unknown {
             reason: "the bridge does not know whether it arrived".into(),
         },
     };
-    ledger.settle(id, attempt, sent, at).await.map(Some)
+    match ledger.settle(id, attempt, sent, at).await {
+        // The record has the result all the same. The ledger of attempts still says that it may have
+        // arrived, so a restored backup does not send it again.
+        Err(Error::Ledger(_)) => ledger.get(id).await,
+        done => done.map(Some),
+    }
+}
+
+/// The bridge says after a restart that an attempt did not arrive. Psyche's own calls for that keep
+/// neither the time of the next attempt nor that there is none. So the ledger of attempts gets the end
+/// first, and the record takes it from there.
+async fn settle_unknown(
+    store: &dyn Store,
+    id: &str,
+    attempt: u32,
+    retry_ms: Option<u64>,
+    at: At,
+) -> Result<Delivery, Error> {
+    let ledger = Deliveries::new(store);
+    if let Some(log) = store.attempts() {
+        let logged = log.record(id, attempt, Stage::Failed { retry_ms }).await;
+        if logged.is_ok() {
+            match ledger.caught_up(id, at).await {
+                Err(Error::Ledger(_)) => {}
+                done => return done,
+            }
+        }
+    }
+    let done = match retry_ms {
+        Some(_) => ledger.resolve(id, attempt, Found::Absent, at).await,
+        None => ledger.give_up(id, at).await,
+    };
+    match done {
+        // As above, the record has it.
+        Err(Error::Ledger(_)) => ledger.get(id).await?.ok_or(Error::NoSuch),
+        done => done,
+    }
+}
+
+/// Puts the attempt of a claim whose answer was lost into the ledger of attempts, before it is handed
+/// out. The claim ended between its record and this.
+async fn begin(store: &dyn Store, id: &str, attempt: u32) -> Result<(), Error> {
+    let Some(log) = store.attempts() else {
+        return Ok(());
+    };
+    let begun = async {
+        match log.standing(id).await? {
+            Some(Standing {
+                attempt: last,
+                stage: Stage::Dispatching,
+            }) if last == attempt => return Ok(()),
+            // The record was free to go, so somebody knew that the one before it did not arrive.
+            Some(Standing {
+                attempt: last,
+                stage: Stage::Dispatching | Stage::Uncertain,
+            }) if last < attempt => log.record(id, attempt, Stage::Planned).await?,
+            _ => {}
+        }
+        log.begin(id, attempt).await
+    };
+    begun.await.map_err(|error| Error::Ledger(error.0))
 }
 
 /// The end is in the journal with this transaction, so nobody has to be told of it.
@@ -116,13 +189,18 @@ async fn noted(ledger: Deliveries<'_>, id: &str) -> Result<(), Error> {
 struct Draft {
     saved: BTreeMap<String, Row>,
     rows: Mutex<BTreeMap<String, Row>>,
+    attempts: Option<Arc<dyn Attempts>>,
 }
 
 impl Draft {
-    async fn of(store: &dyn Store) -> Result<Self, RowError> {
+    async fn of(store: &BackendStore) -> Result<Self, RowError> {
         let saved: BTreeMap<_, _> = store.scan("").await?.into_iter().collect();
         let rows = Mutex::new(saved.clone());
-        Ok(Self { saved, rows })
+        Ok(Self {
+            saved,
+            rows,
+            attempts: store.ledger().cloned(),
+        })
     }
 
     fn rows(&self) -> MutexGuard<'_, BTreeMap<String, Row>> {
@@ -178,23 +256,39 @@ impl Store for Draft {
     fn durable(&self) -> bool {
         false
     }
+
+    fn attempts(&self) -> Option<&dyn Attempts> {
+        self.attempts.as_deref()
+    }
 }
 
 impl AlertLedger for JournalStore {
     fn recover(&mut self, at: u64) -> Result<Vec<(AlertPart, AlertState)>, Fault> {
         let (database, store) = self.backend()?;
-        let open = database.runtime.block_on(async {
+        let known = database.runtime.block_on(async {
             let draft = Draft::of(store).await?;
             let ledger = Deliveries::new(&draft);
             ledger.recover(At(at)).await?;
+            for delivery in ledger.open().await? {
+                match ledger.caught_up(&delivery.id, At(at)).await {
+                    Ok(_) => {}
+                    // No claim succeeds without it either.
+                    Err(Error::Ledger(_)) => break,
+                    Err(error) => return Err(error),
+                }
+            }
             ledger.forget(At(at.saturating_sub(KEPT))).await?;
-            let open = ledger.open().await?;
+            let mut known = ledger.open().await?;
+            // These ends are not in the journal.
+            for notice in ledger.notices().await? {
+                known.extend(ledger.get(&notice.delivery).await?);
+            }
             store.commit(draft.changes()).await?;
-            Ok(open)
+            Ok(known)
         });
-        let open = open.map_err(fault)?;
+        let known = known.map_err(fault)?;
         let part = |delivery: &Delivery| Some((part_of(&delivery.id)?, state_of(delivery)));
-        Ok(open.iter().filter_map(part).collect())
+        Ok(known.iter().filter_map(part).collect())
     }
 
     fn enqueue(
@@ -231,8 +325,11 @@ impl AlertLedger for JournalStore {
             let ledger = Deliveries::new(store);
             let mut claimed = ledger.claim(&id, At(at)).await;
             if let Err(Error::NotYet(due)) = claimed {
-                // No retry is ever put off here, so the clock was set back since.
-                claimed = ledger.claim(&id, At(due)).await;
+                let found = ledger.get(&id).await.map_err(fault)?;
+                // The time was set by a clock that was set back since, so it says nothing.
+                if found.is_some_and(|found| found.changed_ms > at) {
+                    claimed = ledger.claim(&id, At(due)).await;
+                }
             }
             match claimed {
                 Ok(attempt) => return Ok(Some(attempt.number)),
@@ -244,7 +341,10 @@ impl AlertLedger for JournalStore {
             }
             let found = ledger.get(&id).await.map_err(fault)?;
             match found.ok_or(Error::NoSuch).map_err(fault)? {
-                found if found.state == State::Dispatching => Ok(Some(found.attempts)),
+                found if found.state == State::Dispatching => {
+                    let begun = begin(store, &id, found.attempts).await;
+                    begun.map_err(fault).map(|()| Some(found.attempts))
+                }
                 found if state_of(&found) == AlertState::Due => Err(Fault::new(
                     FaultKind::Transient,
                     "the attempt was not saved; try it again",
@@ -271,7 +371,10 @@ impl AlertLedger for JournalStore {
         entry: &Entry,
     ) -> Result<Option<AlertState>, Fault> {
         let id = id_of(part);
-        if matches!(outcome, AlertOutcome::NotReceived | AlertOutcome::Unknown) {
+        if matches!(
+            outcome,
+            AlertOutcome::NotReceived { .. } | AlertOutcome::Unknown
+        ) {
             // Nothing of it belongs in the journal, so it goes the way of a claim. There a lost
             // answer costs only a new connection, and not the one that holds the journal's lock.
             if !self.still_writes() {
@@ -281,11 +384,10 @@ impl AlertLedger for JournalStore {
             }
             let (database, store) = self.backend()?;
             let state = database.runtime.block_on(async {
-                let ledger = Deliveries::new(store);
-                let mut done = settle(ledger, &id, attempt, outcome, At(at)).await;
+                let mut done = settle(store, &id, attempt, outcome, At(at)).await;
                 if matches!(done, Err(Error::Unsure(_))) {
                     // Doing it twice is the same as doing it once.
-                    done = settle(ledger, &id, attempt, outcome, At(at)).await;
+                    done = settle(store, &id, attempt, outcome, At(at)).await;
                 }
                 done
             });
@@ -295,10 +397,12 @@ impl AlertLedger for JournalStore {
             }
         }
         let mut state = None;
+        let attempts = self.backend()?.1.ledger().cloned();
         let done = self.append_with(key, part.alert, entry, async |database, tx| {
             let store = JoinedStore::join(database, tx, None).await?;
+            let store = store.with_attempts(attempts.clone());
             let ledger = Deliveries::new(&store);
-            let settled = settle(ledger, &id, attempt, outcome, At(at)).await;
+            let settled = settle(&store, &id, attempt, outcome, At(at)).await;
             state = settled.map_err(fault)?.as_ref().map(state_of);
             let ended = state.is_some_and(AlertState::ended);
             if ended {
@@ -312,11 +416,16 @@ impl AlertLedger for JournalStore {
         }
     }
 
-    fn attempts(&mut self, part: AlertPart) -> Result<Option<u32>, Fault> {
+    fn attempts(&mut self, part: AlertPart) -> Result<Option<(u32, AlertState)>, Fault> {
         let id = id_of(part);
         let (database, store) = self.backend()?;
         let found = database.runtime.block_on(Deliveries::new(store).get(&id));
-        Ok(found.map_err(fault)?.map(|delivery| delivery.attempts))
+        let found = found.map_err(fault)?;
+        Ok(found.map(|delivery| (delivery.attempts, state_of(&delivery))))
+    }
+
+    fn stopped(&self) -> Option<String> {
+        self.ledger.stopped()
     }
 }
 

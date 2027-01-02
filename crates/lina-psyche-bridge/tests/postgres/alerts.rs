@@ -15,13 +15,14 @@ use crate::common::{Host, Script, eventually};
 use crate::journal::{host, key};
 use crate::support::{Cut, TestDb};
 
-const RECORDS: &str = "product_lina_permissions.backend_records";
-const JOURNAL: &str = "product_lina_talk.journal";
+/// The records of the deliveries. The ID of the ledger of sends is another one.
+const RECORDS: &str = "(SELECT * FROM product_lina_permissions.backend_records WHERE key LIKE 'delivery/%') AS records";
+pub const JOURNAL: &str = "product_lina_talk.journal";
 /// Only in the statement that changes records, not in one that reads them.
-const CHANGE: &str = "WITH change AS MATERIALIZED";
+pub const CHANGE: &str = "WITH change AS MATERIALIZED";
 
 /// The owner writes to the bot, and the agent has answered.
-fn writes(host: &Host, id: u32, text: &str) {
+pub fn writes(host: &Host, id: u32, text: &str) {
     let before = host.answers().len();
     let body = format!(
         r#"{{"key":"telegram:{BOT}:message:{id}","kind":"message","text":"{text}","forwarded":false,"message":{{"text":"{text}"}}}}"#
@@ -37,7 +38,7 @@ fn claim(host: &Host) -> Option<(String, i64, String)> {
 #[test]
 fn an_alert_goes_out_once_across_restarts_and_repeated_receipts() {
     let (test, script) = (TestDb::new(), Script::default());
-    let first = host(JournalStore::new(test.open()), &script);
+    let first = host(JournalStore::new(test.open(), test.ledger()), &script);
     writes(&first, 1, "salary");
     let (id, attempt, text) = claim(&first).unwrap();
     assert_eq!((attempt, text.as_str()), (1, "re: salary"));
@@ -45,18 +46,34 @@ fn an_alert_goes_out_once_across_restarts_and_repeated_receipts() {
     drop(first);
 
     // The bridge outlived the core and only now says what became of it.
-    let second = host(JournalStore::new(test.open()), &script);
+    let second = host(JournalStore::new(test.open(), test.ledger()), &script);
     assert_eq!(claim(&second), None, "a restart does not repeat it");
     assert_eq!(receipt(&second, &id, 2, AlertOutcome::Received), 404);
-    assert_eq!(receipt(&second, &id, 1, AlertOutcome::NotReceived), 200);
+    assert_eq!(
+        receipt(
+            &second,
+            &id,
+            1,
+            AlertOutcome::NotReceived { retry_after_ms: 0 }
+        ),
+        200
+    );
     let (again, attempt, _) = claim(&second).unwrap();
     assert_eq!((&again, attempt), (&id, 2));
-    assert_eq!(receipt(&second, &id, 1, AlertOutcome::NotReceived), 200);
+    assert_eq!(
+        receipt(
+            &second,
+            &id,
+            1,
+            AlertOutcome::NotReceived { retry_after_ms: 0 }
+        ),
+        200
+    );
     assert_eq!(claim(&second), None, "a late receipt is not about this one");
     assert_eq!(receipt(&second, &id, 2, AlertOutcome::Unknown), 200);
     drop(second);
 
-    let third = host(JournalStore::new(test.open()), &script);
+    let third = host(JournalStore::new(test.open(), test.ledger()), &script);
     assert_eq!(claim(&third), None);
     let owner = test.owner();
     let mut written = None;
@@ -65,7 +82,15 @@ fn an_alert_goes_out_once_across_restarts_and_repeated_receipts() {
         let now = (owner.count(JOURNAL), owner.count(RECORDS));
         assert_eq!(*written.get_or_insert(now), now);
     }
-    assert_eq!(receipt(&third, &id, 2, AlertOutcome::NotReceived), 200);
+    assert_eq!(
+        receipt(
+            &third,
+            &id,
+            2,
+            AlertOutcome::NotReceived { retry_after_ms: 0 }
+        ),
+        200
+    );
     assert_eq!(receipt(&third, &id, 3, AlertOutcome::Received), 404);
     assert_eq!(claim(&third), None);
     // One delivery that has ended, which nobody still has to be told of.
@@ -79,7 +104,7 @@ fn an_alert_goes_out_once_across_restarts_and_repeated_receipts() {
 #[test]
 fn each_part_is_a_delivery_that_holds_no_text() {
     let (test, script) = (TestDb::new(), Script::default());
-    let first = host(JournalStore::new(test.open()), &script);
+    let first = host(JournalStore::new(test.open(), test.ledger()), &script);
     let long = "salary".repeat(1000);
     writes(&first, 1, &format!("says {long}"));
     let (start, attempt, one) = claim(&first).unwrap();
@@ -93,11 +118,16 @@ fn each_part_is_a_delivery_that_holds_no_text() {
     assert_eq!(one + &two, long);
     // The end is tried again without the start.
     assert_eq!(
-        receipt(&first, &end, attempt, AlertOutcome::NotReceived),
+        receipt(
+            &first,
+            &end,
+            attempt,
+            AlertOutcome::NotReceived { retry_after_ms: 0 }
+        ),
         200
     );
     drop(first);
-    let second = host(JournalStore::new(test.open()), &script);
+    let second = host(JournalStore::new(test.open(), test.ledger()), &script);
     let (again, attempt, text) = claim(&second).unwrap();
     assert_eq!((&again, text), (&end, two));
 
@@ -117,7 +147,7 @@ fn each_part_is_a_delivery_that_holds_no_text() {
 #[test]
 fn an_old_journal_replays_and_nothing_that_may_have_arrived_is_sent_again() {
     let (test, script) = (TestDb::new(), Script::default());
-    let mut store = JournalStore::new(test.open());
+    let mut store = JournalStore::new(test.open(), test.ledger());
     store.open().unwrap();
     let mut old = |text: &str, steps: &[AlertStep]| write_reply(&mut store, text, steps);
     let attempted = |last| AlertStep::Attempted { last };
@@ -130,7 +160,7 @@ fn an_old_journal_replays_and_nothing_that_may_have_arrived_is_sent_again() {
     let due = old("due", &again[..2]);
     drop(store);
 
-    let first = host(JournalStore::new(test.open()), &script);
+    let first = host(JournalStore::new(test.open(), test.ledger()), &script);
     // Only what certainly did not go out is due, and only that is in the ledger.
     let (id, attempt, text) = claim(&first).unwrap();
     assert_eq!((id, attempt), (format!("{half}:1"), 2));
@@ -145,25 +175,57 @@ fn an_old_journal_replays_and_nothing_that_may_have_arrived_is_sent_again() {
     }
     // A receipt of the old attempt at `due` is not one of the attempt that is under way.
     let due = format!("{due}:0");
-    assert_eq!(receipt(&first, &due, 1, AlertOutcome::NotReceived), 200);
+    assert_eq!(
+        receipt(
+            &first,
+            &due,
+            1,
+            AlertOutcome::NotReceived { retry_after_ms: 0 }
+        ),
+        200
+    );
     assert_eq!(claim(&first), None);
     drop(first);
 
-    let second = host(JournalStore::new(test.open()), &script);
+    let second = host(JournalStore::new(test.open(), test.ledger()), &script);
     assert_eq!(claim(&second), None);
     let id = format!("{unknown}:0");
     assert_eq!(receipt(&second, &id, 3, AlertOutcome::Received), 404);
-    assert_eq!(receipt(&second, &id, 1, AlertOutcome::NotReceived), 200);
+    assert_eq!(
+        receipt(
+            &second,
+            &id,
+            1,
+            AlertOutcome::NotReceived { retry_after_ms: 0 }
+        ),
+        200
+    );
     assert_eq!(claim(&second), None);
     // The bridge can still say that the old one did not arrive. From here on the ledger has it.
-    assert_eq!(receipt(&second, &id, 2, AlertOutcome::NotReceived), 200);
+    assert_eq!(
+        receipt(
+            &second,
+            &id,
+            2,
+            AlertOutcome::NotReceived { retry_after_ms: 0 }
+        ),
+        200
+    );
     let (again, attempt, _) = claim(&second).unwrap();
     assert_eq!((&again, attempt), (&id, 3));
-    assert_eq!(receipt(&second, &id, 2, AlertOutcome::NotReceived), 200);
+    assert_eq!(
+        receipt(
+            &second,
+            &id,
+            2,
+            AlertOutcome::NotReceived { retry_after_ms: 0 }
+        ),
+        200
+    );
     assert_eq!(claim(&second), None);
     assert_eq!(receipt(&second, &id, 3, AlertOutcome::Received), 200);
     drop(second);
-    let third = host(JournalStore::new(test.open()), &script);
+    let third = host(JournalStore::new(test.open(), test.ledger()), &script);
     assert_eq!(claim(&third), None);
 }
 
@@ -188,7 +250,7 @@ fn received() -> Entry {
 fn a_delivery_and_its_journal_entry_are_saved_together_or_not_at_all() {
     let test = TestDb::new();
     let (database, cutter) = test.open_through_cutter();
-    let mut store = JournalStore::new(database);
+    let mut store = JournalStore::new(database, test.ledger());
     let owner = test.owner();
     let part = part();
     let counts = || (owner.count(JOURNAL), owner.count(RECORDS));
@@ -216,7 +278,8 @@ fn a_delivery_and_its_journal_entry_are_saved_together_or_not_at_all() {
     assert_eq!(lost.unwrap_err().kind, FaultKind::Transient);
     assert_eq!(counts(), (1, 2));
     store.open().unwrap();
-    assert_eq!(store.recover(4), Ok(vec![(part, AlertState::Out)]));
+    // The ledger of sends had the proof before the connection ended.
+    assert_eq!(store.recover(4), Ok(vec![(part, AlertState::Received)]));
     let done = settle(&mut store, Cut::AfterCommit);
     assert_eq!(done, Ok(Some(AlertState::Received)));
     assert_eq!(counts(), (2, 1));
@@ -226,7 +289,7 @@ fn a_delivery_and_its_journal_entry_are_saved_together_or_not_at_all() {
 fn a_claim_without_an_answer_is_handed_out_once() {
     let test = TestDb::new();
     let (database, cutter) = test.open_through_cutter();
-    let mut store = JournalStore::new(database);
+    let mut store = JournalStore::new(database, test.ledger());
     store.open().unwrap();
     for cut in [Cut::BeforeCommit, Cut::AfterCommit] {
         let part = part();
@@ -241,7 +304,7 @@ fn a_claim_without_an_answer_is_handed_out_once() {
             result = store.claim(part, 3);
         }
         assert_eq!(result, Ok(Some(1)));
-        assert_eq!(store.attempts(part), Ok(Some(1)));
+        assert_eq!(store.attempts(part), Ok(Some((1, AlertState::Out))));
     }
 }
 
@@ -250,11 +313,14 @@ fn a_claim_without_an_answer_is_handed_out_once() {
 fn a_receipt_that_ends_nothing_survives_a_lost_answer() {
     let test = TestDb::new();
     let (database, cutter) = test.open_through_cutter();
-    let mut store = JournalStore::new(database);
+    let mut store = JournalStore::new(database, test.ledger());
     store.open().unwrap();
     for (outcome, state) in [
         (AlertOutcome::Unknown, AlertState::Out),
-        (AlertOutcome::NotReceived, AlertState::Due),
+        (
+            AlertOutcome::NotReceived { retry_after_ms: 0 },
+            AlertState::Due,
+        ),
     ] {
         for cut in [Cut::BeforeCommit, Cut::AfterCommit] {
             let part = part();
@@ -280,13 +346,14 @@ fn nothing_that_may_have_arrived_goes_out_again_in_any_history() {
     let history = |seed| {
         let test = TestDb::new();
         let (database, cutter) = test.open_through_cutter();
-        let start = |script: &Script| host(JournalStore::new(database.clone()), script);
+        let start =
+            |script: &Script| host(JournalStore::new(database.clone(), test.ledger()), script);
         let trouble = |random: &mut Random| {
             let cut = [Cut::BeforeCommit, Cut::AfterCommit][random.below(2)];
             cutter.arm([JOURNAL, CHANGE][random.below(2)], cut);
         };
-        let store = JournalStore::new(database.clone());
-        run(seed, 120, store, start, trouble, || cutter.disarm());
+        let store = JournalStore::new(database.clone(), test.ledger());
+        run(seed, 120, store, start, trouble, || cutter.disarm(), None);
     };
     // Mostly they wait for a connection, so they wait together.
     std::thread::scope(|scope| {
@@ -301,7 +368,7 @@ fn nothing_that_may_have_arrived_goes_out_again_in_any_history() {
 fn a_recovery_leaves_what_the_ledger_leaves_step_by_step() {
     const DAY: u64 = 24 * 60 * 60 * 1000;
     let test = TestDb::new();
-    let mut store = JournalStore::new(test.open());
+    let mut store = JournalStore::new(test.open(), test.ledger());
     store.open().unwrap();
     let mut random = Random(1);
     for _ in 0..60 {
@@ -315,7 +382,7 @@ fn a_recovery_leaves_what_the_ledger_leaves_step_by_step() {
         assert_eq!(store.claim(part, at), Ok(Some(1)));
         let outcome = match random.below(6) {
             0 => continue,
-            1 => AlertOutcome::NotReceived,
+            1 => AlertOutcome::NotReceived { retry_after_ms: 0 },
             2 => AlertOutcome::Unknown,
             3 => AlertOutcome::Refused,
             _ => AlertOutcome::Received,
@@ -369,14 +436,14 @@ fn a_recovery_leaves_what_the_ledger_leaves_step_by_step() {
 #[test]
 fn a_core_that_was_replaced_hands_out_nothing() {
     let test = TestDb::new();
-    let mut first = JournalStore::new(test.open());
+    let mut first = JournalStore::new(test.open(), test.ledger());
     first.open().unwrap();
     let part = part();
     first
         .enqueue(part, BOT, 1, key(part.alert, 0), &queued())
         .unwrap();
     test.end_writers();
-    let mut second = JournalStore::new(test.open());
+    let mut second = JournalStore::new(test.open(), test.ledger());
     second.open().unwrap();
     assert_eq!(second.recover(2), Ok(vec![(part, AlertState::Due)]));
     // The first still has its connection for attempts, and does not know of the second.
@@ -386,7 +453,7 @@ fn a_core_that_was_replaced_hands_out_nothing() {
     let stale = first.settle(
         part,
         1,
-        AlertOutcome::NotReceived,
+        AlertOutcome::NotReceived { retry_after_ms: 0 },
         5,
         key(part.alert, 1),
         &received(),
@@ -398,14 +465,17 @@ fn a_core_that_was_replaced_hands_out_nothing() {
 /// calls, with restarts in between.
 #[test]
 fn both_ledgers_answer_alike() {
-    const OUTCOMES: [AlertOutcome; 4] = [
+    const OUTCOMES: [AlertOutcome; 5] = [
         AlertOutcome::Received,
-        AlertOutcome::NotReceived,
+        AlertOutcome::NotReceived { retry_after_ms: 0 },
         AlertOutcome::Refused,
         AlertOutcome::Unknown,
+        AlertOutcome::NotReceived {
+            retry_after_ms: 300,
+        },
     ];
     let test = TestDb::new();
-    let mut real = JournalStore::new(test.open());
+    let mut real = JournalStore::new(test.open(), test.ledger());
     let mut memory = MemoryStore::default();
     real.open().unwrap();
     memory.open().unwrap();
@@ -452,12 +522,12 @@ fn both_ledgers_answer_alike() {
                 }
             }
             _ => {
-                let made = memory.attempts(part).unwrap().unwrap();
-                assert_eq!(real.attempts(part), Ok(Some(made)));
+                let (made, state) = memory.attempts(part).unwrap().unwrap();
+                assert_eq!(real.attempts(part), Ok(Some((made, state))));
                 // Mostly the latest one, sometimes an earlier one or none that was made.
                 let attempt = (made + 1).saturating_sub([1, 1, 1, 2, 0][random(5)]);
                 // Mostly not an end, or there would soon be nothing left.
-                let outcome = OUTCOMES[[1, 1, 1, 1, 3, 3, 0, 2][random(8)]];
+                let outcome = OUTCOMES[[1, 1, 4, 4, 3, 3, 0, 2][random(8)]];
                 let key = key(part.alert, entries[index]);
                 let entry = received();
                 let wanted = memory.settle(part, attempt, outcome, at, key, &entry);

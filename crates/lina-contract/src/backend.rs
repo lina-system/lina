@@ -457,7 +457,10 @@ pub struct AlertPart {
 pub enum AlertOutcome {
     Received,
     /// It certainly did not arrive and can be tried again.
-    NotReceived,
+    NotReceived {
+        /// How long Telegram asked to wait before that. 0 when it did not.
+        retry_after_ms: u64,
+    },
     /// It did not arrive, and Telegram will never take it.
     Refused,
     Unknown,
@@ -484,7 +487,8 @@ impl AlertState {
 /// the text. Faults mean the same as those of [`StoreBackend`], whose writer it shares.
 pub trait AlertLedger {
     /// Call once after [`StoreBackend::open`] and before any claim. What was handed out before may
-    /// have arrived. Returns every part that has not ended.
+    /// have arrived. Returns every part that has not ended, and those whose end the journal lacks.
+    /// Hand each of these to [`settle`](Self::settle) once more, which writes the entry.
     fn recover(&mut self, at: u64) -> Result<Vec<(AlertPart, AlertState)>, Fault>;
 
     /// Records a part that is due to `bot`, together with its journal entry or not at all.
@@ -498,8 +502,8 @@ pub trait AlertLedger {
     ) -> Result<(), Fault>;
 
     /// Takes the right to send a part once and returns the number of the attempt, which is saved
-    /// by then. `None` when it may not be sent now. Only for a part of which the caller was given
-    /// no attempt that is still open.
+    /// by then. `None` when it may not be sent now, and [`attempts`](Self::attempts) says why. Only
+    /// for a part of which the caller was given no attempt that is still open.
     fn claim(&mut self, part: AlertPart, at: u64) -> Result<Option<u32>, Fault>;
 
     /// Records what became of an attempt and returns the state after it. When the part has ended,
@@ -515,8 +519,14 @@ pub trait AlertLedger {
         entry: &Entry,
     ) -> Result<Option<AlertState>, Fault>;
 
-    /// How many attempts were made at a part. An ended part may be forgotten after a while.
-    fn attempts(&mut self, part: AlertPart) -> Result<Option<u32>, Fault>;
+    /// How many attempts were made at a part, and its state. An ended part may be forgotten after a
+    /// while.
+    fn attempts(&mut self, part: AlertPart) -> Result<Option<(u32, AlertState)>, Fault>;
+
+    /// Why nothing may be sent until the owner has done something about it. Everything else goes on.
+    fn stopped(&self) -> Option<String> {
+        None
+    }
 }
 
 /// The key of an entry was taken, although the journal has only one writer.

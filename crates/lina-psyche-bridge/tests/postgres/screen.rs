@@ -16,7 +16,7 @@ use crate::support::TestDb;
 #[test]
 fn settings_and_their_history_survive_a_restart() {
     let (test, script) = (TestDb::new(), Script::default());
-    let first = host(JournalStore::new(test.open()), &script);
+    let first = host(JournalStore::new(test.open(), test.ledger()), &script);
     for change in [
         r#"{"day_start_hours": {"준\u0000": 5}, "channels": {"kakao": true}}"#,
         r#"{"channels": {"kakao": null}, "spending": {"day": 0, "month": 7, "margin_percent": 50}}"#,
@@ -27,10 +27,10 @@ fn settings_and_their_history_survive_a_restart() {
     let shown = everything(&first);
     drop(first);
     for _ in 0..2 {
-        let again = host(JournalStore::new(test.open()), &script);
+        let again = host(JournalStore::new(test.open(), test.ledger()), &script);
         assert_eq!(everything(&again), shown);
     }
-    let again = host(JournalStore::new(test.open()), &script);
+    let again = host(JournalStore::new(test.open(), test.ledger()), &script);
     assert_eq!(roll_back(&again).status, 200);
 }
 
@@ -41,7 +41,11 @@ fn a_notice_that_was_read_stays_read_after_a_restart() {
         lookup_limit: Duration::ZERO,
         ..config()
     };
-    let first = Host::open(JournalStore::new(test.open()), &script, at_once);
+    let first = Host::open(
+        JournalStore::new(test.open(), test.ledger()),
+        &script,
+        at_once,
+    );
     eventually(|| first.get("/health/ready").status == 200);
     // Nobody can tell whether the approved message went out, which the core reports.
     script.with(|state| {
@@ -61,7 +65,7 @@ fn a_notice_that_was_read_stays_read_after_a_restart() {
     assert_ne!(shown, before);
     drop(first);
     for _ in 0..2 {
-        let again = host(JournalStore::new(test.open()), &script);
+        let again = host(JournalStore::new(test.open(), test.ledger()), &script);
         assert_eq!(again.get("/api/lina/notices").body, shown);
     }
 }
@@ -69,7 +73,7 @@ fn a_notice_that_was_read_stays_read_after_a_restart() {
 #[test]
 fn a_correction_and_both_versions_of_its_report_survive_a_restart() {
     let (test, script) = (TestDb::new(), Script::default());
-    let first = host(JournalStore::new(test.open()), &script);
+    let first = host(JournalStore::new(test.open(), test.ledger()), &script);
     script.with(|state| {
         state.proofs = [Ok(Evidence::Missing), Ok(Evidence::Missing)].into();
         let page = |url: &str| (url.to_owned(), format!("The page {url}"));
@@ -104,7 +108,7 @@ fn a_correction_and_both_versions_of_its_report_survive_a_restart() {
     let before = shown(&first);
     drop(first);
     for _ in 0..2 {
-        let again = host(JournalStore::new(test.open()), &script);
+        let again = host(JournalStore::new(test.open(), test.ledger()), &script);
         assert_eq!(shown(&again), before);
         let repeat = again.talk(right, words, Some(wrong));
         assert_eq!(repeat.delivery.as_deref(), Some("duplicate"));
