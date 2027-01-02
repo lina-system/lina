@@ -3,7 +3,7 @@
 //! process. The traits are in [`lina_contract::backend`], so Psyche's side can implement them
 //! without this crate.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
@@ -36,6 +36,14 @@ struct Journal {
     entries: Vec<(Uuid, Logged)>,
     withdrawn: HashSet<Uuid>,
     alerts: BTreeMap<AlertPart, Attempts>,
+    /// By the act or the card.
+    sends: HashMap<SendKey, BTreeMap<u32, SendState>>,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum SendKey {
+    Act([u8; 32]),
+    Card(Uuid),
 }
 
 /// The attempts at one part of an alert.
@@ -115,6 +123,46 @@ impl StoreBackend for MemoryStore {
 
     fn alerts(&mut self) -> &mut dyn AlertLedger {
         self
+    }
+
+    fn sends(&mut self) -> &mut dyn SendLedger {
+        self
+    }
+}
+
+impl SendLedger for MemoryStore {
+    fn standing(&mut self, keys: SendKeys) -> Result<(SendStanding, SendStanding), Fault> {
+        let journal = self.journal.lock().expect("journal");
+        let of = |key| {
+            let attempts = journal.sends.get(&key)?;
+            let arrived = |(_, state): &(_, &SendState)| matches!(state, SendState::Arrived { .. });
+            let found = attempts.iter().find(arrived).or(attempts.last_key_value());
+            found.map(|(number, state)| (*number, *state))
+        };
+        Ok((of(SendKey::Act(keys.act)), of(SendKey::Card(keys.card))))
+    }
+
+    fn begin(&mut self, keys: SendKeys, attempt: u32) -> Result<(), Fault> {
+        let (act, card) = self.standing(keys)?;
+        let free = |last: SendStanding| {
+            last.is_none_or(|(last, state)| state == SendState::NotSent && attempt > last)
+        };
+        if !free(act) || !free(card) {
+            return Err(Fault::new(FaultKind::Refused, "an attempt was begun"));
+        }
+        self.note(keys, attempt, SendState::Out)
+    }
+
+    fn note(&mut self, keys: SendKeys, attempt: u32, state: SendState) -> Result<(), Fault> {
+        let mut journal = self.journal.lock().expect("journal");
+        for key in [SendKey::Act(keys.act), SendKey::Card(keys.card)] {
+            let attempts = journal.sends.entry(key).or_default();
+            let old = attempts.entry(attempt).or_insert(state);
+            if *old == SendState::Out || matches!(state, SendState::Arrived { .. }) {
+                *old = state;
+            }
+        }
+        Ok(())
     }
 }
 

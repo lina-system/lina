@@ -91,14 +91,15 @@ impl Core {
         self.push_alert(id, Source::Note(self.notes.len() - 1));
     }
 
-    /// Tells the owner in the app that no alert goes out. The journal has nothing of it, so it is
-    /// gone after a start that found the ledger again, and it is no alert itself.
+    /// Tells the owner in the app that no alert and no mail goes out. The journal has nothing of it,
+    /// so it is gone after a start that found the ledger again, and it is no alert itself.
     pub(crate) fn say_when_alerts_stopped(&mut self) {
         if let Some(reason) = self.store.alerts().stopped() {
             let at = now();
             let id = Uuid::derived("alerts stopped", Uuid::NIL, at);
-            let text =
-                format!("I send nothing to Telegram for now, and the rest goes on. {reason}");
+            let text = format!(
+                "I send nothing to Telegram and no mail for now, and the rest goes on. {reason}"
+            );
             self.show_note(id, text, Origin::Report, at);
         }
     }

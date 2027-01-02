@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use lina_contract::backend::*;
+use psyche_system::outlets::delivery::Attempts;
 use tokio_postgres::{IsolationLevel, Row, Transaction};
 
 use crate::backend_store::BackendStore;
@@ -35,6 +36,8 @@ pub struct JournalStore {
     /// For the attempts at an alert, which are saved before they are made. `None` before the first
     /// [`open`](StoreBackend::open).
     backend: Option<BackendStore>,
+    /// The attempts at approved sends. `None` before the first [`open`](StoreBackend::open) too.
+    sends: Option<Arc<dyn Attempts>>,
     pub(crate) ledger: SendLedger,
 }
 
@@ -74,6 +77,7 @@ impl JournalStore {
             next: None,
             sources: HashMap::new(),
             backend: None,
+            sends: None,
             ledger,
         }
     }
@@ -82,6 +86,12 @@ impl JournalStore {
         let store = self.backend.as_ref();
         let store = store.ok_or_else(|| down("the journal is not open"))?;
         Ok((&self.writer.database, store))
+    }
+
+    pub(crate) fn attempts_at_sends(&self) -> Result<(&Database, &dyn Attempts), Fault> {
+        let sends = self.sends.as_deref();
+        let sends = sends.ok_or_else(|| down("the journal is not open"))?;
+        Ok((&self.writer.database, sends))
     }
 
     /// Whether no other core can have opened the journal since this one did.
@@ -182,8 +192,9 @@ impl StoreBackend for JournalStore {
             Some(backend) => backend,
             None => BackendStore::open(database.clone())?,
         };
-        let ledger = database.runtime.block_on(self.ledger.open(&backend))?;
-        backend.keep_attempts(ledger);
+        let [alerts, sends] = database.runtime.block_on(self.ledger.open(&backend))?;
+        backend.keep_attempts(alerts);
+        self.sends = Some(sends);
         self.backend = Some(backend);
         self.read()
     }
@@ -193,6 +204,10 @@ impl StoreBackend for JournalStore {
     }
 
     fn alerts(&mut self) -> &mut dyn AlertLedger {
+        self
+    }
+
+    fn sends(&mut self) -> &mut dyn lina_contract::backend::SendLedger {
         self
     }
 }

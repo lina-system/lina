@@ -62,6 +62,10 @@ impl StoreBackend for Broken {
     fn alerts(&mut self) -> &mut dyn AlertLedger {
         self
     }
+
+    fn sends(&mut self) -> &mut dyn SendLedger {
+        self.inner.sends()
+    }
 }
 
 impl AlertLedger for Broken {

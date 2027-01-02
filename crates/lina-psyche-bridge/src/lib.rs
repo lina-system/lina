@@ -3,7 +3,8 @@
 //!
 //! LINA supplies its product definition and seven schemas. Psyche reads the definition, and owns
 //! storage, migration execution, backup, restore and withdrawal, and the delivery ledger of the
-//! alerts to the owner's Telegram chat. [`SendLedger`] is the part of that ledger which no backup brings back.
+//! alerts to the owner's Telegram chat. [`SendLedger`] is the part of that ledger which no backup brings back, and
+//! has the approved mails too.
 //!
 //! [`Database`] opens the storage. [`JournalStore`] and [`MessageStore`] keep the core's journal
 //! and the messenger messages in it. [`PsycheRuntime`] is the agent. [`Workers`] gives work to the
@@ -31,6 +32,8 @@ mod product;
 #[cfg(unix)]
 mod runtime;
 mod schema;
+#[cfg(unix)]
+mod sends;
 #[cfg(unix)]
 pub mod worker;
 #[cfg(unix)]

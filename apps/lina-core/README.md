@@ -107,17 +107,19 @@ The data folder and the database belong together. Move or restore both.
 
 ### The ledger of sends
 
-LINA writes down every alert to your Telegram chat before it goes out, in a folder of its own beside the data folder. The
+LINA writes down every alert to your Telegram chat and every mail you approve before it goes out, in a folder of its own beside the data folder. The
 `ledger` setting names another one. A restored backup is older than what was sent since, and only this folder knows that.
 
 - **Never restore it together with the data.** Leave it as it is. When you move LINA to another computer, move it too.
 - **An alert that went out** after the backup does not go out again, also when nobody knows whether it arrived. What Telegram did not take goes out later.
-- **When the folder is missing, damaged or of another installation,** LINA sends no alert and begins no new ledger.
+- **A mail that went out** after the backup does not go out again when you approve its card again. Its goal is then done. When nobody knows whether it arrived,
+  LINA looks for it and asks you. A mail that did not go out, or that now says something else, goes out as usual. For other content you can be asked with a new card first.
+- **When the folder is missing, damaged or of another installation,** LINA sends no alert and no mail and begins no new ledger. The card of a mail stays open.
   The start prints a warning and the app shows it. The conversation and everything else go on. Put the folder back and start again.
 - **When it is lost for good,** move what is left of it away and start once with `lina-core up --config FILE --new-ledger`. If you restored a backup before,
-  alerts that went out after it can then arrive a second time.
+  alerts and mails that went out after it can then arrive a second time.
 
-Alerts that went out before LINA had this ledger are not in it. Mails do not use it yet.
+Alerts that went out before LINA had this ledger are not in it. Mails from before it are added at the start, as far as the data still has them.
 
 ## Settings
 

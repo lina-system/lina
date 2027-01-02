@@ -60,7 +60,7 @@ fn sent_again(test: &TestDb, backup: &Backup) -> usize {
 }
 
 /// As if LINA had no such ledger.
-fn forget_ledger(test: &TestDb) {
+pub fn forget_ledger(test: &TestDb) {
     fs::remove_dir_all(test.ledger_folder()).unwrap();
     let _ = fs::remove_file(test.mark());
     test.owner().run(&format!("DELETE FROM {MARK}"));

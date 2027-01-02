@@ -105,7 +105,7 @@ pub fn core(config: Config, core: Core, new_ledger: bool) -> Result<(), String> 
     token.publish()?;
     if let Some(reason) = ledger.stopped() {
         eprintln!(
-            "lina-core: WARNING: nothing is sent to Telegram, and the rest goes on. {reason} The ledger is the folder {}. Put it back and start again. apps/lina-core/README.md says what to do when it is lost",
+            "lina-core: WARNING: nothing is sent to Telegram or by mail, and the rest goes on. {reason} The ledger is the folder {}. Put it back and start again. apps/lina-core/README.md says what to do when it is lost",
             core.ledger.display()
         );
     }

@@ -21,8 +21,10 @@ use psyche_system::outlets::BoxFuture;
 use psyche_system::outlets::commit::Unsure;
 use psyche_system::outlets::delivery::{Attempts, Stage, Standing};
 
-/// The name of LINA's deliveries in the ledger. It is part of every key there, so it never changes.
-const STORE: &str = "lina";
+/// The names of LINA's alerts and of its approved sends in the ledger. They are part of every key
+/// there, so they never change.
+const ALERTS: &str = "lina";
+const SENDS: &str = "lina/sends";
 /// The record with the ID in the database, and the file with it in the data folder.
 const RECORD: &str = "lina/ledger";
 const FILE: &str = "ledger.id";
@@ -60,8 +62,9 @@ impl SendLedger {
         self.stopped.lock().expect("the ledger").clone()
     }
 
-    /// Only a fault of the database is returned. A ledger that cannot be used stops the sends.
-    pub(crate) async fn open(&self, records: &dyn Store) -> Result<Arc<dyn Attempts>, Fault> {
+    /// The attempts at the alerts and at the approved sends. Only a fault of the database is returned.
+    /// A ledger that cannot be used stops the sends.
+    pub(crate) async fn open(&self, records: &dyn Store) -> Result<[Arc<dyn Attempts>; 2], Fault> {
         let record = records.get(RECORD).await.map_err(unsaved)?;
         let replace = self.replace.load(Ordering::Relaxed);
         let opened = match self.find(record.as_ref(), replace) {
@@ -82,8 +85,11 @@ impl SendLedger {
         };
         *self.stopped.lock().expect("the ledger") = opened.as_ref().err().cloned();
         Ok(match opened {
-            Ok(ledger) => Arc::new(LedgerAttempts::new(ledger, STORE)),
-            Err(reason) => Arc::new(Stopped(reason)),
+            Ok(ledger) => [
+                Arc::new(LedgerAttempts::new(ledger.clone(), ALERTS)),
+                Arc::new(LedgerAttempts::new(ledger, SENDS)),
+            ],
+            Err(reason) => [Arc::new(Stopped(reason.clone())), Arc::new(Stopped(reason))],
         })
     }
 
