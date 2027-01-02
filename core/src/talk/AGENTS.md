@@ -46,8 +46,6 @@ The module root is `core/src/talk.rs`. It holds the turn state changes and most 
 Once [core tests can run again](../../../docs/development/not-running-yet.md), run from the repository root. The files in `core/tests/talk/` are one target, `engine_talk`, and need the [engine binary](https://github.com/thisisjun786/psyche/blob/995242520892a07d3242651888b3018eab69d300/docs/core/engine.md#build):
 
 ```sh
-# The channel tests start the Telegram bridge.
-cargo build --locked --bin lina-telegram
 LINA_AGENT_RUNTIME=<absolute path to lina-agent-runtime> \
   cargo test --locked --package lina-core --features engine --test engine_talk <test name>
 ```

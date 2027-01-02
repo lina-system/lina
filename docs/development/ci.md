@@ -114,8 +114,8 @@ cargo run --locked -p lina-core -- --self-check
 cargo run --locked -p lina-telegram -- --self-check
 ```
 
-The formatter checks this workspace and checks each remaining Rust file of the original core,
-node and Telegram bridge independently.
+The formatter checks this workspace and checks each remaining Rust file of the original core
+and node independently.
 
 ### Engine-only tests
 
