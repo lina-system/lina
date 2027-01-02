@@ -10,6 +10,7 @@ use std::hash::BuildHasher;
 use std::sync::{Arc, Mutex};
 
 use psyche_system::outlets::BoxFuture;
+use psyche_system::outlets::media::Reads;
 use psyche_system::outlets::model::{
     Answering, Diagnostic, Model, ModelError, Piece, Receipt, Request, Wire,
 };
@@ -178,6 +179,10 @@ impl Model for Copying {
     fn wire_after(&self, request: &Request, prior: Option<&Receipt>) -> Result<Wire, ModelError> {
         let wire = self.model.wire_after(&self.limited(request)?, prior)?;
         Ok(self.noted(request, wire))
+    }
+
+    fn reads(&self, model: &str) -> Reads {
+        self.model.reads(model)
     }
 
     fn diagnostic(&self, error: &ModelError) -> Option<Diagnostic> {

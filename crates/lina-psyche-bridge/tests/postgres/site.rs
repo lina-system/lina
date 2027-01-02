@@ -28,6 +28,7 @@ pub enum Page {
     Hang,
 }
 
+#[derive(Clone)]
 pub struct Site {
     pub url: String,
     visits: Arc<Mutex<Visits>>,
@@ -126,6 +127,8 @@ fn serve(mut stream: TcpStream, visits: &Mutex<Visits>) {
     };
     let kind = if text.starts_with('{') {
         "application/json"
+    } else if text.starts_with('<') {
+        "text/html; charset=utf-8"
     } else {
         "text/plain"
     };

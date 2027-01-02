@@ -32,6 +32,8 @@ pub enum Answer {
     /// Writes this much and then nothing until the client leaves.
     Hang(String),
     Refused(u16),
+    /// Decides once it sees the request, such as for the id of a button that it was shown.
+    Seen(Box<dyn FnOnce(&Call) -> Answer + Send>),
 }
 
 /// One request: the name of the JSON form it asks for, if any, and its messages without the
@@ -272,7 +274,7 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
             .iter()
             .find_map(|name| body.get(name)?.to_string().parse().ok()),
     };
-    let answer = {
+    let mut answer = {
         let mut state = lock(state);
         state.calls.push(call.clone());
         match &call.form {
@@ -296,6 +298,9 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
                 .unwrap_or_else(|| Answer::Text("Noted.".into())),
         }
     };
+    while let Answer::Seen(decide) = answer {
+        answer = decide(&call);
+    }
     let event = |delta: Json, reason: Json| {
         let choice = Json::object([
             ("index", Json::Int(0)),

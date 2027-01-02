@@ -50,11 +50,19 @@ pub struct Core {
     pub postgres: Postgres,
     pub model: Model,
     pub worker: PathBuf,
+    pub browser: Browser,
     pub workers: Option<Workers>,
     /// How long no further message may come before a reply begins.
     pub quiet: Duration,
     /// How long after the first message it begins at the latest.
     pub quiet_limit: Duration,
+}
+
+/// Without a program the core looks for one when the agent first needs it.
+#[derive(Default)]
+pub struct Browser {
+    pub program: Option<PathBuf>,
+    pub args: Vec<String>,
 }
 
 /// Other machines that work for this core.
@@ -117,7 +125,7 @@ struct Section<'a> {
     settings: Vec<Setting<'a>>,
 }
 
-const REAL: [&str; 4] = ["postgres", "model", "worker", "workers"];
+const REAL: [&str; 5] = ["postgres", "model", "worker", "browser", "workers"];
 
 impl Config {
     /// For `lina-core --local-demo --config FILE`.
@@ -193,6 +201,10 @@ impl Config {
                     }
                     None => beside_core("psyche-worker")?,
                 },
+                browser: section("browser")
+                    .map(|section| Browser::read(section))
+                    .transpose()?
+                    .unwrap_or_default(),
                 workers: section("workers")
                     .map(|section| Workers::read(section))
                     .transpose()?,
@@ -240,7 +252,7 @@ impl Config {
                     let known = if demo {
                         "the sections are [telegram], [mail] and [collector SOURCE]"
                     } else {
-                        "the sections are [model], [postgres], [worker], [workers], [telegram], [mail] and [collector SOURCE]"
+                        "the sections are [model], [postgres], [worker], [browser], [workers], [telegram], [mail] and [collector SOURCE]"
                     };
                     return Err(section.error(section.line, known));
                 }
@@ -352,6 +364,17 @@ impl Postgres {
         Ok(Self::Server {
             url_file: section.path("url_file")?,
             password_file: section.path("password_file")?,
+        })
+    }
+}
+
+impl Browser {
+    fn read(section: &Section) -> Result<Self, String> {
+        section.expect(&["program", "arg"])?;
+        let program = section.get("program");
+        Ok(Self {
+            program: program.map(|program| section.folder.join(program.value)),
+            args: section.all("arg").map(|arg| arg.value.into()).collect(),
         })
     }
 }

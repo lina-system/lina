@@ -14,8 +14,8 @@ use lina_api::client::Client;
 use lina_api::{Collectors, Server};
 use lina_mail::{Limits, MailAccount};
 use lina_psyche_bridge::{
-    Database, JournalStore, ModelSettings, Place, PsycheRuntime, RuntimeSettings, SendLedger,
-    Workers,
+    BrowserSettings, Database, JournalStore, ModelSettings, Place, PsycheRuntime, RuntimeSettings,
+    SendLedger, Workers,
 };
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::low_level::pipe;
@@ -59,6 +59,10 @@ pub fn core(config: Config, core: Core, new_ledger: bool) -> Result<(), String> 
         worker: core.worker,
         model,
         mail: sender.clone(),
+        browser: BrowserSettings {
+            program: core.browser.program,
+            args: core.browser.args,
+        },
     };
     let psyche = PsycheRuntime::open(database.clone(), settings).map_err(problem)?;
     let mut workers = Workers::on_database(database.clone(), SILENCE).map_err(problem)?;

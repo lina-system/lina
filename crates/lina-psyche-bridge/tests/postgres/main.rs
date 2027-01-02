@@ -15,6 +15,7 @@ mod alert_histories;
 mod alerts;
 mod backend;
 mod backend_props;
+mod browser;
 #[allow(dead_code)]
 #[path = "../../../lina-api/tests/server/common.rs"]
 mod common;

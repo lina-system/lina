@@ -12,8 +12,8 @@ use lina_api::client::Client;
 use lina_api::{Config, Server};
 use lina_channels::sdk::Exclusion;
 use lina_psyche_bridge::{
-    Database, JournalStore, MessageStore, ModelSettings, PSYCHE_VERSION, PsycheRuntime,
-    RuntimeSettings,
+    BrowserSettings, Database, JournalStore, MessageStore, ModelSettings, PSYCHE_VERSION,
+    PsycheRuntime, RuntimeSettings,
 };
 
 use crate::common::{Host, config, eventually, message_id};
@@ -28,16 +28,38 @@ pub fn open(database: Arc<Database>, folder: &Path, model: &Model) -> PsycheRunt
     open_with(database, folder, model, None, (1_000, None))
 }
 
+pub fn open_browsing(
+    database: Arc<Database>,
+    folder: &Path,
+    model: &Model,
+    browser: BrowserSettings,
+) -> PsycheRuntime {
+    let settings = RuntimeSettings {
+        browser,
+        ..settings(folder, model, None, (1_000, None))
+    };
+    PsycheRuntime::open(database, settings).unwrap()
+}
+
 fn open_with(
     database: Arc<Database>,
     folder: &Path,
     model: &Model,
     mail: Option<&str>,
-    (max_output, context): (u32, Option<u64>),
+    limits: (u32, Option<u64>),
 ) -> PsycheRuntime {
+    PsycheRuntime::open(database, settings(folder, model, mail, limits)).unwrap()
+}
+
+fn settings(
+    folder: &Path,
+    model: &Model,
+    mail: Option<&str>,
+    (max_output, context): (u32, Option<u64>),
+) -> RuntimeSettings {
     let worker = folder.join("psyche-worker");
     model::worker(&worker, PSYCHE_VERSION);
-    let settings = RuntimeSettings {
+    RuntimeSettings {
         folder: folder.join("psyche"),
         worker,
         model: ModelSettings {
@@ -50,8 +72,8 @@ fn open_with(
             context,
         },
         mail: mail.map(|sender| AccountId::new(sender).unwrap()),
-    };
-    PsycheRuntime::open(database, settings).unwrap()
+        browser: BrowserSettings::default(),
+    }
 }
 
 pub fn host(

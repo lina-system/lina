@@ -63,6 +63,7 @@ crates/target/release/lina-core chat --server http://127.0.0.1:7430 --token-file
 | Tell it a fact, restart it, and ask for the fact later | It remembers. |
 | Ask about a message from a connected messenger, then exclude the room | It answers from the message. After that, neither `/search` nor a reply shows it any more. |
 | Ask for something that needs the web | A worker reads pages. The reply lists every page that was really read, and the goal shows `1/1`. If none was read, the reply says so and the goal stays open. |
+| Ask it to open a page and fill in a form, with [Chrome or Chromium](../../apps/lina-core/README.md#pages-in-a-browser) installed | It works in a browser without a window, and asks before it sends something for you. |
 | Ask for a mail and approve it | It goes out once, also if the core is killed right after. |
 
 The worker of the web can only search and read pages. It reads what this Mac can reach, also a development server on it or a page

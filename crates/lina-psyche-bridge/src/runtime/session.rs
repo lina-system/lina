@@ -24,6 +24,7 @@ use psyche_system::types::{ChildGrant, Entry, Instructions, Lane, Limits, Openin
 use tokio::time::timeout;
 
 use super::Inner;
+use super::browser::{self, Desk};
 use super::notes::{self, Notes};
 use super::partial::Longest;
 use super::research::{self, OnlyWeb};
@@ -32,8 +33,9 @@ use lina_channels::sdk::ChannelStore;
 
 /// One attempt of the model. LINA's own limit for a reply is above it.
 const ATTEMPT_MS: u64 = 300_000;
-/// How often the model may go on after its tools in one reply, with the turns of its workers.
-const TURNS: u64 = 30;
+/// How often the model may go on after its tools in one reply, with the turns of its workers. Each
+/// step in a browser takes two, one to act and one to look.
+const TURNS: u64 = 60;
 /// The name of LINA's own notes among the parts that a run needs.
 const LINA: &str = "LINA";
 
@@ -47,6 +49,7 @@ pub(super) struct Session {
     /// The reports of earlier work that the conversation has.
     pub told: HashSet<String>,
     background: Background,
+    browser: Arc<Desk>,
 }
 
 /// What each engine may write. Nothing else reaches the seat.
@@ -127,7 +130,8 @@ fn opening(inner: &Inner, recorded: Option<&Entries>) -> Result<Opening, Fault> 
     let model = &inner.settings.model;
     let format = model.protocol()?.format();
     let Some(entries) = recorded else {
-        let tools = research::tools();
+        let mut tools = research::tools();
+        tools.push(browser::tool());
         return Ok(Opening {
             affinity: inner.key.clone(),
             format,
@@ -243,6 +247,9 @@ fn about_tools(texts: &str, connected: &[&str]) -> String {
     if connected.iter().any(|name| research::is_delegate(name)) {
         told.push_str(&format!("\n\n{}", research::TOLD));
     }
+    if connected.iter().any(|name| browser::is_browser(name)) {
+        told.push_str(&format!("\n\n{}", browser::TOLD));
+    }
     told
 }
 
@@ -354,6 +361,16 @@ impl Session {
                 "lina-core: this conversation began without web research and goes on without it"
             );
         }
+        let can_browse = browser::is_open(&opening);
+        if !can_browse {
+            eprintln!(
+                "lina-core: this conversation began without a browser and goes on without it"
+            );
+        }
+        let desk = Arc::new(Desk::new(
+            settings.browser.clone(),
+            inner.model.reads(&settings.model.name),
+        ));
         let web = OnlyWeb::new(&inner.key, &opening);
         let engines = engines();
         let rights = engines.clone();
@@ -413,6 +430,10 @@ impl Session {
         parts.private_model = Some(inner.model.clone());
         parts.context_window = settings.model.context;
         parts.classify = hands::classify;
+        if can_browse {
+            parts.classify_call = Some(Arc::new(hands::classify_call));
+            parts.hands = Some(browser::hands(sessions(inner), &inner.key, desk.clone()));
+        }
         if can_research {
             parts.child_hands = Some(research::child_hands(inner, &opening)?);
         }
@@ -446,6 +467,7 @@ impl Session {
                 engines,
                 Arc::new(|text: &str| eprintln!("lina-core: {text}")),
             ),
+            browser: desk,
         };
         // From here on an exclusion reaches the conversation, also while it settles.
         inner
@@ -572,6 +594,7 @@ impl Session {
         self.background.finish(true).await;
         // The journal is durable with every line, so a failure here loses nothing.
         let _ = self.live.close().await;
+        self.browser.end().await;
     }
 }
 

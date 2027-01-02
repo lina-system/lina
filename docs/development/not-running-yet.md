@@ -2,7 +2,7 @@
 
 LINA is moving its conversations, goals, app API and device services to a new core built on
 [Psyche](https://github.com/thisisjun786/psyche). [`lina-core up`](../../apps/lina-core/README.md) already holds a conversation
-on it, with messenger search, approved mail, research on the web and Telegram ([on one Mac](../operations/one-mac.md)). The web and native apps still expect the server of the root workspace,
+on it, with messenger search, approved mail, research on the web, public pages in a browser and Telegram ([on one Mac](../operations/one-mac.md)). The web and native apps still expect the server of the root workspace,
 which does not build. A green app check says nothing about a conversation with a real server.
 
 The [replacement workspace](../../crates/Cargo.toml) builds separately from the root workspace.
