@@ -299,7 +299,7 @@ async fn release_digest(
 }
 
 /// Lists the open rows the dispatcher has already released (`state = 'sent'`), and none while notifications are off.
-/// Messenger bridges (such as `lina-telegram`) read only this feed, so they never bypass the switch or the pacing.
+/// A messenger bridge reads only this feed, so it never bypasses the switch or the pacing.
 /// Uses `(sent_at, id)` tie-breaking so sub-second and equal-timestamp rows are neither duplicated nor skipped.
 pub async fn released_since(
     tx: &Transaction<'_>,

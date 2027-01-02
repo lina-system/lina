@@ -64,7 +64,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.talk_only and (workspace / "Cargo.toml").is_file():
         files = sorted(
             path.relative_to(root)
-            for folder in ("core", "services/node", "services/telegram")
+            for folder in ("core", "services/node")
             for path in (root / folder).rglob("*.rs")
             if "target" not in path.relative_to(root).parts
         )

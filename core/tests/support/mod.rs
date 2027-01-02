@@ -647,7 +647,7 @@ impl Unmigrated {
     }
 }
 
-/// Path to a sibling workspace binary (`lina-node`, `lina-telegram`) built alongside `lina-core`.
+/// Path to a sibling workspace binary (`lina-node`) built alongside `lina-core`.
 #[allow(dead_code)]
 pub fn sibling_bin(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_lina-core"))
