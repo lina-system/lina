@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! A mail with a subject and files, and a send whose outcome is unknown while the core runs.
 
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -260,5 +261,73 @@ fn an_owner_who_cannot_confirm_is_not_asked_again_and_nothing_is_sent() {
     thread::sleep(Duration::from_millis(100));
     assert!(host.open_cards().is_empty());
     assert_eq!(goal(&host), "stuck");
+    script.with(|state| assert_eq!(state.sends.len(), 1));
+}
+
+/// The ledger that the store has answers, and the next attempt cannot be written.
+#[derive(Clone, Default)]
+struct Unwritable(MemoryStore, Arc<Mutex<bool>>);
+
+impl StoreBackend for Unwritable {
+    fn open(&mut self) -> Result<Vec<Logged>, Fault> {
+        self.0.open()
+    }
+
+    fn append(&mut self, key: LogKey, request: Uuid, entry: &Entry) -> Result<Appended, Fault> {
+        self.0.append(key, request, entry)
+    }
+
+    fn is_withdrawn(&mut self, request: Uuid) -> Result<bool, Fault> {
+        self.0.is_withdrawn(request)
+    }
+
+    fn withdraw(&mut self, request: Uuid) -> Result<(), Fault> {
+        StoreBackend::withdraw(&mut self.0, request)
+    }
+
+    fn alerts(&mut self) -> &mut dyn AlertLedger {
+        self.0.alerts()
+    }
+
+    fn sends(&mut self) -> &mut dyn SendLedger {
+        self
+    }
+}
+
+impl SendLedger for Unwritable {
+    fn standing(&mut self, keys: SendKeys) -> Result<(SendStanding, SendStanding), Fault> {
+        self.0.standing(keys)
+    }
+
+    fn begin(&mut self, keys: SendKeys, attempt: u32) -> Result<(), Fault> {
+        if std::mem::take(&mut *self.1.lock().unwrap()) {
+            return Err(fault(FaultKind::Transient));
+        }
+        self.0.begin(keys, attempt)
+    }
+
+    fn note(&mut self, keys: SendKeys, attempt: u32, state: SendState) -> Result<(), Fault> {
+        self.0.note(keys, attempt, state)
+    }
+}
+
+#[test]
+fn a_mail_whose_attempt_could_not_be_written_down_is_asked_for_again() {
+    let (store, script) = (Unwritable::default(), Script::default());
+    let host = Host::open(store.clone(), &script, config());
+    eventually(|| host.get("/health/ready").status == 200);
+    host.say(MAIL);
+    let card = host.open_cards().remove(0);
+    *store.1.lock().unwrap() = true;
+    let refused = host.answer(&card, "approve");
+    assert_eq!(
+        (refused.status, refused.code()),
+        (409, Some("send_blocked"))
+    );
+    script.with(|state| assert!(state.sends.is_empty()));
+    let next = host.open_cards();
+    assert!(next.len() == 1 && next[0] != card, "{next:?}");
+    assert_eq!(host.answer(&next[0], "approve").status, 200);
+    eventually(|| goal(&host) == "done");
     script.with(|state| assert_eq!(state.sends.len(), 1));
 }

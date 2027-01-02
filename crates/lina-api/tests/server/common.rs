@@ -18,6 +18,8 @@ use crate::machines::Machines;
 pub const TOKEN: &str = "test-token";
 const LIMIT: Duration = Duration::from_secs(10);
 
+pub type Receiver = Arc<dyn Fn(&ApprovedSend) -> Finding + Send + Sync>;
+
 #[derive(Default)]
 pub struct State {
     /// The text of every reply that was run.
@@ -31,6 +33,8 @@ pub struct State {
     pub finds: usize,
     /// The receiver's record, compared as an adapter does. Without one, `finding` is the answer.
     pub record: Option<fn(&ApprovedSend) -> ReceiverRecord>,
+    /// The same for a receiver that looks only at what came since the send began.
+    pub receiver: Option<Receiver>,
     /// The files of the next mail.
     pub files: Vec<MailFile>,
     /// What the core's check and the agent say next about finished work. Empty: it is fine.
@@ -137,6 +141,9 @@ impl RuntimeBackend for Script {
     fn find(&self, send: &ApprovedSend) -> Result<Finding, Fault> {
         self.with(|state| {
             state.finds += 1;
+            if let Some(receiver) = &state.receiver {
+                return Ok(receiver(send));
+            }
             if let Some(record) = state.record {
                 return Ok(send.compare(&record(send)));
             }

@@ -10,6 +10,10 @@
 //! - [`Engine::look_up_sends`] and [`Engine::settle_open_sends`] look for a send whose outcome is
 //!   unknown.
 //!
+//! A restored backup takes the journal back, so every attempt is in the [`SendLedger`] too, by its
+//! content and by its card. [`Core::next_attempt`] asks it before an approval is written, and
+//! [`Core::tell_ledger`] brings it up to what the journal knows.
+//!
 //! The cards and what they show stay in LINA. The conversation and the goals change a send only
 //! through the methods here.
 
@@ -71,6 +75,8 @@ pub(crate) struct Card {
     pub(crate) asked_at: Option<u64>,
     /// The owner said that it went out.
     pub(crate) confirmed: bool,
+    /// The receiver gave a receipt that is not blank.
+    receipt: bool,
     pub(crate) at: u64,
     pub(crate) changed: u64,
     delivery: Option<Delivery>,
@@ -145,6 +151,12 @@ fn dispatch_of(goal: Uuid, act: &permit::OutwardAct, attempt: u32) -> Dispatch {
         receiver: hash([&goal[..], act.target.as_str().as_bytes(), &to]),
         attempt,
     }
+}
+
+/// The result of a send that the ledger says arrived.
+fn arrived(proven: bool) -> SendResult {
+    let receipt = if proven { "in the ledger of sends" } else { "" };
+    SendResult::Accepted(receipt.into())
 }
 
 /// A plain message shows only its body.
@@ -238,6 +250,7 @@ impl Core {
                 started_at: 0,
                 asked_at: None,
                 confirmed: false,
+                receipt: false,
                 at,
                 changed: at,
                 delivery: None,
@@ -362,7 +375,10 @@ impl Core {
             SendResult::Unknown | SendResult::Altered => CardState::Unknown,
         };
         match result {
-            SendResult::Accepted(reference) => self.prove_send(goal, reference, at),
+            SendResult::Accepted(reference) => {
+                row.receipt = !reference.trim().is_empty();
+                self.prove_send(goal, reference, at);
+            }
             SendResult::Altered => {
                 row.lookup = Lookup::Altered;
                 let id = row.altered();
@@ -474,6 +490,15 @@ impl Core {
     }
 
     fn record_send(&mut self, card: usize, result: SendResult) -> Result<(), Fault> {
+        let state = match &result {
+            SendResult::Accepted(reference) => SendState::Arrived {
+                proven: !reference.trim().is_empty(),
+            },
+            SendResult::NotSent => SendState::NotSent,
+            SendResult::Unknown | SendResult::Altered => SendState::Out,
+        };
+        // Without it the ledger still says that it may have arrived. The next start repeats it.
+        let _ = self.tell_ledger(card, state);
         self.record_card(card, Entry::Sent { result, at: now() })
     }
 
@@ -491,6 +516,84 @@ impl Core {
             log_seq: self.cards[card].next_seq,
         };
         self.record_or_stop(key, entry)
+    }
+
+    /// Writes what became of a card's send into the ledger.
+    fn tell_ledger(&mut self, card: usize, state: SendState) -> Result<(), Fault> {
+        let card = &self.cards[card];
+        let Some(send) = card.dispatch else {
+            return Ok(());
+        };
+        let keys = SendKeys {
+            act: send.act,
+            card: card.id,
+        };
+        let ledger = self.store.sends();
+        let attempt = match (send.attempt, state) {
+            // The attempt was another card's, and only its arrival says something about it.
+            (0, SendState::Arrived { .. }) => match ledger.standing(keys)?.0 {
+                Some((attempt, SendState::Out)) => attempt,
+                _ => return Ok(()),
+            },
+            (0, _) => return Ok(()),
+            (attempt, _) => attempt,
+        };
+        ledger.note(keys, attempt, state)
+    }
+
+    /// Tells the ledger what the journal has of the sends of one act, or of all. It can lack one that
+    /// went out before there was a ledger, and a result that it could not take at the time.
+    fn bring_up_ledger(&mut self, act: Option<[u8; 32]>) -> Result<(), Fault> {
+        for index in 0..self.cards.len() {
+            let card = &self.cards[index];
+            if act.is_some_and(|act| card.dispatch.is_none_or(|send| send.act != act)) {
+                continue;
+            }
+            let state = match card.state {
+                CardState::Sending | CardState::Unknown => SendState::Out,
+                CardState::Sent => SendState::Arrived {
+                    proven: card.receipt || card.confirmed,
+                },
+                CardState::NotSent => SendState::NotSent,
+                CardState::Open | CardState::Rejected | CardState::Withdrawn => continue,
+            };
+            self.tell_ledger(index, state)?;
+        }
+        Ok(())
+    }
+
+    /// The number under which an approved act goes out now, or else what the approval comes to
+    /// without sending anything.
+    fn next_attempt(&mut self, keys: SendKeys) -> Result<Result<u32, SendResult>, Fault> {
+        self.bring_up_ledger(Some(keys.act))?;
+        let (act, card) = self.store.sends().standing(keys)?;
+        Ok(match (act, card) {
+            (Some((_, SendState::Arrived { proven })), _) => Err(arrived(proven)),
+            (Some((_, SendState::Out)), _) => Err(SendResult::Unknown),
+            (Some((last, _)), None) => Ok(last + 1),
+            (Some((last, _)), Some((other, SendState::NotSent))) => Ok(last.max(other) + 1),
+            (None, None) => Ok(1),
+            // The receiver may know the card's ID from other content, so this one needs a new card.
+            (_, Some(_)) => Err(SendResult::NotSent),
+        })
+    }
+
+    /// What the ledger knows of a send that the journal has no end of.
+    fn end_in_ledger(&mut self, card: usize) -> Option<SendResult> {
+        let row = &self.cards[card];
+        let (send, sending) = (row.dispatch?, row.state == CardState::Sending);
+        let keys = SendKeys {
+            act: send.act,
+            card: row.id,
+        };
+        match self.store.sends().standing(keys).ok()?.0 {
+            Some((_, SendState::Arrived { proven })) => Some(arrived(proven)),
+            // An attempt is only begun when the ones before it did not go out.
+            Some((last, SendState::NotSent)) if last >= send.attempt => Some(SendResult::NotSent),
+            // The core ended before it could say that this approval sends nothing.
+            None if sending && send.attempt == 0 => Some(SendResult::NotSent),
+            _ => None,
+        }
     }
 
     fn is_withdrawn(&mut self, card: usize) -> Result<bool, Fault> {
@@ -536,6 +639,14 @@ impl Core {
             }
         }
     }
+}
+
+fn no_ledger(fault: Fault) -> Refusal {
+    let text = format!(
+        "the ledger of sends cannot be used, so nothing was sent and the approval is still needed: {}",
+        fault.message
+    );
+    Refusal::new(409, "send_blocked", text)
 }
 
 impl Engine {
@@ -621,6 +732,12 @@ impl Engine {
         if let Ok(true) = withdrawn {
             core.cards[card].withdrawn = true;
         }
+        // The record is read from the time of this approval on. When an earlier one sent it, nobody
+        // knows since when or under which card, so a record without it proves nothing.
+        let own = core.cards[card]
+            .dispatch
+            .is_some_and(|send| send.attempt > 0);
+        let result = result.filter(|result| own || *result != SendResult::NotSent);
         // Without an answer from the store it is looked for again later.
         (core, result.filter(|_| matches!(withdrawn, Ok(false))))
     }
@@ -647,6 +764,11 @@ impl Engine {
             if (&row.state, row.lookup) != (&CardState::Unknown, Lookup::Asked) {
                 return Err(not_open());
             }
+            if approve {
+                // The next start repeats it if it fails.
+                let _ = core.tell_ledger(card, SendState::Arrived { proven: true });
+            }
+            let row = &core.cards[card];
             let key = LogKey {
                 request_id: row.id,
                 log_seq: row.next_seq,
@@ -666,6 +788,7 @@ impl Engine {
         if core.cards[card].state != CardState::Open {
             return Err(not_open());
         }
+        let mut known = None;
         let send = if approve {
             let act = core.cards[card].act.clone();
             drop(core);
@@ -699,12 +822,20 @@ impl Engine {
                 .map_err(|_| not_open())?;
             let blocked =
                 |blocked: permit::Blocked| Refusal::new(409, "send_blocked", blocked.to_string());
-            let attempt = outbox
+            outbox
                 .begin(&act, Some(&trial), &Checked(&act.account))
                 .map_err(blocked)?;
-            let send = dispatch_of(core.goals[row.goal].id, &act, attempt.number);
+            let mut send = dispatch_of(core.goals[row.goal].id, &act, 0);
             if core.repeats_withdrawn(&send) {
                 return Err(blocked(permit::Blocked::OutcomeUnknown));
+            }
+            let keys = SendKeys {
+                act: send.act,
+                card: id,
+            };
+            match core.next_attempt(keys).map_err(no_ledger)? {
+                Ok(attempt) => send.attempt = attempt,
+                Err(result) => known = Some(result),
             }
             Some(send)
         } else {
@@ -716,12 +847,32 @@ impl Engine {
         };
         let entry = Entry::Decided { send, at: now() };
         core.record(key, entry)?;
+        let Some(dispatch) = send else {
+            drop(core);
+            self.changed.notify_all();
+            return Ok(());
+        };
+        if let Some(result) = known {
+            let recorded = core.record_send(card, result);
+            drop(core);
+            self.changed.notify_all();
+            return Ok(recorded?);
+        }
+        let keys = SendKeys {
+            act: dispatch.act,
+            card: id,
+        };
+        if let Err(fault) = core.store.sends().begin(keys, dispatch.attempt) {
+            // Nothing went out, and the owner gets a new card.
+            let recorded = core.record_send(card, SendResult::NotSent);
+            drop(core);
+            self.changed.notify_all();
+            recorded?;
+            return Err(no_ledger(fault));
+        }
         let send = core.approved(card);
         drop(core);
         self.changed.notify_all();
-        if !approve {
-            return Ok(());
-        }
         let result = match catch_unwind(AssertUnwindSafe(|| self.runtime.send(&send))) {
             Ok(Ok(reference)) => SendResult::Accepted(reference),
             Ok(Err(fault)) if fault.kind != FaultKind::OutcomeUnknown => SendResult::NotSent,
@@ -744,7 +895,20 @@ impl Engine {
         &'a self,
         mut core: MutexGuard<'a, Core>,
     ) -> Result<MutexGuard<'a, Core>, Fault> {
+        // Without the ledger no mail goes out, and everything else goes on.
+        let _ = core.bring_up_ledger(None);
         for card in 0..core.cards.len() {
+            let open = matches!(
+                core.cards[card].state,
+                CardState::Sending | CardState::Unknown
+            );
+            if open
+                && core.cards[card].lookup != Lookup::Altered
+                && let Some(result) = core.end_in_ledger(card)
+            {
+                core.record_send(card, result)?;
+                continue;
+            }
             if core.cards[card].state == CardState::Sending {
                 core.record_send(card, SendResult::Unknown)?;
             }

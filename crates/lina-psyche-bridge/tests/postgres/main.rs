@@ -32,6 +32,7 @@ mod messages;
 mod model;
 mod research;
 mod restored;
+mod restored_mails;
 mod roles;
 mod runtime;
 mod screen;

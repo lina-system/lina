@@ -53,7 +53,7 @@ curl --data-binary @crates/lina-channels/tests/fixtures/imessage.jsonl \
 The demo sends real mail only with a config that [allows a trial](../../apps/lina-core/README.md#the-local-demo).
 
 The [bridge](../../crates/lina-psyche-bridge/src/lib.rs) connects Psyche by implementing the traits in
-[lina-api](../../crates/lina-api/src/backend.rs): the stores on PostgreSQL 18, the alerts to Telegram in Psyche's delivery ledger, and the
+[lina-api](../../crates/lina-api/src/backend.rs): the stores on PostgreSQL 18, the alerts to Telegram in Psyche's delivery ledger, the attempts at approved mails in its recovery ledger, and the
 agent on Psyche's runtime.
 [Five scenes](../../apps/lina-core/tests/real/scenes.rs) test `up` with the real programs on one computer. They play the model,
 Telegram and the mail provider, so no paid model, real bot, mail account or macOS permission has been tested with it.

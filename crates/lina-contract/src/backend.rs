@@ -149,7 +149,8 @@ pub struct Dispatch {
     pub act: [u8; 32],
     /// SHA-256 of the goal and the receiver.
     pub receiver: [u8; 32],
-    /// Counts from 1 within one act.
+    /// Counts from 1 within one act, as the [`SendLedger`] does. 0 when this approval sends nothing,
+    /// because the ledger has an earlier attempt or cannot give the card's ID to this act.
     pub attempt: u32,
 }
 
@@ -411,6 +412,48 @@ pub trait StoreBackend: Send {
 
     /// The ledger that commits together with this journal.
     fn alerts(&mut self) -> &mut dyn AlertLedger;
+
+    /// The ledger of approved sends, which a restored backup of the journal leaves as it is.
+    fn sends(&mut self) -> &mut dyn SendLedger;
+}
+
+/// What an approved send is known by in the [`SendLedger`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SendKeys {
+    /// [`Dispatch::act`]. The same content keeps it on another card.
+    pub act: [u8; 32],
+    /// The card, whose ID the receiver sees. After a restored backup it can show other content.
+    pub card: Uuid,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendState {
+    /// It was begun, and may have arrived.
+    Out,
+    Arrived {
+        /// There is a receipt that is not blank, or the owner's word.
+        proven: bool,
+    },
+    /// It certainly did not go out.
+    NotSent,
+}
+
+/// The number and the state of the attempt that arrived, or else of the newest one.
+pub type SendStanding = Option<(u32, SendState)>;
+
+/// The attempts at each approved send, outside of what a backup brings back. It names nobody, so a
+/// withdrawal leaves it as it is. After any fault nothing may be sent, and the core goes on.
+pub trait SendLedger {
+    /// Of the act and of the card.
+    fn standing(&mut self, keys: SendKeys) -> Result<(SendStanding, SendStanding), Fault>;
+
+    /// Records the attempt under both keys before it is made. Refuses when an earlier one of either
+    /// may have gone out.
+    fn begin(&mut self, keys: SendKeys, attempt: u32) -> Result<(), Fault>;
+
+    /// Records what became of an attempt, also of one that was never begun here. Saying it again
+    /// changes nothing, and what arrived stays so.
+    fn note(&mut self, keys: SendKeys, attempt: u32, state: SendState) -> Result<(), Fault>;
 }
 
 /// Work for one of the owner's machines.
