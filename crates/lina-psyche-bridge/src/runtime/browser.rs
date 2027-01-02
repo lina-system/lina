@@ -6,7 +6,7 @@
 //! browser before the first call, because LINA has to run without one.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use psyche_system::icarus::Decision;
@@ -24,6 +24,7 @@ use psyche_system::types::{
 use serde_json::{Map, Value, from_value, json};
 use tokio::runtime::Handle;
 use tokio::sync::Mutex;
+use tokio::time::sleep;
 
 use super::research;
 
@@ -34,6 +35,8 @@ const TEXT: u64 = 20_000;
 const LOADS: Duration = Duration::from_secs(30);
 const WAIT: u64 = 30;
 const LONGEST_WAIT: u64 = 120;
+/// How often to look whether the last tab closed itself.
+const WATCH: Duration = Duration::from_secs(2);
 /// Chromium opens the key store of the system before it loads anything, and waits without end or asks
 /// the person while that one is locked. An empty profile has nothing to keep there. The second is
 /// the same for macOS.
@@ -203,6 +206,8 @@ struct Running {
     hidden: Vec<String>,
     /// The tabs in use. The last one used stands at the end.
     pages: Vec<Arc<Page>>,
+    /// Goes with this browser, which tells its watcher to stop.
+    alive: Arc<()>,
 }
 
 impl Running {
@@ -361,6 +366,7 @@ impl Shared {
                 hidden: first.collect(),
                 browser,
                 pages: vec![],
+                alive: Arc::default(),
             })
         };
         started.await.map_err(|error| {
@@ -381,17 +387,23 @@ impl Shared {
     async fn open(self: &Arc<Self>, address: String) -> Result<Value, ActResult> {
         let page = {
             let mut running = self.running.lock().await;
-            // One that crashed or was closed starts again.
+            // One that crashed or was closed starts again, and so does one whose last tab closed itself.
             if let Some(old) = running.as_mut()
-                && old.tabs().await.is_err()
+                && old.tabs().await.map_or(true, |tabs| tabs.is_empty())
             {
                 end(running.take()).await;
             }
-            if running.is_none() {
+            let is_new = running.is_none();
+            if is_new {
                 *running = Some(self.start().await.map_err(failed)?);
             }
             let running = running.as_mut().expect("a browser");
-            running.browser.open().await.map_err(failed)?
+            let page = running.browser.open().await;
+            if is_new {
+                let alive = Arc::downgrade(&running.alive);
+                tokio::spawn(Self::watch(Arc::downgrade(self), alive));
+            }
+            page.map_err(failed)?
         };
         let arriving = Arriving(self.clone(), Some(page));
         let page = arriving.1.as_ref().expect("a page");
@@ -400,6 +412,26 @@ impl Shared {
         let tab = page.tab().to_owned();
         arriving.keep().await;
         Ok(json!({ "tab": tab, "loaded": loaded }))
+    }
+
+    /// Ends the browser after its last tab closed itself, which no call has to notice. A tab that
+    /// still loads is listed too.
+    async fn watch(shared: Weak<Self>, alive: Weak<()>) {
+        loop {
+            sleep(WATCH).await;
+            let Some(shared) = shared.upgrade() else {
+                return;
+            };
+            let mut slot = shared.running.lock().await;
+            if alive.strong_count() == 0 {
+                return;
+            }
+            if let Some(running) = slot.as_mut()
+                && running.tabs().await.is_ok_and(|tabs| tabs.is_empty())
+            {
+                end(slot.take()).await;
+            }
+        }
     }
 
     async fn discard(&self, page: Page) {

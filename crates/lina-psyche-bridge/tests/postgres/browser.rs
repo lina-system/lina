@@ -273,3 +273,48 @@ fn a_stop_ends_the_wait_for_a_page_and_the_page_can_be_opened_again() {
     let seen = place.model.talk().pop().unwrap();
     assert!(seen.contains("Call us before noon."), "{seen}");
 }
+
+#[test]
+fn the_browser_ends_when_its_last_tab_closes_itself() {
+    let Some(program) = program() else {
+        return;
+    };
+    let place = Place::new();
+    place.site.text(
+        "order",
+        r#"<title>Order</title><button onclick="window.open('/help')">Pay</button>"#,
+    );
+    place.site.text(
+        "help",
+        r#"<title>Paid</title><button onclick="window.close()">Done</button>"#,
+    );
+    let host = place.host(program);
+    place.calls(open(&format!("{}/order", place.site.url)));
+    place.calls(LOOK.into());
+    place.sees(|look| look.click("button", "Pay"));
+    let visits = place.site.clone();
+    let close = move |_: &Call| {
+        eventually(|| visits.visits().asked.contains(&"/help".into()));
+        browser(r#"{"do":"close"}"#)
+    };
+    place.model.answers(Answer::Seen(Box::new(close)));
+    place.sees(|look| {
+        let closed = look.json();
+        let tabs = closed.get("tabs").unwrap().list();
+        assert_eq!(tabs.len(), 1, "{}", look.0);
+        let tab = tabs[0].text_at(&["tab"]).unwrap();
+        format!(r#"{{"do":"wait","tab":"{tab}","until":{{"text":"Done"}}}}"#)
+    });
+    place.calls(LOOK.into());
+    place.model.answers(Answer::Text("Shall I finish?".into()));
+    host.say("pay for it");
+    // A tab that is open and only waits for the person stays.
+    thread::sleep(std::time::Duration::from_secs(5));
+    assert!(place.is_running());
+
+    place.calls(LOOK.into());
+    place.sees(|look| look.click("button", "Done"));
+    host.say("yes");
+    // Nobody calls the tool again.
+    eventually(|| !place.is_running());
+}
